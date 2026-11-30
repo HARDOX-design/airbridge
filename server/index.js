@@ -550,8 +550,22 @@ function kickDeviceById(deviceId) {
   broadcastDevicesList();
 }
 
-// Enforce Session Validation & Rate Limiting on WebSocket Upgrade Requests
+const wsOriginValidator = createCorsOriginValidator(PORT);
+
+// Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
 server.on('upgrade', (req, socket, head) => {
+  if (req.headers.origin) {
+    let originAllowed = false;
+    wsOriginValidator(req.headers.origin, (err, allow) => {
+      originAllowed = !err && Boolean(allow);
+    });
+    if (!originAllowed) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+  }
+
   const remoteIp = getNormalizedRemoteAddress(req) || 'local';
 
   // Connection exhaustion guard
@@ -949,6 +963,10 @@ wss.on('connection', (ws, req) => {
         }
 
         case 'clear_chat': {
+          if (!ws.isHost) {
+            ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear chat history' }));
+            break;
+          }
           s.chatHistory = [];
           await stateStore.save();
           broadcast({ type: 'chat_cleared' });
@@ -956,6 +974,10 @@ wss.on('connection', (ws, req) => {
         }
 
         case 'clear_clipboard': {
+          if (!ws.isHost) {
+            ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear clipboard history' }));
+            break;
+          }
           s.clipboardHistory = [];
           await stateStore.save();
           broadcast({ type: 'clipboard_cleared' });
@@ -963,7 +985,8 @@ wss.on('connection', (ws, req) => {
         }
 
         default:
-          broadcast(msg, ws);
+          // Ignore unrecognized or reserved system event types to prevent client message spoofing
+          break;
       }
     } catch (err) {
       console.error('WebSocket message parsing error:', err);

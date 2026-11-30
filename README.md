@@ -1,12 +1,12 @@
-# AirBridge: Cross-Platform Multi-Device Continuity Bridge
+# AirBridge: Open-Source AirDrop Alternative & Multi-Device Continuity Bridge
 
 <div align="center">
 
-<img src="docs/screenshots/app-icon.png" width="128" height="128" alt="AirBridge App Icon" style="border-radius: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.4);" />
+<img src="docs/screenshots/app-icon.png" width="128" height="128" alt="AirBridge Open-Source AirDrop Alternative App Icon" style="border-radius: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.4);" />
 
-### High-Speed LAN Continuity Bridge for Windows, macOS, Android, iOS, and Linux
+### High-Speed Local Wi-Fi File Transfer & Clipboard Sync for Windows, macOS, Android, iOS, and Linux
 
-*Zero client app installation • Direct gigabit LAN file transfer • Office Wi-Fi PIN security • Live clipboard sync • Universal multi-device mesh*
+*Zero client app installation • Direct gigabit LAN file transfer (10GB+) • Office Wi-Fi PIN security • Live clipboard sync • Cross-platform AirDrop alternative*
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-black.svg)](#)
@@ -25,15 +25,15 @@
 
 | Dark Mode (Dynamic Island & Center Stage) | Light Mode (Adaptive Dynamic Island) |
 |:---:|:---:|
-| ![Dark Mode Dashboard](docs/screenshots/desktop-dark.png) | ![Light Mode Dashboard](docs/screenshots/desktop-light.png) |
+| ![AirBridge Dark Mode UI showing Dynamic Island and local Wi-Fi file dropzone](docs/screenshots/desktop-dark.png) | ![AirBridge Light Mode UI showing adaptive Dynamic Island and file vault](docs/screenshots/desktop-light.png) |
 
 | Dynamic Island (Room Limits & Controls) | Office Wi-Fi Security & PIN Shield |
 |:---:|:---:|
-| ![Expanded Dynamic Island](docs/screenshots/dynamic-island-expanded.png) | ![Office Wi-Fi Security Shield](docs/screenshots/office-security-modal.png) |
+| ![AirBridge Expanded Dynamic Island with room capacity limits and permissions](docs/screenshots/dynamic-island-expanded.png) | ![AirBridge Office Wi-Fi Security Shield and 4-digit Room PIN modal](docs/screenshots/office-security-modal.png) |
 
 | Direct LAN Peer Chat |
 |:---:|
-| <img src="docs/screenshots/chat-dark.png" width="760" alt="Direct LAN Peer Chat" /> |
+| <img src="docs/screenshots/chat-dark.png" width="760" alt="AirBridge Direct LAN Peer Chat between macOS, Windows, and Android" /> |
 
 </div>
 
@@ -248,10 +248,41 @@ If you ever wish to stop or completely remove AirBridge from your system:
 ## Security Model
 
 1. **Subnet-Level Isolation**: Direct peer-to-peer traffic stays on the local network without routing through public cloud servers.
-2. **Office Room PIN**: Prevents unauthorized devices on shared office subnets from viewing, downloading, or uploading files.
-3. **Path Traversal Containment**: All file operations validate that resolved paths strictly start with the designated uploads directory boundary.
-4. **Shell Injection Prevention**: All system process invocations (`explorer.exe`, `open`, `xdg-open`, `rundll32.exe`) use isolated argument arrays without shell interpolation.
-5. **Brute-Force Rate Limiting**: Dedicated rate limiting on the PIN authentication route mitigates automated guessing attacks.
+2. **Office Room PIN & Approval Gate**: Prevents unauthorized devices on shared office subnets from viewing, downloading, or uploading files, backed by constant-time PIN checks and HMAC-signed `httpOnly` session cookies.
+3. **Cross-Site WebSocket Hijacking (CSWSH) & Spoofing Defense**: WebSocket upgrades enforce strict origin validation, block untrusted browser origins, reject forged system broadcast events, and bind device IDs to client IPs even when offline.
+4. **Path Traversal Containment**: All file operations validate that resolved paths strictly start with the designated uploads directory boundary (`CWE-22`).
+5. **Shell Injection Prevention**: All system process invocations (`explorer.exe`, `open`, `xdg-open`, `rundll32.exe`) use isolated argument arrays without shell interpolation.
+6. **Brute-Force Rate Limiting**: Exponential lockout on PIN and WebSocket upgrade endpoints mitigates automated subnet guessing attacks.
+
+---
+
+## Comparison: AirBridge vs. AirDrop vs. Cloud Storage
+
+| Feature | AirBridge (Self-Hosted) | Apple AirDrop | Cloud Storage (Drive / Dropbox) |
+|:---|:---|:---|:---|
+| **Cross-Platform Support** | Windows, macOS, Android, iOS, Linux | Apple devices only | All platforms |
+| **Client App Required** | None (instant browser & QR code) | Built-in (Apple only) | App or login required |
+| **Works Offline (No Internet)** | Yes (100% local Wi-Fi / LAN) | Yes (peer-to-peer) | No (requires internet upload) |
+| **Transfer Speed** | Gigabit LAN speed (50 to 100+ MB/s) | Fast Wi-Fi Direct | Limited by internet upload speed |
+| **Folder Hierarchy Preservation** | Yes (1,000+ nested files) | Flattened or zipped | Yes (after cloud sync) |
+| **Shared Office Wi-Fi PIN Lock** | Yes (4-digit PIN + Host Approval) | Contacts / Everyone only | Account-based |
+| **Live Clipboard Sync & Peer Chat** | Yes (real-time WebSocket) | Universal Clipboard (Apple only) | No |
+
+---
+
+## Frequently Asked Questions (FAQ)
+
+### How do I transfer files between MacBook, Windows, and Android without cables?
+Start AirBridge on your Mac, Windows PC, or Linux host (`npm start`), then scan the displayed QR code with your Android phone, iPhone, or open the local LAN URL in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi.
+
+### Does AirBridge work without an internet connection?
+Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or mobile hotspot. No files ever leave your local network or touch external cloud servers.
+
+### What is the maximum file size AirBridge supports?
+AirBridge uses a resumable parallel chunked streaming pipeline supporting individual files and nested directories up to 10GB+ without browser memory crashes.
+
+### Is AirBridge safe to use on shared office or co-working Wi-Fi?
+Yes. Enable **Office Room Protection** from the Dynamic Island header to require a 4-digit Room PIN and optional **Host Approval** before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history.
 
 ---
 

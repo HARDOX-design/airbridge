@@ -7,14 +7,23 @@ const BOOT_HOST_SECRET = crypto.randomBytes(32).toString('hex');
 // Per-boot secret for signing session cookies / bearer tokens
 const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
-// In-memory set or map of valid issued session tokens: token -> { issuedAt, ip, deviceId }
-const validSessions = new Map();
-
 // Progressive lockout map for PIN attempts: ip -> { failedAttempts: number, lockedUntil: number }
 const pinLockouts = new Map();
 
 // Active WebSocket device-id -> Set of IPs registry to detect header spoofing
 const activeDeviceIps = new Map();
+// Persistent-per-boot device-id -> Set of IPs registry so offline device IDs cannot be spoofed
+const knownDeviceIps = new Map();
+
+// Periodically prune expired PIN lockouts to prevent unbounded memory growth
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, record] of pinLockouts.entries()) {
+    if (record.lockedUntil && record.lockedUntil <= now) {
+      pinLockouts.delete(ip);
+    }
+  }
+}, 5 * 60 * 1000).unref?.();
 
 function registerActiveDeviceIp(deviceId, ip) {
   if (!deviceId || !ip) return;
@@ -27,6 +36,17 @@ function registerActiveDeviceIp(deviceId, ip) {
     activeDeviceIps.set(cleanId, ips);
   }
   ips.add(cleanIp);
+
+  let known = knownDeviceIps.get(cleanId);
+  if (!known) {
+    if (knownDeviceIps.size >= 1000) {
+      const oldestKey = knownDeviceIps.keys().next().value;
+      knownDeviceIps.delete(oldestKey);
+    }
+    known = new Set();
+    knownDeviceIps.set(cleanId, known);
+  }
+  known.add(cleanIp);
 }
 
 function unregisterActiveDeviceIp(deviceId, ip) {
@@ -263,9 +283,7 @@ function issueSession(ip, deviceId = null) {
     iat: Date.now(),
     exp: Date.now() + 24 * 60 * 60 * 1000,
   };
-  const token = signSessionToken(payload);
-  validSessions.set(token, payload);
-  return token;
+  return signSessionToken(payload);
 }
 
 /**
@@ -349,11 +367,15 @@ function getClientDeviceId(req) {
   const cleanId = String(devId).trim();
   if (!cleanId) return null;
 
-  // Guard against device ID spoofing from another LAN IP when deviceId is actively held elsewhere
+  // Guard against device ID spoofing from another LAN IP when deviceId is actively held or previously bound elsewhere
   if (!isHostRequest(req)) {
-    const boundIps = activeDeviceIps.get(cleanId);
     const remoteIp = getNormalizedRemoteAddress(req);
+    const boundIps = activeDeviceIps.get(cleanId);
     if (boundIps && boundIps.size > 0 && remoteIp && !boundIps.has(remoteIp)) {
+      return null;
+    }
+    const knownIps = knownDeviceIps.get(cleanId);
+    if (knownIps && knownIps.size > 0 && remoteIp && !knownIps.has(remoteIp)) {
       return null;
     }
   }

@@ -311,4 +311,80 @@ describe('Security Loophole Regression Tests', () => {
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
+
+  it('blocks Cross-Site WebSocket Hijacking (untrusted Origin) and blocks system event spoofing / peer history wipe', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const state = stateStore.getState();
+    const prevEnabled = state.officeSecurity.enabled;
+    const prevChat = [...state.chatHistory];
+    state.officeSecurity.enabled = false;
+    state.chatHistory = [{ id: 'msg_keep', text: 'important', from: 'Host', timestamp: Date.now() }];
+
+    let hostWs = null;
+    let peerWs = null;
+    let evilWs = null;
+
+    try {
+      // 1. Untrusted browser Origin on WebSocket upgrade must be rejected with 403
+      const evilRejected = await new Promise((resolve) => {
+        evilWs = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_evil`, {
+          headers: { Origin: 'https://evil.example.com' },
+        });
+        evilWs.on('unexpected-response', (_req, res) => {
+          resolve(res.statusCode);
+        });
+        evilWs.on('error', () => {});
+      });
+      assert.equal(evilRejected, 403);
+
+      // 2. Connect host and peer WebSockets
+      hostWs = await new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_host_check`);
+        sock.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'init') resolve(sock);
+        });
+        sock.on('error', reject);
+      });
+
+      peerWs = await new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_peer_check`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        sock.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'init') resolve(sock);
+        });
+        sock.on('error', reject);
+      });
+
+      const hostReceivedTypes = [];
+      hostWs.on('message', (raw) => {
+        try {
+          hostReceivedTypes.push(JSON.parse(raw.toString()).type);
+        } catch (_) {}
+      });
+
+      // 3. Peer attempts to spoof system events and wipe chat history
+      peerWs.send(JSON.stringify({ type: 'office_security_updated', officeSecurity: { enabled: false } }));
+      peerWs.send(JSON.stringify({ type: 'device_approval_resolved', deviceId: 'dev_peer_check', approved: true }));
+      peerWs.send(JSON.stringify({ type: 'clear_chat' }));
+
+      await new Promise((r) => setTimeout(r, 150));
+
+      assert.equal(hostReceivedTypes.includes('office_security_updated'), false);
+      assert.equal(hostReceivedTypes.includes('device_approval_resolved'), false);
+      assert.equal(hostReceivedTypes.includes('chat_cleared'), false);
+      assert.equal(state.chatHistory.length, 1);
+      assert.equal(state.chatHistory[0].id, 'msg_keep');
+    } finally {
+      try { evilWs?.terminate(); } catch (_) {}
+      try { hostWs?.close(); } catch (_) {}
+      try { peerWs?.close(); } catch (_) {}
+      state.officeSecurity.enabled = prevEnabled;
+      state.chatHistory = prevChat;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

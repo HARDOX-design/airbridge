@@ -1,7 +1,12 @@
 {
   "name": "airbridge-mac-android",
   "version": "1.0.0",
-  "description": "Simple, seamless web app to connect macOS and Android over local Wi-Fi",
+  "description": "Open-source AirDrop alternative for Windows, macOS, Android, iOS, and Linux. Zero-install local Wi-Fi file transfer, 10GB+ folder beaming, and live clipboard sync.",
+  "homepage": "https://github.com/ursishant/airbridge#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ursishant/airbridge.git"
+  },
   "scripts": {
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
@@ -9,12 +14,22 @@
     "dev": "node server/index.js"
   },
   "keywords": [
-    "macos",
-    "android",
-    "file-transfer",
     "airdrop",
-    "clipboard",
-    "continuity"
+    "airdrop-alternative",
+    "file-transfer",
+    "lan-file-transfer",
+    "wifi-transfer",
+    "cross-platform",
+    "macos",
+    "windows",
+    "android",
+    "ios",
+    "linux",
+    "clipboard-sync",
+    "continuity",
+    "self-hosted",
+    "local-network",
+    "peer-to-peer"
   ],
   "author": "",
   "license": "Apache-2.0"
