@@ -6,6 +6,7 @@ function createInfoRouter(options) {
   const {
     getNetworkIps,
     PORT,
+    getHttpsPort,
     getSanitizedHostname,
     isWindows,
     isMac,
@@ -45,11 +46,14 @@ function createInfoRouter(options) {
       state.pendingApprovalRequests = pendingRequests;
     }
 
+    const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
     res.json({
       primaryIp: net.primaryIp,
       allIps: net.allIps,
       port: PORT,
+      httpsPort,
       url: `http://${net.primaryIp}:${PORT}`,
+      httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
       hostname: getSanitizedHostname(),
       platform: process.platform,
       os: osDisplay,

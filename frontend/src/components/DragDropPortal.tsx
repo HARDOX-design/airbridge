@@ -62,7 +62,7 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
               {targetCount > 0 ? 'Release to send privately' : 'Release to send'}
             </h2>
             <p className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
-              Direct LAN · folder trees preserved · up to 10 GB
+              Direct LAN · folder trees preserved · unlimited size
             </p>
           </div>
         </motion.div>

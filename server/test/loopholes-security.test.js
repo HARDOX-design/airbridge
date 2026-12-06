@@ -1,9 +1,19 @@
-const { describe, it } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
+
+const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-sec-test-'));
+process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
+process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
+after(async () => {
+  try { await stateStore?.writeQueue; } catch (_) {}
+  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+});
+
 const { app, server, stateStore, UPLOADS_DIR } = require('../index');
 const {
   createCorsOriginValidator,
@@ -385,6 +395,194 @@ describe('Security Loophole Regression Tests', () => {
       state.officeSecurity.enabled = prevEnabled;
       state.chatHistory = prevChat;
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('blocks non-host /api/chat/clear and /api/clipboard/clear and sends security headers', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    const state = stateStore.getState();
+    const prevEnabled = state.officeSecurity.enabled;
+    const prevChat = [...state.chatHistory];
+    const prevClip = [...state.clipboardHistory];
+    state.officeSecurity.enabled = false;
+    state.chatHistory = [{ id: 'msg_keep_http', text: 'important chat', from: 'Host', timestamp: Date.now() }];
+    state.clipboardHistory = [{ id: 'clip_keep_http', text: 'important clip', from: 'Host', timestamp: Date.now() }];
+
+    try {
+      const peerClearChat = await fetch(`${baseUrl}/api/chat/clear`, {
+        method: 'POST',
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(peerClearChat.status, 403);
+      assert.equal(state.chatHistory.length, 1);
+
+      const peerClearClip = await fetch(`${baseUrl}/api/clipboard/clear`, {
+        method: 'POST',
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(peerClearClip.status, 403);
+      assert.equal(state.clipboardHistory.length, 1);
+
+      const infoRes = await fetch(`${baseUrl}/api/info`);
+      assert.equal(infoRes.status, 200);
+      assert.equal(infoRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(infoRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+      assert.equal(infoRes.headers.get('referrer-policy'), 'no-referrer');
+    } finally {
+      state.officeSecurity.enabled = prevEnabled;
+      state.chatHistory = prevChat;
+      state.clipboardHistory = prevClip;
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('rejects body deviceId spoofing on /api/office/verify-pin when deviceId is bound to another IP', async () => {
+    const { registerActiveDeviceIp, unregisterActiveDeviceIp } = require('../middleware/auth');
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const prevApproved = Array.isArray(state.approvedDevices) ? [...state.approvedDevices] : [];
+    const victimId = 'dev_victim_verify_pin_test';
+    state.officeSecurity.enabled = true;
+    state.officeSecurity.pin = '7788';
+    state.officeSecurity.requireApproval = true;
+    state.approvedDevices = [...prevApproved, victimId];
+    registerActiveDeviceIp(victimId, '10.9.9.42');
+
+    try {
+      const spoofRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({
+          pin: '7788',
+          deviceId: victimId,
+          deviceName: 'Spoofing Peer',
+        }),
+      });
+      assert.equal(spoofRes.status, 403);
+    } finally {
+      unregisterActiveDeviceIp(victimId, '10.9.9.42');
+      state.officeSecurity = prevSec;
+      state.approvedDevices = prevApproved;
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('prevents zip option injection on /api/download-folder when folder name starts with a dash', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    const dashDir = path.join(UPLOADS_DIR, '-Tziptest');
+    const innerFile = path.join(dashDir, 'sample.txt');
+    fs.mkdirSync(dashDir, { recursive: true });
+    fs.writeFileSync(innerFile, 'safe archive content');
+
+    const state = stateStore.getState();
+    const prevEnabled = state.officeSecurity.enabled;
+    state.officeSecurity.enabled = false;
+
+    try {
+      const res = await fetch(`${baseUrl}/api/download-folder/-Tziptest`);
+      assert.equal(res.status, 200);
+      const buf = Buffer.from(await res.arrayBuffer());
+      assert.ok(buf.length > 20);
+      assert.equal(buf[0], 0x50); // 'P'
+      assert.equal(buf[1], 0x4b); // 'K'
+    } finally {
+      state.officeSecurity.enabled = prevEnabled;
+      try { fs.rmSync(dashDir, { recursive: true, force: true }); } catch (_) {}
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('allows parallel upload offsets beyond 10GB while still rejecting excessive totalChunks', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+    const testFileId = 'large_limit_test_12gb';
+    const partGlobPrefix = `.large_12gb.bin.${testFileId}.part`;
+
+    try {
+      const form12Gb = new FormData();
+      form12Gb.append('fileId', testFileId);
+      form12Gb.append('chunkIndex', '350'); // 350 * 32MB = 11.2 GB offset (> 10GB)
+      form12Gb.append('totalChunks', '352');
+      form12Gb.append('chunkSize', String(32 * 1024 * 1024));
+      form12Gb.append('filename', 'large_12gb.bin');
+      form12Gb.append('fileSize', '1024');
+      form12Gb.append('chunk', new Blob(['hello']), 'large_12gb.bin');
+
+      const res12Gb = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: form12Gb });
+      assert.equal(res12Gb.status, 200);
+
+      const formTooManyChunks = new FormData();
+      formTooManyChunks.append('fileId', 'too_many_chunks_test');
+      formTooManyChunks.append('chunkIndex', '0');
+      formTooManyChunks.append('totalChunks', '1000001');
+      formTooManyChunks.append('filename', 'bad.bin');
+      formTooManyChunks.append('chunk', new Blob(['hello']), 'bad.bin');
+
+      const resTooMany = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: formTooManyChunks });
+      assert.equal(resTooMany.status, 400);
+    } finally {
+      try { fs.unlinkSync(path.join(UPLOADS_DIR, partGlobPrefix)); } catch (_) {}
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('supports lossless compressed HTTP ranges on compressible files while leaving media uncompressed', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    const jsonData = Buffer.from('{"id":1,"name":"airbridge","payload":"lossless"}\n'.repeat(4000)); // ~196KB
+    const mediaData = Buffer.alloc(128 * 1024, 0xaa);
+    const jsonPath = path.join(UPLOADS_DIR, 'range_compress_test.json');
+    const jpgPath = path.join(UPLOADS_DIR, 'range_media_test.jpg');
+    fs.writeFileSync(jsonPath, jsonData);
+    fs.writeFileSync(jpgPath, mediaData);
+
+    const state = stateStore.getState();
+    const prevEnabled = state.officeSecurity.enabled;
+    state.officeSecurity.enabled = false;
+
+    try {
+      const compRes = await fetch(`${baseUrl}/api/files-ranged/range_compress_test.json?compress=1`, {
+        headers: {
+          Range: 'bytes=0-131071',
+          'Accept-Encoding': 'gzip',
+        },
+      });
+      assert.equal(compRes.status, 206);
+      assert.equal(compRes.headers.get('content-encoding'), 'gzip');
+      const decoded = Buffer.from(await compRes.arrayBuffer());
+      assert.equal(decoded.equals(jsonData.subarray(0, 131072)), true);
+
+      const jpgRes = await fetch(`${baseUrl}/api/files-ranged/range_media_test.jpg?compress=1`, {
+        headers: {
+          Range: 'bytes=0-65535',
+          'Accept-Encoding': 'gzip',
+        },
+      });
+      assert.equal(jpgRes.status, 206);
+      assert.equal(jpgRes.headers.get('content-encoding'), null);
+      const rawJpg = Buffer.from(await jpgRes.arrayBuffer());
+      assert.equal(rawJpg.equals(mediaData.subarray(0, 65536)), true);
+    } finally {
+      state.officeSecurity.enabled = prevEnabled;
+      try { fs.unlinkSync(jsonPath); } catch (_) {}
+      try { fs.unlinkSync(jpgPath); } catch (_) {}
+      await new Promise((resolve) => testServer.close(resolve));
     }
   });
 });

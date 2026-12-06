@@ -1,15 +1,23 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
-const { isHostRequest, getClientDeviceId, getNormalizedRemoteAddress } = require('../middleware/auth');
+const { isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress } = require('../middleware/auth');
+const {
+  HAS_NATIVE_CRC32,
+  isCompressiblePath,
+  collectArchiveEntriesFast,
+  collectArchiveEntriesAsync,
+  streamStoredZipResponse,
+  streamCompressedZipResponse,
+} = require('../lib/fastZip');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
-const MAX_UPLOAD_TOTAL_BYTES = 10 * 1024 * 1024 * 1024; // 10GB cap
 const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunkUpload
-const MAX_TOTAL_CHUNKS = 100000;
+const MAX_TOTAL_CHUNKS = 1000000;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
 const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '.js', '.mjs']);
 
@@ -48,8 +56,11 @@ function createFilesRouter(options) {
     }
   }, 60000).unref?.();
 
+  const dirStatsCache = new Map();
+
   function invalidateCache() {
     cachedFilesList = null;
+    dirStatsCache.clear();
   }
 
   function hasSufficientDiskSpace(requiredBytes = 0) {
@@ -155,27 +166,25 @@ function createFilesRouter(options) {
     return true;
   }
 
-  function getDirectoryStats(dirPath) {
-    let count = 0;
-    let totalBytes = 0;
-    function recurse(current) {
-      try {
-        const items = fs.readdirSync(current);
-        for (const item of items) {
-          if (item === '.DS_Store' || item === 'Thumbs.db') continue;
-          const full = path.join(current, item);
-          const st = fs.statSync(full);
-          if (st.isDirectory()) {
-            recurse(full);
-          } else if (st.isFile()) {
-            count++;
-            totalBytes += st.size;
-          }
-        }
-      } catch (e) { }
+  async function getDirectoryStatsAsync(dirPath, rootMtimeMs) {
+    const cached = dirStatsCache.get(dirPath);
+    const now = Date.now();
+    if (cached && cached.mtimeMs === rootMtimeMs && now - cached.cachedAt < 30000) {
+      return { count: cached.count, totalBytes: cached.totalBytes };
     }
-    recurse(dirPath);
-    return { count, totalBytes };
+
+    const entries = await collectArchiveEntriesAsync(dirPath, '');
+    let totalBytes = 0;
+    for (let i = 0; i < entries.length; i++) {
+      totalBytes += entries[i].size;
+    }
+    dirStatsCache.set(dirPath, {
+      mtimeMs: rootMtimeMs,
+      count: entries.length,
+      totalBytes,
+      cachedAt: Date.now(),
+    });
+    return { count: entries.length, totalBytes };
   }
 
   function collectPermittedArchiveEntries(dirPath, req) {
@@ -211,6 +220,8 @@ function createFilesRouter(options) {
               archiveName: relInsideArchive,
               relFromUploads,
               filename: item,
+              size: st.size,
+              mtimeMs: st.mtimeMs,
               access,
             });
           } else {
@@ -602,9 +613,9 @@ function createFilesRouter(options) {
       }
 
       const position = cIndex * cSize;
-      if (position + req.file.size > MAX_UPLOAD_TOTAL_BYTES) {
+      if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(position + req.file.size)) {
         cleanupTempChunk();
-        return res.status(413).json({ error: 'File exceeds maximum 10GB transfer limit' });
+        return res.status(400).json({ error: 'Invalid chunk byte offset' });
       }
 
       let transfer = activeTransfers.get(safeFileId);
@@ -836,158 +847,248 @@ function createFilesRouter(options) {
     }
   });
 
-  // List files (filters targeted files and private folders for unauthorized peers)
-  router.get('/files', (req, res) => {
+  // List files (filters targeted files and private folders for unauthorized peers without blocking event loop)
+  router.get('/files', async (req, res) => {
     const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
     const now = Date.now();
 
-    // Cache only applies to host views to prevent leakage across peers
-    if (isHost && cachedFilesList && (now - lastFilesListTime < 2000)) {
+    if ((isHost || !hasTargeted) && cachedFilesList && (now - lastFilesListTime < 5000)) {
       return res.json({ files: cachedFilesList });
     }
 
-    fs.readdir(UPLOADS_DIR, (err, items) => {
-      if (err) {
-        return res.status(500).json({ error: 'Failed to read directory' });
-      }
-
+    try {
+      const items = await fs.promises.readdir(UPLOADS_DIR);
       const files = [];
-      for (const item of items) {
-        if (item.startsWith('.')) continue;
 
-        const fullPath = path.join(UPLOADS_DIR, item);
-        try {
-          const stats = fs.statSync(fullPath);
-          if (stats.isDirectory()) {
-            const { permitted, excludedCount } = isHost
-              ? { permitted: [], excludedCount: 0 }
-              : collectPermittedArchiveEntries(fullPath, req);
+      await Promise.all(
+        items.map(async (item) => {
+          if (item.startsWith('.')) return;
+          const fullPath = path.join(UPLOADS_DIR, item);
+          try {
+            const stats = await fs.promises.stat(fullPath);
+            if (stats.isDirectory()) {
+              const { permitted, excludedCount } = (isHost || !hasTargeted)
+                ? { permitted: [], excludedCount: 0 }
+                : collectPermittedArchiveEntries(fullPath, req);
 
-            if (!isHost && excludedCount > 0 && permitted.length === 0) {
-              continue;
+              if (!isHost && excludedCount > 0 && permitted.length === 0) {
+                return;
+              }
+
+              const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
+              files.push({
+                name: item,
+                isDirectory: true,
+                fileCount: !isHost && excludedCount > 0 ? permitted.length : dirStats.count,
+                size: dirStats.totalBytes,
+                modifiedAt: stats.mtimeMs,
+                path: `/api/download-folder/${encodeURIComponent(item)}`,
+              });
+            } else if (stats.isFile()) {
+              const access = isClientPermittedForFile(req, item);
+              if (!access.permitted) {
+                return;
+              }
+              files.push({
+                name: item,
+                isDirectory: false,
+                size: stats.size,
+                modifiedAt: stats.mtimeMs,
+                path: `/api/files/${encodeURIComponent(item)}`,
+              });
             }
-
-            const dirStats = getDirectoryStats(fullPath);
-            files.push({
-              name: item,
-              isDirectory: true,
-              fileCount: !isHost && excludedCount > 0 ? permitted.length : dirStats.count,
-              size: dirStats.totalBytes,
-              modifiedAt: stats.mtimeMs,
-              path: `/api/download-folder/${encodeURIComponent(item)}`,
-            });
-          } else if (stats.isFile()) {
-            const access = isClientPermittedForFile(req, item);
-            if (!access.permitted) {
-              continue;
-            }
-            files.push({
-              name: item,
-              isDirectory: false,
-              size: stats.size,
-              modifiedAt: stats.mtimeMs,
-              path: `/api/files/${encodeURIComponent(item)}`,
-            });
-          }
-        } catch (e) { }
-      }
+          } catch (e) {}
+        })
+      );
 
       files.sort((a, b) => b.modifiedAt - a.modifiedAt);
-      if (isHost) {
+      if (isHost || !hasTargeted) {
         cachedFilesList = files;
-        lastFilesListTime = now;
+        lastFilesListTime = Date.now();
       }
       res.json({ files });
-    });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to read directory' });
+    }
   });
 
-  function handleServeFile(req, res, { inlineSafe = false } = {}) {
-    const reqPath = decodeURIComponent(req.params[0] || '');
-    const ROOT = path.resolve(UPLOADS_DIR);
-    const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-    const filePath = path.resolve(ROOT, cleanPath);
-    const rel = path.relative(ROOT, filePath);
+  async function handleServeFile(req, res, { inlineSafe = false } = {}) {
+    try {
+      const reqPath = decodeURIComponent(req.params[0] || '');
+      const ROOT = path.resolve(UPLOADS_DIR);
+      const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+      const filePath = path.resolve(ROOT, cleanPath);
+      const rel = path.relative(ROOT, filePath);
 
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !filePath.startsWith(ROOT + path.sep)) {
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-
-    if (!fs.existsSync(filePath)) {
-      return res.status(404).json({ error: 'File not found' });
-    }
-
-    const filename = path.basename(filePath);
-    const access = isClientPermittedForFile(req, cleanPath, filename);
-    if (!access.permitted) {
-      return res.status(403).json({ error: access.reason || 'Forbidden' });
-    }
-
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile()) {
-      return res.status(400).json({ error: 'Not a file' });
-    }
-
-    const fileSize = stat.size;
-    const rangeHeader = req.headers.range;
-    let rangeStart = 0;
-    let rangeEnd = fileSize - 1;
-
-    if (rangeHeader) {
-      const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
-      if (!match) {
-        res.setHeader('Content-Range', `bytes */${fileSize}`);
-        return res.status(416).json({ error: 'Invalid Range header' });
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !filePath.startsWith(ROOT + path.sep)) {
+        return res.status(403).json({ error: 'Forbidden' });
       }
-      rangeStart = parseInt(match[1], 10);
-      rangeEnd = match[2] ? parseInt(match[2], 10) : fileSize - 1;
-      if (rangeStart >= fileSize || rangeEnd >= fileSize || rangeStart > rangeEnd) {
-        res.setHeader('Content-Range', `bytes */${fileSize}`);
-        return res.status(416).json({ error: 'Range Not Satisfiable' });
+
+      let stat;
+      try {
+        stat = await fs.promises.stat(filePath);
+      } catch (err) {
+        if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+          return res.status(404).json({ error: 'File not found' });
+        }
+        throw err;
       }
-    }
 
-    // Consume 1 logical download credit (grouped by active lease for parallel ranges)
-    if (!consumeTargetedDownload(req, access, Boolean(rangeHeader))) {
-      return res.status(403).json({ error: 'File download limit reached' });
-    }
+      const filename = path.basename(filePath);
+      const access = isClientPermittedForFile(req, cleanPath, filename);
+      if (!access.permitted) {
+        return res.status(403).json({ error: access.reason || 'Forbidden' });
+      }
 
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
+      if (!stat.isFile()) {
+        return res.status(400).json({ error: 'Not a file' });
+      }
 
-    if (inlineSafe) {
-      res.setHeader(
-        'Content-Security-Policy',
-        "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';"
-      );
-      const ext = path.extname(filename).toLowerCase();
-      if (UNSAFE_INLINE_EXTS.has(ext)) {
-        res.setHeader('Content-Type', 'application/octet-stream');
+      const fileSize = stat.size;
+      const rangeHeader = req.headers.range;
+      let rangeStart = 0;
+      let rangeEnd = fileSize - 1;
+
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        if (!match) {
+          res.setHeader('Content-Range', `bytes */${fileSize}`);
+          return res.status(416).json({ error: 'Invalid Range header' });
+        }
+        rangeStart = parseInt(match[1], 10);
+        rangeEnd = match[2] ? parseInt(match[2], 10) : fileSize - 1;
+        if (rangeStart >= fileSize || rangeEnd >= fileSize || rangeStart > rangeEnd) {
+          res.setHeader('Content-Range', `bytes */${fileSize}`);
+          return res.status(416).json({ error: 'Range Not Satisfiable' });
+        }
+      }
+
+      // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
+      if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, Boolean(rangeHeader))) {
+        return res.status(403).json({ error: 'File download limit reached' });
+      }
+
+      res.socket?.setNoDelay?.(true);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
+
+      if (inlineSafe) {
         res.setHeader(
-          'Content-Disposition',
-          `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+          'Content-Security-Policy',
+          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';"
         );
+        const ext = path.extname(filename).toLowerCase();
+        if (UNSAFE_INLINE_EXTS.has(ext)) {
+          res.setHeader('Content-Type', 'application/octet-stream');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+          );
+        }
+        return res.sendFile(filePath);
       }
-      return res.sendFile(filePath);
-    }
 
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`
-    );
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+      );
 
-    if (rangeHeader) {
-      const contentLength = rangeEnd - rangeStart + 1;
-      res.status(206);
-      res.setHeader('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${fileSize}`);
-      res.setHeader('Content-Length', contentLength);
-      const stream = fs.createReadStream(filePath, { start: rangeStart, end: rangeEnd, highWaterMark: 4 * 1024 * 1024 });
-      stream.pipe(res);
-    } else {
-      res.setHeader('Content-Length', fileSize);
-      const stream = fs.createReadStream(filePath, { highWaterMark: 4 * 1024 * 1024 });
-      stream.pipe(res);
+      if (req.method === 'HEAD') {
+        if (rangeHeader) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${fileSize}`);
+          res.setHeader('Content-Length', rangeEnd - rangeStart + 1);
+        } else {
+          res.setHeader('Content-Length', fileSize);
+        }
+        return res.end();
+      }
+
+      const targetBytes = rangeHeader ? (rangeEnd - rangeStart + 1) : fileSize;
+      const remoteIp = getNormalizedRemoteAddress(req);
+      const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const wantsRangeCompress = Boolean((req.query && req.query.compress === '1') || (req.headers && req.headers['x-airbridge-compress'] === '1'));
+      const acceptEnc = String((req.headers && req.headers['accept-encoding']) || '').toLowerCase();
+      const shouldCompress =
+        targetBytes >= 64 * 1024 &&
+        isCompressiblePath(filename) &&
+        (rangeHeader ? wantsRangeCompress : isRemoteClient);
+
+      let compressEncoding = null;
+      if (shouldCompress) {
+        if (typeof zlib.createZstdCompress === 'function' && acceptEnc.includes('zstd')) {
+          compressEncoding = 'zstd';
+        } else if (acceptEnc.includes('gzip')) {
+          compressEncoding = 'gzip';
+        }
+      }
+
+      let stream;
+      if (rangeHeader) {
+        const streamHwm = Math.max(256 * 1024, Math.min(8 * 1024 * 1024, targetBytes));
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${fileSize}`);
+        if (compressEncoding) {
+          res.setHeader('Content-Encoding', compressEncoding);
+          res.setHeader('Vary', 'Accept-Encoding');
+        } else {
+          res.setHeader('Content-Length', targetBytes);
+        }
+        stream = fs.createReadStream(filePath, { start: rangeStart, end: rangeEnd, highWaterMark: streamHwm });
+      } else {
+        const streamHwm = Math.max(256 * 1024, Math.min(8 * 1024 * 1024, fileSize || 65536));
+        if (compressEncoding) {
+          res.setHeader('Content-Encoding', compressEncoding);
+          res.setHeader('Vary', 'Accept-Encoding');
+        } else {
+          res.setHeader('Content-Length', fileSize);
+        }
+        stream = fs.createReadStream(filePath, { highWaterMark: streamHwm });
+      }
+
+      let compressor = null;
+      if (compressEncoding === 'zstd') {
+        compressor = zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } });
+      } else if (compressEncoding === 'gzip') {
+        compressor = zlib.createGzip({ level: 3, chunkSize: 512 * 1024 });
+      }
+
+      const destroyPipeline = () => {
+        if (stream && !stream.destroyed) stream.destroy();
+        if (compressor && !compressor.destroyed) compressor.destroy();
+      };
+      res.on('close', destroyPipeline);
+      stream.on('error', (err) => {
+        console.error('[File Stream Error]:', err);
+        destroyPipeline();
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'Failed to stream file' });
+        } else {
+          res.destroy(err);
+        }
+      });
+      if (compressor) {
+        compressor.on('error', (err) => {
+          console.error('[File Compress Error]:', err);
+          destroyPipeline();
+          if (!res.headersSent) {
+            res.status(500).json({ error: 'Failed to compress file' });
+          } else {
+            res.destroy(err);
+          }
+        });
+        stream.pipe(compressor).pipe(res);
+      } else {
+        stream.pipe(res);
+      }
+    } catch (err) {
+      console.error('[File Serve Error]:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to serve file' });
+      }
     }
   }
 
@@ -1000,9 +1101,10 @@ function createFilesRouter(options) {
   // Raw file preview (sandboxed CSP + attachment fallback for scripting types)
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
 
-  function streamZipFiltered(req, res, dirPath, downloadFilename, nativeZipArgs, nativeCwd, enforceNonEmpty = false) {
+  async function streamZipFiltered(req, res, dirPath, downloadFilename, nativeZipArgs, nativeCwd, enforceNonEmpty = false) {
     const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    const { permitted, excludedCount } = isHost
+    const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
+    const { permitted, excludedCount } = (isHost || !hasTargeted)
       ? { permitted: null, excludedCount: 0 }
       : collectPermittedArchiveEntries(dirPath, req);
 
@@ -1018,6 +1120,48 @@ function createFilesRouter(options) {
     res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
+    // Fast path: stream selective lossless DEFLATE on remote LAN/Mobile (shrinking data 2x-4x)
+    // or zero-overhead STORED ZIP with exact Content-Length on same-host loopback.
+    if (HAS_NATIVE_CRC32) {
+      try {
+        let zipEntries;
+        if (permitted !== null) {
+          zipEntries = [];
+          for (const entry of permitted) {
+            if (entry.access?.targetInfo) {
+              consumeTargetedDownload(req, entry.access, false);
+            }
+            zipEntries.push({
+              fullPath: entry.fullPath,
+              archiveName: enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName,
+              size: entry.size,
+              mtimeMs: entry.mtimeMs,
+            });
+          }
+        } else {
+          zipEntries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
+        }
+
+        const remoteIp = getNormalizedRemoteAddress(req);
+        const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+        const compressParam = req.query && req.query.compress;
+        const useCompression = compressParam === '1' || (compressParam !== '0' && isRemoteClient);
+
+        if (useCompression) {
+          await streamCompressedZipResponse(zipEntries, req, res);
+        } else {
+          await streamStoredZipResponse(zipEntries, req, res);
+        }
+      } catch (err) {
+        if (!res.headersSent) {
+          res.status(500).json({ error: err?.message || 'Failed to stream archive' });
+        } else if (!res.destroyed) {
+          res.destroy();
+        }
+      }
+      return;
+    }
+
     const zipBinary = fs.existsSync('/usr/bin/zip') ? '/usr/bin/zip' : (fs.existsSync('/usr/local/bin/zip') ? '/usr/local/bin/zip' : null);
 
     if (excludedCount === 0 && zipBinary) {
@@ -1026,6 +1170,7 @@ function createFilesRouter(options) {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
+      zipProcess.stderr?.resume?.();
       zipProcess.stdout.pipe(res);
 
       req.on('close', () => {
@@ -1043,7 +1188,7 @@ function createFilesRouter(options) {
       return;
     }
 
-    const archive = new ZipArchive({ zlib: { level: 0 }, highWaterMark: 4 * 1024 * 1024 });
+    const archive = new ZipArchive({ store: true, highWaterMark: 4 * 1024 * 1024 });
     archive.on('error', (err) => {
       if (!res.headersSent) res.status(500).send({ error: err.message });
     });
@@ -1091,7 +1236,7 @@ function createFilesRouter(options) {
       res,
       folderPath,
       folderName,
-      ['-0', '-q', '-r', '-', folderName],
+      ['-0', '-q', '-r', '-', '--', folderName],
       path.dirname(folderPath),
       true
     );

@@ -1,26 +1,47 @@
 // AirBridge Service Worker for PWA & Offline Support
-const CACHE_NAME = 'airbridge-cache-v1';
+const CACHE_NAME = 'airbridge-cache-v3';
 
-self.addEventListener('install', (event) => {
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener('fetch', (event) => {
-  // Let WebSocket and API requests go directly to network
-  if (event.request.url.includes('/api/') || event.request.url.includes('/ws')) {
+  const url = event.request.url;
+  // Let WebSocket, API, and downloads go straight to network without interception
+  if (url.includes('/api/') || url.includes('/ws')) {
     return;
   }
 
   // Handle Share Target POST requests
-  if (event.request.method === 'POST' && event.request.url.includes('/api/upload')) {
+  if (event.request.method === 'POST') {
     return;
   }
 
-  // Stale-while-revalidate for static assets
+  // Network-first for HTML navigations so UI updates apply immediately on reload, falling back to cache offline
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for fingerprinted JS/CSS assets
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       const fetchPromise = fetch(event.request).then((networkResponse) => {

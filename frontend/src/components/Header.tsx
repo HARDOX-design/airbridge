@@ -39,6 +39,7 @@ import {
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
+import { formatSecondsCompact } from '../utils/formatDuration';
 
 export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 export type AccentPreset = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
@@ -84,6 +85,7 @@ interface HeaderProps {
   transferProgress?: number;
   transferFileName?: string;
   transferSpeedMBs?: number;
+  transferElapsedSecs?: number;
   activeToast?: ToastInfo | string | null;
   onToggleTheme: () => void;
   onOpenQR: () => void;
@@ -119,6 +121,7 @@ export const Header: React.FC<HeaderProps> = ({
   transferProgress = 0,
   transferFileName,
   transferSpeedMBs,
+  transferElapsedSecs,
   activeToast = null,
   onToggleTheme,
   onOpenQR,
@@ -496,6 +499,9 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 font-mono text-[11px] shrink-0 tabular-nums">
+                        {transferElapsedSecs !== undefined && transferElapsedSecs > 0 && (
+                          <span className={islandMuted}>{formatSecondsCompact(transferElapsedSecs)}</span>
+                        )}
                         {transferSpeedMBs !== undefined && transferSpeedMBs > 0 && (
                           <span className="text-emerald-500">{transferSpeedMBs} MB/s</span>
                         )}

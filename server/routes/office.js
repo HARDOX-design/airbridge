@@ -50,11 +50,19 @@ function createOfficeRouter(options) {
 
     const state = stateStore.getState();
     const rawPin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
-    const deviceId = (req.body && req.body.deviceId ? String(req.body.deviceId).trim() : null) || getClientDeviceId(req);
+    const rawRequestedDeviceId =
+      (req.body && req.body.deviceId ? String(req.body.deviceId).trim() : null) ||
+      (req.headers && req.headers['x-airbridge-device-id'] ? String(req.headers['x-airbridge-device-id']).trim() : null) ||
+      (req.query && req.query.deviceId ? String(req.query.deviceId).trim() : null);
+    const verifiedDeviceId = getClientDeviceId(req);
     const deviceName = (req.body && req.body.deviceName ? String(req.body.deviceName).trim() : null) || 'Colleague Device';
     // For approval gating, if explicit isSimulatedPeer flag is provided in testing or remote header
     const isSimulatedPeer = Boolean(req.headers['x-airbridge-simulated-peer'] || (req.query && req.query.simulatePeer === '1'));
     const isHost = isHostRequest(req) && !isSimulatedPeer;
+    if (!isHost && rawRequestedDeviceId && !verifiedDeviceId) {
+      return res.status(403).json({ error: 'Device ID is bound to another IP address' });
+    }
+    const deviceId = verifiedDeviceId;
 
     if (typeof isRoomFullForDevice === 'function') {
       const capacity = isRoomFullForDevice(deviceId, isHost);

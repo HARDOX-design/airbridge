@@ -25,9 +25,11 @@ export interface RoomSettings {
 
 export interface ServerInfo {
   primaryIp: string;
-  allIps: Array<{ interface: string; address: string; isWifi: boolean }>;
+  allIps: Array<{ interface: string; address: string; isWifi: boolean; isEthernet?: boolean; isHotspot?: boolean; isVirtual?: boolean }>;
   port: number;
+  httpsPort?: number | null;
   url: string;
+  httpsUrl?: string;
   hostname: string;
   downloadsDir: string;
   platform?: string;
@@ -303,6 +305,18 @@ export function useWebSocket() {
           } catch (e) {}
         }
 
+        // Refresh /api/info on every WS open/reconnect so hostToken stays valid across server restarts
+        fetch('/api/info', { headers: getAuthHeaders() })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((info) => {
+            if (!info) return;
+            setServerInfo((prev) => ({ ...prev, ...info }));
+            if (info.isHost && info.hostToken) {
+              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+            }
+          })
+          .catch(() => {});
+
         // Identify this client with persistent device ID
         ws.send(JSON.stringify({
           type: 'identify',
@@ -398,6 +412,9 @@ export function useWebSocket() {
               if (!secEnabled || data.isHost) {
                 setIsOfficeLocked(false);
               }
+              if (data.isHost && data.hostToken) {
+                try { localStorage.setItem('airbridge_host_token', data.hostToken); } catch (_) {}
+              }
               if (data.officeSecurity) {
                 if (data.officeSecurity.pin) {
                   setOfficePin(data.officeSecurity.pin);
@@ -443,6 +460,7 @@ export function useWebSocket() {
                 setServerInfo((prev) => ({
                   ...prev,
                   ...data.serverInfo,
+                  isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
                 } as ServerInfo));
               }
               break;
@@ -461,9 +479,19 @@ export function useWebSocket() {
 
             case 'clipboard_sync': {
               const incoming: ClipboardItem = data.payload;
+              const autoSync = (() => {
+                try {
+                  return localStorage.getItem('airbridge_auto_clip') !== 'false';
+                } catch (_) {
+                  return true;
+                }
+              })();
               setClipboardItems((prev) => {
                 if (prev.some((c) => c.id === incoming.id || (c.text === incoming.text && Math.abs(c.timestamp - incoming.timestamp) < 2000))) {
                   return prev;
+                }
+                if (autoSync && incoming.text && document.visibilityState === 'visible' && navigator.clipboard?.writeText) {
+                  navigator.clipboard.writeText(incoming.text).catch(() => {});
                 }
                 showToast(`Synced clipboard from ${incoming.from}`);
                 const next = [incoming, ...prev.slice(0, 49)];
@@ -636,42 +664,59 @@ export function useWebSocket() {
   useEffect(() => {
     connect();
 
-    // Fetch server info with auth headers (including deviceId, pin, and host token)
-    fetch('/api/info', { headers: getAuthHeaders() })
-      .then((res) => res.json())
-      .then((info) => {
-        setServerInfo(info);
-        if (info.roomSettings && typeof info.roomSettings === 'object') {
-          setRoomSettings(info.roomSettings);
-        }
-        if (info.isHost) {
-          setIsOfficeLocked(false);
-          if (info.hostToken) {
-            try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+    const refreshInfo = () => {
+      // Fetch server info with auth headers (including deviceId, pin, and host token)
+      fetch('/api/info', { headers: getAuthHeaders() })
+        .then((res) => res.json())
+        .then((info) => {
+          setServerInfo(info);
+          if (info.roomSettings && typeof info.roomSettings === 'object') {
+            setRoomSettings(info.roomSettings);
           }
-        }
-        if (info.officeSecurity) {
-          const isSec = Boolean(info.officeSecurity.enabled);
-          setOfficeSecurityEnabled(isSec);
-          if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
-            setIsOfficeLocked(true);
+          if (info.isHost) {
+            setIsOfficeLocked(false);
+            if (info.hostToken) {
+              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+            }
+          }
+          if (info.officeSecurity) {
+            const isSec = Boolean(info.officeSecurity.enabled);
+            setOfficeSecurityEnabled(isSec);
+            if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
+              setIsOfficeLocked(true);
+            } else {
+              setIsOfficeLocked(false);
+            }
+            if (info.officeSecurity.pin) {
+              setOfficePin(info.officeSecurity.pin);
+              try {
+                localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
+              } catch (e) {}
+            }
           } else {
             setIsOfficeLocked(false);
+            setOfficeSecurityEnabled(false);
           }
-          if (info.officeSecurity.pin) {
-            setOfficePin(info.officeSecurity.pin);
-            try {
-              localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
-            } catch (e) {}
-          }
-        } else {
-          setIsOfficeLocked(false);
-          setOfficeSecurityEnabled(false);
-        }
-      })
-      .catch((e) => console.log('Info fetch error:', e));
+        })
+        .catch((e) => console.log('Info fetch error:', e));
+    };
+
+    refreshInfo();
+
+    // Auto-refresh IPs when switching to a Phone Hotspot / USB tethering / offline LAN
+    const onNetOrFocus = () => refreshInfo();
+    window.addEventListener('online', onNetOrFocus);
+    window.addEventListener('focus', onNetOrFocus);
+    const infoPoll = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshInfo();
+      }
+    }, 10000);
 
     return () => {
+      window.removeEventListener('online', onNetOrFocus);
+      window.removeEventListener('focus', onNetOrFocus);
+      clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (wsRef.current) wsRef.current.close();
     };
@@ -853,7 +898,7 @@ export function useWebSocket() {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'clear_clipboard' }));
     }
-    const headers: Record<string, string> = {};
+    const headers = getAuthHeaders();
     if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
     fetch('/api/clipboard/clear', { method: 'POST', headers }).catch(() => {});
   }, []);
@@ -927,7 +972,7 @@ export function useWebSocket() {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'clear_chat' }));
     }
-    const headers: Record<string, string> = {};
+    const headers = getAuthHeaders();
     if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
     fetch('/api/chat/clear', { method: 'POST', headers }).catch(() => {});
   }, []);

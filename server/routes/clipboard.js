@@ -10,6 +10,10 @@ function createClipboardRouter(options) {
   });
 
   router.post('/clear', async (req, res) => {
+    const { isHostRequest } = require('../middleware/auth');
+    if (!isHostRequest(req)) {
+      return res.status(403).json({ error: 'Only the host machine can clear clipboard history' });
+    }
     const state = stateStore.getState();
     state.clipboardHistory = [];
     await stateStore.save();

@@ -1,8 +1,9 @@
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FolderUp, Upload } from 'lucide-react';
+import { FolderUp, Upload, Clock } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import type { UploadProgressInfo } from '../utils/chunkedUpload';
+import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 import {
   M3PhotosIcon,
   M3CameraIcon,
@@ -23,6 +24,13 @@ interface AirDropRadarProps {
   isUploading?: boolean;
   uploadProgress?: number;
   uploadProgressInfo?: UploadProgressInfo | null;
+  lastUploadSummary?: {
+    label: string;
+    totalBytes: number;
+    durationMs: number;
+    avgSpeedMBs: number;
+    fileCount: number;
+  } | null;
   selectedTargetIds?: string[];
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
@@ -43,6 +51,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   isUploading = false,
   uploadProgress = 0,
   uploadProgressInfo = null,
+  lastUploadSummary = null,
   selectedTargetIds = [],
   onToggleTargetDevice,
   onClearTargetDevices,
@@ -201,12 +210,18 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                 <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                   {uploadProgressInfo?.currentFileName ? `Sending ${uploadProgressInfo.currentFileName}` : 'Sending...'}
                 </p>
-                <div className="flex items-center justify-center gap-3 mt-1 text-xs font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-1 text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
                   {uploadProgressInfo?.totalFiles && uploadProgressInfo.totalFiles > 1 && (
                     <span>{uploadProgressInfo.fileIndex}/{uploadProgressInfo.totalFiles} files</span>
                   )}
+                  {uploadProgressInfo?.elapsedSecs !== undefined && (
+                    <span>{formatSecondsCompact(uploadProgressInfo.elapsedSecs)} elapsed</span>
+                  )}
                   {uploadProgressInfo?.speedMBs !== undefined && uploadProgressInfo.speedMBs > 0 && (
                     <span style={{ color: 'var(--success)' }}>{uploadProgressInfo.speedMBs} MB/s</span>
+                  )}
+                  {uploadProgressInfo?.etaSecs !== undefined && uploadProgressInfo.etaSecs > 0.3 && (
+                    <span>~{formatSecondsCompact(uploadProgressInfo.etaSecs)} left</span>
                   )}
                 </div>
               </div>
@@ -228,7 +243,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
             {uploadsDisabled
               ? 'You can still browse and download shared files below'
-              : 'or use the buttons below · direct LAN transfer up to 10 GB'}
+              : 'or use the buttons below · direct LAN transfer with no size cap'}
           </p>
 
           {!uploadsDisabled && (
@@ -255,6 +270,30 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                 <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
                 <span>Camera</span>
               </button>
+            </div>
+          )}
+
+          {!isUploading && lastUploadSummary && (
+            <div
+              className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono tabular-nums"
+              style={{
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <Clock className="w-3 h-3 shrink-0" style={{ color: 'var(--success)' }} />
+              <span className="truncate max-w-[200px] sm:max-w-[300px]">
+                Uploaded {lastUploadSummary.label} ({formatByteCount(lastUploadSummary.totalBytes)})
+              </span>
+              <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                in {formatDurationMs(lastUploadSummary.durationMs)}
+              </span>
+              {lastUploadSummary.avgSpeedMBs > 0 && (
+                <span style={{ color: 'var(--success)' }}>
+                  {lastUploadSummary.avgSpeedMBs} MB/s
+                </span>
+              )}
             </div>
           )}
         </div>

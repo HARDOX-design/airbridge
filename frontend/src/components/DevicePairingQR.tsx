@@ -39,8 +39,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
 
+  const activeIp =
+    selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
+      ? selectedIp
+      : serverInfo?.primaryIp;
+
   const baseUrl = serverInfo
-    ? `http://${selectedIp || serverInfo.primaryIp}:${serverInfo.port}`
+    ? `http://${activeIp}:${serverInfo.port}`
     : typeof window !== 'undefined' ? window.location.origin : '';
 
   const currentUrl = officeSecurityEnabled && officePin
@@ -94,7 +99,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 AirBridge Pairing
               </h2>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-xs mx-auto">
-                Connect Windows, Mac, Android, iPhone &amp; Linux devices on this Wi-Fi.
+                Connect on Wi-Fi, Phone Hotspot, or USB Tethering. Zero internet or mobile data needed.
               </p>
               {officeSecurityEnabled && officePin && (
                 <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#10B981]/10 text-[#059669] dark:text-[#34D399] border border-[#10B981]/25 text-xs font-mono font-semibold">
@@ -153,7 +158,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 >
                   {serverInfo.allIps.map((ip) => (
                     <option key={ip.address} value={ip.address}>
-                      {ip.address} ({ip.interface}) {ip.isWifi ? 'Wi-Fi' : ''}
+                      {ip.address} ({ip.interface}) {ip.isHotspot ? 'Hotspot' : ip.isWifi ? 'Wi-Fi' : ip.isEthernet ? 'USB/LAN' : ''}
                     </option>
                   ))}
                 </select>

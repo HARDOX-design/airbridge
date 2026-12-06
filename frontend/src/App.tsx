@@ -1,12 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
-import { Download, Users, UserCheck, UserX, RefreshCw } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { DevicePairingQR } from './components/DevicePairingQR';
-import { FileTransfer } from './components/FileTransfer';
+import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import { UniversalClipboard } from './components/UniversalClipboard';
 import { DeviceRemoteTools } from './components/DeviceRemoteTools';
 import { PeerChat } from './components/PeerChat';
@@ -17,6 +17,7 @@ import {
   M3ToolsIcon,
 } from './components/M3Icons';
 import { getHostLabel } from './components/DeviceOsIcon';
+import { copyToClipboard } from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
 import { OnTheGoModal } from './components/OnTheGoModal';
@@ -29,6 +30,7 @@ import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
+import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import { getAuthHeaders } from './utils/device';
 
 export const App: React.FC = () => {
@@ -141,6 +143,14 @@ export const App: React.FC = () => {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressInfo, setUploadProgressInfo] = useState<UploadProgressInfo | null>(null);
+  const [lastUploadSummary, setLastUploadSummary] = useState<{
+    label: string;
+    totalBytes: number;
+    durationMs: number;
+    avgSpeedMBs: number;
+    fileCount: number;
+  } | null>(null);
+  const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
 
   // Folder Beam Confirmation Alert state
@@ -149,6 +159,61 @@ export const App: React.FC = () => {
     files: TraversedFile[];
     targetIds?: string[];
   } | null>(null);
+
+  const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('airbridge_auto_clip') !== 'false';
+    } catch (_) {
+      return true;
+    }
+  });
+  const [quickPasteDraft, setQuickPasteDraft] = useState('');
+  const [copiedLatestClip, setCopiedLatestClip] = useState(false);
+  const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
+
+  const toggleAutoClipSync = () => {
+    setAutoClipSync((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('airbridge_auto_clip', next ? 'true' : 'false');
+      } catch (_) {}
+      showToast(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const latest = clipboardItems[0]?.text;
+    if (latest) lastSyncedClipRef.current = latest;
+  }, [clipboardItems]);
+
+  useEffect(() => {
+    if (!autoClipSync || !isConnected || isOfficeLocked) return;
+    if (!serverInfo?.isHost && roomSettings.allowClipboard === false) return;
+
+    const tryAutoPushClipboard = async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim() && text !== lastSyncedClipRef.current) {
+          lastSyncedClipRef.current = text;
+          sendClipboard(text);
+          showToast('Auto-synced clipboard', 'info');
+        }
+      } catch (_) {}
+    };
+
+    const onFocusOrVisible = () => {
+      tryAutoPushClipboard();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [autoClipSync, isConnected, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, sendClipboard, showToast]);
 
   useEffect(() => {
     const handleCmdK = (e: KeyboardEvent) => {
@@ -228,7 +293,7 @@ export const App: React.FC = () => {
     });
 
     try {
-      await uploadFilesSmartly(
+      const result = await uploadFilesSmartly(
         files,
         deviceName,
         (progressInfo) => {
@@ -251,11 +316,45 @@ export const App: React.FC = () => {
         });
       }
       const hasFolder = files.some((item) => item.relativePath.includes('/'));
+      const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
+      const label = hasFolder
+        ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
+        : files.length === 1
+        ? files[0].file.name
+        : `${files.length} files`;
+
+      if (result.ok) {
+        setLastUploadSummary({
+          label,
+          totalBytes: result.totalBytes,
+          durationMs: result.durationMs,
+          avgSpeedMBs: result.avgSpeedMBs,
+          fileCount: files.length,
+        });
+        const timingRec: TransferTimingRecord = {
+          kind: 'upload',
+          durationMs: result.durationMs,
+          speedMBs: result.avgSpeedMBs,
+        };
+        setTransferTimings((prev) => {
+          const next = { ...prev };
+          if (hasFolder && rootFolder) {
+            next[rootFolder] = timingRec;
+          } else if (files.length <= 25) {
+            for (const f of files) next[f.file.name] = timingRec;
+          }
+          return next;
+        });
+      }
+
       const privateSuffix = targetIds.length > 0 ? ` privately to ${targetIds.length} peer${targetIds.length > 1 ? 's' : ''}` : '';
+      const timingSuffix = result.ok
+        ? ` (${formatByteCount(result.totalBytes)}) in ${formatDurationMs(result.durationMs)}${result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''}`
+        : '';
       showToast(
         hasFolder
-          ? `Beamed folder (${files.length.toLocaleString()} files)${privateSuffix}`
-          : `Beamed ${files.length} file(s)${privateSuffix}`,
+          ? `Beamed ${label}${privateSuffix}${timingSuffix}`
+          : `Beamed ${label}${privateSuffix}${timingSuffix}`,
         'success'
       );
     } catch (err: any) {
@@ -426,6 +525,7 @@ export const App: React.FC = () => {
         transferProgress={uploadProgress}
         transferFileName={uploadProgressInfo?.currentFileName}
         transferSpeedMBs={uploadProgressInfo?.speedMBs}
+        transferElapsedSecs={uploadProgressInfo?.elapsedSecs}
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
@@ -628,6 +728,7 @@ export const App: React.FC = () => {
               isUploading={isUploading}
               uploadProgress={uploadProgress}
               uploadProgressInfo={uploadProgressInfo}
+              lastUploadSummary={lastUploadSummary}
               selectedTargetIds={selectedTargetIds}
               onToggleTargetDevice={(id) =>
                 setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -640,12 +741,107 @@ export const App: React.FC = () => {
               compactStage={uiPrefs.compactStage}
               uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
             />
+
+            {/* Live Bidirectional Clipboard Strip */}
+            {(serverInfo?.isHost || roomSettings.allowClipboard !== false) && (
+              <div className="ab-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={toggleAutoClipSync}
+                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
+                    style={{
+                      background: autoClipSync ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                      borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
+                      color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
+                    }}
+                    title="Toggle automatic clipboard sync"
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+                    <span>{autoClipSync ? 'Live Clip ON' : 'Live Clip OFF'}</span>
+                  </button>
+                  {clipboardItems[0] && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyToClipboard(clipboardItems[0].text);
+                        if (ok) {
+                          setCopiedLatestClip(true);
+                          showToast('Copied latest clip');
+                          setTimeout(() => setCopiedLatestClip(false), 1600);
+                        }
+                      }}
+                      className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border sm:hidden"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      {copiedLatestClip ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={quickPasteDraft}
+                    onChange={(e) => setQuickPasteDraft(e.target.value)}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData('text');
+                      if (pasted && pasted.trim()) {
+                        e.preventDefault();
+                        lastSyncedClipRef.current = pasted;
+                        sendClipboard(pasted);
+                        setQuickPasteDraft('');
+                        showToast(`Synced to ${getHostLabel(serverInfo)}`, 'success');
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && quickPasteDraft.trim()) {
+                        lastSyncedClipRef.current = quickPasteDraft;
+                        sendClipboard(quickPasteDraft);
+                        setQuickPasteDraft('');
+                        showToast('Synced to clipboard', 'success');
+                      }
+                    }}
+                    placeholder={
+                      clipboardItems[0]
+                        ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
+                        : 'Paste or type here to instant-sync to other device...'
+                    }
+                    className="ab-input h-9 text-xs flex-1 min-w-0"
+                  />
+                  {clipboardItems[0] && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyToClipboard(clipboardItems[0].text);
+                        if (ok) {
+                          setCopiedLatestClip(true);
+                          showToast('Copied to clipboard');
+                          setTimeout(() => setCopiedLatestClip(false), 1600);
+                        }
+                      }}
+                      className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
+                      title={`Copy latest from ${clipboardItems[0].from}`}
+                    >
+                      {copiedLatestClip ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <FileTransfer
               isAndroid={isAndroid}
               isMac={isMac}
               isWindows={isWindows}
               serverInfo={serverInfo}
               recentFiles={recentUploadedFiles}
+              transferTimings={transferTimings}
+              onRecordTiming={(name, timing) =>
+                setTransferTimings((prev) => ({ ...prev, [name]: timing }))
+              }
               showToast={showToast}
             />
           </motion.div>

@@ -1,6 +1,18 @@
-const { describe, it } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-office-test-'));
+process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
+process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
+after(async () => {
+  try { await stateStore?.writeQueue; } catch (_) {}
+  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+});
+
 const { app, stateStore } = require('../index');
 
 describe('Office Isolation & Targeted Group Sharing Security Tests', () => {

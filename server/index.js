@@ -1,10 +1,14 @@
+const os = require('os');
+if (!process.env.UV_THREADPOOL_SIZE) {
+  process.env.UV_THREADPOOL_SIZE = String(Math.min(16, Math.max(8, os.cpus().length)));
+}
 const express = require('express');
 const http = require('http');
+const https = require('https');
 const { WebSocketServer, WebSocket } = require('ws');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
-const { exec, execFile } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
 const crypto = require('crypto');
 const multer = require('multer');
 const cors = require('cors');
@@ -41,14 +45,19 @@ const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
 
 const PORT = process.env.PORT || 5050;
+const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
+let activeHttpsPort = null;
+let httpsServer = null;
 
 // Host OS detection
 const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
 const isLinux = process.platform === 'linux';
 
-// Resolve transfer directory in ~/Downloads/AirBridge or local fallback
-const DOWNLOADS_DIR = path.join(os.homedir(), 'Downloads', 'AirBridge');
+// Resolve transfer directory in ~/Downloads/AirBridge (or isolated override / local fallback)
+const DOWNLOADS_DIR = process.env.AIRBRIDGE_UPLOADS_DIR
+  ? path.resolve(process.env.AIRBRIDGE_UPLOADS_DIR)
+  : path.join(os.homedir(), 'Downloads', 'AirBridge');
 if (!fs.existsSync(DOWNLOADS_DIR)) {
   try {
     fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
@@ -81,43 +90,50 @@ function getSanitizedDownloadsDir() {
   return UPLOADS_DIR.replace(os.homedir(), '~');
 }
 
-// IP detection helper with full Windows adapter & virtual interface filtering
+// IP detection helper with Wi-Fi, Hotspot, USB Tethering & virtual interface filtering
 function getNetworkIps() {
   const interfaces = os.networkInterfaces();
   const validIps = [];
-  let preferredIp = 'localhost';
 
   for (const name of Object.keys(interfaces)) {
     const lowerName = name.toLowerCase();
-    const isVirtual = /vethernet|virtual|vmnet|wsl|tailscale|zerotier|docker|loopback|tap|tun/i.test(lowerName);
+    const isVirtual = /vethernet|virtual|vmnet|wsl|tailscale|zerotier|docker|loopback|tap|tun|awdl|llw|anpi|^gif|^stf/i.test(lowerName)
+      || (lowerName.startsWith('bridge') && lowerName !== 'bridge100');
 
     for (const iface of interfaces[name]) {
-      if (iface.family === 'IPv4' && !iface.internal) {
-        const isWifi = /^(en|wl|wi-fi|wireless)/i.test(lowerName);
-        const isEthernet = /^(eth|ethernet|local area connection)/i.test(lowerName);
+      if (iface.family !== 'IPv4' || iface.internal) continue;
+      if (iface.address.startsWith('169.254.')) continue; // Skip link-local APIPA fallbacks
 
-        validIps.push({
-          interface: name,
-          address: iface.address,
-          isWifi,
-          isEthernet,
-          isVirtual,
-        });
+      const isWifi = /^(en0|wl|wi-fi|wireless)/i.test(lowerName);
+      const isBridgeHotspot = lowerName === 'bridge100';
+      const isHotspotSubnet = /^(172\.20\.10\.|192\.168\.43\.|192\.168\.42\.|192\.168\.137\.)/.test(iface.address);
+      const isHotspot = isBridgeHotspot || isHotspotSubnet;
+      const isEthernet = !isWifi && !isBridgeHotspot && /^(en\d+|eth|ethernet|local area connection|usb|rndis)/i.test(lowerName);
+      const isPrivateLan = /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(iface.address);
 
-        if (!isVirtual) {
-          if (preferredIp === 'localhost' || name === 'en0' || isWifi || isEthernet) {
-            preferredIp = iface.address;
-          } else if (/^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(iface.address) && preferredIp === 'localhost') {
-            preferredIp = iface.address;
-          }
-        }
+      let score = 0;
+      if (!isVirtual) {
+        if (lowerName === 'en0' || isWifi) score = 100;
+        else if (isHotspot) score = 90;
+        else if (isEthernet) score = 80;
+        else if (isPrivateLan) score = 60;
+        else score = 40;
       }
+
+      validIps.push({
+        interface: name,
+        address: iface.address,
+        isWifi,
+        isEthernet,
+        isHotspot,
+        isVirtual,
+        score,
+      });
     }
   }
 
-  if (preferredIp === 'localhost' && validIps.length > 0) {
-    preferredIp = validIps[0].address;
-  }
+  validIps.sort((a, b) => b.score - a.score);
+  let preferredIp = validIps.find((x) => !x.isVirtual)?.address || validIps[0]?.address || 'localhost';
 
   if (process.env.AIRBRIDGE_DEMO_IP) {
     preferredIp = process.env.AIRBRIDGE_DEMO_IP;
@@ -125,7 +141,7 @@ function getNetworkIps() {
 
   return {
     primaryIp: preferredIp,
-    allIps: validIps,
+    allIps: validIps.map(({ score: _score, ...rest }) => rest),
   };
 }
 
@@ -133,7 +149,7 @@ function getNetworkIps() {
 function getMacBattery() {
   return new Promise((resolve) => {
     if (!isMac) return resolve(null);
-    exec('pmset -g batt', (err, stdout) => {
+    execFile('pmset', ['-g', 'batt'], (err, stdout) => {
       if (err || !stdout) return resolve(null);
       const match = stdout.match(/(\d+)%/);
       const isDischarging = /discharging/i.test(stdout);
@@ -191,6 +207,7 @@ function playHostAlertSound() {
 }
 
 const app = express();
+app.disable('x-powered-by');
 
 // Security: ONLY trust proxy if explicitly configured via environment variable
 if (process.env.AIRBRIDGE_TRUST_PROXY === '1') {
@@ -202,6 +219,14 @@ app.use(cors({
   origin: createCorsOriginValidator(PORT),
   credentials: true,
 }));
+
+// Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 
 // Performance: Selective compression skipping binary transfer and files endpoints
 if (compression) {
@@ -230,9 +255,9 @@ const apiLimiter = rateLimit({
   legacyHeaders: false,
   validate: { trustProxy: false },
   skip: (req) => {
-    if (isHostRequest(req)) return true;
     const url = req.originalUrl || req.url || '';
     if (url.includes('/upload') || url.includes('/files') || url.includes('/download')) return true;
+    if (isHostRequest(req)) return true;
     return false;
   },
 });
@@ -288,8 +313,7 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage: storage,
   limits: {
-    fileSize: 10 * 1024 * 1024 * 1024, // 10 GB limit for large video/files
-    fieldSize: 100 * 1024 * 1024, // 100 MB limit for text fields/manifests
+    fieldSize: 100 * 1024 * 1024, // 100 MB limit for text fields/manifests; file size bounded only by free disk space
   },
 });
 
@@ -312,11 +336,17 @@ const chunkUpload = multer({
   limits: { fileSize: 64 * 1024 * 1024 }, // 64MB max per individual chunk
 });
 
-// Create HTTP server with disabled timeouts for high-throughput LAN transfers
-const server = http.createServer(app);
+// Create HTTP server with high-throughput socket buffers and disabled timeouts for LAN transfers
+const server = http.createServer({
+  highWaterMark: 2 * 1024 * 1024,
+  noDelay: true,
+  keepAlive: true,
+  keepAliveInitialDelay: 60000,
+}, app);
 server.requestTimeout = 0;
 server.headersTimeout = 0;
 server.keepAliveTimeout = 300000;
+server.maxRequestsPerSocket = 0;
 server.timeout = 0;
 
 // WebSocket Server (noServer: true so upgrade requests can be authenticated strictly)
@@ -553,7 +583,7 @@ function kickDeviceById(deviceId) {
 const wsOriginValidator = createCorsOriginValidator(PORT);
 
 // Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
-server.on('upgrade', (req, socket, head) => {
+function handleUpgradeRequest(req, socket, head) {
   if (req.headers.origin) {
     let originAllowed = false;
     wsOriginValidator(req.headers.origin, (err, allow) => {
@@ -630,7 +660,9 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => {
     wss.emit('connection', ws, req);
   });
-});
+}
+
+server.on('upgrade', handleUpgradeRequest);
 
 // WebSocket connection handling
 wss.on('connection', (ws, req) => {
@@ -765,6 +797,7 @@ wss.on('connection', (ws, req) => {
         isLinux,
       },
       isHost: ws.isHost,
+      hostToken: ws.isHost ? BOOT_HOST_SECRET : undefined,
       roomSettings: s.roomSettings || {
         roomName: 'AirBridge Room',
         maxParticipants: 0,
@@ -793,8 +826,9 @@ wss.on('connection', (ws, req) => {
     }));
   }
 
-  ws.on('message', async (raw) => {
+  ws.on('message', async (raw, isBinary) => {
     try {
+      if (isBinary) return;
       const msg = JSON.parse(raw.toString());
       const s = stateStore.getState();
 
@@ -888,18 +922,26 @@ wss.on('connection', (ws, req) => {
             ws.send(JSON.stringify({ type: 'toast', message: 'Clipboard sync is disabled by the room host' }));
             break;
           }
-          const text = msg.payload.text || '';
+          if (!msg.payload || typeof msg.payload !== 'object' || typeof msg.payload.text !== 'string') {
+            break;
+          }
+          const text = msg.payload.text.slice(0, 256 * 1024);
           const clipItem = {
-            id: msg.payload.id || ('clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
+            id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
             text,
-            from: msg.payload.from || initialDeviceInfo.name,
-            timestamp: msg.payload.timestamp || Date.now(),
+            from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
+            timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
             isUrl: /^https?:\/\//i.test(text.trim()),
             isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
           };
 
           s.clipboardHistory = [clipItem, ...s.clipboardHistory.filter(c => c.id !== clipItem.id)].slice(0, 100);
           await stateStore.save();
+
+          if (!ws.isHost && text.trim()) {
+            lastSyncedOsClip = text;
+            writeOsClipboard(text);
+          }
 
           broadcast({
             type: 'clipboard_sync',
@@ -941,12 +983,17 @@ wss.on('connection', (ws, req) => {
             ws.send(JSON.stringify({ type: 'toast', message: 'Peer chat is disabled by the room host' }));
             break;
           }
+          if (!msg.payload || typeof msg.payload !== 'object' || typeof msg.payload.text !== 'string') {
+            break;
+          }
+          const trimmedText = msg.payload.text.trim().slice(0, 16384);
+          if (!trimmedText) break;
           const chatMsg = {
-            id: msg.payload.id || ('msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
-            text: msg.payload.text,
-            from: msg.payload.from || initialDeviceInfo.name,
-            fromId: msg.payload.fromId || clientId,
-            timestamp: msg.payload.timestamp || Date.now(),
+            id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
+            text: trimmedText,
+            from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
+            fromId: clientId,
+            timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
           };
 
           s.chatHistory.push(chatMsg);
@@ -1003,6 +1050,62 @@ wss.on('connection', (ws, req) => {
   });
 });
 
+let lastSyncedOsClip = '';
+function readOsClipboard() {
+  return new Promise((resolve) => {
+    if (process.platform === 'darwin') {
+      execFile('pbpaste', { timeout: 1000, maxBuffer: 512 * 1024 }, (err, stdout) => {
+        resolve(err ? '' : String(stdout || ''));
+      });
+    } else if (process.platform === 'win32') {
+      execFile('powershell', ['-NoProfile', '-Command', 'Get-Clipboard'], { timeout: 1500, maxBuffer: 512 * 1024 }, (err, stdout) => {
+        resolve(err ? '' : String(stdout || '').replace(/\r?\n$/, ''));
+      });
+    } else {
+      resolve('');
+    }
+  });
+}
+
+function writeOsClipboard(text) {
+  if (!text) return;
+  try {
+    if (process.platform === 'darwin') {
+      const p = spawn('pbcopy');
+      p.stdin.end(text);
+    } else if (process.platform === 'win32') {
+      const p = spawn('clip');
+      p.stdin.end(text);
+    }
+  } catch (_) {}
+}
+
+if (process.env.NODE_ENV !== 'test') {
+  readOsClipboard().then((t) => {
+    if (t) lastSyncedOsClip = t;
+  });
+  const osClipInterval = setInterval(async () => {
+    if (connectedClients.size === 0) return;
+    const text = await readOsClipboard();
+    if (!text || !text.trim() || text === lastSyncedOsClip) return;
+    lastSyncedOsClip = text;
+    const s = stateStore.getState();
+    if (s.roomSettings && s.roomSettings.allowClipboard === false) return;
+    const clipItem = {
+      id: 'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      text,
+      from: os.hostname().split('.')[0] || 'Host',
+      timestamp: Date.now(),
+      isUrl: /^https?:\/\//i.test(text.trim()),
+      isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
+    };
+    s.clipboardHistory = [clipItem, ...s.clipboardHistory.filter(c => c.id !== clipItem.id)].slice(0, 100);
+    await stateStore.save();
+    broadcast({ type: 'clipboard_sync', payload: clipItem });
+  }, 900);
+  if (typeof osClipInterval.unref === 'function') osClipInterval.unref();
+}
+
 // Periodic heartbeat
 const heartbeatInterval = setInterval(() => {
   for (const [clientWs, info] of connectedClients.entries()) {
@@ -1034,6 +1137,7 @@ const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
 app.use('/api', createInfoRouter({
   getNetworkIps,
   PORT,
+  getHttpsPort: () => activeHttpsPort,
   getSanitizedHostname,
   isWindows,
   isMac,
@@ -1171,11 +1275,69 @@ function failToStart(err) {
 
 server.on('error', failToStart);
 
+function ensureSelfSignedCert(ips) {
+  try {
+    const sslDir = path.join(os.homedir(), '.airbridge_ssl');
+    if (!fs.existsSync(sslDir)) fs.mkdirSync(sslDir, { recursive: true });
+    const keyPath = path.join(sslDir, 'key.pem');
+    const certPath = path.join(sslDir, 'cert.pem');
+    const metaPath = path.join(sslDir, 'ips.txt');
+    const sanList = ['IP:127.0.0.1', 'DNS:localhost', ...ips.map((i) => `IP:${i}`)];
+    const sanStr = Array.from(new Set(sanList)).join(',');
+    const prevSan = fs.existsSync(metaPath) ? fs.readFileSync(metaPath, 'utf8').trim() : '';
+    if (!fs.existsSync(keyPath) || !fs.existsSync(certPath) || prevSan !== sanStr) {
+      execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', keyPath, '-out', certPath,
+        '-days', '825', '-sha256',
+        '-subj', '/CN=AirBridge Local',
+        '-addext', `subjectAltName=${sanStr}`,
+      ], { stdio: 'ignore', timeout: 10000 });
+      fs.writeFileSync(metaPath, sanStr, 'utf8');
+    }
+    return {
+      key: fs.readFileSync(keyPath),
+      cert: fs.readFileSync(certPath),
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
 // Start Server if invoked directly
 if (require.main === module) {
   try {
     server.listen(PORT, '0.0.0.0', () => {
       const net = getNetworkIps();
+      const allIpAddrs = [net.primaryIp, ...(net.allIps || []).map((a) => a.address)].filter(Boolean);
+      const creds = process.env.DISABLE_HTTPS === '1' ? null : ensureSelfSignedCert(allIpAddrs);
+      if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
+        try {
+          httpsServer = https.createServer({
+            ...creds,
+            highWaterMark: 2 * 1024 * 1024,
+            noDelay: true,
+            keepAlive: true,
+            keepAliveInitialDelay: 60000,
+          }, app);
+          httpsServer.requestTimeout = 0;
+          httpsServer.headersTimeout = 0;
+          httpsServer.keepAliveTimeout = 300000;
+          httpsServer.maxRequestsPerSocket = 0;
+          httpsServer.timeout = 0;
+          httpsServer.on('upgrade', handleUpgradeRequest);
+          httpsServer.on('error', () => {
+            activeHttpsPort = null;
+          });
+          httpsServer.listen(REQUESTED_HTTPS_PORT, '0.0.0.0', () => {
+            activeHttpsPort = REQUESTED_HTTPS_PORT;
+            console.log(`  Secure HTTPS URL:        https://${net.primaryIp}:${REQUESTED_HTTPS_PORT}`);
+          });
+        } catch (_) {
+          activeHttpsPort = null;
+        }
+      }
+
       const primaryUrl = `http://${net.primaryIp}:${PORT}`;
       const localUrl = `http://localhost:${PORT}`;
       const hostPlatform = isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux';

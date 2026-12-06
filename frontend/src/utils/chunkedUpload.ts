@@ -6,6 +6,15 @@ export interface UploadProgressInfo {
   fileIndex: number;
   totalFiles: number;
   speedMBs?: number;
+  elapsedSecs?: number;
+  etaSecs?: number;
+}
+
+export interface UploadResult {
+  ok: boolean;
+  durationMs: number;
+  totalBytes: number;
+  avgSpeedMBs: number;
 }
 
 /**
@@ -242,11 +251,13 @@ export async function uploadFilesSmartly(
   sender: string,
   onProgress: (info: UploadProgressInfo) => void,
   options?: UploadOptions
-): Promise<boolean> {
-  if (!items || items.length === 0) return false;
+): Promise<UploadResult> {
+  if (!items || items.length === 0) {
+    return { ok: false, durationMs: 0, totalBytes: 0, avgSpeedMBs: 0 };
+  }
 
   const totalBytesAll = items.reduce((acc, curr) => acc + (curr.file.size || 0), 0);
-  const startTime = Date.now();
+  const startTime = performance.now();
 
   // Fast path: Single small file (< 16MB)
   if (items.length === 1 && items[0].file.size < LARGE_FILE_THRESHOLD) {
@@ -254,24 +265,36 @@ export async function uploadFilesSmartly(
     await uploadSmallBatch(items, sender, (loaded) => {
       loadedBytes = loaded;
       const percent = totalBytesAll > 0 ? Math.min(99, Math.round((loadedBytes / totalBytesAll) * 100)) : 50;
-      const elapsedSecs = (Date.now() - startTime) / 1000;
-      const speedMBs = elapsedSecs > 0 ? parseFloat((loadedBytes / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
+      const elapsedSecs = (performance.now() - startTime) / 1000;
+      const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
+      const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
+      const etaSecs = bytesPerSec > 0 && totalBytesAll > loadedBytes
+        ? (totalBytesAll - loadedBytes) / bytesPerSec
+        : undefined;
       onProgress({
         percent,
         currentFileName: items[0].file.name,
         fileIndex: 1,
         totalFiles: 1,
         speedMBs,
+        elapsedSecs,
+        etaSecs,
       });
     }, options);
 
+    const durationMs = Math.max(1, performance.now() - startTime);
+    const elapsedSecs = durationMs / 1000;
+    const avgSpeedMBs = totalBytesAll > 0 ? parseFloat((totalBytesAll / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
     onProgress({
       percent: 100,
       currentFileName: 'Complete',
       fileIndex: 1,
       totalFiles: 1,
+      speedMBs: avgSpeedMBs,
+      elapsedSecs,
+      etaSecs: 0,
     });
-    return true;
+    return { ok: true, durationMs, totalBytes: totalBytesAll, avgSpeedMBs };
   }
 
   // Partition files: large files stream chunked; small files are batched together
@@ -311,8 +334,12 @@ export async function uploadFilesSmartly(
   const updateProgress = (extraLoaded: number, label: string, index: number) => {
     const totalSoFar = cumulativeLoadedBytes + extraLoaded;
     const percent = totalBytesAll > 0 ? Math.min(99, Math.round((totalSoFar / totalBytesAll) * 100)) : 50;
-    const elapsedSecs = (Date.now() - startTime) / 1000;
-    const speedMBs = elapsedSecs > 0 ? parseFloat((totalSoFar / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
+    const elapsedSecs = (performance.now() - startTime) / 1000;
+    const bytesPerSec = elapsedSecs > 0.05 ? totalSoFar / elapsedSecs : 0;
+    const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
+    const etaSecs = bytesPerSec > 0 && totalBytesAll > totalSoFar
+      ? (totalBytesAll - totalSoFar) / bytesPerSec
+      : undefined;
 
     onProgress({
       percent,
@@ -320,6 +347,8 @@ export async function uploadFilesSmartly(
       fileIndex: index,
       totalFiles: items.length,
       speedMBs,
+      elapsedSecs,
+      etaSecs,
     });
   };
 
@@ -394,12 +423,19 @@ export async function uploadFilesSmartly(
     await Promise.all(workers);
   }
 
+  const durationMs = Math.max(1, performance.now() - startTime);
+  const elapsedSecs = durationMs / 1000;
+  const avgSpeedMBs = totalBytesAll > 0 ? parseFloat((totalBytesAll / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
+
   onProgress({
     percent: 100,
     currentFileName: 'Complete',
     fileIndex: items.length,
     totalFiles: items.length,
+    speedMBs: avgSpeedMBs,
+    elapsedSecs,
+    etaSecs: 0,
   });
 
-  return true;
+  return { ok: true, durationMs, totalBytes: totalBytesAll, avgSpeedMBs };
 }

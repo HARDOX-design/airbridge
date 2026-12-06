@@ -138,10 +138,19 @@ function isHostRequest(req, requireToken = false) {
   return isHostAddress(remoteIp);
 }
 
+// Short-TTL cache for local network interface IPs to avoid synchronous kernel syscalls on every chunk request
+let cachedHostIps = null;
+let cachedHostIpsAt = 0;
+const HOST_IPS_CACHE_TTL_MS = 3000;
+
 /**
  * Helper to get all bound server host IPs and ports for CORS origin verification
  */
 function getHostAddresses() {
+  const now = Date.now();
+  if (cachedHostIps && (now - cachedHostIpsAt) < HOST_IPS_CACHE_TTL_MS) {
+    return cachedHostIps;
+  }
   const ips = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
   try {
     const interfaces = os.networkInterfaces();
@@ -153,6 +162,8 @@ function getHostAddresses() {
       }
     }
   } catch (_) {}
+  cachedHostIps = ips;
+  cachedHostIpsAt = now;
   return ips;
 }
 
