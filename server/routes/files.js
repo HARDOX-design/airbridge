@@ -9,7 +9,6 @@ const { isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemote
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
-  collectArchiveEntriesFast,
   collectArchiveEntriesAsync,
   streamStoredZipResponse,
   streamCompressedZipResponse,

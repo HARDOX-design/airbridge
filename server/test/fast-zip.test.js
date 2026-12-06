@@ -51,7 +51,12 @@ describe('Fast Stored ZIP Streamer', () => {
       assert.equal(BigInt(zipBuf.length), totalBytes);
 
       const outZip = path.join(tmpDir, 'out.zip');
-      fs.writeFileSync(outZip, zipBuf);
+      const fd = fs.openSync(outZip, 'w');
+      try {
+        fs.writeSync(fd, zipBuf, 0, zipBuf.length);
+      } finally {
+        fs.closeSync(fd);
+      }
       const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
       assert.match(unzipOut, /No errors detected/);
     } finally {
@@ -119,7 +124,12 @@ describe('Fast Stored ZIP Streamer', () => {
 
       const outZip = path.join(tmpDir, 'compressed.zip');
       const extractDir = path.join(tmpDir, 'extracted');
-      fs.writeFileSync(outZip, zipBuf);
+      const fd = fs.openSync(outZip, 'w');
+      try {
+        fs.writeSync(fd, zipBuf, 0, zipBuf.length);
+      } finally {
+        fs.closeSync(fd);
+      }
       const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
       assert.match(unzipOut, /No errors detected/);
 

@@ -528,7 +528,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {/* HTTP Speed Tip for Mobile HTTPS */}
-      {typeof window !== 'undefined' && window.location.protocol === 'https:' && !serverInfo?.isHost && serverInfo?.primaryIp && (
+      {typeof window !== 'undefined' &&
+        window.location.protocol === 'https:' &&
+        !serverInfo?.isHost &&
+        serverInfo?.primaryIp &&
+        /^\d{1,3}(?:\.\d{1,3}){3}$/.test(serverInfo.primaryIp) &&
+        Number.isInteger(Number(serverInfo.port)) && (
         <div
           className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
           style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}
@@ -537,7 +542,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             Using HTTPS encryption. HTTP on local Wi-Fi downloads faster.
           </span>
           <a
-            href={`http://${serverInfo.primaryIp}:${serverInfo.port}`}
+            href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
             className="font-medium text-indigo-400 hover:underline flex-shrink-0"
           >
             Switch to HTTP

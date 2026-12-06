@@ -1278,14 +1278,28 @@ server.on('error', failToStart);
 function ensureSelfSignedCert(ips) {
   try {
     const sslDir = path.join(os.homedir(), '.airbridge_ssl');
-    if (!fs.existsSync(sslDir)) fs.mkdirSync(sslDir, { recursive: true });
+    fs.mkdirSync(sslDir, { recursive: true });
     const keyPath = path.join(sslDir, 'key.pem');
     const certPath = path.join(sslDir, 'cert.pem');
     const metaPath = path.join(sslDir, 'ips.txt');
     const sanList = ['IP:127.0.0.1', 'DNS:localhost', ...ips.map((i) => `IP:${i}`)];
     const sanStr = Array.from(new Set(sanList)).join(',');
-    const prevSan = fs.existsSync(metaPath) ? fs.readFileSync(metaPath, 'utf8').trim() : '';
-    if (!fs.existsSync(keyPath) || !fs.existsSync(certPath) || prevSan !== sanStr) {
+    let prevSan = '';
+    try {
+      prevSan = fs.readFileSync(metaPath, 'utf8').trim();
+    } catch (_) {}
+    let keyBuf = null;
+    let certBuf = null;
+    if (prevSan === sanStr) {
+      try {
+        keyBuf = fs.readFileSync(keyPath);
+        certBuf = fs.readFileSync(certPath);
+      } catch (_) {
+        keyBuf = null;
+        certBuf = null;
+      }
+    }
+    if (!keyBuf || !certBuf) {
       execFileSync('openssl', [
         'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
         '-keyout', keyPath, '-out', certPath,
@@ -1293,11 +1307,15 @@ function ensureSelfSignedCert(ips) {
         '-subj', '/CN=AirBridge Local',
         '-addext', `subjectAltName=${sanStr}`,
       ], { stdio: 'ignore', timeout: 10000 });
-      fs.writeFileSync(metaPath, sanStr, 'utf8');
+      const tmpMeta = path.join(sslDir, `.ips.${process.pid}.tmp`);
+      fs.writeFileSync(tmpMeta, sanStr, 'utf8');
+      fs.renameSync(tmpMeta, metaPath);
+      keyBuf = fs.readFileSync(keyPath);
+      certBuf = fs.readFileSync(certPath);
     }
     return {
-      key: fs.readFileSync(keyPath),
-      cert: fs.readFileSync(certPath),
+      key: keyBuf,
+      cert: certBuf,
     };
   } catch (err) {
     return null;
