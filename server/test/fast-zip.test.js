@@ -6,6 +6,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { EventEmitter } = require('events');
 const {
   HAS_NATIVE_CRC32,
   collectArchiveEntriesFast,
@@ -14,6 +15,20 @@ const {
   streamStoredZipResponse,
   streamCompressedZipResponse,
 } = require('../lib/fastZip');
+
+async function writeZipToFile(streamer, entries, outPath) {
+  const req = new EventEmitter();
+  req.method = 'GET';
+  const ws = fs.createWriteStream(outPath);
+  ws.headersSent = false;
+  ws.setHeader = () => {};
+  const finished = new Promise((resolve, reject) => {
+    ws.once('finish', resolve);
+    ws.once('error', reject);
+  });
+  await streamer(entries, req, ws);
+  await finished;
+}
 
 describe('Fast Stored ZIP Streamer', () => {
   it('computes exact Content-Length and produces valid unzip-verified archives including 0-byte and nested entries', async () => {
@@ -51,12 +66,8 @@ describe('Fast Stored ZIP Streamer', () => {
       assert.equal(BigInt(zipBuf.length), totalBytes);
 
       const outZip = path.join(tmpDir, 'out.zip');
-      const fd = fs.openSync(outZip, 'w');
-      try {
-        fs.writeSync(fd, zipBuf, 0, zipBuf.length);
-      } finally {
-        fs.closeSync(fd);
-      }
+      await writeZipToFile(streamStoredZipResponse, entries, outZip);
+      assert.equal(zipBuf.equals(fs.readFileSync(outZip)), true);
       const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
       assert.match(unzipOut, /No errors detected/);
     } finally {
@@ -124,12 +135,8 @@ describe('Fast Stored ZIP Streamer', () => {
 
       const outZip = path.join(tmpDir, 'compressed.zip');
       const extractDir = path.join(tmpDir, 'extracted');
-      const fd = fs.openSync(outZip, 'w');
-      try {
-        fs.writeSync(fd, zipBuf, 0, zipBuf.length);
-      } finally {
-        fs.closeSync(fd);
-      }
+      await writeZipToFile(streamCompressedZipResponse, entries, outZip);
+      assert.equal(zipBuf.equals(fs.readFileSync(outZip)), true);
       const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
       assert.match(unzipOut, /No errors detected/);
 
