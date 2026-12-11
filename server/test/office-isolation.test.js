@@ -116,7 +116,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       });
       assert.equal(spoofedFiles.status, 401);
 
-      // 3. Now the colleague re-verifies PIN and gets approved access token
+      // 3. Re-verifying PIN keeps the existing approved session authorized
       const approvedRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
         method: 'POST',
         headers: {
@@ -131,7 +131,6 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       });
       const approvedData = await approvedRes.json();
       assert.equal(approvedData.approved, true);
-      assert.ok(approvedData.token);
 
       // 4. Targeted file security: upload file targeted only to dev_colleague_1
       stateStore.setTargetedFile('secret-report.pdf', {
@@ -147,7 +146,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
           'x-airbridge-device-id': 'dev_stranger_on_wifi',
           'x-airbridge-pin': '4545',
           'x-airbridge-simulated-peer': 'true',
-          authorization: `Bearer ${approvedData.token}`,
+          cookie: sessionCookie,
         },
       });
       assert.equal(listStrangerRes.status, 200);
