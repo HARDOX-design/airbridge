@@ -37,9 +37,6 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        onConfirm(files);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -65,6 +62,9 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={{ type: 'spring', stiffness: 460, damping: 34 }}
             className="ab-modal max-w-md p-6 overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="folder-transfer-title"
           >
             <button
               onClick={onClose}
@@ -85,11 +85,11 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
 
               <div className="min-w-0 pr-6">
                 <span className="ab-kicker block">Folder Transfer</span>
-                <h3 className="font-display text-base sm:text-lg font-bold mt-1 leading-snug" style={{ color: 'var(--text-primary)' }}>
-                  Send {files.length.toLocaleString()} files?
+                <h3 id="folder-transfer-title" className="font-display text-xl sm:text-2xl font-bold mt-1 leading-snug tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                  Ready to send?
                 </h3>
                 <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  Transfers <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>&lsquo;{folderName}&rsquo;</span> with folder structure preserved.
+                  Your folder is ready to share across your local network.
                 </p>
               </div>
             </div>
@@ -111,7 +111,7 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                       {folderName}
                     </p>
                     <p className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-                      Tree preserved
+                      Folder structure preserved
                     </p>
                   </div>
                 </div>
@@ -131,7 +131,7 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
               >
                 <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--success)' }} />
                 <span style={{ color: 'var(--text-secondary)' }}>
-                  Direct LAN transfer · stored in <span className="font-mono">~/Downloads/AirBridge</span>
+                  Sent directly to your AirBridge host
                 </span>
               </div>
             </div>
@@ -151,7 +151,7 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                 className="ab-btn ab-btn-primary w-full sm:flex-1 px-5 text-xs"
               >
                 <M3AirDropIcon className="w-4 h-4" filled />
-                <span>Send ({formatBytes(totalBytes)})</span>
+                <span>Send {files.length.toLocaleString()} {files.length === 1 ? 'file' : 'files'}</span>
               </button>
             </div>
           </motion.div>

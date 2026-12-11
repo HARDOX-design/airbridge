@@ -1,3 +1,4 @@
+import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Volume2, Bell, Globe, Trash2, Check, Copy } from 'lucide-react';
@@ -13,7 +14,7 @@ interface PeerChatProps {
   myDeviceId: string;
   deviceName: string;
   chatMessages: ChatMessage[];
-  onSendMessage: (text: string) => void;
+  onSendMessage: (text: string) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
   onClearChat?: () => void;
   showToast: (msg: string) => void;
@@ -57,8 +58,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!inputText.trim()) return;
-    onSendMessage(inputText.trim());
-    setInputText('');
+    if (onSendMessage(inputText.trim())) setInputText('');
   };
 
   const handleCopy = async (text: string, id: string) => {
@@ -78,7 +78,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       formatted = 'https://' + formatted;
     }
     try {
-      const res = await fetch('/api/open-url', {
+      const res = await fetch(serverUrl('/api/open-url'), {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ url: formatted }),

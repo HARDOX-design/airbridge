@@ -31,44 +31,28 @@ export async function scanDataTransferItems(items: DataTransferItemList | null):
 
     if (entry.isFile) {
       const rel = currentPath ? `${currentPath}/${entry.name}` : entry.name;
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
         entry.file(
           (file: File) => {
             results.push({ file, relativePath: rel });
             resolve();
           },
-          (err: any) => {
-            console.warn('Error reading file entry:', err);
-            resolve();
-          }
+          () => reject(new Error(`Could not read ${rel}. Select the folder again using the Folder button.`))
         );
       });
     } else if (entry.isDirectory) {
       const dirReader = entry.createReader();
       const nextPath = currentPath ? `${currentPath}/${entry.name}` : entry.name;
 
-      return new Promise<void>((resolve) => {
-        const readBatch = () => {
-          dirReader.readEntries(
-            async (entries: any[]) => {
-              if (!entries || entries.length === 0) {
-                resolve();
-              } else {
-                for (const child of entries) {
-                  await traverseEntry(child, nextPath);
-                }
-                // Directory reader returns entries in batches, recurse until complete
-                readBatch();
-              }
-            },
-            (err: any) => {
-              console.warn('Error reading directory entries:', err);
-              resolve();
-            }
-          );
-        };
-        readBatch();
-      });
+      while (true) {
+        const entries = await new Promise<any[]>((resolve, reject) => {
+          dirReader.readEntries(resolve, () => reject(new Error(`Could not read ${nextPath}. Select the folder again using the Folder button.`)));
+        });
+        if (entries.length === 0) return;
+        for (const child of entries) {
+          await traverseEntry(child, nextPath);
+        }
+      }
     }
   }
 
@@ -84,12 +68,11 @@ export async function scanDataTransferItems(items: DataTransferItemList | null):
         }
       }
       const f = item.getAsFile();
-      if (f) {
-        results.push({
-          file: f,
-          relativePath: (f as any).webkitRelativePath || f.name,
-        });
-      }
+      if (!f) throw new Error('Could not read a dropped file. Select it again using Files or Folder.');
+      results.push({
+        file: f,
+        relativePath: (f as any).webkitRelativePath || f.name,
+      });
     }
   }
 
@@ -110,49 +93,4 @@ export function extractFilesFromList(fileList: FileList): TraversedFile[] {
     });
   }
   return results;
-}
-
-/**
- * Uses modern native File System Access API (showDirectoryPicker) to pick and recursively traverse a directory.
- * Native macOS/Windows folder picker where entire folders can be cleanly selected.
- * Bypasses Chrome's raw "Upload X files to this site?" prompt and gives full control to AirBridge UI.
- * Reads every file into genuine File objects so everything is uploaded without omissions.
- * Returns null if showDirectoryPicker is unsupported, or empty array if user canceled.
- */
-export async function pickAndTraverseDirectory(): Promise<TraversedFile[] | null> {
-  if (typeof window !== 'undefined' && typeof (window as any).showDirectoryPicker === 'function') {
-    try {
-      const dirHandle = await (window as any).showDirectoryPicker();
-      if (!dirHandle) return [];
-
-      const results: TraversedFile[] = [];
-
-      async function scanHandle(handle: any, currentPath: string): Promise<void> {
-        for await (const [name, entry] of handle.entries()) {
-          const entryPath = currentPath ? `${currentPath}/${name}` : name;
-          if (entry.kind === 'file') {
-            try {
-              const file = await entry.getFile();
-              results.push({ file, relativePath: entryPath });
-            } catch (err) {
-              console.warn('Failed to read file handle:', entryPath, err);
-            }
-          } else if (entry.kind === 'directory') {
-            await scanHandle(entry, entryPath);
-          }
-        }
-      }
-
-      await scanHandle(dirHandle, dirHandle.name);
-      return results;
-    } catch (err: any) {
-      if (err.name === 'AbortError') {
-        // User voluntarily dismissed the picker dialog
-        return [];
-      }
-      console.warn('showDirectoryPicker failed, falling back:', err);
-      return null;
-    }
-  }
-  return null;
 }

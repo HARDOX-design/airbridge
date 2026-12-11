@@ -1,5 +1,5 @@
 const express = require('express');
-const { isHostRequest, isHostAddress, isAuthorizedRequest, getClientDeviceId, BOOT_HOST_SECRET, getHostAddresses } = require('../middleware/auth');
+const { isHostRequest, isHostAddress, isAuthorizedRequest, getClientDeviceId, extractVerifiedSession, isCurrentSession, BOOT_HOST_SECRET, getHostAddresses } = require('../middleware/auth');
 
 function createInfoRouter(options) {
   const router = express.Router();
@@ -24,12 +24,14 @@ function createInfoRouter(options) {
     const isSecEnabled = Boolean(state.officeSecurity?.enabled);
     const isAuthed = !isSecEnabled || isHost || isAuthorizedRequest(req, state);
     const devId = getClientDeviceId(req);
+    const session = extractVerifiedSession(req);
 
     const isPendingApproval = Boolean(
       isSecEnabled &&
       state.officeSecurity?.requireApproval &&
       !isHost &&
-      (!devId || !(state.approvedDevices || []).includes(devId))
+      !isAuthed && isCurrentSession(session) &&
+      (state.pendingApprovalRequests || []).some(r => r.id === devId && r.sessionId === session.sessionId)
     );
 
     let osDisplay = 'macOS ' + require('os').release();

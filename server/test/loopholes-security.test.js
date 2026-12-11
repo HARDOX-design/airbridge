@@ -16,14 +16,46 @@ after(async () => {
 
 const { app, server, stateStore, UPLOADS_DIR } = require('../index');
 const {
-  createCorsOriginValidator,
+  isAllowedBrowserOrigin,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
   getClientDeviceId,
   resetPinAttempts,
+  issueSession,
+  verifySessionToken,
+  setSessionApproval,
 } = require('../middleware/auth');
 
 describe('Security Loophole Regression Tests', () => {
+  it('requires the approved session on WebSocket even when the PIN and device ID are known', async () => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const state = stateStore.getState();
+    const previous = { ...state.officeSecurity };
+    const previousApproved = state.approvedDevices;
+    state.officeSecurity = { enabled: true, pin: '2468', requireApproval: true };
+    state.approvedDevices = ['approved_ws'];
+    const token = issueSession('127.0.0.1', 'approved_ws');
+    setSessionApproval('approved_ws', verifySessionToken(token).sessionId, true);
+    const sockets = [];
+    const connect = (cookie) => new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws?id=approved_ws&pin=2468`, {
+        headers: { 'x-airbridge-simulated-peer': 'true', ...(cookie ? { cookie } : {}) },
+      });
+      sockets.push(ws);
+      ws.once('message', raw => resolve(JSON.parse(raw.toString()).type));
+      ws.once('error', reject);
+    });
+    try {
+      assert.equal(await connect(), 'auth_required');
+      assert.equal(await connect(`airbridge_session=${token}`), 'init');
+    } finally {
+      sockets.forEach(ws => ws.terminate());
+      setSessionApproval('approved_ws', null, false);
+      state.officeSecurity = previous;
+      state.approvedDevices = previousApproved;
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
   it('blocks non-host peers from calling /api/office/configure and /api/open-in-finder', async () => {
     const testServer = http.createServer(app);
     await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
@@ -69,13 +101,8 @@ describe('Security Loophole Regression Tests', () => {
     }
   });
 
-  it('rejects arbitrary .local LAN origins in CORS validator', (t, done) => {
-    const validator = createCorsOriginValidator(5050);
-    validator('http://attacker-laptop.local:8080', (err, allow) => {
-      assert.ok(err);
-      assert.equal(allow, false);
-      done();
-    });
+  it('rejects arbitrary .local LAN origins in CORS validator', () => {
+    assert.equal(isAllowedBrowserOrigin({ headers: { origin: 'http://attacker-laptop.local:8080' } }), false);
   });
 
   it('prevents device-id header spoofing when held by another active IP', () => {
@@ -276,6 +303,32 @@ describe('Security Loophole Regression Tests', () => {
 
       const metaAfterRanges = stateStore.getTargetedFile('private_contract_test.txt');
       assert.equal(metaAfterRanges.downloadCount, 1);
+
+      const repeatedRange = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
+        headers: {
+          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-simulated-peer': 'true',
+          Range: 'bytes=0-3',
+        },
+      });
+      assert.equal(repeatedRange.status, 403);
+
+      const exhaustedZip = await fetch(`${baseUrl}/api/download-zip`, {
+        headers: {
+          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-simulated-peer': 'true',
+        },
+      });
+      assert.equal(Buffer.from(await exhaustedZip.arrayBuffer()).includes(Buffer.from('private_contract_test.txt')), false);
+
+      stateStore.setTargetedFile('private_contract_test.txt', {
+        recipientIds: ['dev_alice'], maxDownloads: 1, downloadCount: 0,
+      });
+      const firstZip = await fetch(`${baseUrl}/api/download-zip`, {
+        headers: { 'x-airbridge-device-id': 'dev_alice', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(Buffer.from(await firstZip.arrayBuffer()).includes(Buffer.from('private_contract_test.txt')), true);
+      assert.equal(stateStore.getTargetedFile('private_contract_test.txt').downloadCount, 1);
 
       // Untargeted raw SVG preview must force sandbox CSP & attachment disposition
       const rawSvgRes = await fetch(`${baseUrl}/api/files-raw/malicious_preview_test.svg`);
@@ -515,11 +568,11 @@ describe('Security Loophole Regression Tests', () => {
     try {
       const form12Gb = new FormData();
       form12Gb.append('fileId', testFileId);
-      form12Gb.append('chunkIndex', '350'); // 350 * 32MB = 11.2 GB offset (> 10GB)
-      form12Gb.append('totalChunks', '352');
+      form12Gb.append('chunkIndex', '350'); // A short final chunk beyond 10GiB.
+      form12Gb.append('totalChunks', '351');
       form12Gb.append('chunkSize', String(32 * 1024 * 1024));
       form12Gb.append('filename', 'large_12gb.bin');
-      form12Gb.append('fileSize', '1024');
+      form12Gb.append('fileSize', String(350 * 32 * 1024 * 1024 + 5));
       form12Gb.append('chunk', new Blob(['hello']), 'large_12gb.bin');
 
       const res12Gb = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: form12Gb });

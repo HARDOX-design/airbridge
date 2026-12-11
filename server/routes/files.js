@@ -2,10 +2,12 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const zlib = require('zlib');
-const { spawn, execFile } = require('child_process');
+const { pipeline } = require('stream/promises');
+const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
-const { isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress } = require('../middleware/auth');
+const { isSafeVaultPath } = require('../lib/uploadPaths');
+const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -44,8 +46,8 @@ function createFilesRouter(options) {
 
   setInterval(() => {
     const now = Date.now();
-    for (const [k, exp] of activeDownloadGrants.entries()) {
-      if (exp <= now) activeDownloadGrants.delete(k);
+    for (const [k, grant] of activeDownloadGrants.entries()) {
+      if (grant.expiresAt <= now) activeDownloadGrants.delete(k);
     }
     for (const [id, st] of sequentialChunkState.entries()) {
       if (now - st.lastActivity > 10 * 60 * 1000) {
@@ -138,20 +140,22 @@ function createFilesRouter(options) {
   function hasActiveDownloadGrant(req, targetKey) {
     if (!targetKey) return false;
     const key = getDownloadGrantKey(req, targetKey);
-    const exp = activeDownloadGrants.get(key);
-    return Boolean(exp && exp > Date.now());
+    const grant = activeDownloadGrants.get(key);
+    return Boolean(grant && grant.expiresAt > Date.now());
   }
 
-  function consumeTargetedDownload(req, access, isRangeRequest) {
+  function consumeTargetedDownload(req, access, range = null) {
     if (!access || !access.targetInfo || !access.targetKey) return true;
     const targetInfo = access.targetInfo;
     if (!targetInfo.maxDownloads) return true;
 
     const grantKey = getDownloadGrantKey(req, access.targetKey);
-    const existingExp = activeDownloadGrants.get(grantKey);
+    const grant = activeDownloadGrants.get(grantKey);
 
-    if (isRangeRequest && existingExp && existingExp > Date.now()) {
-      // Continuation byte-range of an already-counted transfer
+    if (range && grant && grant.expiresAt > Date.now() &&
+        !grant.ranges.some(([start, end]) => range.start <= end && range.end >= start)) {
+      grant.ranges.push([range.start, range.end]);
+      grant.expiresAt = Date.now() + DOWNLOAD_GRANT_TTL_MS;
       return true;
     }
 
@@ -160,7 +164,10 @@ function createFilesRouter(options) {
     }
 
     targetInfo.downloadCount = (targetInfo.downloadCount || 0) + 1;
-    activeDownloadGrants.set(grantKey, Date.now() + DOWNLOAD_GRANT_TTL_MS);
+    if (range) activeDownloadGrants.set(grantKey, {
+      expiresAt: Date.now() + DOWNLOAD_GRANT_TTL_MS,
+      ranges: [[range.start, range.end]],
+    });
     stateStore.save();
     return true;
   }
@@ -203,7 +210,7 @@ function createFilesRouter(options) {
         const full = path.join(current, item);
         let st;
         try {
-          st = fs.statSync(full);
+          st = fs.lstatSync(full);
         } catch (_) {
           continue;
         }
@@ -288,8 +295,7 @@ function createFilesRouter(options) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 
-    const totalUploadedSize = req.files.reduce((acc, f) => acc + (f.size || 0), 0);
-    if (!hasSufficientDiskSpace(totalUploadedSize)) {
+    if (!hasSufficientDiskSpace()) {
       const safeUploadsDir = path.resolve(UPLOADS_DIR);
       req.files.forEach((f) => {
         if (!f || !f.path) return;
@@ -408,6 +414,10 @@ function createFilesRouter(options) {
       }
 
       const targetDir = path.dirname(resolvedFinalPath);
+      if (!isSafeVaultPath(ROOT, resolvedFinalPath)) {
+        cleanupChunk();
+        return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
+      }
       const dirRel = path.relative(ROOT, targetDir);
       if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
         cleanupChunk();
@@ -418,6 +428,11 @@ function createFilesRouter(options) {
 
       const baseName = path.basename(resolvedFinalPath);
       const resolvedTempPath = path.resolve(targetDir, `.${baseName}.${safeFileId}.part`);
+
+      if (!isSafeVaultPath(ROOT, resolvedTempPath)) {
+        cleanupChunk();
+        return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
+      }
 
       if (!resolvedTempPath.startsWith(ROOT + path.sep)) {
         cleanupChunk();
@@ -547,9 +562,14 @@ function createFilesRouter(options) {
 
   // Parallel Chunk Upload
   const activeTransfers = new Map();
+  // A lost response must not turn a retry into a new, incomplete transfer.
+  const completedTransfers = new Map();
 
   setInterval(() => {
     const now = Date.now();
+    for (const [id, t] of completedTransfers.entries()) {
+      if (now - t.completedAt > 10 * 60 * 1000) completedTransfers.delete(id);
+    }
     for (const [id, t] of activeTransfers.entries()) {
       if (now - t.lastActivity > 10 * 60 * 1000 && t.activeWrites === 0) {
         try { if (t.fd) fs.closeSync(t.fd); } catch (e) { }
@@ -593,6 +613,8 @@ function createFilesRouter(options) {
       const tChunks = Number(totalChunks);
       const cSize = chunkSize !== undefined ? Number(chunkSize) : (16 * 1024 * 1024);
       const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const declaredSize = fileSize === undefined ? null : Number(fileSize);
+      const requestedRelativePath = String(relativePath || filename);
 
       if (safeFileId.length < 4 || safeFileId.length > 128) {
         cleanupTempChunk();
@@ -610,17 +632,38 @@ function createFilesRouter(options) {
         cleanupTempChunk();
         return res.status(400).json({ error: 'Invalid chunkSize value' });
       }
+      if (declaredSize !== null && (typeof fileSize !== 'string' || fileSize.trim() === '' || !Number.isSafeInteger(declaredSize) || declaredSize < 0)) {
+        cleanupTempChunk();
+        return res.status(400).json({ error: 'Invalid fileSize value' });
+      }
+      if (declaredSize !== null && tChunks !== Math.max(1, Math.ceil(declaredSize / cSize))) {
+        cleanupTempChunk();
+        return res.status(400).json({ error: 'Chunk count does not match fileSize' });
+      }
 
       const position = cIndex * cSize;
       if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(position + req.file.size)) {
         cleanupTempChunk();
         return res.status(400).json({ error: 'Invalid chunk byte offset' });
       }
+      const expectedChunkSize = declaredSize !== null ? Math.min(cSize, declaredSize - position) : cSize;
+      const isLegacyFinalChunk = declaredSize === null && cIndex === tChunks - 1;
+      if (req.file.size > expectedChunkSize || (!isLegacyFinalChunk && req.file.size !== expectedChunkSize)) {
+        cleanupTempChunk();
+        return res.status(400).json({ error: 'Chunk byte length does not match its expected file range' });
+      }
 
       let transfer = activeTransfers.get(safeFileId);
       if (!transfer) {
-        const declaredSize = parseInt(fileSize, 10) || (tChunks * cSize);
-        if (!hasSufficientDiskSpace(declaredSize)) {
+        const completed = completedTransfers.get(safeFileId);
+        if (completed) {
+          cleanupTempChunk();
+          if (completed.filename !== String(filename) || completed.totalChunks !== tChunks || completed.chunkSize !== cSize || completed.relativePath !== requestedRelativePath || completed.fileSize !== declaredSize) {
+            return res.status(409).json({ error: 'Conflicting upload parameters for completed fileId' });
+          }
+          return res.json({ success: true, completed: true, file: completed.file });
+        }
+        if (!hasSufficientDiskSpace(declaredSize ?? (tChunks * cSize))) {
           cleanupTempChunk();
           return res.status(507).json({ error: 'Insufficient disk space on host storage' });
         }
@@ -637,6 +680,10 @@ function createFilesRouter(options) {
         }
 
         const targetDir = path.dirname(resolvedFinalPath);
+        if (!isSafeVaultPath(ROOT, resolvedFinalPath)) {
+          cleanupTempChunk();
+          return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
+        }
         const dirRel = path.relative(ROOT, targetDir);
         if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
           cleanupTempChunk();
@@ -647,6 +694,10 @@ function createFilesRouter(options) {
 
         const baseName = path.basename(resolvedFinalPath);
         const partPath = path.resolve(targetDir, `.${baseName}.${safeFileId}.part`);
+        if (!isSafeVaultPath(ROOT, partPath)) {
+          cleanupTempChunk();
+          return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
+        }
         const partRel = path.relative(ROOT, partPath);
         if (!partRel || partRel.startsWith('..') || path.isAbsolute(partRel) || !partPath.startsWith(ROOT + path.sep)) {
           cleanupTempChunk();
@@ -666,8 +717,10 @@ function createFilesRouter(options) {
           chunkSize: cSize,
           filename: String(filename),
           relativePath: cleanRel,
+          requestedRelativePath,
           sender: sender || 'Unknown Device',
-          fileSize: parseInt(fileSize, 10) || 0,
+          fileSize: declaredSize,
+          expectedSize: declaredSize,
           expectedSha256: expectedSha256 ? String(expectedSha256).trim() : null,
           targetedMeta: parseTargetedOptions(req.body),
           activeWrites: 0,
@@ -676,7 +729,7 @@ function createFilesRouter(options) {
         };
         activeTransfers.set(safeFileId, transfer);
       } else {
-        if (transfer.filename !== String(filename) || transfer.totalChunks !== tChunks || transfer.chunkSize !== cSize) {
+        if (transfer.filename !== String(filename) || transfer.totalChunks !== tChunks || transfer.chunkSize !== cSize || transfer.requestedRelativePath !== requestedRelativePath || transfer.fileSize !== declaredSize) {
           cleanupTempChunk();
           return res.status(409).json({ error: 'Conflicting upload parameters for active fileId' });
         }
@@ -694,31 +747,38 @@ function createFilesRouter(options) {
         return res.status(507).json({ error: 'Insufficient disk space on host storage' });
       }
 
-      const chunkBuf = fs.readFileSync(safeChunkPath);
       transfer.activeWrites++;
       try {
-        await new Promise((resolve, reject) => {
-          fs.write(transfer.fd, chunkBuf, 0, chunkBuf.length, position, (err) => {
-            if (err) return reject(err);
-            resolve();
-          });
-        });
+        await pipeline(
+          fs.createReadStream(safeChunkPath, { highWaterMark: 1024 * 1024 }),
+          fs.createWriteStream(transfer.partPath, {
+            fd: transfer.fd, autoClose: false, start: position, highWaterMark: 1024 * 1024,
+          })
+        );
       } finally {
         transfer.activeWrites--;
         cleanupTempChunk();
       }
 
       transfer.received.add(cIndex);
+      if (isLegacyFinalChunk) transfer.expectedSize = position + req.file.size;
       transfer.lastActivity = Date.now();
 
       if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing) {
         transfer.finalizing = true;
+        const actualSize = fs.fstatSync(transfer.fd).size;
         try {
           fs.closeSync(transfer.fd);
         } catch (e) {
           console.warn('Error closing fd on completion:', e);
+        } finally {
+          transfer.fd = null;
         }
-        activeTransfers.delete(safeFileId);
+        if (actualSize !== transfer.expectedSize) {
+          activeTransfers.delete(safeFileId);
+          fs.unlinkSync(transfer.partPath);
+          return res.status(400).json({ error: 'Uploaded file size does not match the expected complete file' });
+        }
 
         let finalDest = transfer.resolvedFinalPath;
         const isInsideFolder = transfer.relativePath.includes('/');
@@ -738,6 +798,7 @@ function createFilesRouter(options) {
           const actualSha256 = await computeFileSha256(finalDest);
           if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
             try { fs.unlinkSync(finalDest); } catch (_) { }
+            activeTransfers.delete(safeFileId);
             return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
           }
         }
@@ -771,6 +832,12 @@ function createFilesRouter(options) {
         invalidateCache();
         broadcastFilesUploaded([fileInfo], transfer.sender);
 
+        completedTransfers.set(safeFileId, {
+          filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,
+          relativePath: transfer.requestedRelativePath, fileSize: transfer.fileSize, file: fileInfo, completedAt: Date.now(),
+        });
+        activeTransfers.delete(safeFileId);
+
         return res.json({
           success: true,
           completed: true,
@@ -787,6 +854,15 @@ function createFilesRouter(options) {
       });
     } catch (err) {
       cleanupTempChunk();
+      const failedId = String(req.body?.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      const failedTransfer = activeTransfers.get(failedId);
+      if (failedTransfer?.finalizing) {
+        activeTransfers.delete(failedId);
+        if (failedTransfer.fd !== null) {
+          try { fs.closeSync(failedTransfer.fd); } catch (_) {}
+        }
+        try { fs.unlinkSync(failedTransfer.partPath); } catch (_) {}
+      }
       console.error('Error in /api/upload-parallel:', err);
       res.status(500).json({ error: err.message });
     }
@@ -799,7 +875,7 @@ function createFilesRouter(options) {
         return res.status(400).json({ error: 'No image uploaded' });
       }
 
-      if (!hasSufficientDiskSpace(req.file.size || 0)) {
+      if (!hasSufficientDiskSpace()) {
         const safeUploadsDir = path.resolve(UPLOADS_DIR);
         const snapFileName = path.basename(req.file ? (req.file.path || req.file.filename || '') : '');
         const safeSnapPath = path.resolve(safeUploadsDir, snapFileName);
@@ -865,7 +941,7 @@ function createFilesRouter(options) {
           if (item.startsWith('.')) return;
           const fullPath = path.join(UPLOADS_DIR, item);
           try {
-            const stats = await fs.promises.stat(fullPath);
+            const stats = await fs.promises.lstat(fullPath);
             if (stats.isDirectory()) {
               const { permitted, excludedCount } = (isHost || !hasTargeted)
                 ? { permitted: [], excludedCount: 0 }
@@ -923,6 +999,7 @@ function createFilesRouter(options) {
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !filePath.startsWith(ROOT + path.sep)) {
         return res.status(403).json({ error: 'Forbidden' });
       }
+      if (!isSafeVaultPath(ROOT, filePath)) return res.status(403).json({ error: 'Forbidden' });
 
       let stat;
       try {
@@ -964,7 +1041,7 @@ function createFilesRouter(options) {
       }
 
       // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
-      if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, Boolean(rangeHeader))) {
+      if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, rangeHeader ? { start: rangeStart, end: rangeEnd } : null)) {
         return res.status(403).json({ error: 'File download limit reached' });
       }
 
@@ -973,11 +1050,13 @@ function createFilesRouter(options) {
       res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
 
       if (inlineSafe) {
+        const ext = path.extname(filename).toLowerCase();
+        const allowExtensionPreview = ext === '.pdf' && isLoopbackAddress(getNormalizedRemoteAddress(req));
+        const frameAncestors = allowExtensionPreview ? ` frame-ancestors 'self' ${AIRBRIDGE_EXTENSION_ORIGIN};` : '';
         res.setHeader(
           'Content-Security-Policy',
-          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';"
+          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';" + frameAncestors
         );
-        const ext = path.extname(filename).toLowerCase();
         if (UNSAFE_INLINE_EXTS.has(ext)) {
           res.setHeader('Content-Type', 'application/octet-stream');
           res.setHeader(
@@ -1103,9 +1182,17 @@ function createFilesRouter(options) {
   async function streamZipFiltered(req, res, dirPath, downloadFilename, nativeZipArgs, nativeCwd, enforceNonEmpty = false) {
     const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
     const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-    const { permitted, excludedCount } = (isHost || !hasTargeted)
+    let { permitted, excludedCount } = (isHost || !hasTargeted)
       ? { permitted: null, excludedCount: 0 }
       : collectPermittedArchiveEntries(dirPath, req);
+
+    if (permitted !== null && req.method !== 'HEAD') {
+      permitted = permitted.filter((entry) => {
+        const allowed = consumeTargetedDownload(req, entry.access);
+        if (!allowed) excludedCount++;
+        return allowed;
+      });
+    }
 
     if (enforceNonEmpty && !isHost && excludedCount > 0 && permitted.length === 0) {
       return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
@@ -1127,9 +1214,6 @@ function createFilesRouter(options) {
         if (permitted !== null) {
           zipEntries = [];
           for (const entry of permitted) {
-            if (entry.access?.targetInfo) {
-              consumeTargetedDownload(req, entry.access, false);
-            }
             zipEntries.push({
               fullPath: entry.fullPath,
               archiveName: enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName,
@@ -1161,32 +1245,6 @@ function createFilesRouter(options) {
       return;
     }
 
-    const zipBinary = fs.existsSync('/usr/bin/zip') ? '/usr/bin/zip' : (fs.existsSync('/usr/local/bin/zip') ? '/usr/local/bin/zip' : null);
-
-    if (excludedCount === 0 && zipBinary) {
-      const zipProcess = spawn(zipBinary, nativeZipArgs, {
-        cwd: nativeCwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-
-      zipProcess.stderr?.resume?.();
-      zipProcess.stdout.pipe(res);
-
-      req.on('close', () => {
-        if (!zipProcess.killed) {
-          try { zipProcess.kill('SIGTERM'); } catch (e) { }
-        }
-      });
-
-      zipProcess.on('error', (err) => {
-        console.error('[Native Zip Error]:', err);
-        if (!res.headersSent) {
-          res.status(500).json({ error: 'Failed to stream archive' });
-        }
-      });
-      return;
-    }
-
     const archive = new ZipArchive({ store: true, highWaterMark: 4 * 1024 * 1024 });
     archive.on('error', (err) => {
       if (!res.headersSent) res.status(500).send({ error: err.message });
@@ -1195,14 +1253,12 @@ function createFilesRouter(options) {
 
     if (permitted !== null) {
       for (const entry of permitted) {
-        if (entry.access?.targetInfo) {
-          consumeTargetedDownload(req, entry.access, false);
-        }
         const entryName = enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName;
         archive.file(entry.fullPath, { name: entryName });
       }
     } else {
-      archive.directory(dirPath, enforceNonEmpty ? downloadFilename : false);
+      const entries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
+      for (const entry of entries) archive.file(entry.fullPath, { name: entry.archiveName });
     }
 
     archive.finalize();
@@ -1219,6 +1275,7 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
       return res.status(403).json({ error: 'Access denied: Invalid folder path' });
     }
+    if (!isSafeVaultPath(ROOT, folderPath)) return res.status(403).json({ error: 'Forbidden' });
 
     if (!fs.existsSync(folderPath)) {
       return res.status(404).json({ error: 'Folder not found' });
@@ -1268,6 +1325,7 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
       throw new Error('Access denied: cannot delete outside root uploads folder');
     }
+    if (!isSafeVaultPath(ROOT, targetPath)) throw new Error('Access denied: symbolic links are not allowed');
 
     if (!fs.existsSync(targetPath)) {
       return false;
@@ -1302,6 +1360,7 @@ function createFilesRouter(options) {
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
         return true; // Let deleteFileOrDirectory reject traversal normally
       }
+      if (!isSafeVaultPath(ROOT, targetPath)) return false;
       if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
         return collectPermittedArchiveEntries(targetPath, req).excludedCount === 0;
       }
@@ -1348,6 +1407,10 @@ function createFilesRouter(options) {
         const cleanTarget = path.normalize(safeName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
         const targetPath = path.resolve(ROOT, cleanTarget);
         const rel = path.relative(ROOT, targetPath);
+        if (!isSafeVaultPath(ROOT, targetPath)) {
+          errors.push({ filename: safeName, error: 'Forbidden' });
+          continue;
+        }
         if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath.startsWith(ROOT + path.sep) && fs.existsSync(targetPath)) {
           const allowed = fs.statSync(targetPath).isDirectory()
             ? collectPermittedArchiveEntries(targetPath, req).excludedCount === 0
@@ -1446,6 +1509,7 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
       return res.status(403).json({ error: 'Access denied: Invalid path' });
     }
+    if (!isSafeVaultPath(ROOT, targetPath)) return res.status(403).json({ error: 'Forbidden' });
 
     if (!fs.existsSync(targetPath)) {
       return res.status(404).json({ error: 'Target path does not exist' });

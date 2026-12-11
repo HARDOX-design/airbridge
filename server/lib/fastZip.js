@@ -64,7 +64,7 @@ function collectArchiveEntriesFast(dirPath, prefixDir = '') {
       const full = path.join(current, item);
       let st;
       try {
-        st = fs.statSync(full);
+        st = fs.lstatSync(full);
       } catch (_) {
         continue;
       }
@@ -110,7 +110,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
           const full = path.join(current, name);
           if (dirent.isDirectory()) {
             queue.push(full);
-          } else if (dirent.isFile() || dirent.isSymbolicLink()) {
+          } else if (dirent.isFile()) {
             statJobs.push(full);
           }
         }
@@ -120,7 +120,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
             chunk.map(async (full) => {
               let st;
               try {
-                st = await fs.promises.stat(full);
+                st = await fs.promises.lstat(full);
               } catch (_) {
                 return;
               }

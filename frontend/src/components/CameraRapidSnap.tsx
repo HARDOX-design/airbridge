@@ -1,3 +1,4 @@
+import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { RefreshCw, X, Sparkles } from 'lucide-react';
@@ -46,7 +47,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       formData.append('sender', deviceName);
       if (note) formData.append('note', note);
 
-      const res = await fetch('/api/upload-snap', {
+      const res = await fetch(serverUrl('/api/upload-snap'), {
         method: 'POST',
         headers: getAuthHeaders(),
         body: formData,

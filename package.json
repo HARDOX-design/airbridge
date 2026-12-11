@@ -10,6 +10,7 @@
   "scripts": {
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
+    "build:extension": "npm --prefix frontend run build:extension",
     "start": "node server/index.js",
     "dev": "node server/index.js"
   },

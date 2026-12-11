@@ -1,3 +1,4 @@
+import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -66,7 +67,7 @@ function getPreviewKind(name: string): 'image' | 'video' | 'audio' | 'code' | 'p
 }
 
 function buildRawMediaUrl(filePath: string): string {
-  const rawPath = filePath.replace('/api/files/', '/api/files-raw/');
+  const rawPath = serverUrl(filePath.replace('/api/files/', '/api/files-raw/'));
   try {
     const pin = localStorage.getItem('airbridge_office_pin') || '';
     const devId = getDeviceId();
@@ -112,7 +113,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     let cancelled = false;
     setTextLoading(true);
     const rawUrl = file.path.replace('/api/files/', '/api/files-raw/');
-    fetch(rawUrl, { headers: getAuthHeaders() })
+    fetch(serverUrl(rawUrl), { headers: getAuthHeaders() })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();

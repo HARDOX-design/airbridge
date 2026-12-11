@@ -1,4 +1,25 @@
 const path = require('path');
+const fs = require('fs');
+
+// Reject symbolic links at every existing component beneath the configured root.
+// Missing components are allowed for uploads that create new directories/files.
+function isSafeVaultPath(root, target) {
+  const base = path.resolve(root);
+  const resolved = path.resolve(target);
+  const relative = path.relative(base, resolved);
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+  let current = base;
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return false;
+    } catch (err) {
+      if (err.code === 'ENOENT') return true;
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Resolves a client-supplied relative upload path into a vault-contained target.
@@ -30,4 +51,4 @@ function resolveUploadTarget(uploadsDir, rawRel) {
   };
 }
 
-module.exports = { resolveUploadTarget };
+module.exports = { resolveUploadTarget, isSafeVaultPath };

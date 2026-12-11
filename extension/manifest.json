@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "AirBridge",
+  "version": "1.1.0",
+  "minimum_chrome_version": "116",
+  "description": "Open AirBridge on this computer and connect phones and laptops over local Wi-Fi.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA09PmeqTLkjUy86Dfkl1VabTKjHf4hFdqsBSii/l0KENrjz2kK82rnmRZCVhOoBDPHH6c50vwMoV06WqnXG3IhYZM0zT/AEAce/xOOsmfu6TXMI+7aWSted3UA+z5bwwA1TjwEPornA3rC/u+yFDYnorISO0DutX9+NEz/MVW4jpeW/uCpqlWwQvUOWaEl+vCqG++q3FqmG9LT2ssbdmGo5ejUpMPRPwB94qsjAda65dXcMhPdv3fsKZIT3owdpNPRmjgvhjo/XP+ybwkpi+9rPKA4nJeH81VzbY80RsDWl1lso5ZCfLf96KRv/+XduGj8B+5ruE8AQ6RdUiuMhvu/wIDAQAB",
+  "icons": {
+    "16": "icons/airbridge-16.png",
+    "32": "icons/airbridge-32.png",
+    "48": "icons/airbridge-48.png",
+    "128": "icons/airbridge-128.png"
+  },
+  "action": {
+    "default_title": "AirBridge controls",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["clipboardRead", "clipboardWrite", "nativeMessaging"],
+  "host_permissions": ["http://localhost/*"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' http://localhost:5050 ws://localhost:5050 data: blob:; base-uri 'none'"
+  }
+}

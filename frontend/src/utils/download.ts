@@ -1,3 +1,4 @@
+import { isLoopbackServer, serverUrl } from './serverUrl';
 import { getDeviceId, getAuthHeaders } from './device';
 
 function getStoredOfficePin(): string {
@@ -30,6 +31,7 @@ function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): n
     if (fileSize >= 16 * 1024 * 1024) return 2 * 1024 * 1024; // 2MB slices
     return 1024 * 1024; // 1MB slices keep all 6 mobile sockets evenly loaded
   }
+  if (fileSize >= 10 * 1024 * 1024 * 1024) return 32 * 1024 * 1024;
   if (fileSize >= 1024 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB slices keep all 6 workers balanced
   if (fileSize >= 256 * 1024 * 1024) return 8 * 1024 * 1024;   // 8MB slices
   if (fileSize >= 64 * 1024 * 1024) return 4 * 1024 * 1024;    // 4MB slices
@@ -42,12 +44,6 @@ const MOBILE_MAX_BLOB_SIZE = 256 * 1024 * 1024;     // 256MB incremental Blob ca
 const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;  // 4MB threshold for desktop LAN acceleration
 const DESKTOP_DISK_MIN_SIZE = 256 * 1024 * 1024;    // 256MB threshold for direct disk write when available
 const DESKTOP_MAX_BLOB_SIZE = 768 * 1024 * 1024;    // 768MB incremental Blob cap when save picker unavailable
-
-function isLoopbackOrigin(): boolean {
-  if (typeof window === 'undefined') return false;
-  const host = (window.location.hostname || '').toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-}
 
 function toCompressedRangeUrl(url: string): string {
   const ranged = url.replace('/api/files/', '/api/files-ranged/');
@@ -92,29 +88,40 @@ async function fetchRangePartsStreamed(
         },
       });
 
-      if (!response.ok && response.status !== 206) {
+      if (response.status !== 206) {
         throw new Error(`Range request failed with status ${response.status}`);
+      }
+
+      const contentRange = response.headers.get('Content-Range');
+      const expectedRange = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange || '');
+      if (!expectedRange || Number(expectedRange[1]) !== start || Number(expectedRange[2]) !== end) {
+        throw new Error('Server returned an unexpected byte range');
       }
 
       // On mobile or <= 4MB slices, C++ response.arrayBuffer() avoids hundreds of JS reader microtasks
       const expectedLen = end - start + 1;
       if (!isMobile && expectedLen > 4 * 1024 * 1024 && response.body && typeof response.body.getReader === 'function') {
         const reader = response.body.getReader();
-        const parts: Uint8Array[] = [];
+        // Copy each received chunk directly into its destination, releasing
+        // network buffers sooner and avoiding a later range-sized allocation.
+        const buffer = new Uint8Array(expectedLen);
         let received = 0;
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           if (value && value.byteLength > 0) {
-            parts.push(value);
+            if (received + value.byteLength > expectedLen) throw new Error('Server returned too many bytes');
+            buffer.set(value, received);
             received += value.byteLength;
             if (onBytesLoaded) onBytesLoaded(received);
           }
         }
-        return { parts, totalLength: received };
+        if (received !== expectedLen) throw new Error('Server returned an incomplete byte range');
+        return { parts: [buffer], totalLength: received };
       }
 
       const buf = new Uint8Array(await response.arrayBuffer());
+      if (buf.byteLength !== expectedLen) throw new Error('Server returned an incomplete byte range');
       if (onBytesLoaded) onBytesLoaded(buf.byteLength);
       return { parts: [buf], totalLength: buf.byteLength };
     } catch (err) {
@@ -135,17 +142,16 @@ function createProgressReporter(
 ) {
   const startTime = performance.now();
   let lastEmitAt = 0;
+  let totalLoaded = 0;
 
-  return (force = false) => {
+  return (index: number, loaded: number, force = false) => {
+    totalLoaded += loaded - rangeLoaded[index];
+    rangeLoaded[index] = loaded;
     if (!onProgress) return;
     const now = performance.now();
     if (!force && now - lastEmitAt < 100) return;
     lastEmitAt = now;
 
-    let totalLoaded = 0;
-    for (let i = 0; i < rangeLoaded.length; i++) {
-      totalLoaded += rangeLoaded[i];
-    }
     const percent = Math.min(99, Math.round((totalLoaded / fileSize) * 100));
     const elapsedSecs = (now - startTime) / 1000;
     const bytesPerSec = elapsedSecs > 0.05 ? totalLoaded / elapsedSecs : 0;
@@ -211,12 +217,10 @@ async function downloadParallelToDisk(
         range.end,
         authHeaders,
         (loaded) => {
-          rangeLoaded[range.index] = loaded;
-          emitProgress();
+          emitProgress(range.index, loaded);
         }
       );
-      rangeLoaded[range.index] = range.end - range.start + 1;
-      emitProgress();
+      emitProgress(range.index, range.end - range.start + 1);
       await queueDiskWrite(range.start, concatUint8Arrays(parts, totalLength));
     }
   };
@@ -264,13 +268,11 @@ async function downloadFileParallel(
         range.end,
         authHeaders,
         (loaded) => {
-          rangeLoaded[range.index] = loaded;
-          emitProgress();
+          emitProgress(range.index, loaded);
         }
       );
       rangeBlobs[range.index] = new Blob(parts as unknown as BlobPart[]);
-      rangeLoaded[range.index] = range.end - range.start + 1;
-      emitProgress();
+      emitProgress(range.index, range.end - range.start + 1);
     }
   };
 
@@ -318,7 +320,7 @@ function triggerNativeDownload(fullOrRelUrl: string, filename: string): boolean 
  * - Folders, ZIP archives & massive HTTP fallbacks: selective lossless DEFLATE ZIP / native stream.
  */
 export async function downloadFileSafely(
-  url: string,
+  path: string,
   filename: string,
   fileSize?: number,
   onProgress?: (info: DownloadProgressInfo) => void,
@@ -336,6 +338,7 @@ export async function downloadFileSafely(
     onComplete({ durationMs, avgSpeedMBs, mode });
   };
 
+  const url = serverUrl(path);
   const pin = getStoredOfficePin();
   const devId = getDeviceId();
   let authedUrl = url;
@@ -347,7 +350,7 @@ export async function downloadFileSafely(
   }
 
   // On Same-Host Loopback: native browser C++ streaming runs directly at >1.3 GB/s without JS copies.
-  if (isLoopbackOrigin()) {
+  if (isLoopbackServer()) {
     const ok = triggerNativeDownload(authedUrl, filename);
     if (ok) reportDone('native');
     return ok;
@@ -372,10 +375,7 @@ export async function downloadFileSafely(
         console.warn('Mobile parallel download failed, falling back to OS download manager:', mobileParallelErr);
       }
     }
-    const targetUrl = !authedUrl.startsWith('http')
-      ? `${window.location.origin}${authedUrl}`
-      : authedUrl;
-    const ok = triggerNativeDownload(targetUrl, filename);
+    const ok = triggerNativeDownload(authedUrl, filename);
     if (ok) reportDone('native');
     return ok;
   }

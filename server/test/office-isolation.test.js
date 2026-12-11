@@ -52,6 +52,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       assert.equal(unapprovedRes.status, 200);
       const unapprovedData = await unapprovedRes.json();
       assert.equal(unapprovedData.pendingApproval, true);
+      const sessionCookie = unapprovedRes.headers.get('set-cookie').split(';')[0];
 
       // Verify pending request was registered on host
       assert.ok(state.pendingApprovalRequests.some(r => r.id === 'dev_stranger_on_wifi'));
@@ -61,6 +62,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         headers: {
           'x-airbridge-device-id': 'dev_stranger_on_wifi',
           'x-airbridge-simulated-peer': 'true',
+          cookie: sessionCookie,
         },
       });
       const statusPending = await statusPendingRes.json();
@@ -98,11 +100,21 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         headers: {
           'x-airbridge-device-id': 'dev_stranger_on_wifi',
           'x-airbridge-simulated-peer': 'true',
+          cookie: sessionCookie,
         },
       });
       const statusApproved = await statusApprovedRes.json();
       assert.equal(statusApproved.approved, true);
       assert.equal(statusApproved.pending, false);
+
+      const spoofedStatus = await fetch(`${baseUrl}/api/office/approval-status`, {
+        headers: { 'x-airbridge-device-id': 'dev_stranger_on_wifi', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal((await spoofedStatus.json()).approved, false);
+      const spoofedFiles = await fetch(`${baseUrl}/api/files`, {
+        headers: { 'x-airbridge-device-id': 'dev_stranger_on_wifi', 'x-airbridge-pin': '4545', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(spoofedFiles.status, 401);
 
       // 3. Now the colleague re-verifies PIN and gets approved access token
       const approvedRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
@@ -110,6 +122,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         headers: {
           'Content-Type': 'application/json',
           'x-airbridge-simulated-peer': 'true',
+          cookie: sessionCookie,
         },
         body: JSON.stringify({
           pin: '4545',
@@ -134,6 +147,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
           'x-airbridge-device-id': 'dev_stranger_on_wifi',
           'x-airbridge-pin': '4545',
           'x-airbridge-simulated-peer': 'true',
+          authorization: `Bearer ${approvedData.token}`,
         },
       });
       assert.equal(listStrangerRes.status, 200);

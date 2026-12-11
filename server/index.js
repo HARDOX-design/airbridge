@@ -19,13 +19,13 @@ try {
 const rateLimit = require('express-rate-limit');
 const qrcodeTerminal = require('qrcode-terminal');
 
-const { resolveUploadTarget } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPath } = require('./lib/uploadPaths');
 const { StateStore } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const {
   BOOT_HOST_SECRET,
   isHostRequest,
-  createCorsOriginValidator,
+  isAllowedBrowserOrigin,
   createRequireOfficeAuth,
   getCookie,
   verifySessionToken,
@@ -36,6 +36,8 @@ const {
   verifyPinTimingSafe,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
+  isCurrentSession,
+  isSessionApproved,
 } = require('./middleware/auth');
 
 const { createInfoRouter } = require('./routes/info');
@@ -214,10 +216,11 @@ if (process.env.AIRBRIDGE_TRUST_PROXY === '1') {
   app.set('trust proxy', 1);
 }
 
-// Security: Strict CORS allowing bound host/LAN origins, blocking malicious external websites
-app.use(cors({
-  origin: createCorsOriginValidator(PORT),
-  credentials: true,
+app.use(cors((req, callback) => {
+  if (!isAllowedBrowserOrigin(req)) {
+    return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
+  }
+  callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range'] });
 }));
 
 // Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
@@ -284,6 +287,11 @@ const storage = multer.diskStorage({
     file._cleanRelPath = target.cleanRel;
 
     try {
+      if (!isSafeVaultPath(UPLOADS_DIR, path.join(target.targetDir, target.fileName))) {
+        const err = new Error('Access denied: symbolic links are not allowed');
+        err.status = 403;
+        return cb(err);
+      }
       if (!fs.existsSync(target.targetDir)) {
         fs.mkdirSync(target.targetDir, { recursive: true });
       }
@@ -371,7 +379,12 @@ function broadcast(message, excludeWs = null) {
   if (message.type === 'device_approval_resolved') {
     for (const [clientWs, info] of connectedClients.entries()) {
       if (info && info.id === message.deviceId) {
-        clientWs.isAuthenticated = Boolean(message.approved);
+        clientWs.isAuthenticated = Boolean(message.approved && isCurrentSession(clientWs.session) && isSessionApproved(clientWs.session, state));
+        if (message.approved && !clientWs.isAuthenticated) continue;
+        if (clientWs.isAuthenticated && !clientWs.deviceIpRegistered) {
+          registerActiveDeviceIp(info.id, info.ip);
+          clientWs.deviceIpRegistered = true;
+        }
         if (clientWs.readyState === WebSocket.OPEN) {
           clientWs.send(JSON.stringify(message));
           if (clientWs.isAuthenticated && typeof clientWs.sendClientInit === 'function') {
@@ -405,6 +418,7 @@ function broadcast(message, excludeWs = null) {
       const info = connectedClients.get(clientWs);
 
       if (isSecEnabled && !clientWs.isHost) {
+        if (message.reauthenticate) clientWs.hasPinAuth = false;
         const stillApproved = !requireApproval || (info && approvedList.includes(info.id));
         if (!clientWs.hasPinAuth || !stillApproved) {
           clientWs.isAuthenticated = false;
@@ -580,20 +594,12 @@ function kickDeviceById(deviceId) {
   broadcastDevicesList();
 }
 
-const wsOriginValidator = createCorsOriginValidator(PORT);
-
 // Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
 function handleUpgradeRequest(req, socket, head) {
-  if (req.headers.origin) {
-    let originAllowed = false;
-    wsOriginValidator(req.headers.origin, (err, allow) => {
-      originAllowed = !err && Boolean(allow);
-    });
-    if (!originAllowed) {
-      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      socket.destroy();
-      return;
-    }
+  if (!isAllowedBrowserOrigin(req)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
   }
 
   const remoteIp = getNormalizedRemoteAddress(req) || 'local';
@@ -630,7 +636,7 @@ function handleUpgradeRequest(req, socket, head) {
 
     if (!isAuthed) {
       const sessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
-      if (sessionCookie && verifySessionToken(sessionCookie)) {
+      if (sessionCookie && isCurrentSession(verifySessionToken(sessionCookie))) {
         isAuthed = true;
       }
     }
@@ -710,6 +716,8 @@ wss.on('connection', (ws, req) => {
 
   const isHostClient = verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req);
   const state = stateStore.getState();
+  const wsSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
+  ws.session = isCurrentSession(wsSession) ? wsSession : null;
 
   // Room Member Limit Enforcement (Host is never locked out; existing peers reconnecting are allowed)
   const capacityCheck = isRoomFullForDevice(clientId, isHostClient);
@@ -730,7 +738,7 @@ wss.on('connection', (ws, req) => {
 
   if (!hasPinAuth) {
     const sessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
-    if (sessionCookie && verifySessionToken(sessionCookie)) {
+    if (sessionCookie && isCurrentSession(ws.session)) {
       hasPinAuth = true;
       isAuthenticated = true;
     }
@@ -744,29 +752,19 @@ wss.on('connection', (ws, req) => {
   // If host requires explicit device approval:
   if (state.officeSecurity?.enabled && isAuthenticated && !isHostClient && state.officeSecurity?.requireApproval) {
     const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
-    if (!approvedList.includes(clientId)) {
+    if (!approvedList.includes(clientId) || ws.session?.deviceId !== clientId || !isSessionApproved(ws.session, state)) {
       isAuthenticated = false;
-      // Register pending approval request
-      if (!Array.isArray(state.pendingApprovalRequests)) state.pendingApprovalRequests = [];
-      if (!state.pendingApprovalRequests.find(r => r.id === clientId)) {
-        state.pendingApprovalRequests.push({
-          id: clientId,
-          name: clientName,
-          ip,
-          requestedAt: Date.now(),
-        });
-        broadcast({
-          type: 'device_approval_requested',
-          device: { id: clientId, name: clientName, ip, requestedAt: Date.now() },
-        });
-      }
+      // The PIN verification endpoint creates the pending signed session.
     }
   }
   ws.hasPinAuth = hasPinAuth;
   ws.isAuthenticated = isAuthenticated;
   ws.isHost = isHostClient;
 
-  registerActiveDeviceIp(clientId, ip);
+  if (isAuthenticated) {
+    registerActiveDeviceIp(clientId, ip);
+    ws.deviceIpRegistered = true;
+  }
 
   const initialDeviceInfo = {
     id: clientId,
@@ -853,7 +851,7 @@ wss.on('connection', (ws, req) => {
 
           if (s.officeSecurity?.enabled && s.officeSecurity?.requireApproval && !ws.isHost) {
             const approvedList = Array.isArray(s.approvedDevices) ? s.approvedDevices : [];
-            if (!approvedList.includes(msgDeviceId)) {
+            if (msgDeviceId !== clientId || !approvedList.includes(clientId) || ws.session?.deviceId !== clientId || !isCurrentSession(ws.session) || !isSessionApproved(ws.session, s)) {
               ws.isAuthenticated = false;
               ws.send(JSON.stringify({
                 type: 'pending_approval',
@@ -864,6 +862,10 @@ wss.on('connection', (ws, req) => {
             }
           }
           ws.isAuthenticated = true;
+          if (!ws.deviceIpRegistered) {
+            registerActiveDeviceIp(clientId, ip);
+            ws.deviceIpRegistered = true;
+          }
           sendClientInit(ws);
           broadcastDevicesList();
         } else {
@@ -882,7 +884,8 @@ wss.on('connection', (ws, req) => {
         case 'identify': {
           const current = connectedClients.get(ws) || {};
           const requestedId = msg.payload?.id ? String(msg.payload.id).trim() : null;
-          const persistentId = requestedId || current.id || clientId;
+          const persistentId = current.id || clientId;
+          if (requestedId && requestedId !== persistentId) break;
           if (current.id && persistentId !== current.id) {
             unregisterActiveDeviceIp(current.id, ip);
             registerActiveDeviceIp(persistentId, ip);
@@ -946,7 +949,7 @@ wss.on('connection', (ws, req) => {
           broadcast({
             type: 'clipboard_sync',
             payload: clipItem,
-          }, ws);
+          });
           break;
         }
 
@@ -1042,7 +1045,7 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', () => {
     const info = connectedClients.get(ws);
-    if (info && info.id) {
+    if (ws.deviceIpRegistered && info && info.id) {
       unregisterActiveDeviceIp(info.id, info.ip || ip);
     }
     connectedClients.delete(ws);
@@ -1192,6 +1195,9 @@ if (fs.existsSync(publicDir)) {
 
 // Global Express error handler
 app.use((err, req, res, next) => {
+  if (err && err.status === 403) {
+    return res.status(403).json({ error: err.message });
+  }
   if (err && (err.message === 'Request aborted' || err.code === 'ECONNRESET' || err.type === 'request.aborted')) {
     return res.status(499).end();
   }

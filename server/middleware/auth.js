@@ -14,6 +14,10 @@ const pinLockouts = new Map();
 const activeDeviceIps = new Map();
 // Persistent-per-boot device-id -> Set of IPs registry so offline device IDs cannot be spoofed
 const knownDeviceIps = new Map();
+// Approval belongs to the signed browser session that requested it, not a public device ID.
+const approvedSessions = new Map();
+let authVersion = 0;
+function rotateSessions() { authVersion++; approvedSessions.clear(); }
 
 // Periodically prune expired PIN lockouts to prevent unbounded memory growth
 setInterval(() => {
@@ -73,7 +77,9 @@ function verifyPinTimingSafe(candidatePin, expectedPin) {
   if (!cleanCandidate || !cleanExpected || cleanCandidate.length !== cleanExpected.length) {
     return false;
   }
-  return crypto.timingSafeEqual(Buffer.from(cleanCandidate, 'utf8'), Buffer.from(cleanExpected, 'utf8'));
+  const candidate = Buffer.from(cleanCandidate, 'utf8');
+  const expected = Buffer.from(cleanExpected, 'utf8');
+  return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
 /**
@@ -167,36 +173,27 @@ function getHostAddresses() {
   return ips;
 }
 
-/**
- * Strict CORS origin validator
- */
-function createCorsOriginValidator(serverPort) {
-  return function validateOrigin(origin, callback) {
-    if (!origin) {
-      return callback(null, true);
-    }
+// Chrome derives this stable ID from the public key in the extension manifest.
+const AIRBRIDGE_EXTENSION_ORIGIN = 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc';
 
-    try {
-      const parsed = new URL(origin);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return callback(new Error('Origin protocol not allowed'), false);
-      }
+function isAllowedBrowserOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (origin === AIRBRIDGE_EXTENSION_ORIGIN) {
+    return isLoopbackAddress(getNormalizedRemoteAddress(req));
+  }
 
-      const host = parsed.hostname.toLowerCase();
-      const hostAddresses = getHostAddresses();
-      const osHostname = os.hostname().toLowerCase();
-      const cleanOsHost = osHostname.replace(/\.local$/, '');
-      const isOwnMdnsHost = host === osHostname || host === `${cleanOsHost}.local`;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
 
-      if (hostAddresses.has(host) || host === 'localhost' || isOwnMdnsHost) {
-        return callback(null, true);
-      }
-
-      return callback(new Error('CORS rejected: untrusted external origin'), false);
-    } catch (e) {
-      return callback(new Error('Invalid Origin header'), false);
-    }
-  };
+    const host = parsed.hostname.toLowerCase();
+    const osHostname = os.hostname().toLowerCase();
+    const cleanOsHost = osHostname.replace(/\.local$/, '');
+    return getHostAddresses().has(host) || host === osHostname || host === `${cleanOsHost}.local`;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -291,11 +288,26 @@ function issueSession(ip, deviceId = null) {
     sub: 'office_user',
     ip,
     deviceId: deviceId || null,
+    sessionId: crypto.randomBytes(32).toString('hex'),
+    authVersion,
     iat: Date.now(),
     exp: Date.now() + 24 * 60 * 60 * 1000,
   };
   return signSessionToken(payload);
 }
+
+function setSessionApproval(deviceId, sessionId, approved) {
+  if (!approved || !sessionId) approvedSessions.delete(deviceId);
+  else approvedSessions.set(deviceId, sessionId);
+}
+
+function isSessionApproved(session, state) {
+  return Boolean(session?.deviceId && session.sessionId &&
+    approvedSessions.get(session.deviceId) === session.sessionId &&
+    Array.isArray(state.approvedDevices) && state.approvedDevices.includes(session.deviceId));
+}
+
+function isCurrentSession(session) { return Boolean(session && session.authVersion === authVersion); }
 
 /**
  * Records a failed PIN attempt with progressive lockout
@@ -361,7 +373,7 @@ function extractVerifiedSession(req) {
  */
 function getClientDeviceId(req) {
   const session = extractVerifiedSession(req);
-  if (session && session.deviceId) {
+  if (isCurrentSession(session) && session.deviceId) {
     return String(session.deviceId).trim();
   }
 
@@ -417,21 +429,25 @@ function isAuthorizedRequest(req, state) {
   }
 
   let isPinAuthed = false;
-  let sessionDeviceId = null;
-
   // Verify cryptographic session token
   const verifiedSession = extractVerifiedSession(req);
-  if (verifiedSession && typeof verifiedSession === 'object') {
+  if (isCurrentSession(verifiedSession)) {
     isPinAuthed = true;
-    sessionDeviceId = verifiedSession.deviceId || null;
   }
 
   // Check direct PIN fallback
   if (!isPinAuthed) {
     const rawPin = (req.headers['x-airbridge-pin'] || req.query.pin || (req.body && req.body.pin) || '');
     const clientPin = typeof rawPin === 'string' ? rawPin.trim() : String(rawPin).trim();
-    if (verifyPinTimingSafe(clientPin, state.officeSecurity.pin)) {
-      isPinAuthed = true;
+    if (clientPin) {
+      const ip = getNormalizedRemoteAddress(req);
+      if (getPinLockoutInfo(ip).locked) return false;
+      if (verifyPinTimingSafe(clientPin, state.officeSecurity.pin)) {
+        resetPinAttempts(ip);
+        isPinAuthed = true;
+      } else {
+        recordFailedPinAttempt(ip);
+      }
     }
   }
 
@@ -441,12 +457,7 @@ function isAuthorizedRequest(req, state) {
 
   // If host requires explicit approval for non-host peers:
   if (state.officeSecurity.requireApproval) {
-    const devId = getClientDeviceId(req) || sessionDeviceId;
-    if (!devId) return false;
-    const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
-    if (!approvedList.includes(devId)) {
-      return false;
-    }
+    if (!isCurrentSession(verifiedSession) || !isSessionApproved(verifiedSession, state)) return false;
   }
 
   return true;
@@ -485,12 +496,18 @@ module.exports = {
   isHostAddress,
   isHostRequest,
   getHostAddresses,
-  createCorsOriginValidator,
+  AIRBRIDGE_EXTENSION_ORIGIN,
+  isAllowedBrowserOrigin,
   parseCookies,
   getCookie,
   signSessionToken,
   verifySessionToken,
   issueSession,
+  extractVerifiedSession,
+  setSessionApproval,
+  isSessionApproved,
+  isCurrentSession,
+  rotateSessions,
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,

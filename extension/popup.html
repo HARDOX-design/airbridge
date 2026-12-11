@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AirBridge</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script defer src="popup.js"></script>
+  </head>
+  <body>
+    <main class="panel">
+      <header class="brand-row">
+        <img src="icons/airbridge-48.png" alt="" />
+        <div>
+          <div class="brand">AirBridge</div>
+          <div class="caption">LOCAL FILE TRANSFER</div>
+        </div>
+      </header>
+
+      <section class="status-card" aria-live="polite">
+        <span id="status-dot" class="dot" aria-hidden="true"></span>
+        <div>
+          <div id="status-title" class="status-title">Checking server</div>
+          <div id="status-detail" class="status-detail">Connecting to this computer</div>
+        </div>
+      </section>
+
+      <div class="switch-row">
+        <div class="switch-copy">
+          <span class="switch-title">Local network sharing</span>
+          <span id="switch-state" class="switch-state">CHECKING</span>
+        </div>
+        <button
+          id="toggle"
+          class="power-switch"
+          type="button"
+          role="switch"
+          aria-label="Local network sharing"
+          aria-describedby="switch-state"
+          aria-checked="false"
+          disabled
+        >
+          <span class="switch-thumb" aria-hidden="true"></span>
+        </button>
+      </div>
+      <button id="open-dashboard" class="secondary" type="button" hidden>Open dashboard <span aria-hidden="true">↗</span></button>
+      <p id="message" class="message" role="status"></p>
+      <footer>Runs on this computer and shares over your local network.</footer>
+    </main>
+  </body>
+</html>

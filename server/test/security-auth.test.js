@@ -2,13 +2,16 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   isHostRequest,
-  createCorsOriginValidator,
+  AIRBRIDGE_EXTENSION_ORIGIN,
+  isAllowedBrowserOrigin,
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
   issueSession,
   verifySessionToken,
   BOOT_HOST_SECRET,
+  isAuthorizedRequest,
+  rotateSessions,
 } = require('../middleware/auth');
 
 describe('Security & Auth Unit Tests', () => {
@@ -48,34 +51,52 @@ describe('Security & Auth Unit Tests', () => {
   });
 
   describe('CORS Origin Validator', () => {
-    const validator = createCorsOriginValidator(5050);
+    function allowed(origin, remoteAddress = '127.0.0.1') {
+      return isAllowedBrowserOrigin({ headers: { origin }, socket: { remoteAddress } });
+    }
 
-    it('allows requests with missing origin (same-origin / native apps)', (t, done) => {
-      validator(null, (err, allow) => {
-        assert.equal(err, null);
-        assert.equal(allow, true);
-        done();
-      });
+    it('allows requests with missing origin (same-origin / native apps)', () => {
+      assert.equal(allowed(null), true);
     });
 
-    it('allows localhost and local IP origins', (t, done) => {
-      validator('http://localhost:5050', (err, allow) => {
-        assert.equal(err, null);
-        assert.equal(allow, true);
-        done();
-      });
+    it('allows localhost and local IP origins', () => {
+      assert.equal(allowed('http://localhost:5050'), true);
+      assert.equal(allowed('https://127.0.0.1:5443'), true);
     });
 
-    it('rejects malicious third-party external origins', (t, done) => {
-      validator('https://evil.example.com', (err, allow) => {
-        assert.ok(err);
-        assert.equal(allow, false);
-        done();
-      });
+    it('rejects malicious third-party external origins', () => {
+      assert.equal(allowed('https://evil.example.com'), false);
+    });
+
+    it('allows the packaged extension on loopback only', () => {
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::ffff:127.0.0.1'), true);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::1'), true);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.23'), false);
+      assert.equal(allowed('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), false);
     });
   });
 
   describe('PIN Limiter & Lockout', () => {
+    it('locks out direct PIN attempts on protected routes', () => {
+      const ip = '10.0.0.43';
+      const state = { officeSecurity: { enabled: true, pin: '1234', requireApproval: false } };
+      const req = { socket: { remoteAddress: ip }, headers: { 'x-airbridge-pin': '0000' }, query: {} };
+      resetPinAttempts(ip);
+      for (let i = 0; i < 5; i++) assert.equal(isAuthorizedRequest(req, state), false);
+      req.headers['x-airbridge-pin'] = '1234';
+      assert.equal(isAuthorizedRequest(req, state), false);
+      assert.equal(getPinLockoutInfo(ip).locked, true);
+      resetPinAttempts(ip);
+    });
+
+    it('invalidates sessions when security settings change', () => {
+      const token = issueSession('10.0.0.44', 'device');
+      const req = { socket: { remoteAddress: '10.0.0.44' }, headers: { authorization: `Bearer ${token}` }, query: {} };
+      const state = { officeSecurity: { enabled: true, pin: '1234', requireApproval: false } };
+      assert.equal(isAuthorizedRequest(req, state), true);
+      rotateSessions();
+      assert.equal(isAuthorizedRequest(req, state), false);
+    });
     it('progressively locks out after 5 failed attempts', () => {
       const testIp = '10.0.0.42';
       resetPinAttempts(testIp);

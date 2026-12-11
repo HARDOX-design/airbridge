@@ -1,3 +1,4 @@
+import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { ExternalLink, Globe } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
@@ -39,7 +40,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     }
 
     try {
-      const res = await fetch('/api/open-url', {
+      const res = await fetch(serverUrl('/api/open-url'), {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ url: formattedUrl }),

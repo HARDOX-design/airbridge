@@ -1,3 +1,4 @@
+import { serverOrigin } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
@@ -158,7 +159,7 @@ export const Header: React.FC<HeaderProps> = ({
   const rawPairingUrl = serverInfo
     ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
     : typeof window !== 'undefined'
-    ? window.location.origin
+    ? serverOrigin()
     : '';
 
   const pairingUrl =
@@ -267,7 +268,7 @@ export const Header: React.FC<HeaderProps> = ({
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : 'AirBridge';
 
   const statusText = !isConnected
-    ? '...'
+    ? (window.location.protocol === 'chrome-extension:' ? 'Offline' : '...')
     : maxLimit > 0
     ? `${totalOnline}/${maxLimit}`
     : otherDevices.length > 0

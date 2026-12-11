@@ -169,6 +169,18 @@ npm start
 3. For other office laptops or desktop PCs, enter the host computer's displayed LAN IP (e.g., `http://192.168.1.X:5050`) in any modern web browser.
 4. If Office Room PIN protection is active, peers enter the 4-digit PIN (or join automatically via the camera QR scan).
 
+### Chrome extension on one host Mac
+
+Run [install-host-macos.command](extension/install-host-macos.command) once on the Mac that will host AirBridge. The setup uses this project's Node.js installation, server dependencies, and compiled frontend and registers a local helper for Chrome, Edge, Brave, and Chromium. Keep the project folder on this Mac.
+
+Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the [extension folder](extension). If AirBridge is already installed, reload the extension to enable its new native messaging permission.
+
+The dashboard opens after installation. The AirBridge toolbar icon opens a custom on/off switch: turning it on starts the local service and opens the dashboard; turning it off stops sharing and disables auto-start until you turn it on again. Live Clip uses Chrome's clipboard permissions and can be paused in the Transfer tab.
+
+Other phones and laptops on the same local network join by scanning **Pair** or opening the displayed LAN URL in their browsers. The host Mac must remain awake and connected to that network. Guest Wi-Fi isolation and host firewalls can prevent devices from reaching it.
+
+The folder includes the compiled dashboard. After editing the frontend, run `npm run build:extension` from the project root, then reload AirBridge on the Chrome extensions page.
+
 ---
 
 ## How to Uninstall

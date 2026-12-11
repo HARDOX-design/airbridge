@@ -1,3 +1,4 @@
+import { isLoopbackServer, serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import type { ToastInfo } from '../components/DynamicIsland';
@@ -263,12 +264,12 @@ export function useWebSocket() {
       return;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.host;
+    const endpoint = new URL(serverUrl('/ws'));
+    endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
     const pinPart = officePinRef.current ? `&pin=${encodeURIComponent(officePinRef.current)}` : '';
     const hostToken = getHostToken();
     const hostTokenPart = hostToken ? `&hostToken=${encodeURIComponent(hostToken)}` : '';
-    const wsUrl = `${protocol}//${host}/ws?id=${encodeURIComponent(myDeviceIdRef.current)}&name=${encodeURIComponent(deviceNameRef.current)}${pinPart}${hostTokenPart}`;
+    const wsUrl = `${endpoint}?id=${encodeURIComponent(myDeviceIdRef.current)}&name=${encodeURIComponent(deviceNameRef.current)}${pinPart}${hostTokenPart}`;
 
     try {
       const ws = new WebSocket(wsUrl);
@@ -292,10 +293,9 @@ export function useWebSocket() {
 
         // /api/battery reports the HOST machine, so only fetch it when this page
         // is opened on the host itself, never from a remote LAN browser.
-        const isHostPage = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
-        if (!batteryInfo && (isMac || isWindows) && isHostPage) {
+        if (!batteryInfo && (isMac || isWindows) && isLoopbackServer()) {
           try {
-            const res = await fetch('/api/battery', {
+            const res = await fetch(serverUrl('/api/battery'), {
               headers: officePinRef.current ? { 'x-airbridge-pin': officePinRef.current } : {},
             });
             if (res.ok) {
@@ -306,7 +306,7 @@ export function useWebSocket() {
         }
 
         // Refresh /api/info on every WS open/reconnect so hostToken stays valid across server restarts
-        fetch('/api/info', { headers: getAuthHeaders() })
+        fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
           .then((res) => (res.ok ? res.json() : null))
           .then((info) => {
             if (!info) return;
@@ -666,7 +666,7 @@ export function useWebSocket() {
 
     const refreshInfo = () => {
       // Fetch server info with auth headers (including deviceId, pin, and host token)
-      fetch('/api/info', { headers: getAuthHeaders() })
+      fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
         .then((res) => res.json())
         .then((info) => {
           setServerInfo(info);
@@ -729,7 +729,7 @@ export function useWebSocket() {
     const devName = deviceNameRef.current || getDeviceName();
 
     try {
-      const res = await fetch('/api/office/verify-pin', {
+      const res = await fetch(serverUrl('/api/office/verify-pin'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -780,7 +780,7 @@ export function useWebSocket() {
     try {
       const pinToSend = newPin || officePinRef.current;
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/office/configure', {
+      const res = await fetch(serverUrl('/api/office/configure'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ enabled, pin: pinToSend, requireApproval }),
@@ -829,7 +829,7 @@ export function useWebSocket() {
       const hostToken = localStorage.getItem('airbridge_host_token');
       if (hostToken) headers['x-airbridge-host-token'] = hostToken;
 
-      const res = await fetch('/api/office/approve-device', {
+      const res = await fetch(serverUrl('/api/office/approve-device'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ deviceId, approved }),
@@ -861,7 +861,15 @@ export function useWebSocket() {
 
   // Methods to trigger
   const sendClipboard = useCallback((text: string) => {
-    if (!text.trim()) return;
+    if (!text.trim()) return false;
+    if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
+      showToast('Clipboard sync is disabled by the room host', 'error');
+      return false;
+    }
+    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      showToast('Not connected to the room', 'error');
+      return false;
+    }
     const isUrl = /^https?:\/\//i.test(text.trim());
     const isPhone = /^\+?[0-9\s-]{7,15}$/.test(text.trim());
 
@@ -874,21 +882,9 @@ export function useWebSocket() {
       isPhone,
     };
 
-    setClipboardItems((prev) => {
-      const next = [item, ...prev.filter(c => c.text !== text).slice(0, 49)];
-      try {
-        localStorage.setItem('airbridge_clipboard_history', JSON.stringify(next));
-      } catch (e) {}
-      return next;
-    });
-
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'clipboard_sync',
-        payload: item,
-      }));
-    }
-  }, [deviceName]);
+    wsRef.current.send(JSON.stringify({ type: 'clipboard_sync', payload: item }));
+    return true;
+  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
 
   const clearClipboard = useCallback(() => {
     setClipboardItems([]);
@@ -900,7 +896,7 @@ export function useWebSocket() {
     }
     const headers = getAuthHeaders();
     if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-    fetch('/api/clipboard/clear', { method: 'POST', headers }).catch(() => {});
+    fetch(serverUrl('/api/clipboard/clear'), { method: 'POST', headers }).catch(() => {});
   }, []);
 
   const ringDevice = useCallback((target: 'android' | 'mac' | 'all') => {
@@ -939,7 +935,15 @@ export function useWebSocket() {
   }, []);
 
   const sendChatMessage = useCallback((text: string) => {
-    if (!text.trim()) return;
+    if (!text.trim()) return false;
+    if (!serverInfo?.isHost && !roomSettings.allowChat) {
+      showToast('Peer chat is disabled by the room host', 'error');
+      return false;
+    }
+    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      showToast('Not connected to the room', 'error');
+      return false;
+    }
     const newMsg: ChatMessage = {
       id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       text: text.trim(),
@@ -948,21 +952,9 @@ export function useWebSocket() {
       timestamp: Date.now(),
     };
 
-    setChatMessages((prev) => {
-      const next = [...prev, newMsg];
-      try {
-        localStorage.setItem('airbridge_chat_history', JSON.stringify(next));
-      } catch (e) {}
-      return next;
-    });
-
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'send_message',
-        payload: newMsg,
-      }));
-    }
-  }, [deviceName, myDeviceId]);
+    wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
+    return true;
+  }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
 
   const clearChat = useCallback(() => {
     setChatMessages([]);
@@ -974,7 +966,7 @@ export function useWebSocket() {
     }
     const headers = getAuthHeaders();
     if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-    fetch('/api/chat/clear', { method: 'POST', headers }).catch(() => {});
+    fetch(serverUrl('/api/chat/clear'), { method: 'POST', headers }).catch(() => {});
   }, []);
 
   // Customizable Room Settings (Room Name, Member Limit, Permissions)
@@ -983,7 +975,7 @@ export function useWebSocket() {
     setRoomSettings((prev) => ({ ...prev, ...patch }));
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/office/room-settings', {
+      const res = await fetch(serverUrl('/api/office/room-settings'), {
         method: 'POST',
         headers,
         body: JSON.stringify(patch),
@@ -1006,7 +998,7 @@ export function useWebSocket() {
   const kickDevice = useCallback(async (deviceId: string): Promise<boolean> => {
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/office/kick-device', {
+      const res = await fetch(serverUrl('/api/office/kick-device'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ deviceId }),

@@ -1,3 +1,4 @@
+import { serverUrl } from './utils/serverUrl';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
@@ -197,9 +198,7 @@ export const App: React.FC = () => {
       try {
         const text = await navigator.clipboard.readText();
         if (text && text.trim() && text !== lastSyncedClipRef.current) {
-          lastSyncedClipRef.current = text;
-          sendClipboard(text);
-          showToast('Auto-synced clipboard', 'info');
+          if (sendClipboard(text)) lastSyncedClipRef.current = text;
         }
       } catch (_) {}
     };
@@ -250,11 +249,15 @@ export const App: React.FC = () => {
       e.preventDefault();
     };
 
-    const handleDrop = async (e: DragEvent) => {
-      e.preventDefault();
+    const clearGlobalDragging = () => {
       dragCounter = 0;
       setIsGlobalDragging(false);
-      if (e.dataTransfer) {
+    };
+
+    const handleDrop = async (e: DragEvent) => {
+      e.preventDefault();
+      if (!e.dataTransfer) return;
+      try {
         const scanned = await scanDataTransferItems(e.dataTransfer.items);
         if (scanned.length > 0) {
           handleGlobalUpload(scanned);
@@ -263,18 +266,22 @@ export const App: React.FC = () => {
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
           handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
         }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
       }
     };
 
     window.addEventListener('dragenter', handleDragEnter);
     window.addEventListener('dragleave', handleDragLeave);
     window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('drop', clearGlobalDragging, true);
     window.addEventListener('drop', handleDrop);
 
     return () => {
       window.removeEventListener('dragenter', handleDragEnter);
       window.removeEventListener('dragleave', handleDragLeave);
       window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('drop', clearGlobalDragging, true);
       window.removeEventListener('drop', handleDrop);
     };
   }, [deviceName]);
@@ -442,7 +449,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      fetch('/api/files', { headers: getAuthHeaders() })
+      fetch(serverUrl('/api/files'), { headers: getAuthHeaders() })
         .then((r) => r.json())
         .then((d) => {
           if (d.files && Array.isArray(d.files)) {
@@ -737,6 +744,7 @@ export const App: React.FC = () => {
               onOpenQR={() => setIsQrOpen(true)}
               onRingDevice={ringDevice}
               onDropFiles={handleGlobalUpload}
+              showToast={(message) => showToast(message, 'error')}
               onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
               compactStage={uiPrefs.compactStage}
               uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
@@ -789,18 +797,20 @@ export const App: React.FC = () => {
                       const pasted = e.clipboardData?.getData('text');
                       if (pasted && pasted.trim()) {
                         e.preventDefault();
-                        lastSyncedClipRef.current = pasted;
-                        sendClipboard(pasted);
-                        setQuickPasteDraft('');
-                        showToast(`Synced to ${getHostLabel(serverInfo)}`, 'success');
+                        if (sendClipboard(pasted)) {
+                          lastSyncedClipRef.current = pasted;
+                          setQuickPasteDraft('');
+                        } else {
+                          setQuickPasteDraft(pasted);
+                        }
                       }
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && quickPasteDraft.trim()) {
-                        lastSyncedClipRef.current = quickPasteDraft;
-                        sendClipboard(quickPasteDraft);
-                        setQuickPasteDraft('');
-                        showToast('Synced to clipboard', 'success');
+                        if (sendClipboard(quickPasteDraft)) {
+                          lastSyncedClipRef.current = quickPasteDraft;
+                          setQuickPasteDraft('');
+                        }
                       }
                     }}
                     placeholder={

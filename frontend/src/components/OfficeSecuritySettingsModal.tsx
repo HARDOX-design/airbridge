@@ -1,3 +1,4 @@
+import { serverOrigin } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
@@ -120,7 +121,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const quickJoinUrl = serverUrl 
     ? `${serverUrl}/?pin=${encodeURIComponent(officePin || customPin)}`
     : typeof window !== 'undefined'
-    ? `${window.location.origin}/?pin=${encodeURIComponent(officePin || customPin)}`
+    ? `${serverOrigin()}/?pin=${encodeURIComponent(officePin || customPin)}`
     : '';
 
   const handleToggle = async () => {

@@ -1,3 +1,4 @@
+import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -83,7 +84,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const fetchFiles = async () => {
     try {
       const headers = getAuthHeaders();
-      const res = await fetch('/api/files', { headers });
+      const res = await fetch(serverUrl('/api/files'), { headers });
       if (res.ok) {
         const data = await res.json();
         const filesList = data.files || [];
@@ -120,14 +121,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const executeDelete = async (filename: string) => {
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      let res = await fetch('/api/files/delete', {
+      let res = await fetch(serverUrl('/api/files/delete'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ filename }),
       });
 
       if (!res.ok) {
-        res = await fetch(`/api/files/${encodeURIComponent(filename)}`, {
+        res = await fetch(serverUrl(`/api/files/${encodeURIComponent(filename)}`), {
           method: 'DELETE',
           headers,
         });
@@ -175,7 +176,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     const toDelete = Array.from(selectedFiles);
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/files/bulk-delete', {
+      const res = await fetch(serverUrl('/api/files/bulk-delete'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ filenames: toDelete }),
@@ -201,7 +202,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const handleOpenInFinder = async (filename?: string) => {
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/open-in-finder', {
+      const res = await fetch(serverUrl('/api/open-in-finder'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ filename }),
@@ -710,7 +711,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     style={{ border: '1px solid var(--border)' }}
                   >
                     <img
-                      src={file.path}
+                      src={serverUrl(file.path)}
                       alt={file.name}
                       className="w-full h-full object-cover"
                       loading="lazy"

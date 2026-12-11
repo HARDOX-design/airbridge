@@ -11,7 +11,7 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
-import { scanDataTransferItems, extractFilesFromList, pickAndTraverseDirectory, type TraversedFile } from '../utils/folderUpload';
+import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
@@ -40,6 +40,7 @@ interface AirDropRadarProps {
   onOpenQR: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
+  showToast: (message: string) => void;
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
   uploadsDisabled?: boolean;
@@ -57,6 +58,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onClearTargetDevices,
   onRingDevice,
   onDropFiles,
+  showToast,
   onOpenCameraSnap,
   compactStage = false,
   uploadsDisabled = false,
@@ -84,7 +86,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     e.stopPropagation();
     setIsDraggingStage(false);
     setHoveredTargetPeerId(null);
-    if (e.dataTransfer) {
+    try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
       if (scanned.length > 0) {
         onDropFiles(scanned, false, [targetDeviceId]);
@@ -93,13 +95,16 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false, [targetDeviceId]);
       }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
     }
   };
 
   const handleStageDrop = async (e: React.DragEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     setIsDraggingStage(false);
-    if (e.dataTransfer) {
+    try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
       if (scanned.length > 0) {
         onDropFiles(scanned, false);
@@ -108,6 +113,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false);
       }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
     }
   };
 
@@ -123,15 +130,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     }
   };
 
-  const handlePickFolder = async () => {
-    const scanned = await pickAndTraverseDirectory();
-    if (scanned !== null) {
-      if (scanned.length > 0) {
-        onDropFiles(scanned, true);
-      }
-      return;
-    }
-
+  const handlePickFolder = () => {
+    // File inputs retain names that native directory handles can filter on macOS.
     if (folderInputRef.current) {
       folderInputRef.current.value = '';
       (folderInputRef.current as any).webkitdirectory = true;

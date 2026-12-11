@@ -8,6 +8,12 @@ const {
   issueSession,
   getNormalizedRemoteAddress,
   getClientDeviceId,
+  extractVerifiedSession,
+  verifySessionToken,
+  isCurrentSession,
+  isSessionApproved,
+  setSessionApproval,
+  rotateSessions,
 } = require('../middleware/auth');
 
 function createOfficeRouter(options) {
@@ -26,7 +32,8 @@ function createOfficeRouter(options) {
 
     const deviceId = getClientDeviceId(req);
     const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
-    const isApproved = Boolean(deviceId && approvedList.includes(deviceId));
+    const session = extractVerifiedSession(req);
+    const isApproved = Boolean(deviceId && approvedList.includes(deviceId) && isCurrentSession(session) && isSessionApproved(session, state));
 
     return res.json({
       approved: isApproved,
@@ -92,9 +99,11 @@ function createOfficeRouter(options) {
       // If host has enabled "Require Approval" for non-host peers:
       if (state.officeSecurity.requireApproval && !isHost) {
         const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
-        if (deviceId && approvedList.includes(deviceId)) {
+        const currentSession = extractVerifiedSession(req);
+        if (deviceId && approvedList.includes(deviceId) && isCurrentSession(currentSession) && isSessionApproved(currentSession, state)) {
           // Already approved!
           const token = issueSession(ip, deviceId);
+          setSessionApproval(deviceId, verifySessionToken(token).sessionId, true);
           res.cookie('airbridge_session', token, {
             httpOnly: true,
             sameSite: 'strict',
@@ -105,6 +114,9 @@ function createOfficeRouter(options) {
 
         // Register pending approval request and notify host via WebSocket
         if (deviceId) {
+          const token = issueSession(ip, deviceId);
+          const sessionId = verifySessionToken(token).sessionId;
+          res.cookie('airbridge_session', token, { httpOnly: true, sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000 });
           if (!Array.isArray(state.pendingApprovalRequests)) {
             state.pendingApprovalRequests = [];
           }
@@ -115,11 +127,13 @@ function createOfficeRouter(options) {
               name: deviceName,
               ip,
               requestedAt: Date.now(),
+              sessionId,
             });
           } else {
             existing.name = deviceName;
             existing.ip = ip;
             existing.requestedAt = Date.now();
+            existing.sessionId = sessionId;
           }
           await stateStore.save();
           broadcast({
@@ -183,7 +197,10 @@ function createOfficeRouter(options) {
     if (!Array.isArray(state.approvedDevices)) state.approvedDevices = [];
     if (!Array.isArray(state.pendingApprovalRequests)) state.pendingApprovalRequests = [];
 
+    const pending = state.pendingApprovalRequests.find(r => r.id === deviceId);
+    if (approved && !pending?.sessionId) return res.status(400).json({ error: 'No pending session for this device' });
     state.pendingApprovalRequests = state.pendingApprovalRequests.filter(r => r.id !== deviceId);
+    setSessionApproval(deviceId, pending?.sessionId, Boolean(approved));
 
     if (approved) {
       if (!state.approvedDevices.includes(deviceId)) {
@@ -215,6 +232,7 @@ function createOfficeRouter(options) {
 
     const state = stateStore.getState();
     state.approvedDevices = (state.approvedDevices || []).filter(id => id !== deviceId);
+    setSessionApproval(deviceId, null, false);
     await stateStore.save();
 
     broadcast({
@@ -233,6 +251,7 @@ function createOfficeRouter(options) {
 
     const state = stateStore.getState();
     const { enabled, regenerate, pin, requireApproval } = req.body || {};
+    const previousSecurity = JSON.stringify(state.officeSecurity);
 
     if (typeof enabled === 'boolean') {
       state.officeSecurity.enabled = enabled;
@@ -256,10 +275,13 @@ function createOfficeRouter(options) {
       }
     }
 
+    const securityChanged = previousSecurity !== JSON.stringify(state.officeSecurity);
+    if (securityChanged) rotateSessions();
     await stateStore.save();
 
     broadcast({
       type: 'office_security_updated',
+      reauthenticate: securityChanged,
       officeSecurity: {
         enabled: state.officeSecurity.enabled,
         pin: state.officeSecurity.pin,
@@ -337,6 +359,7 @@ function createOfficeRouter(options) {
 
     const state = stateStore.getState();
     state.approvedDevices = (state.approvedDevices || []).filter(id => id !== deviceId);
+    setSessionApproval(deviceId, null, false);
     state.pendingApprovalRequests = (state.pendingApprovalRequests || []).filter(r => r.id !== deviceId);
     await stateStore.save();
 

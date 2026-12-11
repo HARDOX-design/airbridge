@@ -1,3 +1,4 @@
+import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
@@ -41,7 +42,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     const interval = setInterval(async () => {
       try {
         const headers = getAuthHeaders();
-        const res = await fetch('/api/office/approval-status', { headers });
+        const res = await fetch(serverUrl('/api/office/approval-status'), { headers });
         if (res.ok) {
           const data = await res.json();
           if (data.approved && isMounted) {

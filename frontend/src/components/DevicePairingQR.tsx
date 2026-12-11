@@ -1,3 +1,4 @@
+import { serverOrigin } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
@@ -46,7 +47,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 
   const baseUrl = serverInfo
     ? `http://${activeIp}:${serverInfo.port}`
-    : typeof window !== 'undefined' ? window.location.origin : '';
+    : typeof window !== 'undefined' ? serverOrigin() : '';
 
   const currentUrl = officeSecurityEnabled && officePin
     ? `${baseUrl}/?pin=${encodeURIComponent(officePin)}`

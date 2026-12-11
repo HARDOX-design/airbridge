@@ -1,3 +1,4 @@
+import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2 } from 'lucide-react';
@@ -10,7 +11,7 @@ import { getAuthHeaders } from '../utils/device';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
-  onSendClipboard: (text: string) => void;
+  onSendClipboard: (text: string) => boolean;
   onClearClipboard?: () => void;
   isAndroid: boolean;
   isMac: boolean;
@@ -37,9 +38,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (inputText.trim()) {
-      onSendClipboard(inputText);
-      setInputText('');
-      showToast('Synced across devices');
+      if (onSendClipboard(inputText)) setInputText('');
     }
   };
 
@@ -56,7 +55,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
   const handleOpenRemoteMacUrl = async (url: string) => {
     try {
-      const res = await fetch('/api/open-url', {
+      const res = await fetch(serverUrl('/api/open-url'), {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ url }),
