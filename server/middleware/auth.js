@@ -439,15 +439,18 @@ function isAuthorizedRequest(req, state) {
   if (!isPinAuthed) {
     const rawPin = (req.headers['x-airbridge-pin'] || req.query.pin || (req.body && req.body.pin) || '');
     const clientPin = typeof rawPin === 'string' ? rawPin.trim() : String(rawPin).trim();
-    if (clientPin) {
-      const ip = getNormalizedRemoteAddress(req);
-      if (getPinLockoutInfo(ip).locked) return false;
-      if (verifyPinTimingSafe(clientPin, state.officeSecurity.pin)) {
-        resetPinAttempts(ip);
-        isPinAuthed = true;
-      } else {
-        recordFailedPinAttempt(ip);
-      }
+    const ip = getNormalizedRemoteAddress(req);
+    if (getPinLockoutInfo(ip).locked) return false;
+
+    // Always compare the supplied value, including an empty PIN. Keeping the
+    // comparison outside a user-controlled presence check avoids treating the
+    // presence of input as an authorization guard.
+    const pinMatches = verifyPinTimingSafe(clientPin, state.officeSecurity.pin);
+    if (pinMatches) {
+      resetPinAttempts(ip);
+      isPinAuthed = true;
+    } else if (clientPin.length > 0) {
+      recordFailedPinAttempt(ip);
     }
   }
 

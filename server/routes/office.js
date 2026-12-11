@@ -100,22 +100,26 @@ function createOfficeRouter(options) {
       if (state.officeSecurity.requireApproval && !isHost) {
         const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
         const currentSession = extractVerifiedSession(req);
-        if (deviceId && approvedList.includes(deviceId) && isCurrentSession(currentSession) && isSessionApproved(currentSession, state)) {
+        const approvedSessionDeviceId = isCurrentSession(currentSession) ? currentSession.deviceId : null;
+        if (approvedSessionDeviceId && approvedList.includes(approvedSessionDeviceId) && isSessionApproved(currentSession, state)) {
           // Already approved!
-          const token = issueSession(ip, deviceId);
-          setSessionApproval(deviceId, verifySessionToken(token).sessionId, true);
+          const token = issueSession(ip, approvedSessionDeviceId);
+          setSessionApproval(approvedSessionDeviceId, verifySessionToken(token).sessionId, true);
           res.cookie('airbridge_session', token, {
             httpOnly: true,
             sameSite: 'strict',
             maxAge: 24 * 60 * 60 * 1000,
           });
-          return res.json({ success: true, enabled: true, approved: true, token, deviceId });
+          return res.json({ success: true, enabled: true, approved: true, token, deviceId: approvedSessionDeviceId });
         }
 
         // Register pending approval request and notify host via WebSocket
+        // A pending token is not an authorization grant: office middleware
+        // still requires an approved session before allowing protected access.
+        const token = issueSession(ip, deviceId);
+        const pendingSession = verifySessionToken(token);
         if (deviceId) {
-          const token = issueSession(ip, deviceId);
-          const sessionId = verifySessionToken(token).sessionId;
+          const sessionId = pendingSession.sessionId;
           res.cookie('airbridge_session', token, { httpOnly: true, sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000 });
           if (!Array.isArray(state.pendingApprovalRequests)) {
             state.pendingApprovalRequests = [];

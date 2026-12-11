@@ -84,9 +84,26 @@ function probeAirBridge(deadline) {
 function readConfig() {
   const configPath = path.join(__dirname, 'config.json');
   let config;
+  let configFd;
   try {
-    if (fs.statSync(configPath).size > 16 * 1024) throw new Error('Invalid config');
-    config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    // Open once and validate/read the same file descriptor to avoid a path
+    // replacement between the size check and the read.
+    configFd = fs.openSync(configPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    const configStats = fs.fstatSync(configFd);
+    const maxConfigBytes = 16 * 1024;
+    if (!configStats.isFile() || configStats.size > maxConfigBytes) throw new Error('Invalid config');
+
+    const chunks = [];
+    const buffer = Buffer.alloc(4096);
+    let totalBytes = 0;
+    while (totalBytes <= maxConfigBytes) {
+      const bytesRead = fs.readSync(configFd, buffer, 0, Math.min(buffer.length, maxConfigBytes + 1 - totalBytes), null);
+      if (bytesRead === 0) break;
+      totalBytes += bytesRead;
+      if (totalBytes > maxConfigBytes) throw new Error('Invalid config');
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    config = JSON.parse(Buffer.concat(chunks, totalBytes).toString('utf8'));
     const expectedPlist = path.join(os.homedir(), 'Library', 'LaunchAgents', `${SERVICE_LABEL}.plist`);
     if (
       !config || config.serviceLabel !== SERVICE_LABEL ||
@@ -99,6 +116,10 @@ function readConfig() {
     if (!fs.statSync(config.servicePlist).isFile()) throw new Error('Missing service');
   } catch {
     throw new Error('AirBridge helper setup is incomplete. Run the AirBridge extension setup again.');
+  } finally {
+    if (configFd !== undefined) {
+      try { fs.closeSync(configFd); } catch { /* The config read result is already determined. */ }
+    }
   }
   return config;
 }
