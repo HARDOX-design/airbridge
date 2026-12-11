@@ -1,326 +1,142 @@
-# AirBridge: Open-Source AirDrop Alternative & Multi-Device Continuity Bridge
+# AirBridge
 
-<div align="center">
+Share files, folders, clipboard text, and messages between devices on the same local network. One computer runs the AirBridge server; other devices join from a browser. AirBridge does not require a cloud account or relay.
 
-<img src="docs/screenshots/app-icon.png" width="128" height="128" alt="AirBridge Open-Source AirDrop Alternative App Icon" style="border-radius: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.4);" />
+[![CI](https://github.com/ursishant/airbridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ursishant/airbridge/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/ursishant/airbridge/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/ursishant/airbridge/actions/workflows/codeql.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-### High-Speed Local Wi-Fi File Transfer & Clipboard Sync for Windows, macOS, Android, iOS, and Linux
+![AirBridge transfer dashboard](docs/screenshots/desktop-dark.png)
 
-*Zero client app installation • Direct gigabit LAN file transfer (10GB+) • Office Wi-Fi PIN security • Live clipboard sync • Cross-platform AirDrop alternative*
+## What AirBridge does
 
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-black.svg)](#)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![React](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=black)](https://react.dev/)
-[![TailwindCSS](https://img.shields.io/badge/Tailwind-CSS-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
+- Transfers files and folders through a browser, with progress, chunked uploads, and retry handling.
+- Keeps received files in a shared folder on the host computer; peers download files to their own browser download location.
+- Shares clipboard text and chat messages with connected devices in real time.
+- Provides room controls for the room name, participant limit, and upload, clipboard, and chat permissions.
+- Supports optional Room PIN protection, host approval, and sharing files with selected devices.
+- Includes a Tools view for actions such as ringing a connected phone and playing a sound on the host.
 
-<br />
+AirBridge uses a host-and-browser model: connected devices send requests to the host computer. File transfers and room messages do not pass through an AirBridge cloud service.
 
-<!-- Zero-Install Setup Flow Pipeline -->
-<div align="center">
-  <img src="docs/screenshots/quickstart-steps.svg" alt="AirBridge Zero-Install Setup Pipeline: 01 Start on Laptop -> 02 Scan QR on Phone -> 03 Beam & Sync Instantly" width="100%" />
-</div>
+## How it works
 
-<br />
+1. Start AirBridge on one computer.
+2. Connect phones and other computers to the same Wi-Fi or LAN.
+3. Scan the pairing QR code or open the host's local network address in a browser.
 
-| Dark Mode (Dynamic Island & Center Stage) | Light Mode (Adaptive Dynamic Island) |
-|:---:|:---:|
-| ![AirBridge Dark Mode UI showing Dynamic Island and local Wi-Fi file dropzone](docs/screenshots/desktop-dark.png) | ![AirBridge Light Mode UI showing adaptive Dynamic Island and file vault](docs/screenshots/desktop-light.png) |
+The server listens on port 5050 by default and prints the local address when it starts. The host must stay awake and connected to the network while other devices are using it.
 
-| Dynamic Island (Room Limits & Controls) | Office Wi-Fi Security & PIN Shield |
-|:---:|:---:|
-| ![AirBridge Expanded Dynamic Island with room capacity limits and permissions](docs/screenshots/dynamic-island-expanded.png) | ![AirBridge Office Wi-Fi Security Shield and 4-digit Room PIN modal](docs/screenshots/office-security-modal.png) |
+## Quick start
 
-| Direct LAN Peer Chat |
-|:---:|
-| <img src="docs/screenshots/chat-dark.png" width="760" alt="AirBridge Direct LAN Peer Chat between macOS, Windows, and Android" /> |
+### Requirements
 
-</div>
+- Windows, macOS, or Linux for the host computer.
+- Node.js 20.19+ or 22.12+ and npm.
+- A modern browser on each connected device.
+- The host and connected devices must be able to reach each other on the local network.
 
----
+Internet access is needed to install npm dependencies. Once installed, AirBridge can be used on a local network without internet access.
 
-## Overview
+### Install and run
 
-In modern office and home environments, teams often work across diverse operating systems: Windows desktop PCs, MacBooks, Android devices, iPhones, and Linux workstations. Transferring large nested folders, sharing code archives, or copying text across devices usually means uploading to slow cloud storage, sending files via chat apps, or struggling with proprietary AirDrop limitations that exclude Windows and Android.
+    git clone https://github.com/ursishant/airbridge.git
+    cd airbridge
+    npm run setup
+    npm start
 
-AirBridge solves this friction. It runs a native host daemon on Windows, macOS, or Linux, and connects all local devices over high-speed local Wi-Fi or Ethernet. Devices connect instantly via browser without installing native client apps.
+npm run setup installs the server and frontend dependencies and builds the browser app. npm start runs the host server. Open http://localhost:5050 on the host, or use the QR code and local network address printed in the terminal to connect other devices.
 
-- **Cross-Platform Mesh**: Seamlessly transfer files and text between Windows PCs, MacBooks, Android smartphones, iPhones, and Linux systems.
-- **Zero Client App Installation**: Any smartphone, tablet, or desktop connects instantly by scanning a QR code or visiting the local LAN address.
-- **High-Speed Local LAN Transfer**: Files stream directly over local gigabit Wi-Fi or Ethernet at wire speed (50 to 100+ MB/s), completely bypassing cloud quotas and external bandwidth caps.
-- **Office Room PIN Security**: In shared office Wi-Fi networks where multiple computers and guests share the same subnet, an optional 4-digit Room PIN ensures only authorized team members can access the shared vault.
-- **Full Recursive Folder Beaming**: Drag and drop nested directories (1,000+ files) with full folder hierarchies preserved on disk.
-- **Native File Manager Integration**: Reveal beamed files directly in Windows File Explorer (`explorer.exe /select,`), macOS Finder (`open -R`), or Linux file managers.
-- **100% Private & Direct**: All traffic remains strictly within your local network. Zero cloud relays, zero third-party telemetry.
-- **Always-On Background Service**: Includes Windows autostart service (`install-service-windows.bat`) and macOS `launchd` daemon (`install-service.sh`) consuming under 25MB RAM.
+Windows users can also run start.bat or start.ps1. macOS and Linux users can run ./start.sh.
 
----
+### Connect another device
 
-## Core Capabilities
+- Scan the QR code shown by AirBridge, or
+- Open the host's printed local URL (for example, http://192.168.1.25:5050) on a phone or computer on the same network.
 
-### 1. Multi-Device LAN File & Folder Sharing
-- **Recursive Folder Engine**: Preserves complete directory trees during upload and download.
-- **Large File Streaming**: Resumable chunked pipeline reliably beams multi-gigabyte video archives and ISO images up to 10GB+.
-- **Vault Archive & Bulk Deletion**: Grid and list views with file previews, on-demand ZIP archive compilation, single-file downloads, and multi-file bulk deletion with select-all bar.
-- **Native OS Reveal**: Click Explorer on Windows or Finder on macOS to highlight files directly in their folder.
+The extension is not needed on connected phones or peer computers.
 
-### 2. Dynamic Island Hub, Room Limits & Full Customization
-- **Theme-Adaptive Floating Dynamic Island**: Smoothly switches between a crisp frosted white capsule in Light Mode and deep obsidian in Dark Mode, expanding into a tabbed control hub (`Overview`, `Room & Limit`, `Customize`) and showing live upload progress and toast notifications.
-- **Customizable Room Capacity**: Hosts can rename the room, set an exact people limit (`Unlimited` or `1` to `100` participants) enforced over WebSocket and HTTP, kick devices, and toggle room-wide File Uploads, Clipboard Sync, or Peer Chat permissions in real time.
-- **UI Personalization**: Live accent color switcher, Light/Dark mode, confetti toggle, alert sound mute, drop-zone density, and a `Cmd+K` / `Ctrl+K` Command Palette.
+## Optional Chrome extension for the host
 
-### 3. Office Wi-Fi Security, Room PIN & Host Approval Whitelist
-- **Subnet Privacy**: Protects your shared files and clipboard from unauthorized devices on shared office or co-working Wi-Fi networks.
-- **4-Digit Room PIN & HMAC Sessions**: Constant-time PIN verification (`crypto.timingSafeEqual`) with cryptographic HMAC-signed session cookies (`httpOnly`, `sameSite=strict`) and per-boot host secret validation.
-- **Host Approval Whitelist & Targeted Peer Sharing**: Restrict access to manually approved colleagues, isolate individual file transfers to selected peers with download quotas/expiry, and prevent device-ID spoofing across LAN IPs.
-- **Progressive Brute-Force Rate Limiting**: Exponential lockout on PIN and WebSocket upgrade endpoints mitigates automated subnet probing.
+The extension adds a toolbar popup with a custom On/Off switch for the local AirBridge server. Install it on the host computer only; other devices continue to connect through their browser.
 
-### 4. Universal Live Clipboard, Peer Chat & Quick Look
-- **Instant Clipboard Sync**: Text, URLs, code snippets, or tokens copied on any connected device sync immediately via WebSockets.
-- **Direct LAN Peer Chat**: Focused messaging stream with peer online status, Ring/Ping controls, copyable snippets, and remote URL link cards.
-- **Quick Look Previews**: In-browser preview modal for images (with zoom), video, audio, PDFs, and source code/text files, plus sandboxed raw file headers (`nosniff`, `sandbox` CSP for HTML/SVG).
+The native host helper currently supports macOS. The extension can be loaded in Chrome and compatible Chromium browsers; the setup script registers the helper with Chrome and with installed Edge, Brave, or Chromium browsers.
 
-### 5. Hardware Remote Tools
-- **Find My Phone**: Trigger haptic vibration patterns on connected Android devices.
-- **Host Ping Alert**: Send an acoustic chime to your host computer (using Windows console tone or macOS alert).
-- **Battery Telemetry**: Real-time host battery reporting via Windows CIM (`Win32_Battery`) and macOS `pmset`.
+1. From the repository folder, install dependencies and build the app if you have not already:
 
----
+       npm run setup
 
-## Mobile Experience (Android & iOS)
+2. Install the macOS native messaging helper:
 
-<div align="center">
+       bash extension/install-host-macos.command
 
-| Mobile Dark Mode | Mobile Light Mode |
-|:---:|:---:|
-| <img src="docs/screenshots/mobile-dark.png" width="280" alt="Mobile Dark View" /> | <img src="docs/screenshots/mobile-light.png" width="280" alt="Mobile Light View" /> |
+3. In Chrome, open chrome://extensions, turn on Developer mode, select Load unpacked, and choose the repository's extension/ folder.
+4. Click the AirBridge toolbar icon and use the switch to start or stop the extension-managed server. When it is on, use Open dashboard to open AirBridge.
 
-</div>
+If the extension is already loaded, reload it from chrome://extensions after installing the helper. Keep the repository in its current location; the helper uses that path to launch the server. To rebuild the extension dashboard after frontend changes, run npm run build:extension, then reload the extension.
 
----
+The extension is currently loaded as an unpacked development extension; it is not distributed through the Chrome Web Store. The extension's switch controls the service it starts. If you started AirBridge separately from a terminal or service script, stop it from that launcher instead.
 
-## Getting Started
+## Features
 
-### System Requirements
-- **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
-- **Node.js**: v18.0 or newer.
-- **Network**: All devices connected to the same local Wi-Fi router, office LAN switch, or mobile hotspot.
+| Area | Includes |
+| --- | --- |
+| Transfer | File and folder uploads, downloads, folder structure preservation, progress, and ZIP downloads |
+| Clipboard | Shared clipboard history and sending text between connected devices |
+| Chat | Real-time room messages |
+| Room controls | Room name, participant limit, and upload, clipboard, and chat permissions |
+| Access | Optional Room PIN, host approval, and per-file recipient, expiry, and download limits |
+| Tools | Ring a connected phone, play a sound on the host, and open a URL on the host |
 
----
+Browser and operating-system support varies. Clipboard access, folder selection, large downloads, and device actions depend on the browser and device.
 
-### Step 1: Installation
+## Files and transfer limits
 
-```bash
-# Clone the repository
-git clone https://github.com/ursishant/airbridge.git
-cd airbridge
+Received files are stored on the host in:
 
-# Install dependencies and build production frontend
-npm run setup
-```
+- macOS and Linux: ~/Downloads/AirBridge
+- Windows: %USERPROFILE%\Downloads\AirBridge
 
----
+Set AIRBRIDGE_UPLOADS_DIR before starting AirBridge to choose a different storage folder.
 
-### Step 2: Running AirBridge
+AirBridge does not impose a small fixed per-file quota. Practical limits depend on free space on the host, the host filesystem, and the sender and receiver browsers. Uploads are sent in chunks; the server accepts chunks up to 64 MiB and checks free space for each request using a 256 MiB safety margin. Concurrent uploads can still consume available storage. Large downloads can be limited by browser or mobile-device behavior.
 
-#### On Windows
+Temporary chunks are stored in the operating system's temporary folder and abandoned chunks are cleaned up automatically.
 
-**Option A: 24/7 Background Service (Recommended)**
-```cmd
-install-service-windows.bat
-```
-- Automatically registers AirBridge in the Windows Startup folder.
-- Runs silently in the background consuming under 25MB RAM.
-- To uninstall: run `uninstall-service-windows.bat`.
+## Privacy and security
 
-**Option B: Interactive Launcher (Command Prompt or PowerShell)**
-```cmd
-start.bat
-```
-Or with PowerShell:
-```powershell
-.\start.ps1
-```
+- AirBridge does not require a cloud account or cloud relay. The host and peers communicate over the local network.
+- The server listens on the host's network interfaces. Devices that can reach it may access the room while protection is disabled.
+- Room PIN protection is off by default. On a shared or untrusted Wi-Fi network, enable Room Protection and consider requiring host approval for devices.
+- The default local address uses HTTP. The server may also provide a local HTTPS address when certificate setup is available; browsers may show a warning for its self-signed certificate.
+- Keep the host firewall enabled, allow access only on networks you trust, and do not expose the AirBridge port to the public internet.
 
-#### On macOS & Linux
+Chat and clipboard history are stored in the host's AirBridge application data. The default application data locations are:
 
-**Option A: 24/7 Background Daemon (macOS)**
-```bash
-./install-service.sh
-```
-- Runs via native macOS `launchd`.
-- To uninstall: run `./uninstall-service.sh`.
+- macOS: ~/Library/Application Support/AirBridge
+- Windows: %APPDATA%\AirBridge
+- Linux: $XDG_CONFIG_HOME/airbridge, or ~/.config/airbridge when XDG_CONFIG_HOME is not set
 
-**Option B: Interactive Launcher**
-```bash
-./start.sh
-```
-Or directly:
-```bash
-npm start
-```
+## Run in the background
 
----
+These scripts are optional. Running npm start in a terminal is enough for normal use.
 
-### Step 3: Pairing Devices in the Office
+| Host | Install/start at login | Remove |
+| --- | --- | --- |
+| macOS | ./install-service.sh | ./uninstall-service.sh |
+| Windows | install-service-windows.bat | uninstall-service-windows.bat |
+| Linux | Run npm start in a terminal | Press Ctrl+C |
 
-1. On your host computer, open `http://localhost:5050` and view the pairing QR code.
-2. Scan the QR code with any mobile camera (Android Camera, Google Lens, or iOS Camera).
-3. For other office laptops or desktop PCs, enter the host computer's displayed LAN IP (e.g., `http://192.168.1.X:5050`) in any modern web browser.
-4. If Office Room PIN protection is active, peers enter the 4-digit PIN (or join automatically via the camera QR scan).
+## Development
 
-### Chrome extension on one host Mac
+    npm start                         # Start the server
+    npm run build                     # Build the web app
+    npm run build:extension           # Build the extension dashboard
+    npm --prefix server test          # Run server tests
+    npm --prefix frontend run lint    # Lint the frontend
 
-Run [install-host-macos.command](extension/install-host-macos.command) once on the Mac that will host AirBridge. The setup uses this project's Node.js installation, server dependencies, and compiled frontend and registers a local helper for Chrome, Edge, Brave, and Chromium. Keep the project folder on this Mac.
-
-Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the [extension folder](extension). If AirBridge is already installed, reload the extension to enable its new native messaging permission.
-
-The dashboard opens after installation. The AirBridge toolbar icon opens a custom on/off switch: turning it on starts the local service and opens the dashboard; turning it off stops sharing and disables auto-start until you turn it on again. Live Clip uses Chrome's clipboard permissions and can be paused in the Transfer tab.
-
-Other phones and laptops on the same local network join by scanning **Pair** or opening the displayed LAN URL in their browsers. The host Mac must remain awake and connected to that network. Guest Wi-Fi isolation and host firewalls can prevent devices from reaching it.
-
-The folder includes the compiled dashboard. After editing the frontend, run `npm run build:extension` from the project root, then reload AirBridge on the Chrome extensions page.
-
----
-
-## How to Uninstall
-
-If you ever wish to stop or completely remove AirBridge from your system:
-
-### 1. Stop & Remove Background Auto-Start Service
-
-- **On macOS**:
-  ```bash
-  ./uninstall-service.sh
-  ```
-  *Stops the background daemon, unloads `launchd`, removes `~/Library/LaunchAgents/com.airbridge.server.plist`, and frees port `5050`.*
-
-- **On Windows**:
-  ```cmd
-  uninstall-service-windows.bat
-  ```
-  *Removes the startup task from `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup` and stops the background process.*
-
-- **On Linux / Terminal Mode**:
-  If running interactively (`./start.sh` or `npm start`), press `Ctrl + C` in your terminal.
-
-### 2. Remove Repository & Saved Data (Optional)
-
-- To remove the cloned project directory:
-  ```bash
-  rm -rf airbridge
-  ```
-- To remove received files from disk:
-  - **macOS / Linux**: `rm -rf ~/Downloads/AirBridge`
-  - **Windows**: Delete the `AirBridge` folder in your `Downloads` directory.
-
----
-
-## File Storage Locations
-
-- **Windows**: `%USERPROFILE%\Downloads\AirBridge` (or fallback to `./uploads`)
-- **macOS**: `~/Downloads/AirBridge`
-- **Linux**: `~/Downloads/AirBridge`
-
----
-
-## System Architecture
-
-```
-+-------------------------------------------------------------------+
-|                        Local Wi-Fi / LAN                          |
-+-------------------------------------------------------------------+
-        |                          |                         |
-        v                          v                         v
-+------------------+      +------------------+      +------------------+
-|   Windows PC     |      |    MacBook       |      | Android / iPhone |
-|  Host or Client  |      |  Host or Client  |      |   Mobile Client  |
-|  (File Explorer) |      | (macOS Finder)   |      |  (Chrome/Safari) |
-+------------------+      +------------------+      +------------------+
-        |                          |                         |
-        +--------------------------+-------------------------+
-                                   |
-                                   v
-        +----------------------------------------------------+
-        |            AirBridge High-Speed Core               |
-        |  - Express / Node.js Engine                        |
-        |  - Multi-Client WebSocket Mesh (Up to 50 Peers)    |
-        |  - Resumable Chunked Streamer (10GB+ files)        |
-        |  - Office Room PIN Authorization Gate              |
-        |  - Native OS Explorer / Finder Integration         |
-        +----------------------------------------------------+
-```
-
-- **Frontend**: React 19, TypeScript, Tailwind CSS, Framer Motion, Lucide Icons.
-- **Backend**: Node.js, Express, WebSocket (`ws`), Multer, Archiver.
-- **Security**: Rate limiting, CWE-22 strict path containment, argument array process execution.
-
----
-
-## Security Model
-
-1. **Subnet-Level Isolation**: Direct peer-to-peer traffic stays on the local network without routing through public cloud servers.
-2. **Office Room PIN & Approval Gate**: Prevents unauthorized devices on shared office subnets from viewing, downloading, or uploading files, backed by constant-time PIN checks and HMAC-signed `httpOnly` session cookies.
-3. **Cross-Site WebSocket Hijacking (CSWSH) & Spoofing Defense**: WebSocket upgrades enforce strict origin validation, block untrusted browser origins, reject forged system broadcast events, and bind device IDs to client IPs even when offline.
-4. **Path Traversal Containment**: All file operations validate that resolved paths strictly start with the designated uploads directory boundary (`CWE-22`).
-5. **Shell Injection Prevention**: All system process invocations (`explorer.exe`, `open`, `xdg-open`, `rundll32.exe`) use isolated argument arrays without shell interpolation.
-6. **Brute-Force Rate Limiting**: Exponential lockout on PIN and WebSocket upgrade endpoints mitigates automated subnet guessing attacks.
-
----
-
-## Comparison: AirBridge vs. AirDrop vs. Cloud Storage
-
-| Feature | AirBridge (Self-Hosted) | Apple AirDrop | Cloud Storage (Drive / Dropbox) |
-|:---|:---|:---|:---|
-| **Cross-Platform Support** | Windows, macOS, Android, iOS, Linux | Apple devices only | All platforms |
-| **Client App Required** | None (instant browser & QR code) | Built-in (Apple only) | App or login required |
-| **Works Offline (No Internet)** | Yes (100% local Wi-Fi / LAN) | Yes (peer-to-peer) | No (requires internet upload) |
-| **Transfer Speed** | Gigabit LAN speed (50 to 100+ MB/s) | Fast Wi-Fi Direct | Limited by internet upload speed |
-| **Folder Hierarchy Preservation** | Yes (1,000+ nested files) | Flattened or zipped | Yes (after cloud sync) |
-| **Shared Office Wi-Fi PIN Lock** | Yes (4-digit PIN + Host Approval) | Contacts / Everyone only | Account-based |
-| **Live Clipboard Sync & Peer Chat** | Yes (real-time WebSocket) | Universal Clipboard (Apple only) | No |
-
----
-
-## Frequently Asked Questions (FAQ)
-
-### How do I transfer files between MacBook, Windows, and Android without cables?
-Start AirBridge on your Mac, Windows PC, or Linux host (`npm start`), then scan the displayed QR code with your Android phone, iPhone, or open the local LAN URL in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi.
-
-### Does AirBridge work without an internet connection?
-Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or mobile hotspot. No files ever leave your local network or touch external cloud servers.
-
-### What is the maximum file size AirBridge supports?
-AirBridge uses a resumable parallel chunked streaming pipeline supporting individual files and nested directories up to 10GB+ without browser memory crashes.
-
-### Is AirBridge safe to use on shared office or co-working Wi-Fi?
-Yes. Enable **Office Room Protection** from the Dynamic Island header to require a 4-digit Room PIN and optional **Host Approval** before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history.
-
----
-
-## Keyboard Shortcuts
-
-| Key | Function |
-|:---|:---|
-| `Cmd + K` / `Ctrl + K` | Open Command Palette |
-| `Enter` | Send message in Peer Chat |
-| `Escape` | Close active modal or collapse Dynamic Island |
-| `Ctrl + Enter` / `Cmd + Enter` | Sync clipboard text |
-
----
-
-## Contributing
-
-Contributions and feedback are welcome:
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/improvement`)
-3. Commit your changes (`git commit -m 'feat: improve folder streaming'`)
-4. Push to the branch (`git push origin feature/improvement`)
-5. Open a Pull Request
-
----
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [SECURITY.md](SECURITY.md) to report a security issue.
 
 ## License
 
-Distributed under the **Apache-2.0 License**. See [LICENSE](LICENSE) for details.
+AirBridge is available under the [Apache-2.0 License](LICENSE).
