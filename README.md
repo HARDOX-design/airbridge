@@ -171,6 +171,8 @@ npm start
 
 ### Chrome extension on one host Mac
 
+Download the [AirBridge Extension v1.1.0 ZIP](AirBridge-Extension-v1.1.0.zip) for free. The archive includes installation notes, and the extension source is also in the [extension folder](extension).
+
 Run [install-host-macos.command](extension/install-host-macos.command) once on the Mac that will host AirBridge. The setup uses this project's Node.js installation, server dependencies, and compiled frontend and registers a local helper for Chrome, Edge, Brave, and Chromium. Keep the project folder on this Mac.
 
 Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the [extension folder](extension). If AirBridge is already installed, reload the extension to enable its new native messaging permission.
