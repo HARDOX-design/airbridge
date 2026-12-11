@@ -102,15 +102,9 @@ function createOfficeRouter(options) {
         const currentSession = extractVerifiedSession(req);
         const approvedSessionDeviceId = isCurrentSession(currentSession) ? currentSession.deviceId : null;
         if (approvedSessionDeviceId && approvedList.includes(approvedSessionDeviceId) && isSessionApproved(currentSession, state)) {
-          // Already approved!
-          const token = issueSession(ip, approvedSessionDeviceId);
-          setSessionApproval(approvedSessionDeviceId, verifySessionToken(token).sessionId, true);
-          res.cookie('airbridge_session', token, {
-            httpOnly: true,
-            sameSite: 'strict',
-            maxAge: 24 * 60 * 60 * 1000,
-          });
-          return res.json({ success: true, enabled: true, approved: true, token, deviceId: approvedSessionDeviceId });
+          // The signed session is already current and approved. Keep it rather
+          // than minting a replacement from values in the incoming request.
+          return res.json({ success: true, enabled: true, approved: true, deviceId: approvedSessionDeviceId });
         }
 
         // Register pending approval request and notify host via WebSocket
