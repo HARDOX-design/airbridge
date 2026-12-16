@@ -7,6 +7,9 @@
     "type": "git",
     "url": "https://github.com/ursishant/airbridge.git"
   },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
