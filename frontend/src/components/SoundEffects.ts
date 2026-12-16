@@ -1,15 +1,23 @@
 // Sound effects disabled per user request: silent UI throughout the entire application
+let alertsMuted = false;
+let isVibrating = false;
 
 export const SoundEffects = {
   isMuted() {
-    return true;
+    return alertsMuted;
   },
 
   toggleMute() {
-    return true;
+    this.setMuted(!alertsMuted);
+    return alertsMuted;
   },
 
-  setMuted(_muted: boolean) {},
+  setMuted(muted: boolean) {
+    alertsMuted = muted;
+    if (alertsMuted && isVibrating) {
+      this.stopRinging();
+    }
+  },
 
   playTick() {},
 
@@ -25,14 +33,16 @@ export const SoundEffects = {
 
   startRinging(onTick?: () => void) {
     if (onTick) onTick();
-    if ('vibrate' in navigator) {
-      navigator.vibrate([400, 200, 400, 200, 800]);
+    if (!alertsMuted && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      isVibrating = true;
+      navigator.vibrate?.([400, 200, 400, 200, 800]);
     }
   },
 
   stopRinging() {
-    if ('vibrate' in navigator) {
-      navigator.vibrate(0);
+    isVibrating = false;
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate?.(0);
     }
   },
 };

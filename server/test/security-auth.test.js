@@ -47,12 +47,26 @@ describe('Security & Auth Unit Tests', () => {
         headers: { 'x-airbridge-host-token': 'wrong-token' },
       };
       assert.equal(isHostRequest(reqWithInvalidToken, true), false);
+
+      const reqWithoutToken = {
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: {},
+      };
+      assert.equal(isHostRequest(reqWithoutToken, true), false);
+
+      // Multi-byte UTF-8 string with same JS string length as BOOT_HOST_SECRET must not throw
+      const multiByteToken = 'é'.repeat(BOOT_HOST_SECRET.length);
+      const reqWithMultiByteToken = {
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: { 'x-airbridge-host-token': multiByteToken },
+      };
+      assert.equal(isHostRequest(reqWithMultiByteToken, true), false);
     });
   });
 
   describe('CORS Origin Validator', () => {
-    function allowed(origin, remoteAddress = '127.0.0.1') {
-      return isAllowedBrowserOrigin({ headers: { origin }, socket: { remoteAddress } });
+    function allowed(origin, remoteAddress = '127.0.0.1', ports = null) {
+      return isAllowedBrowserOrigin({ headers: { origin }, socket: { remoteAddress } }, ports);
     }
 
     it('allows requests with missing origin (same-origin / native apps)', () => {
@@ -62,6 +76,24 @@ describe('Security & Auth Unit Tests', () => {
     it('allows localhost and local IP origins', () => {
       assert.equal(allowed('http://localhost:5050'), true);
       assert.equal(allowed('https://127.0.0.1:5443'), true);
+    });
+
+    it('rejects cross-port localhost and local IP origins', () => {
+      assert.equal(allowed('http://localhost:3000'), false);
+      assert.equal(allowed('http://127.0.0.1:6050'), false);
+      assert.equal(allowed('https://127.0.0.1:8443'), false);
+      assert.equal(allowed('https://localhost:5050'), false);
+      assert.equal(allowed('http://127.0.0.1:5443'), false);
+      assert.equal(allowed('http://localhost'), false);
+      assert.equal(allowed('https://127.0.0.1'), false);
+    });
+
+    it('validates custom active HTTP/HTTPS ports and implicit default ports 80/443', () => {
+      assert.equal(allowed('http://localhost:8080', '127.0.0.1', { httpPort: 8080, httpsPort: null }), true);
+      assert.equal(allowed('http://localhost:5050', '127.0.0.1', { httpPort: 8080, httpsPort: null }), false);
+      assert.equal(allowed('https://127.0.0.1:5443', '127.0.0.1', { httpPort: 8080, httpsPort: null }), false);
+      assert.equal(allowed('http://localhost', '127.0.0.1', { httpPort: 80, httpsPort: 443 }), true);
+      assert.equal(allowed('https://127.0.0.1', '127.0.0.1', { httpPort: 80, httpsPort: 443 }), true);
     });
 
     it('rejects malicious third-party external origins', () => {

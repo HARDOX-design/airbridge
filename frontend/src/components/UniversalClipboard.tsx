@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2 } from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
@@ -12,26 +12,41 @@ import { getAuthHeaders } from '../utils/device';
 interface UniversalClipboardProps {
   items: ClipboardItem[];
   onSendClipboard: (text: string) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onClearClipboard?: () => void;
   isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
   hostLabel?: string;
+  isHost?: boolean;
   showToast: (msg: string) => void;
+  initialDraft?: string;
+  onConsumeDraft?: () => void;
 }
 
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   items,
   onSendClipboard,
+  onPasteFiles,
   onClearClipboard,
   isMac,
   isWindows = false,
   hostLabel,
+  isHost = false,
   showToast,
+  initialDraft,
+  onConsumeDraft,
 }) => {
-  const [inputText, setInputText] = useState('');
+  const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialDraft) {
+      setInputText(initialDraft);
+      onConsumeDraft?.();
+    }
+  }, [initialDraft, onConsumeDraft]);
 
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
@@ -62,6 +77,11 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       });
       if (res.ok) {
         showToast(`Opened on ${resolvedHostLabel}`);
+      } else if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        showToast(data?.error || `Only ${resolvedHostLabel} can open URLs in the host browser`);
+      } else {
+        showToast(`Failed to open on ${resolvedHostLabel}`);
       }
     } catch (e) {
       showToast('Failed to trigger browser');
@@ -73,9 +93,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       {/* Composer */}
       <div className="ab-card p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
             Universal Clipboard
-          </h2>
+          </h1>
           <span className="ab-kicker">Real-Time Sync</span>
         </div>
 
@@ -83,7 +103,14 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           <textarea
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder="Paste text, links, code snippets, or Wi-Fi credentials to sync..."
+            onPaste={(e) => {
+              if (onPasteFiles?.(e.clipboardData)) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.nativeEvent.stopPropagation();
+              }
+            }}
+            placeholder="Paste text, links, screenshots, or code snippets to sync..."
             rows={3}
             className="ab-input p-3.5 text-sm resize-none"
             onKeyDown={(e) => {
@@ -114,9 +141,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       <div className="space-y-3">
         <div className="flex items-center justify-between px-1">
           <div className="flex items-baseline gap-2">
-            <h3 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+            <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               History
-            </h3>
+            </h2>
             <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
               {items.length}
             </span>
@@ -197,7 +224,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         )}
                       </button>
 
-                      {item.isUrl && (
+                      {isHost && item.isUrl && (
                         <button
                           onClick={() => handleOpenRemoteMacUrl(item.text)}
                           className="ab-btn ab-btn-ghost h-8 px-3 text-xs"

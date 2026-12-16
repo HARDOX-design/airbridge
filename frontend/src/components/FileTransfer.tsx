@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -19,13 +19,15 @@ import {
   Eye,
   FolderOpen,
 } from 'lucide-react';
-import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
+import type { ServerInfo } from '../hooks/useWebSocket';
+import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
-import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -33,17 +35,14 @@ export interface TransferTimingRecord {
   speedMBs?: number;
 }
 
-interface FileItemWithFolder extends UploadedFileItem {
-  isDirectory?: boolean;
-  fileCount?: number;
-}
-
 interface FileTransferProps {
   isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
-  recentFiles: UploadedFileItem[];
+  files: VaultFileItem[];
+  onOptimisticRemove: (names: string | string[]) => void;
+  onRefreshFiles: () => void;
   transferTimings?: Record<string, TransferTimingRecord>;
   onRecordTiming?: (name: string, timing: TransferTimingRecord) => void;
   showToast: (msg: string) => void;
@@ -56,19 +55,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   isMac,
   isWindows = false,
   serverInfo,
-  recentFiles,
+  files: allFiles,
+  onOptimisticRemove,
+  onRefreshFiles,
   transferTimings = {},
   onRecordTiming,
   showToast,
 }) => {
-  const [allFiles, setAllFiles] = useState<FileItemWithFolder[]>(() => {
-    try {
-      const cached = localStorage.getItem('airbridge_cached_files');
-      if (cached) return JSON.parse(cached);
-    } catch (e) {}
-    return [];
-  });
-  const [previewFile, setPreviewFile] = useState<FileItemWithFolder | null>(null);
+  const { createProgressTracker } = useAnnouncer();
+  const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
   const [localDownloadTimings, setLocalDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
@@ -80,43 +75,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
-
-  const fetchFiles = async () => {
-    try {
-      const headers = getAuthHeaders();
-      const res = await fetch(serverUrl('/api/files'), { headers });
-      if (res.ok) {
-        const data = await res.json();
-        const filesList = data.files || [];
-        setAllFiles(filesList);
-        try {
-          localStorage.setItem('airbridge_cached_files', JSON.stringify(filesList));
-        } catch (e) {}
-      }
-    } catch (e) {
-      console.error('Failed to fetch files:', e);
-    }
-  };
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchFiles();
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [recentFiles]);
-
-  useEffect(() => {
-    const handleFileDeleted = (e: Event) => {
-      const customEvent = e as CustomEvent<{ filename: string }>;
-      const deletedName = customEvent.detail?.filename;
-      if (deletedName) {
-        setAllFiles((prev) => prev.filter((f) => f.name !== deletedName));
-      }
-      fetchFiles();
-    };
-    window.addEventListener('airbridge_file_deleted', handleFileDeleted);
-    return () => window.removeEventListener('airbridge_file_deleted', handleFileDeleted);
-  }, []);
 
   const executeDelete = async (filename: string) => {
     try {
@@ -136,14 +94,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       if (res.ok) {
         showToast(`Removed ${filename}`);
-        setAllFiles((prev) => {
-          const updated = prev.filter((f) => f.name !== filename);
-          try {
-            localStorage.setItem('airbridge_cached_files', JSON.stringify(updated));
-          } catch (e) {}
-          return updated;
-        });
-        fetchFiles();
+        onOptimisticRemove(filename);
+        onRefreshFiles();
       } else {
         const data = await res.json().catch(() => ({}));
         showToast(data.error || 'Failed to delete file');
@@ -185,9 +137,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       if (res.ok) {
         const data = await res.json();
         showToast(`Deleted ${data.deletedCount || toDelete.length} item(s)`);
-        setAllFiles((prev) => prev.filter((f) => !selectedFiles.has(f.name)));
+        onOptimisticRemove(toDelete);
         setSelectedFiles(new Set());
-        fetchFiles();
+        onRefreshFiles();
       } else {
         showToast('Failed to bulk delete items');
       }
@@ -217,8 +169,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   const handleSafeDownload = async (url: string, filename: string, fileSize?: number) => {
+    const progressTracker = createProgressTracker('download', filename);
     setDownloadingName(filename);
     setDownloadProgress(null);
+    progressTracker.start();
     showToast(`Downloading ${filename}...`);
     try {
       let statsSummary: { durationMs: number; avgSpeedMBs?: number; mode: string } | null = null;
@@ -228,6 +182,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         fileSize,
         (info) => {
           setDownloadProgress(info);
+          progressTracker.update(info.percent);
         },
         (stats) => {
           statsSummary = stats;
@@ -246,24 +201,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         onRecordTiming?.(filename, rec);
         const timeStr = formatDurationMs(s.durationMs);
         const speedStr = s.avgSpeedMBs ? ` (${s.avgSpeedMBs} MB/s)` : '';
-        showToast(`Saved ${filename} in ${timeStr}${speedStr}`);
+        const completeMessage = `Saved ${filename} in ${timeStr}${speedStr}`;
+        progressTracker.complete(completeMessage);
+        showToast(completeMessage);
       } else {
-        showToast(success ? `Saved ${filename}` : 'Download started');
+        const completeMessage = success ? `Saved ${filename}` : 'Download started';
+        progressTracker.complete(completeMessage);
+        showToast(completeMessage);
       }
     } catch (e) {
+      progressTracker.fail('Download error');
       showToast('Download error');
     } finally {
       setDownloadingName(null);
       setDownloadProgress(null);
     }
-  };
-
-  const formatBytes = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
@@ -318,12 +270,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {/* Header Row: shows item count + total size cleanly on mobile & desktop */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 min-w-0">
-          <h3 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          <h2 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             Shared Vault
-          </h3>
+          </h2>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
-            {allFiles.length > 0 ? ` · ${formatBytes(totalVaultSize)}` : ''}
+            {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
           </span>
           <span className="hidden md:inline text-xs font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
             · {vaultPathLabel}
@@ -353,7 +305,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               ) : (
                 <Download className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>Download All ({formatBytes(totalVaultSize)})</span>
+              <span>Download All ({formatByteCount(totalVaultSize)})</span>
             </button>
           )}
 
@@ -508,7 +460,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         >
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-400" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-400" aria-hidden="true" />
               <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
                 Downloading {downloadingName}
               </span>
@@ -519,7 +471,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 : 'Starting...'}
             </span>
           </div>
-          <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-subtle)' }}>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(Math.min(100, Math.max(0, downloadProgress?.percent ?? 0)))}
+            aria-valuetext={
+              downloadProgress
+                ? `${Math.round(downloadProgress.percent)}%${downloadProgress.speedMBs ? `, ${downloadProgress.speedMBs} MB/s` : ''}`
+                : 'Starting download'
+            }
+            aria-label={`Downloading ${downloadingName}`}
+            className="w-full h-1.5 rounded-full overflow-hidden"
+            style={{ background: 'var(--bg-subtle)' }}
+          >
             <div
               className="h-full bg-indigo-500 transition-all duration-150"
               style={{ width: `${downloadProgress?.percent ?? 0}%` }}
@@ -617,10 +582,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       <span>·</span>
                       {isDirectory ? (
                         <span className="truncate">
-                          {file.fileCount || 0} items · {formatBytes(file.size)}
+                          {file.fileCount || 0} items · {formatByteCount(file.size)}
                         </span>
                       ) : (
-                        <span>{formatBytes(file.size)}</span>
+                        <span>{formatByteCount(file.size)}</span>
                       )}
                       {timing && (
                         <>
@@ -743,7 +708,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full"
                       style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
                     >
-                      {formatBytes(file.size)}
+                      {formatByteCount(file.size)}
                     </span>
                   </div>
                 )}
@@ -751,7 +716,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     onClick={() => toggleSelectFile(file.name)}
-                    className="w-5 h-5 flex items-center justify-center shrink-0"
+                    className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center shrink-0"
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
                     title={isSelected ? 'Deselect' : 'Select'}
                   >
@@ -765,8 +730,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
                       {badge.label} ·{' '}
                       {isDirectory
-                        ? `${file.fileCount || 0} items · ${formatBytes(file.size)}`
-                        : formatBytes(file.size)}
+                        ? `${file.fileCount || 0} items · ${formatByteCount(file.size)}`
+                        : formatByteCount(file.size)}
                       {cardTiming ? ` · ${cardTiming.kind === 'upload' ? 'Up' : 'Down'} ${formatDurationMs(cardTiming.durationMs)}` : ''}
                     </p>
                   </div>

@@ -7,7 +7,8 @@ import {
   Battery, 
   BatteryCharging, 
   Wifi, 
-  ShieldCheck
+  ShieldCheck,
+  Lock
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { 
@@ -39,6 +40,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
+  const [protocol, setProtocol] = useState<'https' | 'http'>('https');
+
+  const hasHttps = Boolean(serverInfo?.httpsPort);
+  const useHttps = hasHttps && protocol === 'https';
 
   const activeIp =
     selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
@@ -46,12 +51,18 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
       : serverInfo?.primaryIp;
 
   const baseUrl = serverInfo
-    ? `http://${activeIp}:${serverInfo.port}`
+    ? useHttps
+      ? `https://${activeIp}:${serverInfo.httpsPort}`
+      : `http://${activeIp}:${serverInfo.port}`
     : typeof window !== 'undefined' ? serverOrigin() : '';
 
   const currentUrl = officeSecurityEnabled && officePin
     ? `${baseUrl}/?pin=${encodeURIComponent(officePin)}`
     : baseUrl;
+
+  const qrLabel = currentUrl
+    ? `QR code to connect to AirBridge at ${currentUrl}`
+    : 'QR code to connect to AirBridge';
 
   const handleCopy = async () => {
     const success = await copyToClipboard(currentUrl);
@@ -75,6 +86,9 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
         >
           <motion.div 
             key="qr-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="device-pairing-qr-title"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
             exit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
@@ -96,7 +110,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               <div className="relative inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11] mb-3">
                 <M3AirDropIcon className="w-6 h-6" filled />
               </div>
-              <h2 className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+              <h2
+                id="device-pairing-qr-title"
+                className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]"
+              >
                 AirBridge Pairing
               </h2>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-xs mx-auto">
@@ -109,6 +126,48 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               )}
             </div>
 
+            {/* HTTPS / HTTP Protocol Toggle */}
+            {hasHttps && (
+              <div className="mb-3 flex flex-col items-center gap-1.5">
+                <div
+                  className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
+                  role="group"
+                  aria-label="Pairing protocol"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setProtocol('https')}
+                    aria-pressed={useHttps}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                      useHttps
+                        ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                        : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white'
+                    }`}
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>HTTPS (PWA)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProtocol('http')}
+                    aria-pressed={!useHttps}
+                    className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                      !useHttps
+                        ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                        : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white'
+                    }`}
+                  >
+                    HTTP
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] text-center max-w-xs leading-snug">
+                  {useHttps
+                    ? 'Required for PWA install & OS Share. Accept the local self-signed certificate prompt on first visit.'
+                    : 'Standard local link. Switch to HTTPS to install AirBridge as a mobile PWA.'}
+                </p>
+              </div>
+            )}
+
             {/* QR Code Container */}
             <div className="flex flex-col items-center justify-center p-3.5 bg-white rounded-xl border border-[#E2E8F0] mx-auto w-fit">
               <QRCodeSVG
@@ -116,6 +175,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 size={180}
                 level="H"
                 includeMargin={true}
+                title={qrLabel}
+                aria-label={qrLabel}
               />
             </div>
 

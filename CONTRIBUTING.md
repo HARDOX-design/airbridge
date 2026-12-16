@@ -52,6 +52,35 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
 6. Commit messages must be clear, conventional, and free of emojis.
 7. Submit a pull request targeting `main` with a clear explanation of changes.
 
+## Release & Extension Packaging
+
+Before creating a `v*` release tag, ensure all five project manifests share the exact same version number:
+
+- `package.json` (`version`)
+- `server/package.json` (`version`)
+- `frontend/package.json` (`version`)
+- `extension/manifest.json` (`version`)
+- `AirBridge.app/Contents/Info.plist` (`CFBundleShortVersionString`)
+
+Verify manifest parity locally before tagging:
+
+```bash
+# Check that all five manifests match each other
+npm run check:versions
+
+# Check that all five manifests match a planned release tag
+npm run check:versions -- --tag v1.1.0
+```
+
+Build the extension bundle and package a local release archive with `SHA256SUMS.txt`:
+
+```bash
+npm run build:extension
+npm run package:extension
+```
+
+The packaged `AirBridge-Extension-v<version>.zip` and `SHA256SUMS.txt` are written to `dist/`. Pushing a `v*` tag triggers `.github/workflows/release.yml`, which enforces version parity, runs server and frontend checks, builds and packages the extension, generates a SLSA build provenance attestation, and publishes the GitHub Release.
+
 ## Security Disclosures
 
 If you discover a security vulnerability, please do not disclose it in a public issue. Refer to [SECURITY.md](SECURITY.md) to report security concerns privately.

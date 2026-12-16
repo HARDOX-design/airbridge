@@ -19,12 +19,13 @@ try {
 const rateLimit = require('express-rate-limit');
 const qrcodeTerminal = require('qrcode-terminal');
 
-const { resolveUploadTarget, isSafeVaultPath } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths } = require('./lib/uploadPaths');
 const { StateStore } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const {
   BOOT_HOST_SECRET,
   isHostRequest,
+  setAllowedOriginPorts,
   isAllowedBrowserOrigin,
   createRequireOfficeAuth,
   getCookie,
@@ -38,6 +39,7 @@ const {
   unregisterActiveDeviceIp,
   isCurrentSession,
   isSessionApproved,
+  isClientPermittedForFile,
 } = require('./middleware/auth');
 
 const { createInfoRouter } = require('./routes/info');
@@ -48,8 +50,21 @@ const { createFilesRouter } = require('./routes/files');
 
 const PORT = process.env.PORT || 5050;
 const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
+let activeHttpPort = Number(PORT) || 5050;
 let activeHttpsPort = null;
 let httpsServer = null;
+
+setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+
+function getActiveOriginPorts(req, socket) {
+  const sock = socket || (req && req.socket) || null;
+  const localPort = sock && sock.localPort ? sock.localPort : null;
+  const isEncrypted = Boolean(sock && sock.encrypted);
+  return {
+    httpPort: (!isEncrypted && localPort) ? localPort : activeHttpPort,
+    httpsPort: (isEncrypted && localPort) ? localPort : activeHttpsPort,
+  };
+}
 
 // Host OS detection
 const isWindows = process.platform === 'win32';
@@ -199,6 +214,16 @@ async function getHostBattery() {
   return null;
 }
 
+function sanitizeBattery(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const level = Number(raw.level);
+  if (!Number.isFinite(level) || level < 0 || level > 100) return null;
+  return {
+    level: Math.round(level),
+    charging: Boolean(raw.charging),
+  };
+}
+
 // Native audio ping / notification
 function playHostAlertSound() {
   if (isMac) {
@@ -217,7 +242,7 @@ if (process.env.AIRBRIDGE_TRUST_PROXY === '1') {
 }
 
 app.use(cors((req, callback) => {
-  if (!isAllowedBrowserOrigin(req)) {
+  if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req))) {
     return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
   }
   callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range'] });
@@ -274,14 +299,12 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
     let rawRel = file.originalname || '';
-    if (req.body && req.body.paths) {
-      try {
-        const pathsArray = typeof req.body.paths === 'string' ? JSON.parse(req.body.paths) : req.body.paths;
-        if (req._fileIndex === undefined) req._fileIndex = 0;
-        if (Array.isArray(pathsArray) && pathsArray[req._fileIndex]) {
-          rawRel = pathsArray[req._fileIndex];
-        }
-      } catch (e) {}
+    const pathsArray = getCachedUploadPaths(req);
+    if (pathsArray) {
+      if (req._fileIndex === undefined) req._fileIndex = 0;
+      if (pathsArray[req._fileIndex]) {
+        rawRel = pathsArray[req._fileIndex];
+      }
     }
     const target = resolveUploadTarget(UPLOADS_DIR, rawRel);
     file._cleanRelPath = target.cleanRel;
@@ -305,12 +328,20 @@ const storage = multer.diskStorage({
     const targetDir = target.targetDir;
 
     let finalName = target.fileName;
+    const destPath = path.join(targetDir, finalName);
     if (!target.isNested) {
-      const destPath = path.join(targetDir, finalName);
       if (fs.existsSync(destPath)) {
         const ext = path.extname(finalName);
         const base = path.basename(finalName, ext);
         finalName = `${base}_${Date.now()}${ext}`;
+      }
+    } else if (fs.existsSync(destPath)) {
+      const relFromUploads = path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
+      const access = isClientPermittedForFile(req, stateStore, relFromUploads);
+      if (!access.permitted) {
+        const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
+        err.status = 403;
+        return cb(err);
       }
     }
     req._fileIndex = (req._fileIndex || 0) + 1;
@@ -382,7 +413,7 @@ function broadcast(message, excludeWs = null) {
         clientWs.isAuthenticated = Boolean(message.approved && isCurrentSession(clientWs.session) && isSessionApproved(clientWs.session, state));
         if (message.approved && !clientWs.isAuthenticated) continue;
         if (clientWs.isAuthenticated && !clientWs.deviceIpRegistered) {
-          registerActiveDeviceIp(info.id, info.ip);
+          registerActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
           clientWs.deviceIpRegistered = true;
         }
         if (clientWs.readyState === WebSocket.OPEN) {
@@ -498,8 +529,11 @@ function broadcastFilesUploaded(files, sender) {
         const visibleFiles = clientWs.isHost
           ? batch
           : batch.filter((file) => {
+              const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
+                ? file.relativePath
+                : file.name;
               const targetInfo = stateStore.getTargetedFile
-                ? (stateStore.getTargetedFile(file.relativePath) || stateStore.getTargetedFile(file.name))
+                ? stateStore.getTargetedFile(fileKey)
                 : null;
               if (!targetInfo) return true;
               if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
@@ -581,7 +615,8 @@ function kickDeviceById(deviceId) {
   if (!deviceId) return;
   for (const [clientWs, info] of connectedClients.entries()) {
     if (info && info.id === deviceId) {
-      if (info.ip) unregisterActiveDeviceIp(info.id, info.ip);
+      const clientIp = clientWs.remoteIp || info.ip;
+      if (clientIp) unregisterActiveDeviceIp(info.id, clientIp);
       connectedClients.delete(clientWs);
       try {
         if (clientWs.readyState === WebSocket.OPEN) {
@@ -596,7 +631,7 @@ function kickDeviceById(deviceId) {
 
 // Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
 function handleUpgradeRequest(req, socket, head) {
-  if (!isAllowedBrowserOrigin(req)) {
+  if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req, socket))) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
@@ -611,8 +646,9 @@ function handleUpgradeRequest(req, socket, head) {
     return;
   }
   let ipCount = 0;
-  for (const info of connectedClients.values()) {
-    if (info && info.ip === remoteIp) ipCount++;
+  for (const [clientWs, info] of connectedClients.entries()) {
+    const clientIp = clientWs?.remoteIp || info?.ip;
+    if (clientIp === remoteIp) ipCount++;
   }
   if (ipCount >= MAX_WS_PER_IP) {
     socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
@@ -713,6 +749,7 @@ wss.on('connection', (ws, req) => {
   const clientId = queryId || ('dev_' + Math.random().toString(36).substring(2, 9));
   const clientName = queryName || defaultClientName;
   const ip = getNormalizedRemoteAddress(req) || 'local';
+  ws.remoteIp = ip;
 
   const isHostClient = verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req);
   const state = stateStore.getState();
@@ -883,39 +920,39 @@ wss.on('connection', (ws, req) => {
       switch (msg.type) {
         case 'identify': {
           const current = connectedClients.get(ws) || {};
-          const requestedId = msg.payload?.id ? String(msg.payload.id).trim() : null;
+          const payload = (msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload))
+            ? msg.payload
+            : {};
+          const requestedId = payload.id != null ? String(payload.id).trim() : null;
           const persistentId = current.id || clientId;
           if (requestedId && requestedId !== persistentId) break;
           if (current.id && persistentId !== current.id) {
-            unregisterActiveDeviceIp(current.id, ip);
-            registerActiveDeviceIp(persistentId, ip);
+            unregisterActiveDeviceIp(current.id, ws.remoteIp || ip);
+            registerActiveDeviceIp(persistentId, ws.remoteIp || ip);
           }
 
-          let clientBattery = msg.payload?.battery;
+          let clientBattery = sanitizeBattery(payload.battery);
           if (!clientBattery && ws.isHost) {
-            clientBattery = await getHostBattery();
+            clientBattery = sanitizeBattery(await getHostBattery());
           }
+          const safeName = typeof payload.name === 'string' ? payload.name.trim().slice(0, 80) : '';
+          const safeOs = typeof payload.os === 'string' ? payload.os.trim().slice(0, 40) : '';
+          const safeDeviceType = typeof payload.deviceType === 'string' ? payload.deviceType.trim().slice(0, 40) : '';
+          const resolvedDeviceType = safeDeviceType || current.deviceType;
+
           const updatedDevice = {
-            ...current,
-            ...msg.payload,
             id: persistentId,
+            name: safeName || current.name || clientName,
+            os: safeOs || current.os || osType,
+            ...(resolvedDeviceType ? { deviceType: resolvedDeviceType } : {}),
+            ip: ws.remoteIp,
+            connectedAt: current.connectedAt || Date.now(),
             battery: clientBattery || current.battery || null,
             lastSeen: Date.now(),
           };
           connectedClients.set(ws, updatedDevice);
 
-          const existingIdx = s.knownDevices.findIndex(d =>
-            d.id === persistentId || (d.ip === updatedDevice.ip && d.os === updatedDevice.os)
-          );
-          if (existingIdx >= 0) {
-            s.knownDevices[existingIdx] = { ...s.knownDevices[existingIdx], ...updatedDevice };
-          } else {
-            s.knownDevices.push(updatedDevice);
-          }
-          if (s.knownDevices.length > 10) {
-            s.knownDevices = s.knownDevices.slice(-10);
-          }
-          await stateStore.save();
+          await stateStore.recordDeviceUpdate(updatedDevice);
           broadcastDevicesList();
           break;
         }
@@ -938,8 +975,7 @@ wss.on('connection', (ws, req) => {
             isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
           };
 
-          s.clipboardHistory = [clipItem, ...s.clipboardHistory.filter(c => c.id !== clipItem.id)].slice(0, 100);
-          await stateStore.save();
+          await stateStore.recordClipboardItem(clipItem);
 
           if (!ws.isHost && text.trim()) {
             lastSyncedOsClip = text;
@@ -973,14 +1009,6 @@ wss.on('connection', (ws, req) => {
           break;
         }
 
-        case 'camera_snap_ready': {
-          broadcast({
-            type: 'camera_snap_ready',
-            payload: msg.payload,
-          });
-          break;
-        }
-
         case 'send_message': {
           if (!ws.isHost && s.roomSettings && s.roomSettings.allowChat === false) {
             ws.send(JSON.stringify({ type: 'toast', message: 'Peer chat is disabled by the room host' }));
@@ -999,11 +1027,7 @@ wss.on('connection', (ws, req) => {
             timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
           };
 
-          s.chatHistory.push(chatMsg);
-          if (s.chatHistory.length > 500) {
-            s.chatHistory = s.chatHistory.slice(-500);
-          }
-          await stateStore.save();
+          await stateStore.recordChatMessage(chatMsg);
 
           broadcast({
             type: 'chat_message',
@@ -1017,8 +1041,7 @@ wss.on('connection', (ws, req) => {
             ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear chat history' }));
             break;
           }
-          s.chatHistory = [];
-          await stateStore.save();
+          await stateStore.recordChatClear();
           broadcast({ type: 'chat_cleared' });
           break;
         }
@@ -1028,8 +1051,7 @@ wss.on('connection', (ws, req) => {
             ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear clipboard history' }));
             break;
           }
-          s.clipboardHistory = [];
-          await stateStore.save();
+          await stateStore.recordClipboardClear();
           broadcast({ type: 'clipboard_cleared' });
           break;
         }
@@ -1046,7 +1068,7 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     const info = connectedClients.get(ws);
     if (ws.deviceIpRegistered && info && info.id) {
-      unregisterActiveDeviceIp(info.id, info.ip || ip);
+      unregisterActiveDeviceIp(info.id, ws.remoteIp || info.ip || ip);
     }
     connectedClients.delete(ws);
     broadcastDevicesList();
@@ -1102,8 +1124,7 @@ if (process.env.NODE_ENV !== 'test') {
       isUrl: /^https?:\/\//i.test(text.trim()),
       isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
     };
-    s.clipboardHistory = [clipItem, ...s.clipboardHistory.filter(c => c.id !== clipItem.id)].slice(0, 100);
-    await stateStore.save();
+    await stateStore.recordClipboardItem(clipItem);
     broadcast({ type: 'clipboard_sync', payload: clipItem });
   }, 900);
   if (typeof osClipInterval.unref === 'function') osClipInterval.unref();
@@ -1114,7 +1135,7 @@ const heartbeatInterval = setInterval(() => {
   for (const [clientWs, info] of connectedClients.entries()) {
     if (clientWs.isAlive === false || clientWs.readyState !== WebSocket.OPEN) {
       if (info && info.id) {
-        unregisterActiveDeviceIp(info.id, info.ip);
+        unregisterActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
       }
       connectedClients.delete(clientWs);
       try { clientWs.terminate(); } catch (e) {}
@@ -1208,19 +1229,38 @@ app.use((err, req, res, next) => {
 });
 
 // Graceful shutdown helper
+let isShuttingDown = false;
 function gracefulShutdown(exitCode = 1) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
   console.log('[AirBridge Server] Initiating clean shutdown...');
-  try {
-    server.close(() => {
-      console.log('[AirBridge Server] HTTP server closed.');
-      process.exit(exitCode);
-    });
-    // Force exit if close hangs
-    setTimeout(() => {
-      process.exit(exitCode);
-    }, 3000).unref();
-  } catch (_) {
+  // Force exit if close or flush hangs
+  setTimeout(() => {
     process.exit(exitCode);
+  }, 3000).unref();
+
+  const flushAndExit = () => {
+    Promise.resolve()
+      .then(() => stateStore.flush())
+      .catch((err) => {
+        console.error('[AirBridge Server] Error flushing state store during shutdown:', err && err.message ? err.message : err);
+      })
+      .finally(() => {
+        process.exit(exitCode);
+      });
+  };
+
+  try {
+    if (server.listening) {
+      server.close(() => {
+        console.log('[AirBridge Server] HTTP server closed.');
+        flushAndExit();
+      });
+    } else {
+      flushAndExit();
+    }
+  } catch (_) {
+    flushAndExit();
   }
 }
 
@@ -1278,6 +1318,14 @@ function failToStart(err) {
   console.error(`[AirBridge Server] Failed to start on port ${PORT}:`, err && err.message ? err.message : err);
   process.exit(1);
 }
+
+server.on('listening', () => {
+  const addr = server.address();
+  if (addr && typeof addr === 'object' && addr.port) {
+    activeHttpPort = addr.port;
+    setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+  }
+});
 
 server.on('error', failToStart);
 
@@ -1352,13 +1400,19 @@ if (require.main === module) {
           httpsServer.on('upgrade', handleUpgradeRequest);
           httpsServer.on('error', () => {
             activeHttpsPort = null;
+            setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
           });
           httpsServer.listen(REQUESTED_HTTPS_PORT, '0.0.0.0', () => {
-            activeHttpsPort = REQUESTED_HTTPS_PORT;
-            console.log(`  Secure HTTPS URL:        https://${net.primaryIp}:${REQUESTED_HTTPS_PORT}`);
+            const httpsAddr = httpsServer.address();
+            activeHttpsPort = (httpsAddr && typeof httpsAddr === 'object' && httpsAddr.port)
+              ? httpsAddr.port
+              : REQUESTED_HTTPS_PORT;
+            setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+            console.log(`  Secure HTTPS URL:        https://${net.primaryIp}:${activeHttpsPort}`);
           });
         } catch (_) {
           activeHttpsPort = null;
+          setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
         }
       }
 

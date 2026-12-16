@@ -171,7 +171,20 @@ npm start
 
 ### Chrome extension on one host Mac
 
-Download the [AirBridge Extension v1.1.0 ZIP](AirBridge-Extension-v1.1.0.zip) for free. The archive includes installation notes, and the extension source is also in the [extension folder](extension).
+Download `AirBridge-Extension-v<version>.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/ursishant/airbridge/releases/latest) for free. The archive includes installation notes (`INSTALL.txt`), and the extension source is also in the [extension folder](extension).
+
+Verify the downloaded archive before loading it:
+
+```bash
+# Verify SHA-256 checksum (macOS)
+shasum -a 256 -c SHA256SUMS.txt
+
+# Verify SHA-256 checksum (Linux)
+sha256sum -c SHA256SUMS.txt
+
+# Verify SLSA build provenance attestation (requires GitHub CLI)
+gh attestation verify AirBridge-Extension-v<version>.zip --repo ursishant/airbridge
+```
 
 Run [install-host-macos.command](extension/install-host-macos.command) once on the Mac that will host AirBridge. The setup uses this project's Node.js installation, server dependencies, and compiled frontend and registers a local helper for Chrome, Edge, Brave, and Chromium. Keep the project folder on this Mac.
 
