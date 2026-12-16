@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
   FolderOpen,
@@ -18,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import type { TabType } from './Header';
+import { AccessibleModal } from './AccessibleModal';
 
 interface CommandItem {
   id: string;
@@ -63,7 +63,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (isOpen) {
       setQuery('');
       setActiveIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 40);
     }
   }, [isOpen]);
 
@@ -170,9 +169,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      } else if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActiveIndex((i) => (items.length ? (i + 1) % items.length : 0));
       } else if (e.key === 'ArrowUp') {
@@ -189,26 +186,21 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, [isOpen, items, activeIndex, onClose]);
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="cmdk-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.14 }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 bg-[#090C12]/65 backdrop-blur-xl flex items-start justify-center pt-[14vh] px-4"
-        >
-          <motion.div
-            key="cmdk-dialog"
-            initial={{ opacity: 0, scale: 0.96, y: -8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: -6 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            onClick={(e) => e.stopPropagation()}
-            className="bento-modal max-w-lg overflow-hidden"
-          >
+    <AccessibleModal
+      isOpen={isOpen}
+      onClose={onClose}
+      role="dialog"
+      ariaLabel="Command palette"
+      initialFocusRef={inputRef}
+      wrapperClassName="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4"
+      backdropClassName="!bg-[#090C12]/65 !backdrop-blur-xl"
+      className="max-w-lg overflow-hidden"
+      panelInitial={{ opacity: 0, scale: 0.96, y: -8 }}
+      panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
+      panelExit={{ opacity: 0, scale: 0.96, y: -6 }}
+      panelTransition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+      backdropTransition={{ duration: 0.14 }}
+    >
             <div className="flex items-center gap-3 px-4 py-3.5 border-b border-black/[0.06] dark:border-white/[0.08]">
               <Search className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] shrink-0" />
               <input
@@ -275,9 +267,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 })
               )}
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </AccessibleModal>
   );
 };

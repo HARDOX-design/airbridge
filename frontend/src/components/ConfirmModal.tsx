@@ -1,6 +1,6 @@
-import React, { useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useId, useRef } from 'react';
 import { Trash2, AlertTriangle, X, Folder, FileText, MessageSquare } from 'lucide-react';
+import { AccessibleModal } from './AccessibleModal';
 
 export interface ConfirmModalProps {
   isOpen: boolean;
@@ -27,51 +27,34 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onClose,
 }) => {
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        onConfirm();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onConfirm, onClose]);
+  const titleId = useId();
+  const descriptionId = useId();
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-x-hidden overflow-y-auto">
-          {/* Frosted Glass Backdrop */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            onClick={onClose}
-            className="bento-modal-backdrop"
-          />
-
-          {/* Dialog Container */}
-          <motion.div
-            initial={{ opacity: 0, scale: 0.94, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.94, y: 12 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-            className="bento-modal max-w-sm sm:max-w-md p-6 sm:p-7 overflow-hidden"
-          >
-            {/* Top Close Button */}
-            <button
-              onClick={onClose}
-              className="apple-press absolute top-5 right-5 p-2 rounded-full text-[#64748B] hover:text-[#0F1115] dark:text-[#94A3B8] dark:hover:text-white bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] transition-colors"
-              aria-label="Close dialog"
-            >
-              <X className="w-4 h-4" />
-            </button>
+    <AccessibleModal
+      isOpen={isOpen}
+      onClose={onClose}
+      role="alertdialog"
+      ariaLabelledBy={titleId}
+      ariaDescribedBy={descriptionId}
+      initialFocusRef={cancelButtonRef}
+      className="max-w-sm sm:max-w-md p-6 sm:p-7 overflow-hidden"
+      panelInitial={{ opacity: 0, scale: 0.94, y: 12 }}
+      panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
+      panelExit={{ opacity: 0, scale: 0.94, y: 12 }}
+      panelTransition={{ type: 'spring', stiffness: 420, damping: 30 }}
+      backdropTransition={{ duration: 0.2 }}
+    >
+      {/* Top Close Button */}
+      <button
+        type="button"
+        onClick={onClose}
+        className="apple-press absolute top-5 right-5 p-2 rounded-full text-[#64748B] hover:text-[#0F1115] dark:text-[#94A3B8] dark:hover:text-white bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] transition-colors"
+        aria-label="Close dialog"
+      >
+        <X className="w-4 h-4" />
+      </button>
 
             {/* Header Icon + Details */}
             <div className="flex items-start gap-4">
@@ -95,10 +78,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 }`}>
                   {isDestructive ? 'Destructive Action' : 'Notice'}
                 </span>
-                <h3 className="font-display font-bold text-base sm:text-lg text-[#0F1115] dark:text-[#F3F4F6] tracking-tight">
+                <h3 id={titleId} className="font-display font-bold text-base sm:text-lg text-[#0F1115] dark:text-[#F3F4F6] tracking-tight">
                   {title}
                 </h3>
-                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
+                <p id={descriptionId} className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
                   {message}
                 </p>
               </div>
@@ -128,6 +111,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             {/* Actions Bar */}
             <div className="mt-6 flex items-center justify-end gap-2.5">
               <button
+                ref={cancelButtonRef}
                 type="button"
                 onClick={onClose}
                 className="bento-btn-secondary px-4 py-2.5 text-xs"
@@ -150,9 +134,6 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 {confirmLabel}
               </button>
             </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+    </AccessibleModal>
   );
 };
