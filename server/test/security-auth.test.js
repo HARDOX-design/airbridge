@@ -1,5 +1,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('http');
+const express = require('express');
 const {
   isHostRequest,
   AIRBRIDGE_EXTENSION_ORIGIN,
@@ -7,12 +9,14 @@ const {
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
+  generateRoomPin,
   issueSession,
   verifySessionToken,
   BOOT_HOST_SECRET,
   isAuthorizedRequest,
   rotateSessions,
 } = require('../middleware/auth');
+const { createOfficeRouter } = require('../routes/office');
 
 describe('Security & Auth Unit Tests', () => {
   describe('isHostRequest', () => {
@@ -165,6 +169,81 @@ describe('Security & Auth Unit Tests', () => {
       // Tampered token fails
       const tampered = token.slice(0, -3) + 'abc';
       assert.equal(verifySessionToken(tampered), null);
+    });
+  });
+
+  describe('CSPRNG Room PIN Generation', () => {
+    it('generateRoomPin returns 4-digit strings in 1000-9999 independently of Math.random()', () => {
+      const originalRandom = Math.random;
+      Math.random = () => 0.1372; // Would deterministically produce '2234' with Math.random
+      try {
+        const pins = [];
+        for (let i = 0; i < 50; i++) {
+          const pin = generateRoomPin();
+          assert.equal(typeof pin, 'string');
+          assert.match(pin, /^[1-9]\d{3}$/);
+          const numericPin = Number(pin);
+          assert.ok(numericPin >= 1000 && numericPin <= 9999);
+          pins.push(pin);
+        }
+        assert.ok(pins.some((p) => p !== '2234'), 'generateRoomPin should not depend on Math.random()');
+        assert.ok(new Set(pins).size > 1, 'generateRoomPin should produce varying PINs');
+      } finally {
+        Math.random = originalRandom;
+      }
+    });
+
+    it('POST /api/office/configure regenerates 4-digit PINs independently of Math.random()', async () => {
+      const state = {
+        officeSecurity: { enabled: true, pin: '1234', requireApproval: false },
+        approvedDevices: [],
+        pendingApprovalRequests: [],
+      };
+      const mockStateStore = {
+        getState: () => state,
+        save: async () => {},
+      };
+
+      const app = express();
+      app.use(express.json());
+      app.use('/api/office', createOfficeRouter({
+        stateStore: mockStateStore,
+        broadcast: () => {},
+      }));
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+
+      const originalRandom = Math.random;
+      Math.random = () => 0.1372;
+      try {
+        const pins = [];
+        for (let i = 0; i < 10; i++) {
+          const res = await fetch(`http://127.0.0.1:${port}/api/office/configure`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-host-token': BOOT_HOST_SECRET,
+            },
+            body: JSON.stringify({ regenerate: true }),
+          });
+          assert.equal(res.status, 200);
+          const data = await res.json();
+          const pin = data.officeSecurity.pin;
+          assert.equal(typeof pin, 'string');
+          assert.match(pin, /^[1-9]\d{3}$/);
+          const numericPin = Number(pin);
+          assert.ok(numericPin >= 1000 && numericPin <= 9999);
+          pins.push(pin);
+        }
+
+        assert.ok(pins.some((p) => p !== '2234'), 'Regenerated PINs should not depend on Math.random()');
+        assert.ok(new Set(pins).size > 1, 'Regenerated PINs should vary across calls');
+      } finally {
+        Math.random = originalRandom;
+        await new Promise((resolve) => server.close(resolve));
+      }
     });
   });
 });

@@ -4,6 +4,7 @@ const {
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
+  generateRoomPin,
   verifyPinTimingSafe,
   issueSession,
   getNormalizedRemoteAddress,
@@ -242,7 +243,7 @@ function createOfficeRouter(options) {
     }
 
     if (regenerate || !state.officeSecurity.pin) {
-      state.officeSecurity.pin = Math.floor(1000 + Math.random() * 9000).toString();
+      state.officeSecurity.pin = generateRoomPin();
     } else if (pin && typeof pin === 'string') {
       const raw = pin.trim().replace(/[^0-9]/g, '').slice(0, 8);
       const num = parseInt(raw, 10);
