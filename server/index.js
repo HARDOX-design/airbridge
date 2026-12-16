@@ -35,6 +35,7 @@ const {
   recordFailedPinAttempt,
   resetPinAttempts,
   verifyPinTimingSafe,
+  isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
   isCurrentSession,
@@ -416,7 +417,11 @@ function broadcast(message, excludeWs = null) {
         clientWs.isAuthenticated = Boolean(message.approved && isCurrentSession(clientWs.session) && isSessionApproved(clientWs.session, state));
         if (message.approved && !clientWs.isAuthenticated) continue;
         if (clientWs.isAuthenticated && !clientWs.deviceIpRegistered) {
-          registerActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
+          const registered = registerActiveDeviceIp(info.id, clientWs.remoteIp || info.ip, { allowHostOverride: clientWs.isHost });
+          if (!registered) {
+            clientWs.isAuthenticated = false;
+            continue;
+          }
           clientWs.deviceIpRegistered = true;
         }
         if (clientWs.readyState === WebSocket.OPEN) {
@@ -659,9 +664,24 @@ function handleUpgradeRequest(req, socket, head) {
     return;
   }
 
+  let upgradeQueryId = null;
+  let upgradeQueryPin = null;
+  let upgradeQueryHostToken = null;
+  let upgradeQuerySimulatePeer = null;
+  try {
+    const urlObj = new URL(req.url, 'http://localhost');
+    upgradeQueryId = urlObj.searchParams.get('id');
+    upgradeQueryPin = urlObj.searchParams.get('pin');
+    upgradeQueryHostToken = urlObj.searchParams.get('hostToken');
+    upgradeQuerySimulatePeer = urlObj.searchParams.get('simulatePeer');
+  } catch (_) {}
+
+  const cleanUpgradeQueryId = upgradeQueryId ? String(upgradeQueryId).trim() : null;
+  const isSimulatedUpgradePeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || upgradeQuerySimulatePeer === '1';
+  const isHost = !isSimulatedUpgradePeer && (verifyPinTimingSafe(upgradeQueryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
+
   const state = stateStore.getState();
   if (state.officeSecurity?.enabled) {
-    const isHost = isHostRequest(req);
     let isAuthed = isHost;
 
     if (!isHost) {
@@ -681,18 +701,14 @@ function handleUpgradeRequest(req, socket, head) {
     }
 
     if (!isAuthed) {
-      try {
-        const urlObj = new URL(req.url, 'http://localhost');
-        const queryPin = urlObj.searchParams.get('pin');
-        if (queryPin !== null && queryPin !== '') {
-          if (verifyPinTimingSafe(queryPin, state.officeSecurity.pin)) {
-            resetPinAttempts(remoteIp);
-            isAuthed = true;
-          } else {
-            recordFailedPinAttempt(remoteIp);
-          }
+      if (upgradeQueryPin !== null && upgradeQueryPin !== '') {
+        if (verifyPinTimingSafe(upgradeQueryPin, state.officeSecurity.pin)) {
+          resetPinAttempts(remoteIp);
+          isAuthed = true;
+        } else {
+          recordFailedPinAttempt(remoteIp);
         }
-      } catch (_) {}
+      }
     }
 
     if (!isAuthed) {
@@ -700,6 +716,12 @@ function handleUpgradeRequest(req, socket, head) {
       socket.destroy();
       return;
     }
+  }
+
+  if (!isHost && cleanUpgradeQueryId && isDeviceIdBoundToOtherIp(cleanUpgradeQueryId, remoteIp)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
   }
 
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -720,12 +742,14 @@ wss.on('connection', (ws, req) => {
   let queryName = null;
   let queryPin = null;
   let queryHostToken = null;
+  let querySimulatePeer = null;
   try {
     const urlObj = new URL(req.url, 'http://localhost');
     queryId = urlObj.searchParams.get('id');
     queryName = urlObj.searchParams.get('name');
     queryPin = urlObj.searchParams.get('pin');
     queryHostToken = urlObj.searchParams.get('hostToken');
+    querySimulatePeer = urlObj.searchParams.get('simulatePeer');
   } catch (e) {}
 
   const userAgent = req.headers['user-agent'] || '';
@@ -749,15 +773,28 @@ wss.on('connection', (ws, req) => {
   else if (isIos) defaultClientName = /ipad/i.test(userAgent) ? 'iPad' : 'iPhone';
   else if (isLinuxClient) defaultClientName = 'Linux PC';
 
-  const clientId = queryId || ('dev_' + Math.random().toString(36).substring(2, 9));
+  const cleanQueryId = queryId ? String(queryId).trim() : null;
+  const clientId = cleanQueryId || ('dev_' + Math.random().toString(36).substring(2, 9));
   const clientName = queryName || defaultClientName;
   const ip = getNormalizedRemoteAddress(req) || 'local';
   ws.remoteIp = ip;
 
-  const isHostClient = verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req);
+  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || querySimulatePeer === '1';
+  const isHostClient = !isSimulatedPeer && (verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
   const state = stateStore.getState();
   const wsSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
   ws.session = isCurrentSession(wsSession) ? wsSession : null;
+
+  if (!isHostClient && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, ip)) {
+    try {
+      ws.send(JSON.stringify({
+        type: 'device_id_conflict',
+        error: 'Device ID is bound to another IP address',
+      }));
+    } catch (_) {}
+    ws.close(4008, 'Device ID conflict');
+    return;
+  }
 
   // Room Member Limit Enforcement (Host is never locked out; existing peers reconnecting are allowed)
   const capacityCheck = isRoomFullForDevice(clientId, isHostClient);
@@ -802,7 +839,17 @@ wss.on('connection', (ws, req) => {
   ws.isHost = isHostClient;
 
   if (isAuthenticated) {
-    registerActiveDeviceIp(clientId, ip);
+    const registered = registerActiveDeviceIp(clientId, ip, { allowHostOverride: isHostClient });
+    if (!registered) {
+      try {
+        ws.send(JSON.stringify({
+          type: 'device_id_conflict',
+          error: 'Device ID is bound to another IP address',
+        }));
+      } catch (_) {}
+      ws.close(4008, 'Device ID conflict');
+      return;
+    }
     ws.deviceIpRegistered = true;
   }
 
@@ -901,11 +948,29 @@ wss.on('connection', (ws, req) => {
               return;
             }
           }
-          ws.isAuthenticated = true;
+          if (!ws.isHost && isDeviceIdBoundToOtherIp(clientId, ip)) {
+            ws.isAuthenticated = false;
+            ws.send(JSON.stringify({
+              type: 'auth_failed',
+              error: 'Device ID is bound to another IP address',
+            }));
+            ws.close(4008, 'Device ID conflict');
+            return;
+          }
           if (!ws.deviceIpRegistered) {
-            registerActiveDeviceIp(clientId, ip);
+            const registered = registerActiveDeviceIp(clientId, ip, { allowHostOverride: ws.isHost });
+            if (!registered) {
+              ws.isAuthenticated = false;
+              ws.send(JSON.stringify({
+                type: 'auth_failed',
+                error: 'Device ID is bound to another IP address',
+              }));
+              ws.close(4008, 'Device ID conflict');
+              return;
+            }
             ws.deviceIpRegistered = true;
           }
+          ws.isAuthenticated = true;
           sendClientInit(ws);
           broadcastDevicesList();
         } else {
@@ -1070,10 +1135,21 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', () => {
     const info = connectedClients.get(ws);
-    if (ws.deviceIpRegistered && info && info.id) {
-      unregisterActiveDeviceIp(info.id, ws.remoteIp || info.ip || ip);
-    }
     connectedClients.delete(ws);
+    if (ws.deviceIpRegistered && info && info.id) {
+      const targetIp = ws.remoteIp || info.ip || ip;
+      let stillConnectedFromSameIp = false;
+      for (const [otherWs, otherInfo] of connectedClients.entries()) {
+        const otherIp = otherWs.remoteIp || otherInfo?.ip;
+        if (otherWs.readyState === WebSocket.OPEN && otherInfo && otherInfo.id === info.id && otherIp === targetIp) {
+          stillConnectedFromSameIp = true;
+          break;
+        }
+      }
+      if (!stillConnectedFromSameIp) {
+        unregisterActiveDeviceIp(info.id, targetIp);
+      }
+    }
     broadcastDevicesList();
   });
 });
