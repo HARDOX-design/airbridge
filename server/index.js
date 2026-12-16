@@ -498,8 +498,11 @@ function broadcastFilesUploaded(files, sender) {
         const visibleFiles = clientWs.isHost
           ? batch
           : batch.filter((file) => {
+              const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
+                ? file.relativePath
+                : file.name;
               const targetInfo = stateStore.getTargetedFile
-                ? (stateStore.getTargetedFile(file.relativePath) || stateStore.getTargetedFile(file.name))
+                ? stateStore.getTargetedFile(fileKey)
                 : null;
               if (!targetInfo) return true;
               if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
