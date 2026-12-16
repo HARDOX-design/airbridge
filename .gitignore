@@ -4,6 +4,7 @@ frontend/node_modules/
 server/node_modules/
 
 # Production builds
+dist/
 frontend/dist/
 frontend/dist-ssr/
 server/public/

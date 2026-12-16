@@ -1009,14 +1009,6 @@ wss.on('connection', (ws, req) => {
           break;
         }
 
-        case 'camera_snap_ready': {
-          broadcast({
-            type: 'camera_snap_ready',
-            payload: msg.payload,
-          });
-          break;
-        }
-
         case 'send_message': {
           if (!ws.isHost && s.roomSettings && s.roomSettings.allowChat === false) {
             ws.send(JSON.stringify({ type: 'toast', message: 'Peer chat is disabled by the room host' }));
