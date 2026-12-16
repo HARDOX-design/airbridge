@@ -217,7 +217,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Jump to files, security, clipboard, or tools..."
-                className="flex-1 bg-transparent text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8] focus:outline-none"
+                className="flex-1 bg-transparent rounded-md px-1.5 py-0.5 text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8]"
               />
               <span className="font-mono text-[10px] px-2 py-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] text-[#64748B] dark:text-[#94A3B8]">
                 ESC
