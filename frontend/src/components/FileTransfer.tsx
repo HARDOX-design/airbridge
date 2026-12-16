@@ -18,6 +18,11 @@ import {
   Square,
   Eye,
   FolderOpen,
+  ArrowLeft,
+  Share2,
+  Zap,
+  CheckCircle2,
+  X,
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
@@ -27,7 +32,14 @@ import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
 import { InteractiveSurface } from './InteractiveSurface';
 import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders } from '../utils/device';
-import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
+import {
+  downloadFileSafely,
+  getMobileSaveHint,
+  isIosDevice,
+  isMobileDevice,
+  type DownloadProgressInfo,
+  type DownloadStats,
+} from '../utils/download';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
@@ -83,6 +95,34 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       return false;
     }
   });
+  const isMobile = isMobileDevice();
+  const isIos = isIosDevice();
+  const mobileSaveHint = getMobileSaveHint();
+  const [mobileTurboParallel, setMobileTurboParallel] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('airbridge_mobile_turbo') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [lastDownload, setLastDownload] = useState<{
+    filename: string;
+    path: string;
+    size?: number;
+    mode: DownloadStats['mode'];
+    durationMs?: number;
+    avgSpeedMBs?: number;
+    blobUrl?: string;
+    mimeType?: string;
+    saveHint: string;
+  } | null>(null);
+  const [openedFolder, setOpenedFolder] = useState<{
+    name: string;
+    archivePath: string;
+    totalBytes: number;
+    files: VaultFileItem[];
+  } | null>(null);
+  const [loadingFolderName, setLoadingFolderName] = useState<string | null>(null);
 
   const executeDelete = async (filename: string) => {
     try {
@@ -176,6 +216,82 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  React.useEffect(() => {
+    if (!openedFolder) return;
+    const stillExists = allFiles.some((f) => f.isDirectory && f.name === openedFolder.name);
+    if (!stillExists) {
+      setOpenedFolder(null);
+    }
+  }, [allFiles, openedFolder]);
+
+  React.useEffect(() => {
+    if (!lastDownload?.blobUrl) return;
+    const timer = setTimeout(() => {
+      setLastDownload((prev) => (prev && prev.blobUrl === lastDownload.blobUrl ? { ...prev, blobUrl: undefined } : prev));
+    }, 115000);
+    return () => clearTimeout(timer);
+  }, [lastDownload?.blobUrl]);
+
+  const handleOpenFolder = async (folder: VaultFileItem) => {
+    if (!folder.isDirectory) return;
+    setLoadingFolderName(folder.name);
+    try {
+      const res = await fetch(serverUrl(`/api/folder-manifest/${encodeURIComponent(folder.name)}`), {
+        headers: getAuthHeaders({ Accept: 'application/json' }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        showToast(errData.error || 'Could not open folder');
+        return;
+      }
+      const data = await res.json() as {
+        folderName: string;
+        totalBytes: number;
+        files: Array<{ relativePath: string; size: number; url: string }>;
+      };
+      const mappedFiles: VaultFileItem[] = (Array.isArray(data.files) ? data.files : []).map((entry) => ({
+        name: entry.relativePath,
+        size: entry.size,
+        path: entry.url,
+        isDirectory: false,
+      }));
+      setOpenedFolder({
+        name: data.folderName || folder.name,
+        archivePath: folder.path,
+        totalBytes: Number(data.totalBytes) || folder.size || 0,
+        files: mappedFiles,
+      });
+      setSearchQuery('');
+    } catch {
+      showToast('Could not load folder contents');
+    } finally {
+      setLoadingFolderName(null);
+    }
+  };
+
+  const handleShareDownloadedBlob = async () => {
+    if (!lastDownload?.blobUrl || typeof navigator === 'undefined' || typeof navigator.share !== 'function') return;
+    try {
+      const resp = await fetch(lastDownload.blobUrl);
+      const blob = await resp.blob();
+      const shareFile = new File([blob], lastDownload.filename, {
+        type: lastDownload.mimeType || blob.type || 'application/octet-stream',
+      });
+      if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [shareFile] })) {
+        showToast('Use Save File to store directly in Downloads');
+        return;
+      }
+      await navigator.share({
+        files: [shareFile],
+        title: lastDownload.filename,
+      });
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        showToast('Could not open share sheet');
+      }
+    }
+  };
+
   const handleSafeDownload = async (url: string, filename: string, fileSize?: number) => {
     const progressTracker = createProgressTracker('download', filename);
     setDownloadingName(filename);
@@ -183,7 +299,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     progressTracker.start();
     showToast(`Downloading ${filename}...`);
     try {
-      let statsSummary: { durationMs: number; avgSpeedMBs?: number; mode: string } | null = null;
+      let statsSummary: DownloadStats | null = null;
       const success = await downloadFileSafely(
         url,
         filename,
@@ -194,30 +310,56 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         },
         (stats) => {
           statsSummary = stats;
-        }
+        },
+        { mobileTurboParallel }
       );
 
-      if (success && statsSummary && (statsSummary as any).mode !== 'native') {
-        const s = statsSummary as { durationMs: number; avgSpeedMBs?: number };
+      const captured = statsSummary as DownloadStats | null;
+      if (success && captured && captured.mode !== 'native') {
         const rec: TransferTimingRecord = {
           kind: 'download',
-          durationMs: s.durationMs,
-          speedMBs: s.avgSpeedMBs,
+          durationMs: captured.durationMs,
+          speedMBs: captured.avgSpeedMBs,
         };
         const rawKey = filename.endsWith('.zip') ? filename.slice(0, -4) : filename;
         setLocalDownloadTimings((prev) => ({ ...prev, [filename]: rec, [rawKey]: rec }));
         onRecordTiming?.(filename, rec);
-        const timeStr = formatDurationMs(s.durationMs);
-        const speedStr = s.avgSpeedMBs ? ` (${s.avgSpeedMBs} MB/s)` : '';
-        const completeMessage = `Saved ${filename} in ${timeStr}${speedStr}`;
+        const timeStr = formatDurationMs(captured.durationMs);
+        const speedStr = captured.avgSpeedMBs ? ` (${captured.avgSpeedMBs} MB/s)` : '';
+        const locationNote = isMobile ? ` -> ${captured.saveHint || mobileSaveHint}` : '';
+        const completeMessage = `Saved ${filename} in ${timeStr}${speedStr}${locationNote}`;
         progressTracker.complete(completeMessage);
         showToast(completeMessage);
+        setLastDownload({
+          filename,
+          path: url,
+          size: fileSize,
+          mode: captured.mode,
+          durationMs: captured.durationMs,
+          avgSpeedMBs: captured.avgSpeedMBs,
+          blobUrl: captured.blobUrl,
+          mimeType: captured.mimeType,
+          saveHint: captured.saveHint || mobileSaveHint,
+        });
+      } else if (success) {
+        const hint = captured?.saveHint || (isMobile ? mobileSaveHint : 'Browser Downloads folder');
+        const startedMsg = isMobile
+          ? `Downloading ${filename} -> ${hint}`
+          : `Download started -> check ${hint}`;
+        progressTracker.complete(startedMsg);
+        showToast(startedMsg);
+        setLastDownload({
+          filename,
+          path: url,
+          size: fileSize,
+          mode: 'native',
+          saveHint: hint,
+        });
       } else {
-        const completeMessage = success ? `Saved ${filename}` : 'Download started';
-        progressTracker.complete(completeMessage);
-        showToast(completeMessage);
+        progressTracker.complete('Download started');
+        showToast('Download started');
       }
-    } catch (e) {
+    } catch {
       progressTracker.fail('Download error');
       showToast('Download error');
     } finally {
@@ -306,6 +448,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           <span className="hidden md:inline text-xs font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
             · {vaultPathLabel}
           </span>
+          {isMobile && (
+            <span className="w-full text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+              Saves to: {mobileSaveHint}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -353,6 +500,31 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             <span className={`w-1.5 h-1.5 rounded-full ${autoReceiveDrops ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
             <span>{autoReceiveDrops ? 'Auto-Save ON' : 'Auto-Save OFF'}</span>
           </button>
+
+          {isMobile && !isIos && (
+            <button
+              type="button"
+              onClick={() => {
+                const next = !mobileTurboParallel;
+                setMobileTurboParallel(next);
+                try {
+                  localStorage.setItem('airbridge_mobile_turbo', next ? 'true' : 'false');
+                } catch {}
+                showToast(
+                  next
+                    ? 'Turbo 4x ON: parallel chunks for 2-128 MB files'
+                    : 'Turbo OFF: OS Download Manager (recommended on HTTP)'
+                );
+              }}
+              aria-pressed={mobileTurboParallel}
+              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+              style={mobileTurboParallel ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : undefined}
+              title="Toggle 4-channel parallel chunk acceleration on Android (files <= 128 MB)"
+            >
+              <Zap className="w-3.5 h-3.5 shrink-0" />
+              <span>{mobileTurboParallel ? 'Turbo 4x ON' : 'OS Direct'}</span>
+            </button>
+          )}
 
           {allFiles.length > 0 && (
             <div
@@ -538,6 +710,67 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       )}
 
+      {/* Mobile / Latest Download Save Location & Manual Action Card */}
+      {lastDownload && (isMobile || lastDownload.blobUrl) && (
+        <div
+          className="mb-3 p-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                {lastDownload.mode === 'native' ? 'Downloading' : 'Ready / Saved'}: {lastDownload.filename}
+                {lastDownload.avgSpeedMBs ? ` (${lastDownload.avgSpeedMBs} MB/s)` : ''}
+              </p>
+              <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                Location: {lastDownload.saveHint}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            {lastDownload.blobUrl && (
+              <a
+                href={lastDownload.blobUrl}
+                download={lastDownload.filename}
+                className="ab-btn ab-btn-primary h-7 px-2.5 text-xs"
+              >
+                <Download className="w-3 h-3" />
+                <span>Save File</span>
+              </a>
+            )}
+            {lastDownload.blobUrl && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+              <button
+                type="button"
+                onClick={handleShareDownloadedBlob}
+                className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs"
+              >
+                <Share2 className="w-3 h-3" />
+                <span>Share / Photos</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleSafeDownload(lastDownload.path, lastDownload.filename, lastDownload.size)}
+              className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs"
+            >
+              <Download className="w-3 h-3" />
+              <span>Again</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastDownload(null)}
+              className="w-7 h-7 rounded-lg flex items-center justify-center"
+              style={{ color: 'var(--text-tertiary)' }}
+              aria-label="Dismiss save notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* HTTP Speed Tip for Mobile HTTPS */}
       {typeof window !== 'undefined' &&
         window.location.protocol === 'https:' &&
@@ -550,19 +783,142 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}
         >
           <span style={{ color: 'var(--text-secondary)' }}>
-            Using HTTPS encryption. HTTP on local Wi-Fi downloads faster.
+            Using self-signed HTTPS (slower over LAN & may block phone OS Downloads). Switch to HTTP for full speed.
           </span>
           <a
             href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
-            className="font-medium text-indigo-400 hover:underline flex-shrink-0"
+            className="font-semibold text-indigo-400 hover:underline flex-shrink-0"
           >
             Switch to HTTP
           </a>
         </div>
       )}
 
-      {/* File List or Grid */}
-      {filteredFiles.length === 0 ? (
+      {/* Inline Folder Browser (LocalSend-style direct per-file download inside folders) */}
+      {openedFolder ? (
+        <div className="space-y-3">
+          <div
+            className="p-3 rounded-xl flex flex-wrap items-center justify-between gap-2"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenedFolder(null);
+                  setSearchQuery('');
+                }}
+                className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back</span>
+              </button>
+              <M3FolderIcon className="w-4 h-4 text-amber-500 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-display text-xs sm:text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {openedFolder.name}
+                </p>
+                <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                  {openedFolder.files.length} files · {formatByteCount(openedFolder.totalBytes)}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleSafeDownload(openedFolder.archivePath, `${openedFolder.name}.zip`, openedFolder.totalBytes)}
+              disabled={downloadingName === `${openedFolder.name}.zip`}
+              className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0"
+            >
+              {downloadingName === `${openedFolder.name}.zip` ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>Download Folder ZIP</span>
+            </button>
+          </div>
+
+          <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
+            {openedFolder.files
+              .filter((f) => !searchQuery.trim() || f.name.toLowerCase().includes(searchQuery.toLowerCase()))
+              .map((entry) => {
+                const leafName = entry.name.split('/').pop() || entry.name;
+                const canPreview = isPreviewableFile(leafName, false);
+                const badge = getFileBadge(leafName, false);
+                const isEntryDownloading = downloadingName === leafName;
+                const timing = localDownloadTimings[leafName];
+
+                return (
+                  <div
+                    key={entry.name}
+                    className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                    style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+                  >
+                    <InteractiveSurface
+                      onClick={canPreview ? () => setPreviewFile({ ...entry, name: leafName }) : undefined}
+                      aria-label={canPreview ? `Preview ${leafName}` : undefined}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
+                    >
+                      <div
+                        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                      >
+                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {entry.name}
+                        </span>
+                        <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                          <span>{badge.label}</span>
+                          <span>·</span>
+                          <span>{formatByteCount(entry.size)}</span>
+                          {timing && (
+                            <>
+                              <span>·</span>
+                              <span style={{ color: 'var(--success)' }}>
+                                Down {formatDurationMs(timing.durationMs)}
+                                {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                              </span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    </InteractiveSurface>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canPreview && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewFile({ ...entry, name: leafName })}
+                          className="apple-press w-8 h-8 rounded-lg flex items-center justify-center"
+                          style={{ color: 'var(--text-secondary)' }}
+                          title="Preview"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleSafeDownload(entry.path, leafName, entry.size)}
+                        disabled={isEntryDownloading}
+                        className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
+                      >
+                        {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                        <span>
+                          {isEntryDownloading && downloadProgress
+                            ? `${downloadProgress.percent}%`
+                            : 'Save'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      ) : filteredFiles.length === 0 ? (
         <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             {searchQuery ? 'No matching files' : 'No shared files yet'}
@@ -615,8 +971,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   </div>
 
                   <InteractiveSurface
-                    onClick={canPreview ? () => setPreviewFile(file) : undefined}
-                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    onClick={
+                      isDirectory
+                        ? () => handleOpenFolder(file)
+                        : canPreview
+                          ? () => setPreviewFile(file)
+                          : undefined
+                    }
+                    aria-label={
+                      isDirectory
+                        ? `Open folder ${file.name}`
+                        : canPreview
+                          ? `Preview ${file.name}`
+                          : undefined
+                    }
                     className="min-w-0 flex-1 rounded-lg"
                   >
                     <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
@@ -646,6 +1014,23 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
+                  {isDirectory && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenFolder(file)}
+                      disabled={loadingFolderName === file.name}
+                      className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+                      title="Open folder to browse or save individual files"
+                    >
+                      {loadingFolderName === file.name ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FolderOpen className="w-3.5 h-3.5" />
+                      )}
+                      <span>Open</span>
+                    </button>
+                  )}
+
                   {isPreviewableFile(file.name, isDirectory) && (
                     <button
                       onClick={() => setPreviewFile(file)}
@@ -663,7 +1048,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
                   >
                     {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span className={isThisDownloading ? 'inline' : 'hidden sm:inline'}>
+                    <span>
                       {isThisDownloading && downloadProgress
                         ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
                         : (isDirectory ? 'ZIP' : 'Save')}
@@ -738,8 +1123,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   </InteractiveSurface>
                 ) : (
                   <InteractiveSurface
-                    onClick={canPreview ? () => setPreviewFile(file) : undefined}
-                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    onClick={
+                      isDirectory
+                        ? () => handleOpenFolder(file)
+                        : canPreview
+                          ? () => setPreviewFile(file)
+                          : undefined
+                    }
+                    aria-label={
+                      isDirectory
+                        ? `Open folder ${file.name}`
+                        : canPreview
+                          ? `Preview ${file.name}`
+                          : undefined
+                    }
                     className="relative w-full h-28 mb-3 rounded-lg flex flex-col items-center justify-center gap-1.5"
                     style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
                   >
@@ -782,18 +1179,36 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 </div>
 
                 <div className="mt-3 pt-2.5 flex items-center justify-between gap-2" style={{ borderTop: '1px solid var(--border)' }}>
-                  <button
-                    onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
-                    disabled={isThisDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-3 text-xs"
-                  >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>
-                      {isThisDownloading && downloadProgress
-                        ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
-                        : (isDirectory ? 'ZIP' : 'Save')}
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {isDirectory && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFolder(file)}
+                        disabled={loadingFolderName === file.name}
+                        className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+                        title="Open folder"
+                      >
+                        {loadingFolderName === file.name ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        )}
+                        <span>Open</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
+                      disabled={isThisDownloading}
+                      className="ab-btn ab-btn-primary h-8 px-3 text-xs"
+                    >
+                      {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>
+                        {isThisDownloading && downloadProgress
+                          ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
+                          : (isDirectory ? 'ZIP' : 'Save')}
+                      </span>
+                    </button>
+                  </div>
 
                   <div className="flex items-center gap-1">
                     {isPreviewableFile(file.name, isDirectory) && (
@@ -823,7 +1238,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       <FilePreviewModal
         file={previewFile}
-        files={filteredFiles}
+        files={openedFolder ? openedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
         onSelectFile={setPreviewFile}
         onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
         onClose={() => setPreviewFile(null)}

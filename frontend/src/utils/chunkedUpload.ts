@@ -19,21 +19,29 @@ export interface UploadResult {
   avgSpeedMBs: number;
 }
 
+const isMobileUpload =
+  typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+
 /**
  * Adaptive chunk sizing for maximum LAN Wi-Fi throughput.
- * Massive 1GB+ files use 32MB chunks to avoid thousand-request HTTP overhead.
+ * Massive 1GB+ files on Desktop use 32MB chunks; mobile caps at 8MB to prevent RAM spikes and Wi-Fi stalls.
  */
 export function getOptimalChunkSize(fileSize: number): number {
+  if (isMobileUpload) {
+    if (fileSize >= 256 * 1024 * 1024) return 8 * 1024 * 1024;
+    if (fileSize >= 64 * 1024 * 1024) return 4 * 1024 * 1024;
+    return 2 * 1024 * 1024;
+  }
   if (fileSize >= 1024 * 1024 * 1024) return 32 * 1024 * 1024; // 32MB chunks (>= 1GB)
   if (fileSize >= 256 * 1024 * 1024) return 16 * 1024 * 1024;  // 16MB chunks (>= 256MB)
   if (fileSize >= 64 * 1024 * 1024) return 8 * 1024 * 1024;   // 8MB chunks (>= 64MB)
   return 4 * 1024 * 1024; // 4MB chunks for smaller files
 }
 
-const MAX_PARALLEL_CHUNKS = 6; // 6 concurrent socket uploads per file
+const MAX_PARALLEL_CHUNKS = isMobileUpload ? 3 : 6;
 const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked streaming
-const MAX_CONCURRENT_BATCHES = 8; // 8 concurrent file/batch workers for LAN folder uploads
-const MAX_CONCURRENT_LARGE_FILES = 3; // Pipeline 3 large files simultaneously
+const MAX_CONCURRENT_BATCHES = isMobileUpload ? 4 : 8;
+const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 3;
 const UPLOAD_IDLE_TIMEOUT_MS = 60000;
 
 class UploadHttpError extends Error {
@@ -356,9 +364,11 @@ export async function uploadFilesSmartly(
   let currentBatch: TraversedFile[] = [];
   let currentBatchBytes = 0;
 
+  const batchMaxFiles = isMobileUpload ? 80 : 200;
+  const batchMaxBytes = isMobileUpload ? 32 * 1024 * 1024 : 100 * 1024 * 1024;
   for (const item of smallFiles) {
     const size = item.file.size || 0;
-    if (currentBatch.length >= 200 || (currentBatchBytes + size > 100 * 1024 * 1024 && currentBatch.length > 0)) {
+    if (currentBatch.length >= batchMaxFiles || (currentBatchBytes + size > batchMaxBytes && currentBatch.length > 0)) {
       batches.push(currentBatch);
       currentBatch = [];
       currentBatchBytes = 0;

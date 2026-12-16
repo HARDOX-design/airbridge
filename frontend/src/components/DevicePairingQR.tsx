@@ -41,7 +41,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const titleId = useId();
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
-  const [protocol, setProtocol] = useState<'https' | 'http'>('https');
+  const [protocol, setProtocol] = useState<'https' | 'http'>('http');
 
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && protocol === 'https';
@@ -149,8 +149,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 </div>
                 <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] text-center max-w-xs leading-snug">
                   {useHttps
-                    ? 'Required for PWA install & OS Share. Accept the local self-signed certificate prompt on first visit.'
-                    : 'Standard local link. Switch to HTTPS to install AirBridge as a mobile PWA.'}
+                    ? 'Required for PWA install & OS Share (slower over TLS; accept certificate prompt).'
+                    : 'Fastest local speed & native phone Downloads. Use HTTPS only for PWA install.'}
                 </p>
               </div>
             )}

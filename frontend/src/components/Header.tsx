@@ -140,7 +140,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
   const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
   const [showIslandQr, setShowIslandQr] = useState(false);
-  const [pairingProtocol, setPairingProtocol] = useState<'https' | 'http'>('https');
+  const [pairingProtocol, setPairingProtocol] = useState<'https' | 'http'>('http');
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
@@ -850,8 +850,8 @@ export const Header: React.FC<HeaderProps> = ({
                                   {hasHttps && (
                                     <p className={`text-[10px] leading-snug ${islandMuted}`}>
                                       {useHttps
-                                        ? 'Accept the local certificate prompt on first visit to install PWA.'
-                                        : 'Switch to HTTPS for PWA install & OS Share.'}
+                                        ? 'For PWA install & OS Share (accept certificate prompt).'
+                                        : 'Fastest direct LAN speed & native Downloads. Switch to HTTPS for PWA.'}
                                     </p>
                                   )}
                                   <button

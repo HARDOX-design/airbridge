@@ -21,16 +21,70 @@ export interface DownloadStats {
   durationMs: number;
   avgSpeedMBs?: number;
   mode: 'parallel' | 'disk' | 'native';
+  blobUrl?: string;
+  mimeType?: string;
+  saveHint?: string;
+}
+
+export interface DownloadOptions {
+  mobileTurboParallel?: boolean;
 }
 
 const isMobile =
   typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+const isIos =
+  typeof navigator !== 'undefined' &&
+  (/iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+export function isMobileDevice(): boolean {
+  return isMobile;
+}
+
+export function isIosDevice(): boolean {
+  return isIos;
+}
+
+export function getMobileSaveHint(): string {
+  if (isIos) {
+    return 'Safari Downloads (tap ↓ in address bar, or open Files app > Downloads)';
+  }
+  if (isMobile) {
+    return 'Phone Downloads folder (notification bar or Files app > Downloads)';
+  }
+  return 'Browser Downloads folder';
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  heic: 'image/heic',
+  svg: 'image/svg+xml',
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  wav: 'audio/wav',
+  pdf: 'application/pdf',
+  zip: 'application/zip',
+  apk: 'application/vnd.android.package-archive',
+  txt: 'text/plain',
+  json: 'application/json',
+};
+
+function getMimeTypeForFilename(filename: string): string {
+  const ext = filename.split('.').pop()?.toLowerCase() || '';
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
 
 function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): number {
   if (mobileMode) {
-    if (fileSize >= 256 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB slices maximize mobile TCP throughput
-    if (fileSize >= 64 * 1024 * 1024) return 8 * 1024 * 1024;   // 8MB slices
-    if (fileSize >= 16 * 1024 * 1024) return 4 * 1024 * 1024;   // 4MB slices
+    if (fileSize >= 32 * 1024 * 1024) return 4 * 1024 * 1024; // 4MB slices avoid mobile RAM/GC thrash
     return 2 * 1024 * 1024; // 2MB slices
   }
   if (fileSize >= 2 * 1024 * 1024 * 1024) return 64 * 1024 * 1024; // 64MB slices for multi-GB transfers
@@ -40,9 +94,10 @@ function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): n
   return 4 * 1024 * 1024; // 4MB slices
 }
 
-const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Desktop & Mobile
-const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;   // 2MB threshold for full 6-channel mobile speed
-const MOBILE_MAX_BLOB_SIZE = 256 * 1024 * 1024;     // 256MB incremental Blob cap on mobile
+const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Desktop
+const MOBILE_PARALLEL_RANGES = 4; // Balanced parallelism for mobile Wi-Fi radios and RAM
+const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;   // 2MB threshold for mobile range fallback/turbo
+const MOBILE_MAX_BLOB_SIZE = 128 * 1024 * 1024;     // 128MB cap prevents mobile WebKit/Chrome OOM
 const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;  // 4MB threshold for desktop LAN acceleration
 const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024;     // 64MB threshold for direct disk write when available
 const DESKTOP_MAX_BLOB_SIZE = 768 * 1024 * 1024;    // 768MB incremental Blob cap when save picker unavailable
@@ -244,7 +299,8 @@ async function runParallelRangeDownloads(
     }
   };
 
-  const workerCount = Math.min(MAX_PARALLEL_RANGES, ranges.length);
+  const maxWorkers = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES;
+  const workerCount = Math.min(maxWorkers, ranges.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 }
 
@@ -403,7 +459,7 @@ async function downloadFileParallel(
   filename: string,
   fileSize: number,
   onProgress?: (info: DownloadProgressInfo) => void
-): Promise<boolean> {
+): Promise<{ blobUrl: string; mimeType: string } | null> {
   const rangeBlobs: Blob[] = [];
 
   await runParallelRangeDownloads(
@@ -415,15 +471,17 @@ async function downloadFileParallel(
     onProgress
   );
 
-  const blob = new Blob(rangeBlobs, { type: 'application/octet-stream' });
+  const mimeType = getMimeTypeForFilename(filename);
+  const blob = new Blob(rangeBlobs, { type: mimeType });
   const blobUrl = window.URL.createObjectURL(blob);
 
-  triggerNativeDownload(blobUrl, filename, 4000, () => {
-    window.URL.revokeObjectURL(blobUrl);
+  // Allow 120s before revocation so mobile flash storage finishes flushing and manual Save/Share works
+  triggerNativeDownload(blobUrl, filename, 120000, () => {
+    try { window.URL.revokeObjectURL(blobUrl); } catch {}
   });
 
   if (onProgress) onProgress({ percent: 100 });
-  return true;
+  return { blobUrl, mimeType };
 }
 
 function triggerNativeDownload(
@@ -458,10 +516,14 @@ export async function downloadFileSafely(
   filename: string,
   fileSize?: number,
   onProgress?: (info: DownloadProgressInfo) => void,
-  onComplete?: (stats: DownloadStats) => void
+  onComplete?: (stats: DownloadStats) => void,
+  options?: DownloadOptions
 ): Promise<boolean> {
   const startedAt = performance.now();
-  const reportDone = (mode: DownloadStats['mode']) => {
+  const reportDone = (
+    mode: DownloadStats['mode'],
+    extra?: { blobUrl?: string; mimeType?: string; saveHint?: string }
+  ) => {
     if (!onComplete) return;
     const durationMs = Math.max(1, performance.now() - startedAt);
     const secs = durationMs / 1000;
@@ -469,7 +531,14 @@ export async function downloadFileSafely(
       mode !== 'native' && fileSize && fileSize > 0
         ? parseFloat((fileSize / (1024 * 1024 * secs)).toFixed(1))
         : undefined;
-    onComplete({ durationMs, avgSpeedMBs, mode });
+    onComplete({
+      durationMs,
+      avgSpeedMBs,
+      mode,
+      blobUrl: extra?.blobUrl,
+      mimeType: extra?.mimeType,
+      saveHint: extra?.saveHint,
+    });
   };
 
   const url = serverUrl(path);
@@ -495,6 +564,21 @@ export async function downloadFileSafely(
   let rangedTargetSize = fileSize;
   let archiveRangeReady = false;
 
+  // Fast synchronous mobile path: over HTTP (and always on iOS), invoke OS download manager immediately
+  // inside the user tap gesture so downloads show native progress notifications and save straight to Downloads.
+  const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const wantsMobileParallel =
+    isMobile &&
+    !isIos &&
+    (Boolean(options?.mobileTurboParallel) || isHttpsPage) &&
+    (!fileSize || (fileSize >= MOBILE_PARALLEL_MIN_SIZE && fileSize <= MOBILE_MAX_BLOB_SIZE));
+
+  if (isMobile && !wantsMobileParallel) {
+    const ok = triggerNativeDownload(authedUrl, filename);
+    if (ok) reportDone('native', { saveHint: getMobileSaveHint() });
+    return ok;
+  }
+
   // Desktop LocalSend-style fast path for folders: write files directly to a chosen directory with zero ZIP overhead
   if (isArchiveUrl && !isMobile && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
     try {
@@ -505,7 +589,7 @@ export async function downloadFileSafely(
           const avgSpeedMBs = directRes.totalBytes > 0
             ? parseFloat((directRes.totalBytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
             : undefined;
-          onComplete({ durationMs, avgSpeedMBs, mode: 'disk' });
+          onComplete({ durationMs, avgSpeedMBs, mode: 'disk', saveHint: 'Selected folder on your computer' });
         }
         return true;
       }
@@ -536,7 +620,11 @@ export async function downloadFileSafely(
           downloadFileParallel(url, filename, rangedTargetSize!, onProgress)
         );
         if (result) {
-          reportDone('parallel');
+          reportDone('parallel', {
+            blobUrl: result.blobUrl,
+            mimeType: result.mimeType,
+            saveHint: getMobileSaveHint(),
+          });
           return true;
         }
       } catch (mobileParallelErr) {
@@ -544,11 +632,11 @@ export async function downloadFileSafely(
       }
     }
     const ok = triggerNativeDownload(authedUrl, filename);
-    if (ok) reportDone('native');
+    if (ok) reportDone('native', { saveHint: getMobileSaveHint() });
     return ok;
   }
 
-  // Tier 1 (Desktop LAN >= 256MB): 6-channel parallel writes directly to disk via File System Access API
+  // Tier 1 (Desktop LAN >= 64MB): 6-channel parallel writes directly to disk via File System Access API
   if (
     typeof window !== 'undefined' &&
     'showSaveFilePicker' in window &&
@@ -564,7 +652,7 @@ export async function downloadFileSafely(
         downloadParallelToDisk(url, handle, rangedTargetSize!, onProgress)
       );
       if (ok) {
-        reportDone('disk');
+        reportDone('disk', { saveHint: 'Selected file location on disk' });
         return true;
       }
     } catch (pickerErr: any) {
@@ -585,7 +673,11 @@ export async function downloadFileSafely(
         downloadFileParallel(url, filename, rangedTargetSize!, onProgress)
       );
       if (result) {
-        reportDone('parallel');
+        reportDone('parallel', {
+          blobUrl: result.blobUrl,
+          mimeType: result.mimeType,
+          saveHint: 'Downloads folder',
+        });
         return true;
       }
     } catch (parallelErr) {
@@ -593,10 +685,10 @@ export async function downloadFileSafely(
     }
   }
 
-  // Tier 3: Direct Native Browser Stream (ZIPs use multi-core lossless DEFLATE automatically on LAN/Mobile)
+  // Tier 3: Direct Native Browser Stream
   try {
     const ok = triggerNativeDownload(authedUrl, filename);
-    if (ok) reportDone('native');
+    if (ok) reportDone('native', { saveHint: 'Downloads folder' });
     return ok;
   } catch (linkErr) {
     console.error('All download mechanisms failed:', linkErr);

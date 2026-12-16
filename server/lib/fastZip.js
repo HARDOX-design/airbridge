@@ -7,6 +7,8 @@ const deflateRawAsync = promisify(zlib.deflateRaw);
 const HAS_NATIVE_CRC32 = typeof zlib.crc32 === 'function';
 const ZIP_STREAM_HWM = 4 * 1024 * 1024;
 const PREFETCH_ENTRY_MAX_BYTES = 4 * 1024 * 1024;
+const STORED_PREFETCH_MAX_BYTES = 2 * 1024 * 1024;
+const STORED_PREFETCH_CONCURRENCY = 24;
 const PREFETCH_CONCURRENCY = 28;
 const COALESCE_WRITE_BYTES = 1024 * 1024;
 const DEFLATE_LEVEL = 1;
@@ -18,11 +20,14 @@ const FLAG_DATA_DESCRIPTOR = 0x0008;
  * wastes CPU for negligible savings. Everything else compresses losslessly.
  */
 const INCOMPRESSIBLE_EXTS = new Set([
-  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.avif',
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.avif', '.bmp', '.tif', '.tiff',
+  '.raw', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.orf', '.rw2', '.psd', '.psb', '.ai',
   '.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm', '.wmv', '.flv',
-  '.mp3', '.aac', '.m4a', '.ogg', '.opus', '.flac', '.wma',
-  '.zip', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.br', '.lz4', '.7z', '.rar',
-  '.apk', '.ipa', '.jar', '.war', '.woff', '.woff2', '.dmg', '.pkg', '.deb', '.rpm',
+  '.mp3', '.aac', '.m4a', '.ogg', '.opus', '.flac', '.wma', '.wav', '.aif', '.aiff', '.caf',
+  '.zip', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.br', '.lz4', '.7z', '.rar', '.tar',
+  '.apk', '.xapk', '.apkm', '.apks', '.aab', '.obb', '.ipa', '.jar', '.war', '.woff', '.woff2',
+  '.dmg', '.pkg', '.deb', '.rpm', '.exe', '.msi', '.appimage', '.iso', '.img', '.vmdk', '.ova', '.vhd', '.vhdx',
+  '.pdf', '.bin', '.db', '.sqlite',
 ]);
 
 function isCompressiblePath(filePath) {
@@ -603,33 +608,67 @@ async function streamStoredZipResponse(entries, req, res) {
       return;
     }
 
-    for (const item of plan) {
+    // Sliding-window parallel prefetch for <=2MB files eliminates thousands of sequential open/read stalls
+    const storedPrefetch = new Map();
+    let nextPrefetchIdx = 0;
+    const pumpStoredPrefetch = () => {
+      while (storedPrefetch.size < STORED_PREFETCH_CONCURRENCY && nextPrefetchIdx < plan.length && !signal.aborted) {
+        const idx = nextPrefetchIdx++;
+        const candidate = plan[idx];
+        if (candidate.sizeNum > 0 && candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES) {
+          const p = fs.promises.readFile(candidate.fullPath).then((buf) => {
+            if (buf.length !== candidate.sizeNum) {
+              throw new Error(`Entry size changed during ZIP stream: ${candidate.fullPath}`);
+            }
+            const crc = zlib.crc32(buf) >>> 0;
+            return { buf, crc };
+          });
+          p.catch(() => {});
+          storedPrefetch.set(idx, p);
+        }
+      }
+    };
+
+    pumpStoredPrefetch();
+
+    for (let idx = 0; idx < plan.length; idx++) {
       if (signal.aborted) break;
+      const item = plan[idx];
       const lfh = buildLocalFileHeader(item);
       await writeCoalesced(lfh);
 
       let crc = 0;
-      if (item.sizeNum > 0) {
-        if (item.sizeNum >= COALESCE_WRITE_BYTES) {
-          await flushCoalesced();
-        }
-        const rs = fs.createReadStream(item.fullPath, {
-          start: 0,
-          end: item.sizeNum - 1,
-          highWaterMark: ZIP_STREAM_HWM,
-        });
-        activeReadStream = rs;
-        let bytesReadForEntry = 0;
-        for await (const chunk of rs) {
-          if (signal.aborted) break;
-          crc = zlib.crc32(chunk, crc);
-          bytesReadForEntry += chunk.length;
-          await writeCoalesced(chunk);
-        }
-        activeReadStream = null;
+      if (storedPrefetch.has(idx)) {
+        const prefetched = await storedPrefetch.get(idx);
+        storedPrefetch.delete(idx);
+        pumpStoredPrefetch();
         if (signal.aborted) break;
-        if (bytesReadForEntry !== item.sizeNum) {
-          throw new Error(`Entry size changed during ZIP stream: ${item.fullPath}`);
+        crc = prefetched.crc;
+        await writeCoalesced(prefetched.buf);
+      } else {
+        pumpStoredPrefetch();
+        if (item.sizeNum > 0) {
+          if (item.sizeNum >= COALESCE_WRITE_BYTES) {
+            await flushCoalesced();
+          }
+          const rs = fs.createReadStream(item.fullPath, {
+            start: 0,
+            end: item.sizeNum - 1,
+            highWaterMark: ZIP_STREAM_HWM,
+          });
+          activeReadStream = rs;
+          let bytesReadForEntry = 0;
+          for await (const chunk of rs) {
+            if (signal.aborted) break;
+            crc = zlib.crc32(chunk, crc);
+            bytesReadForEntry += chunk.length;
+            await writeCoalesced(chunk);
+          }
+          activeReadStream = null;
+          if (signal.aborted) break;
+          if (bytesReadForEntry !== item.sizeNum) {
+            throw new Error(`Entry size changed during ZIP stream: ${item.fullPath}`);
+          }
         }
       }
       item.crc = crc >>> 0;

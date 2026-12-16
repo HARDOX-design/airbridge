@@ -917,7 +917,17 @@ function createFilesRouter(options) {
   });
 
   async function scanFilesList(req, isHost, hasTargeted) {
-    const items = await fs.promises.readdir(UPLOADS_DIR);
+    let items;
+    try {
+      items = await fs.promises.readdir(UPLOADS_DIR);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+        items = await fs.promises.readdir(UPLOADS_DIR);
+      } else {
+        throw err;
+      }
+    }
     const files = [];
 
     await Promise.all(
@@ -1126,7 +1136,8 @@ function createFilesRouter(options) {
       if (shouldCompress) {
         if (typeof zlib.createZstdCompress === 'function' && acceptEnc.includes('zstd')) {
           compressEncoding = 'zstd';
-        } else if (acceptEnc.includes('gzip')) {
+        } else if (acceptEnc.includes('gzip') && (rangeHeader || targetBytes <= 16 * 1024 * 1024)) {
+          // Skip slow gzip on large full-file HTTP streams so Content-Length and OS download speed stay maximal
           compressEncoding = 'gzip';
         }
       }
