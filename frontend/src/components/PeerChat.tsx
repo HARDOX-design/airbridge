@@ -43,6 +43,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
+  const isHost = Boolean(serverInfo?.isHost);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -85,6 +86,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       });
       if (res.ok) {
         showToast(`Opened on ${hostLabel}`);
+      } else if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
       } else {
         showToast(`Failed to open on ${hostLabel}`);
       }
@@ -257,7 +261,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               >
                                 {copiedId === `url-${msg.id}` ? 'Copied' : 'Copy'}
                               </button>
-                              {!isMac && !isWindows && (
+                              {isHost && (
                                 <button
                                   onClick={() => handleOpenRemoteUrl(detectedUrl)}
                                   className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500 text-white"

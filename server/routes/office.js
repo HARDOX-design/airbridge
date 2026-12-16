@@ -183,7 +183,7 @@ function createOfficeRouter(options) {
 
   // Host Endpoint: Approve or Deny a connecting colleague device
   router.post('/approve-device', async (req, res) => {
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can approve devices' });
     }
 
@@ -222,7 +222,7 @@ function createOfficeRouter(options) {
 
   // Host Endpoint: Remove an approved device
   router.post('/revoke-device', async (req, res) => {
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can revoke devices' });
     }
 
@@ -244,7 +244,7 @@ function createOfficeRouter(options) {
 
   // Configure Office Security (Strictly host-only)
   router.post('/configure', async (req, res) => {
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can configure office security' });
     }
 
@@ -298,7 +298,7 @@ function createOfficeRouter(options) {
 
   // Update customizable Room Settings (Room Name, Member Limit, Permissions) - strictly host-only
   router.post('/room-settings', async (req, res) => {
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can customize room settings' });
     }
 
@@ -347,7 +347,7 @@ function createOfficeRouter(options) {
 
   // Kick/Disconnect a connected peer from the room (Host-only)
   router.post('/kick-device', async (req, res) => {
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can remove participants' });
     }
 

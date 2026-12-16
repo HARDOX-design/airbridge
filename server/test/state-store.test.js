@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { StateStore } = require('../lib/stateStore');
+const { StateStore, normalizeTargetedFileKey } = require('../lib/stateStore');
 
 describe('State Persistence & Atomic Concurrency', () => {
   it('serializes concurrent state writes without corruption', async () => {
@@ -87,6 +87,44 @@ describe('State Persistence & Atomic Concurrency', () => {
       for (const dir of tempDirs) {
         fs.rmSync(dir, { recursive: true, force: true });
       }
+    }
+  });
+
+  it('normalizes targeted file keys and removes child keys on directory removal', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-targeted-key-test-'));
+    try {
+      assert.equal(normalizeTargetedFileKey('marker.txt'), 'marker.txt');
+      assert.equal(normalizeTargetedFileKey('/sub\\nested//marker.txt'), 'sub/nested/marker.txt');
+      assert.equal(normalizeTargetedFileKey('./sub/a/../marker.txt'), 'sub/marker.txt');
+      assert.equal(normalizeTargetedFileKey('sub/'), 'sub');
+      assert.equal(normalizeTargetedFileKey(''), '');
+      assert.equal(normalizeTargetedFileKey('..'), '');
+      assert.equal(normalizeTargetedFileKey('../outside.txt'), '');
+
+      const store = new StateStore({ appDataDir: tempDir });
+      store.setTargetedFile('marker.txt', { recipientIds: ['dev_a'] });
+      store.setTargetedFile('/sub\\marker.txt', { recipientIds: ['dev_b'] });
+      store.setTargetedFile('sub/deep/item.txt', { recipientIds: ['dev_b'] });
+      store.setTargetedFile('sub2/marker.txt', { recipientIds: ['dev_c'] });
+
+      assert.deepEqual(store.getTargetedFile('marker.txt')?.recipientIds, ['dev_a']);
+      assert.deepEqual(store.getTargetedFile('sub/marker.txt')?.recipientIds, ['dev_b']);
+      assert.deepEqual(store.getTargetedFile('/sub//marker.txt')?.recipientIds, ['dev_b']);
+
+      await store.save();
+
+      // Reloading from disk preserves normalized keys
+      const reloaded = new StateStore({ appDataDir: tempDir });
+      assert.deepEqual(reloaded.getTargetedFile('sub/marker.txt')?.recipientIds, ['dev_b']);
+
+      // Removing folder 'sub' clears 'sub/*' without touching root 'marker.txt' or sibling 'sub2/marker.txt'
+      assert.equal(reloaded.removeTargetedFile('/sub/'), true);
+      assert.equal(reloaded.getTargetedFile('sub/marker.txt'), null);
+      assert.equal(reloaded.getTargetedFile('sub/deep/item.txt'), null);
+      assert.deepEqual(reloaded.getTargetedFile('marker.txt')?.recipientIds, ['dev_a']);
+      assert.deepEqual(reloaded.getTargetedFile('sub2/marker.txt')?.recipientIds, ['dev_c']);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });
