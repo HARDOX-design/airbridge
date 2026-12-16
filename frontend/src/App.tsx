@@ -867,7 +867,8 @@ export const App: React.FC = () => {
             <UniversalClipboard
               items={clipboardItems}
               onSendClipboard={sendClipboard}
-              onClearClipboard={clearClipboard}
+              onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
+              isHost={Boolean(serverInfo?.isHost)}
               isAndroid={isAndroid}
               isMac={isMac}
               isWindows={isWindows}
@@ -891,7 +892,8 @@ export const App: React.FC = () => {
               chatMessages={chatMessages}
               onSendMessage={sendChatMessage}
               onRingDevice={ringDevice}
-              onClearChat={clearChat}
+              onClearChat={serverInfo?.isHost ? clearChat : undefined}
+              isHost={Boolean(serverInfo?.isHost)}
               showToast={showToast}
               isMac={isMac}
               isAndroid={isAndroid}

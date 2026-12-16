@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2 } from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
@@ -12,7 +12,8 @@ import { getAuthHeaders } from '../utils/device';
 interface UniversalClipboardProps {
   items: ClipboardItem[];
   onSendClipboard: (text: string) => boolean;
-  onClearClipboard?: () => void;
+  onClearClipboard?: () => Promise<boolean> | void;
+  isHost?: boolean;
   isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
@@ -24,6 +25,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   items,
   onSendClipboard,
   onClearClipboard,
+  isHost = false,
   isMac,
   isWindows = false,
   hostLabel,
@@ -32,6 +34,14 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const [inputText, setInputText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+
+  const canClearClipboard = Boolean(isHost);
+
+  useEffect(() => {
+    if (!canClearClipboard && isConfirmOpen) {
+      setIsConfirmOpen(false);
+    }
+  }, [canClearClipboard, isConfirmOpen]);
 
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
@@ -122,11 +132,11 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             </span>
           </div>
 
-          {items.length > 0 && onClearClipboard && (
+          {canClearClipboard && items.length > 0 && onClearClipboard && (
             <button
               onClick={() => setIsConfirmOpen(true)}
               className="apple-press p-1.5 rounded-lg text-[#9CA3AF] hover:text-rose-500 transition-colors"
-              title="Clear history"
+              title="Clear history for everyone in the room"
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -217,12 +227,13 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       </div>
 
       <ConfirmModal
-        isOpen={isConfirmOpen}
+        isOpen={canClearClipboard && isConfirmOpen}
         title="Clear Clipboard History?"
-        message="This will remove all synced clipboard items on this device."
+        message="This will permanently clear all synced clipboard history for all connected devices in the room."
         confirmLabel="Clear All"
         onConfirm={() => {
-          if (onClearClipboard) onClearClipboard();
+          setIsConfirmOpen(false);
+          if (canClearClipboard && onClearClipboard) void onClearClipboard();
         }}
         onClose={() => setIsConfirmOpen(false)}
       />

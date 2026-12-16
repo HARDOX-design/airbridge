@@ -16,7 +16,8 @@ interface PeerChatProps {
   chatMessages: ChatMessage[];
   onSendMessage: (text: string) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
-  onClearChat?: () => void;
+  onClearChat?: () => Promise<boolean> | void;
+  isHost?: boolean;
   showToast: (msg: string) => void;
   isMac: boolean;
   isAndroid: boolean;
@@ -32,6 +33,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   onSendMessage,
   onRingDevice,
   onClearChat,
+  isHost,
   showToast,
   isMac,
   isWindows = false,
@@ -42,7 +44,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  const canClearChat = Boolean(isHost ?? serverInfo?.isHost);
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
+
+  useEffect(() => {
+    if (!canClearChat && isClearConfirmOpen) {
+      setIsClearConfirmOpen(false);
+    }
+  }, [canClearChat, isClearConfirmOpen]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -153,11 +162,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               </button>
             )}
 
-            {chatMessages.length > 0 && onClearChat && (
+            {canClearChat && chatMessages.length > 0 && onClearChat && (
               <button
                 onClick={() => setIsClearConfirmOpen(true)}
                 className="apple-press p-2 rounded-lg text-[#9CA3AF] hover:text-rose-500 transition-colors"
-                title="Clear messages"
+                title="Clear messages for everyone in the room"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -320,12 +329,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       </div>
 
       <ConfirmModal
-        isOpen={isClearConfirmOpen}
+        isOpen={canClearChat && isClearConfirmOpen}
         title="Clear Chat?"
-        message="Erase all conversation messages on this device?"
+        message="This will permanently clear all chat history for all connected devices in the room."
         confirmLabel="Clear Chat"
         onConfirm={() => {
-          if (onClearChat) onClearChat();
+          setIsClearConfirmOpen(false);
+          if (canClearChat && onClearChat) void onClearChat();
         }}
         onClose={() => setIsClearConfirmOpen(false)}
       />
