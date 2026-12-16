@@ -199,6 +199,16 @@ async function getHostBattery() {
   return null;
 }
 
+function sanitizeBattery(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const level = Number(raw.level);
+  if (!Number.isFinite(level) || level < 0 || level > 100) return null;
+  return {
+    level: Math.round(level),
+    charging: Boolean(raw.charging),
+  };
+}
+
 // Native audio ping / notification
 function playHostAlertSound() {
   if (isMac) {
@@ -380,7 +390,7 @@ function broadcast(message, excludeWs = null) {
         clientWs.isAuthenticated = Boolean(message.approved && isCurrentSession(clientWs.session) && isSessionApproved(clientWs.session, state));
         if (message.approved && !clientWs.isAuthenticated) continue;
         if (clientWs.isAuthenticated && !clientWs.deviceIpRegistered) {
-          registerActiveDeviceIp(info.id, info.ip);
+          registerActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
           clientWs.deviceIpRegistered = true;
         }
         if (clientWs.readyState === WebSocket.OPEN) {
@@ -582,7 +592,8 @@ function kickDeviceById(deviceId) {
   if (!deviceId) return;
   for (const [clientWs, info] of connectedClients.entries()) {
     if (info && info.id === deviceId) {
-      if (info.ip) unregisterActiveDeviceIp(info.id, info.ip);
+      const clientIp = clientWs.remoteIp || info.ip;
+      if (clientIp) unregisterActiveDeviceIp(info.id, clientIp);
       connectedClients.delete(clientWs);
       try {
         if (clientWs.readyState === WebSocket.OPEN) {
@@ -612,8 +623,9 @@ function handleUpgradeRequest(req, socket, head) {
     return;
   }
   let ipCount = 0;
-  for (const info of connectedClients.values()) {
-    if (info && info.ip === remoteIp) ipCount++;
+  for (const [clientWs, info] of connectedClients.entries()) {
+    const clientIp = clientWs?.remoteIp || info?.ip;
+    if (clientIp === remoteIp) ipCount++;
   }
   if (ipCount >= MAX_WS_PER_IP) {
     socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
@@ -714,6 +726,7 @@ wss.on('connection', (ws, req) => {
   const clientId = queryId || ('dev_' + Math.random().toString(36).substring(2, 9));
   const clientName = queryName || defaultClientName;
   const ip = getNormalizedRemoteAddress(req) || 'local';
+  ws.remoteIp = ip;
 
   const isHostClient = verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req);
   const state = stateStore.getState();
@@ -884,22 +897,33 @@ wss.on('connection', (ws, req) => {
       switch (msg.type) {
         case 'identify': {
           const current = connectedClients.get(ws) || {};
-          const requestedId = msg.payload?.id ? String(msg.payload.id).trim() : null;
+          const payload = (msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload))
+            ? msg.payload
+            : {};
+          const requestedId = payload.id != null ? String(payload.id).trim() : null;
           const persistentId = current.id || clientId;
           if (requestedId && requestedId !== persistentId) break;
           if (current.id && persistentId !== current.id) {
-            unregisterActiveDeviceIp(current.id, ip);
-            registerActiveDeviceIp(persistentId, ip);
+            unregisterActiveDeviceIp(current.id, ws.remoteIp || ip);
+            registerActiveDeviceIp(persistentId, ws.remoteIp || ip);
           }
 
-          let clientBattery = msg.payload?.battery;
+          let clientBattery = sanitizeBattery(payload.battery);
           if (!clientBattery && ws.isHost) {
-            clientBattery = await getHostBattery();
+            clientBattery = sanitizeBattery(await getHostBattery());
           }
+          const safeName = typeof payload.name === 'string' ? payload.name.trim().slice(0, 80) : '';
+          const safeOs = typeof payload.os === 'string' ? payload.os.trim().slice(0, 40) : '';
+          const safeDeviceType = typeof payload.deviceType === 'string' ? payload.deviceType.trim().slice(0, 40) : '';
+          const resolvedDeviceType = safeDeviceType || current.deviceType;
+
           const updatedDevice = {
-            ...current,
-            ...msg.payload,
             id: persistentId,
+            name: safeName || current.name || clientName,
+            os: safeOs || current.os || osType,
+            ...(resolvedDeviceType ? { deviceType: resolvedDeviceType } : {}),
+            ip: ws.remoteIp,
+            connectedAt: current.connectedAt || Date.now(),
             battery: clientBattery || current.battery || null,
             lastSeen: Date.now(),
           };
@@ -1047,7 +1071,7 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     const info = connectedClients.get(ws);
     if (ws.deviceIpRegistered && info && info.id) {
-      unregisterActiveDeviceIp(info.id, info.ip || ip);
+      unregisterActiveDeviceIp(info.id, ws.remoteIp || info.ip || ip);
     }
     connectedClients.delete(ws);
     broadcastDevicesList();
@@ -1115,7 +1139,7 @@ const heartbeatInterval = setInterval(() => {
   for (const [clientWs, info] of connectedClients.entries()) {
     if (clientWs.isAlive === false || clientWs.readyState !== WebSocket.OPEN) {
       if (info && info.id) {
-        unregisterActiveDeviceIp(info.id, info.ip);
+        unregisterActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
       }
       connectedClients.delete(clientWs);
       try { clientWs.terminate(); } catch (e) {}
