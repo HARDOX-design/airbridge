@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Verify, Test & Package Extension
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: |
+            server/package-lock.json
+            frontend/package-lock.json
+
+      - name: Verify manifest version parity
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: node scripts/check-version-parity.mjs --tag "$GITHUB_REF_NAME"
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci --ignore-scripts
+
+      - name: Run server test suite
+        working-directory: server
+        run: npm test
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck TypeScript
+        working-directory: frontend
+        run: npx tsc --noEmit
+
+      - name: Lint frontend code
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Build production frontend bundle
+        working-directory: frontend
+        run: npm run build
+
+      - name: Build extension dashboard bundle
+        working-directory: frontend
+        run: npm run build:extension
+
+      - name: Package extension ZIP and SHA-256 checksums
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          node scripts/package-extension.mjs --version "$VERSION" --out-dir dist
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload extension archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: airbridge-extension-zip
+          path: dist/AirBridge-Extension-v*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: airbridge-extension-checksums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Attest & Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download extension archive artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: airbridge-extension-zip
+          path: release-assets
+
+      - name: Download checksums artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: airbridge-extension-checksums
+          path: release-assets
+
+      - name: Verify downloaded checksums
+        working-directory: release-assets
+        run: sha256sum -c SHA256SUMS.txt
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/AirBridge-Extension-v*.zip
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ARCHIVE="release-assets/AirBridge-Extension-v${VERSION}.zip"
+          CHECKSUMS="release-assets/SHA256SUMS.txt"
+          gh release create "$GITHUB_REF_NAME" \
+            "$ARCHIVE" \
+            "$CHECKSUMS" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "AirBridge ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --verify-tag

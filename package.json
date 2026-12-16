@@ -11,6 +11,8 @@
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
     "build:extension": "npm --prefix frontend run build:extension",
+    "check:versions": "node scripts/check-version-parity.mjs",
+    "package:extension": "node scripts/package-extension.mjs",
     "start": "node server/index.js",
     "dev": "node server/index.js"
   },
