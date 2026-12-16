@@ -1614,21 +1614,13 @@ function createFilesRouter(options) {
   router.post('/open-in-finder', handleRevealInFileManager);
   router.post('/reveal-file', handleRevealInFileManager);
 
-  // Open URL on host browser (rate-limited against flood)
-  const openUrlTimestamps = new Map();
+  // Open URL on host browser (host-only)
   router.post('/open-url', (req, res) => {
-    const remoteIp = getNormalizedRemoteAddress(req) || 'local';
     if (!isHostRequest(req)) {
-      const now = Date.now();
-      const recent = (openUrlTimestamps.get(remoteIp) || []).filter((t) => now - t < 60000);
-      if (recent.length >= 15) {
-        return res.status(429).json({ error: 'Rate limit exceeded for opening URLs on host' });
-      }
-      recent.push(now);
-      openUrlTimestamps.set(remoteIp, recent);
+      return res.status(403).json({ error: 'Only the host machine can open URLs in the host browser' });
     }
 
-    const { url } = req.body;
+    const { url } = req.body || {};
     if (!url || typeof url !== 'string') return res.status(400).json({ error: 'No URL provided' });
 
     let parsedUrl;

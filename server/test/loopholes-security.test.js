@@ -56,7 +56,7 @@ describe('Security Loophole Regression Tests', () => {
       await new Promise(resolve => server.close(resolve));
     }
   });
-  it('blocks non-host peers from calling /api/office/configure and /api/open-in-finder', async () => {
+  it('blocks non-host peers from calling /api/office/configure, /api/open-in-finder, and /api/open-url', async () => {
     const testServer = http.createServer(app);
     await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
@@ -67,6 +67,19 @@ describe('Security Loophole Regression Tests', () => {
     const prevPin = state.officeSecurity.pin;
 
     try {
+      state.officeSecurity.enabled = false;
+      state.officeSecurity.requireApproval = false;
+
+      const peerOpenUrlUnauthRes = await fetch(`${baseUrl}/api/open-url`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ url: `${baseUrl}/api/info?marker=airbridge-open-url-canary` }),
+      });
+      assert.equal(peerOpenUrlUnauthRes.status, 403);
+
       state.officeSecurity.enabled = true;
       state.officeSecurity.requireApproval = false;
       state.officeSecurity.pin = '7777';
@@ -93,6 +106,17 @@ describe('Security Loophole Regression Tests', () => {
         body: JSON.stringify({}),
       });
       assert.equal(peerFinderRes.status, 403);
+
+      const peerOpenUrlPinRes = await fetch(`${baseUrl}/api/open-url`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-pin': '7777',
+        },
+        body: JSON.stringify({ url: `${baseUrl}/api/info?marker=airbridge-open-url-canary` }),
+      });
+      assert.equal(peerOpenUrlPinRes.status, 403);
     } finally {
       state.officeSecurity.enabled = prevEnabled;
       state.officeSecurity.requireApproval = prevReqApproval;
