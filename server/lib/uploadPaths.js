@@ -51,4 +51,28 @@ function resolveUploadTarget(uploadsDir, rawRel) {
   };
 }
 
-module.exports = { resolveUploadTarget, isSafeVaultPath };
+/**
+ * Parses and caches req.body.paths once per upload request on req._parsedPaths.
+ * Returns the cached array, or null when absent, invalid JSON, or non-array.
+ * Leaves req._parsedPaths unset when req.body.paths is absent so late-arriving
+ * multipart fields can still be parsed.
+ */
+function getCachedUploadPaths(req) {
+  if (!req) return null;
+  if (req._parsedPaths !== undefined) {
+    return req._parsedPaths;
+  }
+  const rawPaths = req.body && req.body.paths;
+  if (!rawPaths) {
+    return null;
+  }
+  try {
+    const parsed = typeof rawPaths === 'string' ? JSON.parse(rawPaths) : rawPaths;
+    req._parsedPaths = Array.isArray(parsed) ? parsed : null;
+  } catch (e) {
+    req._parsedPaths = null;
+  }
+  return req._parsedPaths;
+}
+
+module.exports = { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths };
