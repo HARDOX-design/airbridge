@@ -105,3 +105,35 @@ jobs:
           collect: workflows
           strict-collection: true
           advanced-security: false
+
+  extension:
+    name: Extension & Native Host Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+
+      - name: Build extension bundle
+        working-directory: frontend
+        run: npm run build:extension
+
+      - name: Check extension assets for drift
+        run: |
+          if ! git diff --exit-code extension/assets/; then
+            echo "::error::Committed extension/assets/ is out of date. Run npm run build:extension and commit the updated assets."
+            exit 1
+          fi

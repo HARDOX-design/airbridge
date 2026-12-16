@@ -142,7 +142,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
             </div>
             {needsSetup && <ol className="list-decimal pl-5 text-sm space-y-2.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               <li>Open the AirBridge extension folder.</li>
-              <li>Double-click <span className="font-mono text-xs break-all" style={{ color: 'var(--text-primary)' }}>install-host-macos.command</span> and complete setup.</li>
+              <li>In Terminal, run <span className="font-mono text-xs break-all" style={{ color: 'var(--text-primary)' }}>bash extension/install-host-macos.command {(globalThis as typeof globalThis & { chrome?: { runtime?: { id?: string } } }).chrome?.runtime?.id || 'YOUR_EXTENSION_ID'}</span> from the AirBridge project folder.</li>
               <li>Return here and retry the connection.</li>
             </ol>}
             <button className="ab-btn ab-btn-primary w-full" onClick={retry}><RefreshCw className="w-4 h-4" />{isDisabled ? 'Start AirBridge' : 'Retry connection'}</button>

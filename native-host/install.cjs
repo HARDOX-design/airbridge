@@ -7,7 +7,12 @@ const { execFileSync } = require('node:child_process');
 
 const SERVICE_LABEL = 'com.airbridge.server';
 const HOST_NAME = 'com.airbridge.host';
-const EXTENSION_ORIGIN = 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc/';
+const extensionId = process.argv[2] || 'mmcdohjcjbkehiabglfbjoppdlclnndc';
+if (!/^[a-p]{32}$/.test(extensionId)) {
+  console.error('Pass the 32-letter extension ID shown in the Chrome Web Store dashboard.');
+  process.exit(1);
+}
+const selectedOrigin = `chrome-extension://${extensionId}/`;
 
 function xmlEscape(value) {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -60,6 +65,7 @@ function serviceIsCurrent(servicePlist, projectDir, nodePath, serverPath) {
       && samePath(path.resolve(projectDir, args[1]), serverPath)
       && environment?.PORT === '5050'
       && environment?.AUTO_OPEN === 'false'
+      && environment?.AIRBRIDGE_EXTENSION_ID === extensionId
       && plist.RunAtLoad === true
       && plist.KeepAlive === true;
   } catch {
@@ -110,10 +116,16 @@ function install() {
     nodePath,
     serviceLabel: SERVICE_LABEL,
     servicePlist,
+    extensionOrigin: selectedOrigin,
   }, null, 2) + '\n', 0o600);
   writeAtomic(launcher, `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(installedHost)} "$@"\n`, 0o700);
 
   if (!serviceIsCurrent(servicePlist, projectDir, nodePath, serverPath)) {
+    // A loaded launch agent keeps its old environment until it is booted out.
+    try {
+      execFileSync('/bin/launchctl', ['bootout', `gui/${process.getuid()}/${SERVICE_LABEL}`],
+        { stdio: 'ignore' });
+    } catch { /* It may not be running yet. */ }
     const logDirectory = path.join(os.homedir(), 'Library', 'Logs', 'AirBridge');
     fs.mkdirSync(logDirectory, { recursive: true, mode: 0o700 });
     const logFile = path.join(logDirectory, 'server.log');
@@ -129,6 +141,7 @@ function install() {
   <dict>
     <key>PORT</key><string>5050</string>
     <key>AUTO_OPEN</key><string>false</string>
+    <key>AIRBRIDGE_EXTENSION_ID</key><string>${extensionId}</string>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
@@ -145,7 +158,7 @@ function install() {
     description: 'Starts the local AirBridge service for the AirBridge extension.',
     path: launcher,
     type: 'stdio',
-    allowed_origins: [EXTENSION_ORIGIN],
+    allowed_origins: [selectedOrigin],
   }, null, 2) + '\n';
   const browserDirectories = [
     { name: 'Chrome', directory: ['Google', 'Chrome'], required: true },
@@ -169,7 +182,8 @@ function install() {
   }
 
   console.log(`AirBridge host helper installed for ${registered.join(', ')}.`);
-  console.log('Load or reload the extension folder in chrome://extensions, then click AirBridge to connect.');
+  console.log(`Authorized Chrome extension ID: ${extensionId}`);
+  console.log('Open or reload AirBridge in Chrome, then click its icon to connect.');
   console.log('Other devices can join from their browsers using the pairing QR code.');
 }
 

@@ -28,7 +28,7 @@ async function sendNativeMessage(action) {
   try {
     response = await chrome.runtime.sendNativeMessage('com.airbridge.host', { action });
   } catch {
-    throw new Error('AirBridge host setup is missing. Run install-host-macos.command from the extension folder.');
+    throw new Error(`Mac host setup required. See github.com/ursishant/airbridge and install the helper for extension ID ${chrome.runtime.id}.`);
   }
   if (!response || response.ok !== true) {
     throw new Error(response?.error || 'AirBridge could not complete that action.');

@@ -211,8 +211,13 @@ function getHostAddresses() {
   return ips;
 }
 
-// Chrome derives this stable ID from the public key in the extension manifest.
-const AIRBRIDGE_EXTENSION_ORIGIN = 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc';
+// The Web Store assigns an ID to the keyless upload. The installer sets it
+// in the local server's launch agent environment.
+const configuredExtensionId = process.env.AIRBRIDGE_EXTENSION_ID;
+const AIRBRIDGE_EXTENSION_ORIGIN = `chrome-extension://${
+  /^[a-p]{32}$/.test(configuredExtensionId || '')
+    ? configuredExtensionId : 'mmcdohjcjbkehiabglfbjoppdlclnndc'
+}`;
 
 function normalizePort(port) {
   if (port === null || port === undefined || port === '') return null;

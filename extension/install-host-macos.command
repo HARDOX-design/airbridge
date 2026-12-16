@@ -19,4 +19,4 @@ if [[ -z "$AIRBRIDGE_NODE_BIN" ]]; then
   exit 1
 fi
 
-exec "$AIRBRIDGE_NODE_BIN" "$AIRBRIDGE_INSTALLER"
+exec "$AIRBRIDGE_NODE_BIN" "$AIRBRIDGE_INSTALLER" "${1:-}"

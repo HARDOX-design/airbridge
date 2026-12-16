@@ -10,7 +10,6 @@ const { promisify } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const runFile = promisify(execFile);
-const EXTENSION_ORIGIN = 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc';
 const SERVICE_LABEL = 'com.airbridge.server';
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_INFO_BYTES = 1024 * 1024;
@@ -111,7 +110,9 @@ function readConfig() {
       !config || config.serviceLabel !== SERVICE_LABEL ||
       typeof config.projectDir !== 'string' || !path.isAbsolute(config.projectDir) ||
       typeof config.nodePath !== 'string' || !path.isAbsolute(config.nodePath) ||
-      config.servicePlist !== expectedPlist
+      config.servicePlist !== expectedPlist ||
+      typeof config.extensionOrigin !== 'string' ||
+      !/^chrome-extension:\/\/[a-p]{32}\/$/.test(config.extensionOrigin)
     ) throw new Error('Invalid config');
     fs.accessSync(config.nodePath, fs.constants.X_OK);
     if (!fs.statSync(path.join(config.projectDir, 'server', 'index.js')).isFile()) throw new Error('Missing server');
@@ -278,7 +279,12 @@ function runNativeHost() {
   const timer = setTimeout(() => answer({ ok: false, error: 'AirBridge took too long to start. Try opening the extension again.' }), DEADLINE_MS);
   process.stdout.on('error', () => process.exit(1));
   const origin = process.argv[2];
-  if (origin !== EXTENSION_ORIGIN && origin !== `${EXTENSION_ORIGIN}/`) {
+  let authorizedOrigin;
+  try { authorizedOrigin = readConfig().extensionOrigin; } catch {
+    answer({ ok: false, error: 'AirBridge helper setup is incomplete. Run the AirBridge extension setup again.' });
+    return;
+  }
+  if (origin !== authorizedOrigin && origin !== authorizedOrigin.slice(0, -1)) {
     answer({ ok: false, error: 'This extension is not authorized to control AirBridge.' });
     return;
   }
