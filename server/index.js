@@ -19,7 +19,7 @@ try {
 const rateLimit = require('express-rate-limit');
 const qrcodeTerminal = require('qrcode-terminal');
 
-const { resolveUploadTarget, isSafeVaultPath } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths } = require('./lib/uploadPaths');
 const { StateStore } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const {
@@ -274,14 +274,12 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
     let rawRel = file.originalname || '';
-    if (req.body && req.body.paths) {
-      try {
-        const pathsArray = typeof req.body.paths === 'string' ? JSON.parse(req.body.paths) : req.body.paths;
-        if (req._fileIndex === undefined) req._fileIndex = 0;
-        if (Array.isArray(pathsArray) && pathsArray[req._fileIndex]) {
-          rawRel = pathsArray[req._fileIndex];
-        }
-      } catch (e) {}
+    const pathsArray = getCachedUploadPaths(req);
+    if (pathsArray) {
+      if (req._fileIndex === undefined) req._fileIndex = 0;
+      if (pathsArray[req._fileIndex]) {
+        rawRel = pathsArray[req._fileIndex];
+      }
     }
     const target = resolveUploadTarget(UPLOADS_DIR, rawRel);
     file._cleanRelPath = target.cleanRel;
