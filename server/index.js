@@ -25,6 +25,7 @@ const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const {
   BOOT_HOST_SECRET,
   isHostRequest,
+  setAllowedOriginPorts,
   isAllowedBrowserOrigin,
   createRequireOfficeAuth,
   getCookie,
@@ -48,8 +49,21 @@ const { createFilesRouter } = require('./routes/files');
 
 const PORT = process.env.PORT || 5050;
 const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
+let activeHttpPort = Number(PORT) || 5050;
 let activeHttpsPort = null;
 let httpsServer = null;
+
+setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+
+function getActiveOriginPorts(req, socket) {
+  const sock = socket || (req && req.socket) || null;
+  const localPort = sock && sock.localPort ? sock.localPort : null;
+  const isEncrypted = Boolean(sock && sock.encrypted);
+  return {
+    httpPort: (!isEncrypted && localPort) ? localPort : activeHttpPort,
+    httpsPort: (isEncrypted && localPort) ? localPort : activeHttpsPort,
+  };
+}
 
 // Host OS detection
 const isWindows = process.platform === 'win32';
@@ -227,7 +241,7 @@ if (process.env.AIRBRIDGE_TRUST_PROXY === '1') {
 }
 
 app.use(cors((req, callback) => {
-  if (!isAllowedBrowserOrigin(req)) {
+  if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req))) {
     return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
   }
   callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range'] });
@@ -608,7 +622,7 @@ function kickDeviceById(deviceId) {
 
 // Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
 function handleUpgradeRequest(req, socket, head) {
-  if (!isAllowedBrowserOrigin(req)) {
+  if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req, socket))) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
@@ -1304,6 +1318,14 @@ function failToStart(err) {
   process.exit(1);
 }
 
+server.on('listening', () => {
+  const addr = server.address();
+  if (addr && typeof addr === 'object' && addr.port) {
+    activeHttpPort = addr.port;
+    setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+  }
+});
+
 server.on('error', failToStart);
 
 function ensureSelfSignedCert(ips) {
@@ -1377,13 +1399,19 @@ if (require.main === module) {
           httpsServer.on('upgrade', handleUpgradeRequest);
           httpsServer.on('error', () => {
             activeHttpsPort = null;
+            setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
           });
           httpsServer.listen(REQUESTED_HTTPS_PORT, '0.0.0.0', () => {
-            activeHttpsPort = REQUESTED_HTTPS_PORT;
-            console.log(`  Secure HTTPS URL:        https://${net.primaryIp}:${REQUESTED_HTTPS_PORT}`);
+            const httpsAddr = httpsServer.address();
+            activeHttpsPort = (httpsAddr && typeof httpsAddr === 'object' && httpsAddr.port)
+              ? httpsAddr.port
+              : REQUESTED_HTTPS_PORT;
+            setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+            console.log(`  Secure HTTPS URL:        https://${net.primaryIp}:${activeHttpsPort}`);
           });
         } catch (_) {
           activeHttpsPort = null;
+          setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
         }
       }
 
