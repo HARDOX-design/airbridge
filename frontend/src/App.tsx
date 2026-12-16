@@ -33,6 +33,7 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import { useTheme } from './hooks/useTheme';
+import { useAnnouncer } from './components/LiveAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
@@ -40,6 +41,7 @@ import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 
 export const App: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
+  const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
   const {
     isConnected,
     devices,
@@ -76,7 +78,12 @@ export const App: React.FC = () => {
     sendChatMessage,
     clearChat,
     showToast,
-  } = useWebSocket();
+  } = useWebSocket({
+    onToast: (toast) => {
+      const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
+      announce(toast.message, politeness);
+    },
+  });
 
   type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 
@@ -290,6 +297,39 @@ export const App: React.FC = () => {
     };
   }, [deviceName]);
 
+  const lastAnnouncedRoomFullRef = useRef<string | null>(null);
+  const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!roomFullInfo) {
+      lastAnnouncedRoomFullRef.current = null;
+      return;
+    }
+    const summary = `Room capacity reached (${roomFullInfo.currentCount} of ${roomFullInfo.maxParticipants}). ${roomFullInfo.message || 'Ask the host to raise the limit or activate Retry.'}`;
+    if (lastAnnouncedRoomFullRef.current !== summary) {
+      lastAnnouncedRoomFullRef.current = summary;
+      announceAssertive(summary);
+    }
+  }, [roomFullInfo, announceAssertive]);
+
+  useEffect(() => {
+    const pending = serverInfo?.isHost ? (serverInfo.pendingApprovalRequests || []) : [];
+    const currentIds = new Set(pending.map((req) => req.id));
+    for (const id of Array.from(announcedApprovalIdsRef.current)) {
+      if (!currentIds.has(id)) {
+        announcedApprovalIdsRef.current.delete(id);
+      }
+    }
+    for (const req of pending) {
+      if (!announcedApprovalIdsRef.current.has(req.id)) {
+        announcedApprovalIdsRef.current.add(req.id);
+        announceAssertive(
+          `Connection request from ${req.name} (${req.ip}). Verified the PIN. Use Approve or Deny in the connection request banner.`
+        );
+      }
+    }
+  }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, announceAssertive]);
+
   const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
     const pastedFiles = extractFilesFromClipboardData(clipboardData);
     if (pastedFiles.length === 0) return false;
@@ -353,6 +393,17 @@ export const App: React.FC = () => {
     if (!files || files.length === 0) return;
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
+    const hasFolder = files.some((item) => item.relativePath.includes('/'));
+    const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
+    const label = hasFolder
+      ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
+      : files.length === 1
+      ? files[0].file.name
+      : `${files.length} files`;
+
+    const progressTracker = createProgressTracker('upload', label);
+    progressTracker.start();
+
     setIsUploading(true);
     setUploadProgress(5);
     setUploadProgressInfo({
@@ -369,6 +420,7 @@ export const App: React.FC = () => {
         (progressInfo) => {
           setUploadProgress(progressInfo.percent);
           setUploadProgressInfo(progressInfo);
+          progressTracker.update(progressInfo.percent);
         },
         targetIds.length > 0 ? { recipients: targetIds } : undefined
       );
@@ -385,13 +437,6 @@ export const App: React.FC = () => {
           colors: ['#3B82F6', '#10B981', '#60A5FA'],
         });
       }
-      const hasFolder = files.some((item) => item.relativePath.includes('/'));
-      const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
-      const label = hasFolder
-        ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
-        : files.length === 1
-        ? files[0].file.name
-        : `${files.length} files`;
 
       if (result.ok) {
         setLastUploadSummary({
@@ -421,17 +466,16 @@ export const App: React.FC = () => {
       const timingSuffix = result.ok
         ? ` (${formatByteCount(result.totalBytes)}) in ${formatDurationMs(result.durationMs)}${result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''}`
         : '';
-      showToast(
-        hasFolder
-          ? `Beamed ${label}${privateSuffix}${timingSuffix}`
-          : `Beamed ${label}${privateSuffix}${timingSuffix}`,
-        'success'
-      );
+      const completionMessage = `Beamed ${label}${privateSuffix}${timingSuffix}`;
+      progressTracker.complete(completionMessage);
+      showToast(completionMessage, 'success');
     } catch (err: any) {
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
-      showToast(err.message || 'Transfer failed', 'error');
+      const errorMessage = err.message || 'Transfer failed';
+      progressTracker.fail(errorMessage);
+      showToast(errorMessage, 'error');
     }
   };
 
@@ -608,10 +652,14 @@ export const App: React.FC = () => {
       >
         {/* Room Full Capacity Notice */}
         {roomFullInfo && (
-          <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40">
+          <div
+            role="region"
+            aria-label="Room capacity reached"
+            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
+          >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
-                <Users className="w-5 h-5" />
+                <Users className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -623,7 +671,7 @@ export const App: React.FC = () => {
               </div>
             </div>
             <button onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Retry</span>
             </button>
           </div>
@@ -635,6 +683,8 @@ export const App: React.FC = () => {
             return (
               <motion.div
                 key="host-approval-banner"
+                role="region"
+                aria-label="Host connection approval request"
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
@@ -644,7 +694,7 @@ export const App: React.FC = () => {
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                    <Users className="w-4 h-4" />
+                    <Users className="w-4 h-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
                     <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -672,7 +722,7 @@ export const App: React.FC = () => {
                     }}
                     className="ab-btn flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 px-3.5"
                   >
-                    {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5" />}
+                    {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
                     <span>Approve</span>
                   </button>
                   <button
@@ -689,7 +739,7 @@ export const App: React.FC = () => {
                     }}
                     className="ab-btn bg-rose-600 hover:bg-rose-700 text-white text-xs h-8 px-3"
                   >
-                    <UserX className="w-3.5 h-3.5" />
+                    <UserX className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Deny</span>
                   </button>
                 </div>

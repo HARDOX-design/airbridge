@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
+import { useAnnouncer } from './LiveAnnouncer';
 
 interface OfficeLockModalProps {
   isOpen: boolean;
@@ -24,6 +25,13 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isWaitingApproval, setIsWaitingApproval] = useState(false);
+  const { announceAssertive } = useAnnouncer();
+  const pinErrorId = 'office-pin-error';
+
+  const reportError = (msg: string) => {
+    setErrorMsg(msg);
+    announceAssertive(msg);
+  };
 
   // Auto-detect if server already reported pending approval or if security is disabled
   useEffect(() => {
@@ -70,7 +78,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     e.preventDefault();
     const clean = pinInput.trim();
     if (!clean) {
-      setErrorMsg('Please enter the 4-digit Room PIN');
+      reportError('Please enter the 4-digit Room PIN');
       return;
     }
 
@@ -88,10 +96,10 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
         setPinInput('');
       } else {
         const msg = typeof result === 'object' && result.message ? result.message : 'Invalid PIN. Check the code on the host screen.';
-        setErrorMsg(msg);
+        reportError(msg);
       }
     } catch {
-      setErrorMsg('Failed to verify PIN. Check connection.');
+      reportError('Failed to verify PIN. Check connection.');
     } finally {
       setIsVerifying(false);
     }
@@ -179,7 +187,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                   <div>
                     <div className="relative flex items-center">
                       <div className="absolute left-3.5 text-[#64748B] dark:text-[#94A3B8] pointer-events-none">
-                        <M3KeyIcon className="w-4 h-4" />
+                        <M3KeyIcon className="w-4 h-4" aria-hidden="true" />
                       </div>
                       <input
                         type="password"
@@ -192,13 +200,16 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                           if (errorMsg) setErrorMsg('');
                         }}
                         placeholder="Enter 4-Digit PIN"
+                        aria-label="4-digit Office Room PIN"
+                        aria-invalid={Boolean(errorMsg)}
+                        aria-describedby={errorMsg ? pinErrorId : undefined}
                         autoFocus
                         className="bento-input pl-10 pr-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
                       />
                     </div>
 
                     {errorMsg && (
-                      <p className="text-[11px] font-semibold text-[#EF4444] text-center mt-2">
+                      <p id={pinErrorId} className="text-[11px] font-semibold text-[#EF4444] text-center mt-2">
                         {errorMsg}
                       </p>
                     )}

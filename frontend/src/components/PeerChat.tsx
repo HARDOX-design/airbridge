@@ -172,10 +172,16 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         </div>
 
         {/* Messages Stream */}
-        <div className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3">
+        <div
+          role="log"
+          aria-live="polite"
+          aria-relevant="additions text"
+          aria-label="Peer chat messages"
+          className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3"
+        >
           {chatMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
-              <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} />
+              <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
               <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                 Direct LAN Chat
               </p>

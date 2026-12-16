@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { ExtensionHostGate } from './components/ExtensionHostGate.tsx'
+import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
 
 const dashboard = window.location.protocol === 'chrome-extension:'
   ? <ExtensionHostGate><App /></ExtensionHostGate>
@@ -10,6 +11,8 @@ const dashboard = window.location.protocol === 'chrome-extension:'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {dashboard}
+    <LiveAnnouncerProvider>
+      {dashboard}
+    </LiveAnnouncerProvider>
   </StrictMode>,
 )

@@ -24,6 +24,7 @@ import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
@@ -61,6 +62,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onRecordTiming,
   showToast,
 }) => {
+  const { createProgressTracker } = useAnnouncer();
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
@@ -167,8 +169,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   const handleSafeDownload = async (url: string, filename: string, fileSize?: number) => {
+    const progressTracker = createProgressTracker('download', filename);
     setDownloadingName(filename);
     setDownloadProgress(null);
+    progressTracker.start();
     showToast(`Downloading ${filename}...`);
     try {
       let statsSummary: { durationMs: number; avgSpeedMBs?: number; mode: string } | null = null;
@@ -178,6 +182,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         fileSize,
         (info) => {
           setDownloadProgress(info);
+          progressTracker.update(info.percent);
         },
         (stats) => {
           statsSummary = stats;
@@ -196,11 +201,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         onRecordTiming?.(filename, rec);
         const timeStr = formatDurationMs(s.durationMs);
         const speedStr = s.avgSpeedMBs ? ` (${s.avgSpeedMBs} MB/s)` : '';
-        showToast(`Saved ${filename} in ${timeStr}${speedStr}`);
+        const completeMessage = `Saved ${filename} in ${timeStr}${speedStr}`;
+        progressTracker.complete(completeMessage);
+        showToast(completeMessage);
       } else {
-        showToast(success ? `Saved ${filename}` : 'Download started');
+        const completeMessage = success ? `Saved ${filename}` : 'Download started';
+        progressTracker.complete(completeMessage);
+        showToast(completeMessage);
       }
     } catch (e) {
+      progressTracker.fail('Download error');
       showToast('Download error');
     } finally {
       setDownloadingName(null);
@@ -458,7 +468,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         >
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-400" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-400" aria-hidden="true" />
               <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
                 Downloading {downloadingName}
               </span>
@@ -469,7 +479,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 : 'Starting...'}
             </span>
           </div>
-          <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-subtle)' }}>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(Math.min(100, Math.max(0, downloadProgress?.percent ?? 0)))}
+            aria-valuetext={
+              downloadProgress
+                ? `${Math.round(downloadProgress.percent)}%${downloadProgress.speedMBs ? `, ${downloadProgress.speedMBs} MB/s` : ''}`
+                : 'Starting download'
+            }
+            aria-label={`Downloading ${downloadingName}`}
+            className="w-full h-1.5 rounded-full overflow-hidden"
+            style={{ background: 'var(--bg-subtle)' }}
+          >
             <div
               className="h-full bg-indigo-500 transition-all duration-150"
               style={{ width: `${downloadProgress?.percent ?? 0}%` }}

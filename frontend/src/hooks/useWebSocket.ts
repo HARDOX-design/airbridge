@@ -103,7 +103,13 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
   return Array.from(map.values()).slice(0, 50);
 }
 
-export function useWebSocket() {
+export interface UseWebSocketOptions {
+  onToast?: (toast: ToastInfo) => void;
+}
+
+export function useWebSocket(options?: UseWebSocketOptions) {
+  const onToastRef = useRef(options?.onToast);
+  onToastRef.current = options?.onToast;
   const [isConnected, setIsConnected] = useState(false);
 
   // Office Room PIN & Security states
@@ -252,6 +258,7 @@ export function useWebSocket() {
     );
     const toastObj: ToastInfo = { message: msg, type: detectedType, id: Date.now() };
     setActiveToast(toastObj);
+    onToastRef.current?.(toastObj);
     setTimeout(() => {
       setActiveToast((curr: any) => (curr?.id === toastObj.id ? null : curr));
     }, 4500);

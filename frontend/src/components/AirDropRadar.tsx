@@ -178,6 +178,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         <AnimatePresence>
           {isUploading && (
             <motion.div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(Math.min(100, Math.max(0, uploadProgress)))}
+              aria-valuetext={`${Math.round(uploadProgress)}%${uploadProgressInfo?.currentFileName ? ` — ${uploadProgressInfo.currentFileName}` : ''}${uploadProgressInfo?.totalFiles && uploadProgressInfo.totalFiles > 1 ? `, file ${uploadProgressInfo.fileIndex} of ${uploadProgressInfo.totalFiles}` : ''}`}
+              aria-label={uploadProgressInfo?.currentFileName ? `Uploading ${uploadProgressInfo.currentFileName}` : 'File upload progress'}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -185,7 +191,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               style={{ background: 'var(--surface)' }}
             >
               <div className="relative w-16 h-16">
-                <svg className="w-16 h-16 -rotate-90">
+                <svg className="w-16 h-16 -rotate-90" aria-hidden="true">
                   <circle cx="32" cy="32" r="28" stroke="var(--border)" strokeWidth="3" fill="none" />
                   <circle
                     cx="32"

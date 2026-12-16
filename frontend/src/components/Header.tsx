@@ -249,10 +249,10 @@ export const Header: React.FC<HeaderProps> = ({
       : activeToast;
 
   const toastIcon = {
-    error: <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />,
-    success: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />,
-    warning: <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />,
-    info: <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" />,
+    error: <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" aria-hidden="true" />,
+    success: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" aria-hidden="true" />,
+    warning: <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />,
+    info: <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />,
   };
 
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
@@ -475,11 +475,19 @@ export const Header: React.FC<HeaderProps> = ({
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
                 {isTransferring ? (
-                  <div className="px-4 py-2 space-y-1">
+                  <div
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(Math.min(100, Math.max(0, transferProgress)))}
+                    aria-valuetext={`${Math.round(transferProgress)}%${transferFileName ? ` — ${transferFileName}` : ''}${transferSpeedMBs !== undefined && transferSpeedMBs > 0 ? `, ${transferSpeedMBs} MB/s` : ''}`}
+                    aria-label={transferFileName ? `Uploading ${transferFileName}` : 'File upload progress'}
+                    className="px-4 py-2 space-y-1"
+                  >
                     <div className="flex items-center justify-between gap-2.5 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
                         <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
-                          <svg className="w-4 h-4 -rotate-90">
+                          <svg className="w-4 h-4 -rotate-90" aria-hidden="true">
                             <circle
                               cx="8"
                               cy="8"
@@ -500,7 +508,7 @@ export const Header: React.FC<HeaderProps> = ({
                               strokeLinecap="round"
                             />
                           </svg>
-                          <Upload className="w-2 h-2 absolute" />
+                          <Upload className="w-2 h-2 absolute" aria-hidden="true" />
                         </div>
                         <span className="font-medium truncate max-w-[180px] sm:max-w-[300px]">
                           {transferFileName || 'Sending files...'}
