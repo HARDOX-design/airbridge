@@ -1110,7 +1110,7 @@ export const Header: React.FC<HeaderProps> = ({
                         {(
                           [
                             { key: 'confettiEnabled', label: 'Confetti', onLabel: 'On', offLabel: 'Off', val: uiPrefs.confettiEnabled },
-                            { key: 'soundEnabled', label: 'Alert Sounds', onLabel: 'On', offLabel: 'Muted', val: uiPrefs.soundEnabled },
+                            { key: 'soundEnabled', label: 'Alert Vibration', onLabel: 'On', offLabel: 'Off', val: uiPrefs.soundEnabled },
                             { key: 'compactStage', label: 'Drop Zone', onLabel: 'Compact', offLabel: 'Spacious', val: uiPrefs.compactStage },
                           ] as const
                         ).map((pref) => (
