@@ -53,7 +53,7 @@ export const RingingModal: React.FC<RingingModalProps> = ({
         className="apple-press mt-6 w-full py-3 px-6 rounded-2xl font-bold text-sm bg-red-500 hover:bg-red-600 text-white shadow-lg transition-colors flex items-center justify-center gap-2"
       >
         <CheckCircle className="w-4 h-4" />
-        <span>I Found It! (Stop Sound)</span>
+        <span>I Found It! (Dismiss Alert)</span>
       </button>
     </AccessibleModal>
   );

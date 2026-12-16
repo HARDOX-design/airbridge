@@ -14,7 +14,7 @@ after(async () => {
   try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
 });
 
-const { app, server, stateStore, UPLOADS_DIR } = require('../index');
+const { app, server, stateStore, UPLOADS_DIR, BOOT_HOST_SECRET } = require('../index');
 const {
   isAllowedBrowserOrigin,
   registerActiveDeviceIp,
@@ -56,7 +56,7 @@ describe('Security Loophole Regression Tests', () => {
       await new Promise(resolve => server.close(resolve));
     }
   });
-  it('blocks non-host peers from calling /api/office/configure and /api/open-in-finder', async () => {
+  it('blocks non-host peers from calling /api/office/configure, /api/open-in-finder, and /api/open-url', async () => {
     const testServer = http.createServer(app);
     await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
@@ -67,6 +67,19 @@ describe('Security Loophole Regression Tests', () => {
     const prevPin = state.officeSecurity.pin;
 
     try {
+      state.officeSecurity.enabled = false;
+      state.officeSecurity.requireApproval = false;
+
+      const peerOpenUrlUnauthRes = await fetch(`${baseUrl}/api/open-url`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ url: `${baseUrl}/api/info?marker=airbridge-open-url-canary` }),
+      });
+      assert.equal(peerOpenUrlUnauthRes.status, 403);
+
       state.officeSecurity.enabled = true;
       state.officeSecurity.requireApproval = false;
       state.officeSecurity.pin = '7777';
@@ -93,6 +106,17 @@ describe('Security Loophole Regression Tests', () => {
         body: JSON.stringify({}),
       });
       assert.equal(peerFinderRes.status, 403);
+
+      const peerOpenUrlPinRes = await fetch(`${baseUrl}/api/open-url`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-pin': '7777',
+        },
+        body: JSON.stringify({ url: `${baseUrl}/api/info?marker=airbridge-open-url-canary` }),
+      });
+      assert.equal(peerOpenUrlPinRes.status, 403);
     } finally {
       state.officeSecurity.enabled = prevEnabled;
       state.officeSecurity.requireApproval = prevReqApproval;
@@ -635,6 +659,167 @@ describe('Security Loophole Regression Tests', () => {
       state.officeSecurity.enabled = prevEnabled;
       try { fs.unlinkSync(jsonPath); } catch (_) {}
       try { fs.unlinkSync(jpgPath); } catch (_) {}
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('rejects foreign localhost port origins on HTTP routes and WebSocket upgrades while allowing the active port', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const foreignPort = port === 65535 ? port - 1 : port + 1;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const state = stateStore.getState();
+    const prevEnabled = state.officeSecurity.enabled;
+    state.officeSecurity.enabled = false;
+
+    let validWs = null;
+    let foreignWs = null;
+
+    try {
+      // 1. Foreign localhost port Origin on GET /api/info returns 403 with no ACAO header
+      const foreignInfoRes = await fetch(`${baseUrl}/api/info`, {
+        headers: { Origin: `http://localhost:${foreignPort}` },
+      });
+      assert.equal(foreignInfoRes.status, 403);
+      assert.equal(foreignInfoRes.headers.get('access-control-allow-origin'), null);
+
+      // 2. Foreign HTTPS port Origin (HTTPS disabled) returns 403 with no ACAO header
+      const foreignHttpsRes = await fetch(`${baseUrl}/api/info`, {
+        headers: { Origin: `https://127.0.0.1:${foreignPort}` },
+      });
+      assert.equal(foreignHttpsRes.status, 403);
+      assert.equal(foreignHttpsRes.headers.get('access-control-allow-origin'), null);
+
+      // 3. Active HTTP port Origin on GET /api/info succeeds and reflects ACAO
+      const allowedInfoRes = await fetch(`${baseUrl}/api/info`, {
+        headers: { Origin: `http://localhost:${port}` },
+      });
+      assert.equal(allowedInfoRes.status, 200);
+      assert.equal(allowedInfoRes.headers.get('access-control-allow-origin'), `http://localhost:${port}`);
+      const infoData = await allowedInfoRes.json();
+      assert.equal(infoData.hostToken, BOOT_HOST_SECRET);
+
+      // 4. Foreign localhost port Origin on WebSocket upgrade is rejected with 403
+      const wsForeignStatus = await new Promise((resolve) => {
+        foreignWs = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_foreign_port`, {
+          headers: { Origin: `http://localhost:${foreignPort}` },
+        });
+        foreignWs.on('unexpected-response', (_req, res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        foreignWs.on('error', () => {});
+      });
+      assert.equal(wsForeignStatus, 403);
+
+      // 5. Active localhost port Origin on WebSocket upgrade succeeds
+      validWs = await new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_valid_port`, {
+          headers: { Origin: `http://localhost:${port}` },
+        });
+        sock.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'init') resolve(sock);
+        });
+        sock.on('unexpected-response', (_req, res) => {
+          res.resume();
+          reject(new Error(`Unexpected HTTP status ${res.statusCode}`));
+        });
+        sock.on('error', reject);
+      });
+      assert.ok(validWs);
+    } finally {
+      try { foreignWs?.terminate(); } catch (_) {}
+      try { validWs?.close(); } catch (_) {}
+      state.officeSecurity.enabled = prevEnabled;
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('requires valid X-AirBridge-Host-Token on all mutating host-only routes even from loopback', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const prevSettings = { ...(state.roomSettings || {}) };
+    const prevApproved = [...(state.approvedDevices || [])];
+    const prevPending = [...(state.pendingApprovalRequests || [])];
+    const prevChat = [...(state.chatHistory || [])];
+    const prevClip = [...(state.clipboardHistory || [])];
+
+    try {
+      state.officeSecurity.enabled = false;
+      state.chatHistory = [{ id: 'msg_token_test', text: 'keep', from: 'Host', timestamp: Date.now() }];
+      state.clipboardHistory = [{ id: 'clip_token_test', text: 'keep', from: 'Host', timestamp: Date.now() }];
+      state.approvedDevices = ['dev_revoke_target'];
+      state.pendingApprovalRequests = [
+        { id: 'dev_approve_target', name: 'Peer', ip: '10.0.0.9', requestedAt: Date.now(), sessionId: 'sess_test_1' },
+      ];
+
+      const routes = [
+        { path: '/api/office/room-settings', body: { roomName: 'Token-Checked Room' } },
+        { path: '/api/office/approve-device', body: { deviceId: 'dev_approve_target', approved: true } },
+        { path: '/api/office/revoke-device', body: { deviceId: 'dev_revoke_target' } },
+        { path: '/api/office/configure', body: { enabled: false } },
+        { path: '/api/office/kick-device', body: { deviceId: 'dev_kick_target' } },
+        { path: '/api/chat/clear', body: {} },
+        { path: '/api/clipboard/clear', body: {} },
+        { path: '/api/open-in-finder', body: { filename: 'nonexistent_host_token_check.txt' } },
+        { path: '/api/reveal-file', body: { filename: 'nonexistent_host_token_check.txt' } },
+      ];
+
+      // 1. Omitted or invalid X-AirBridge-Host-Token must return 403 for every route
+      for (const route of routes) {
+        const noTokenRes = await fetch(`${baseUrl}${route.path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(route.body),
+        });
+        assert.equal(noTokenRes.status, 403, `Expected 403 without token on ${route.path}`);
+
+        const badTokenRes = await fetch(`${baseUrl}${route.path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': 'invalid-host-token',
+          },
+          body: JSON.stringify(route.body),
+        });
+        assert.equal(badTokenRes.status, 403, `Expected 403 with invalid token on ${route.path}`);
+      }
+
+      // Verify none of the rejected requests mutated state
+      assert.equal(state.chatHistory.length, 1);
+      assert.equal(state.clipboardHistory.length, 1);
+      assert.ok(state.approvedDevices.includes('dev_revoke_target'));
+
+      // 2. Valid X-AirBridge-Host-Token passes host authorization on every route
+      for (const route of routes) {
+        const validRes = await fetch(`${baseUrl}${route.path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify(route.body),
+        });
+        const expectedStatus = (route.path === '/api/open-in-finder' || route.path === '/api/reveal-file') ? 404 : 200;
+        assert.equal(validRes.status, expectedStatus, `Expected ${expectedStatus} with valid token on ${route.path}`);
+      }
+
+      assert.equal(state.roomSettings.roomName, 'Token-Checked Room');
+      assert.equal(state.chatHistory.length, 0);
+      assert.equal(state.clipboardHistory.length, 0);
+    } finally {
+      state.officeSecurity = prevSec;
+      state.roomSettings = prevSettings;
+      state.approvedDevices = prevApproved;
+      state.pendingApprovalRequests = prevPending;
+      state.chatHistory = prevChat;
+      state.clipboardHistory = prevClip;
       await new Promise((resolve) => testServer.close(resolve));
     }
   });

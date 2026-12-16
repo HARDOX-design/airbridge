@@ -11,6 +11,7 @@ interface CameraRapidSnapProps {
   onClose: () => void;
   deviceName: string;
   showToast: (msg: string) => void;
+  confettiEnabled: boolean;
 }
 
 export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
@@ -18,6 +19,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   onClose,
   deviceName,
   showToast,
+  confettiEnabled,
 }) => {
   const titleId = useId();
   const [photoData, setPhotoData] = useState<string | null>(null);
@@ -55,12 +57,14 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       });
 
       if (res.ok) {
-        confetti({
-          particleCount: 40,
-          spread: 60,
-          origin: { y: 0.7 },
-          colors: ['#10B981', '#3B82F6', '#60A5FA'],
-        });
+        if (confettiEnabled) {
+          confetti({
+            particleCount: 40,
+            spread: 60,
+            origin: { y: 0.7 },
+            colors: ['#10B981', '#3B82F6', '#60A5FA'],
+          });
+        }
         showToast('Photo beamed straight to your Host Vault');
         setPhotoData(null);
         setNote('');

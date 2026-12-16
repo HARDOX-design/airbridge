@@ -127,7 +127,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 }}
                 className={`px-5 py-2.5 rounded-2xl text-xs font-bold transition-all shadow-sm ${
                   isDestructive
-                    ? 'apple-press bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white shadow-rose-500/20'
+                    ? 'apple-press bg-rose-700 hover:bg-rose-800 active:bg-rose-900 text-white shadow-rose-700/20'
                     : 'bento-btn-primary'
                 }`}
               >

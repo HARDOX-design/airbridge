@@ -1,0 +1,533 @@
+import type { ChatMessage, ClipboardItem, ConnectedDevice } from '../hooks/useWebSocket';
+
+const DB_NAME = 'airbridge_history';
+const DB_VERSION = 1;
+
+const STORE_CHAT = 'chat';
+const STORE_CLIPBOARD = 'clipboard';
+const STORE_DEVICES = 'devices';
+
+const INDEX_TIMESTAMP = 'timestamp';
+const INDEX_CONNECTED_AT = 'connectedAt';
+
+export const LEGACY_CHAT_KEY = 'airbridge_chat_history';
+export const LEGACY_CLIPBOARD_KEY = 'airbridge_clipboard_history';
+export const LEGACY_DEVICES_KEY = 'airbridge_cached_devices';
+
+export const CHAT_HISTORY_LIMIT = 500;
+export const CLIPBOARD_HISTORY_LIMIT = 50;
+export const CACHED_DEVICES_LIMIT = 50;
+
+export interface HydratedHistory {
+  chatMessages: ChatMessage[];
+  clipboardItems: ClipboardItem[];
+  devices: ConnectedDevice[];
+}
+
+type StoreKey = 'chat' | 'clipboard' | 'devices';
+
+const storeGenerations: Record<StoreKey, number> = {
+  chat: 0,
+  clipboard: 0,
+  devices: 0,
+};
+
+let dbPromise: Promise<IDBDatabase | null> | null = null;
+let migrationPromise: Promise<void> | null = null;
+
+function openHistoryDB(): Promise<IDBDatabase | null> {
+  if (dbPromise) return dbPromise;
+
+  dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    try {
+      if (typeof indexedDB === 'undefined' || !indexedDB) {
+        dbPromise = null;
+        resolve(null);
+        return;
+      }
+
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+      request.onupgradeneeded = () => {
+        try {
+          const db = request.result;
+          if (!db.objectStoreNames.contains(STORE_CHAT)) {
+            const chatStore = db.createObjectStore(STORE_CHAT, { keyPath: 'id' });
+            chatStore.createIndex(INDEX_TIMESTAMP, 'timestamp', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(STORE_CLIPBOARD)) {
+            const clipboardStore = db.createObjectStore(STORE_CLIPBOARD, { keyPath: 'id' });
+            clipboardStore.createIndex(INDEX_TIMESTAMP, 'timestamp', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(STORE_DEVICES)) {
+            const devicesStore = db.createObjectStore(STORE_DEVICES, { keyPath: 'id' });
+            devicesStore.createIndex(INDEX_CONNECTED_AT, 'connectedAt', { unique: false });
+          }
+        } catch {
+          // Schema upgrade errors will surface via request.onerror/onabort
+        }
+      };
+
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore close errors
+          }
+          dbPromise = null;
+        };
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        resolve(db);
+      };
+
+      request.onerror = () => {
+        dbPromise = null;
+        resolve(null);
+      };
+
+      request.onblocked = () => {
+        dbPromise = null;
+        resolve(null);
+      };
+    } catch {
+      dbPromise = null;
+      resolve(null);
+    }
+  });
+
+  return dbPromise;
+}
+
+function safeReadLegacyArray(key: string): { exists: boolean; items: unknown[] } {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) {
+      return { exists: false, items: [] };
+    }
+    const parsed = JSON.parse(raw);
+    return { exists: true, items: Array.isArray(parsed) ? parsed : [] };
+  } catch {
+    return { exists: true, items: [] };
+  }
+}
+
+function safeRemoveLegacyKey(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
+  const map = new Map<string, ChatMessage>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<ChatMessage>;
+    if (typeof candidate.id !== 'string' || !candidate.id) continue;
+    const timestamp =
+      typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+        ? candidate.timestamp
+        : 0;
+    map.set(candidate.id, {
+      id: candidate.id,
+      text: typeof candidate.text === 'string' ? candidate.text : '',
+      from: typeof candidate.from === 'string' ? candidate.from : '',
+      fromId: typeof candidate.fromId === 'string' ? candidate.fromId : '',
+      timestamp,
+    });
+  }
+  const sorted = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+  return sorted.length > CHAT_HISTORY_LIMIT ? sorted.slice(-CHAT_HISTORY_LIMIT) : sorted;
+}
+
+function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
+  const map = new Map<string, ClipboardItem>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<ClipboardItem>;
+    if (typeof candidate.id !== 'string' || !candidate.id) continue;
+    const timestamp =
+      typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+        ? candidate.timestamp
+        : 0;
+    map.set(candidate.id, {
+      id: candidate.id,
+      text: typeof candidate.text === 'string' ? candidate.text : '',
+      from: typeof candidate.from === 'string' ? candidate.from : '',
+      timestamp,
+      isUrl: Boolean(candidate.isUrl),
+      isPhone: Boolean(candidate.isPhone),
+    });
+  }
+  const sorted = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
+  return sorted.slice(0, CLIPBOARD_HISTORY_LIMIT);
+}
+
+function sanitizeDevices(items: unknown[]): ConnectedDevice[] {
+  const map = new Map<string, ConnectedDevice>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<ConnectedDevice>;
+    if (typeof candidate.id !== 'string' || !candidate.id) continue;
+    const connectedAt =
+      typeof candidate.connectedAt === 'number' && Number.isFinite(candidate.connectedAt)
+        ? candidate.connectedAt
+        : 0;
+    map.set(candidate.id, {
+      id: candidate.id,
+      name: typeof candidate.name === 'string' ? candidate.name : 'Device',
+      os: candidate.os || 'Browser',
+      ip: typeof candidate.ip === 'string' ? candidate.ip : '',
+      connectedAt,
+      battery: candidate.battery ?? null,
+    });
+  }
+  return Array.from(map.values()).slice(0, CACHED_DEVICES_LIMIT);
+}
+
+function pruneStoreByIndex(
+  store: IDBObjectStore,
+  indexName: string,
+  limit: number
+): void {
+  try {
+    const countReq = store.count();
+    countReq.onsuccess = () => {
+      const excess = countReq.result - limit;
+      if (excess <= 0) return;
+
+      let deleted = 0;
+      const cursorReq = store.index(indexName).openKeyCursor(null, 'next');
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor || deleted >= excess) return;
+        store.delete(cursor.primaryKey);
+        deleted += 1;
+        if (deleted < excess) {
+          cursor.continue();
+        }
+      };
+    };
+  } catch {
+    // ignore pruning errors inside transaction
+  }
+}
+
+function migrateLegacyStorageIfNeeded(): Promise<void> {
+  if (migrationPromise) return migrationPromise;
+
+  migrationPromise = (async () => {
+    const legacyChat = safeReadLegacyArray(LEGACY_CHAT_KEY);
+    const legacyClipboard = safeReadLegacyArray(LEGACY_CLIPBOARD_KEY);
+    const legacyDevices = safeReadLegacyArray(LEGACY_DEVICES_KEY);
+
+    if (!legacyChat.exists && !legacyClipboard.exists && !legacyDevices.exists) {
+      return;
+    }
+
+    const capturedGenerations: Record<StoreKey, number> = {
+      chat: storeGenerations.chat,
+      clipboard: storeGenerations.clipboard,
+      devices: storeGenerations.devices,
+    };
+
+    const chatToMigrate = legacyChat.exists ? sanitizeChatMessages(legacyChat.items) : [];
+    const clipboardToMigrate = legacyClipboard.exists ? sanitizeClipboardItems(legacyClipboard.items) : [];
+    const devicesToMigrate = legacyDevices.exists ? sanitizeDevices(legacyDevices.items) : [];
+
+    const db = await openHistoryDB();
+    if (!db) {
+      return;
+    }
+
+    const storesToOpen: string[] = [];
+    const migrateChat = legacyChat.exists && storeGenerations.chat === capturedGenerations.chat;
+    const migrateClipboard = legacyClipboard.exists && storeGenerations.clipboard === capturedGenerations.clipboard;
+    const migrateDevices = legacyDevices.exists && storeGenerations.devices === capturedGenerations.devices;
+
+    if (migrateChat) storesToOpen.push(STORE_CHAT);
+    if (migrateClipboard) storesToOpen.push(STORE_CLIPBOARD);
+    if (migrateDevices) storesToOpen.push(STORE_DEVICES);
+
+    if (storesToOpen.length === 0) {
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(storesToOpen, 'readwrite');
+
+        if (migrateChat) {
+          const chatStore = tx.objectStore(STORE_CHAT);
+          for (const msg of chatToMigrate) {
+            chatStore.put(msg);
+          }
+          pruneStoreByIndex(chatStore, INDEX_TIMESTAMP, CHAT_HISTORY_LIMIT);
+        }
+
+        if (migrateClipboard) {
+          const clipboardStore = tx.objectStore(STORE_CLIPBOARD);
+          for (const item of clipboardToMigrate) {
+            clipboardStore.put(item);
+          }
+          pruneStoreByIndex(clipboardStore, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+        }
+
+        if (migrateDevices) {
+          const devicesStore = tx.objectStore(STORE_DEVICES);
+          for (const device of devicesToMigrate) {
+            devicesStore.put(device);
+          }
+          pruneStoreByIndex(devicesStore, INDEX_CONNECTED_AT, CACHED_DEVICES_LIMIT);
+        }
+
+        tx.oncomplete = () => {
+          if (migrateChat) safeRemoveLegacyKey(LEGACY_CHAT_KEY);
+          if (migrateClipboard) safeRemoveLegacyKey(LEGACY_CLIPBOARD_KEY);
+          if (migrateDevices) safeRemoveLegacyKey(LEGACY_DEVICES_KEY);
+          resolve();
+        };
+
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  })();
+
+  return migrationPromise;
+}
+
+function readAllByIndex<T>(
+  tx: IDBTransaction,
+  storeName: string,
+  indexName: string
+): Promise<T[]> {
+  return new Promise<T[]>((resolve) => {
+    try {
+      const store = tx.objectStore(storeName);
+      const req = store.index(indexName).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as T[]) : []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export async function hydrateHistory(): Promise<HydratedHistory> {
+  const capturedGenerations: Record<StoreKey, number> = {
+    chat: storeGenerations.chat,
+    clipboard: storeGenerations.clipboard,
+    devices: storeGenerations.devices,
+  };
+
+  await migrateLegacyStorageIfNeeded();
+
+  const db = await openHistoryDB();
+  if (!db) {
+    return { chatMessages: [], clipboardItems: [], devices: [] };
+  }
+
+  try {
+    const tx = db.transaction([STORE_CHAT, STORE_CLIPBOARD, STORE_DEVICES], 'readonly');
+    const [chatRaw, clipboardRaw, devicesRaw] = await Promise.all([
+      readAllByIndex<ChatMessage>(tx, STORE_CHAT, INDEX_TIMESTAMP),
+      readAllByIndex<ClipboardItem>(tx, STORE_CLIPBOARD, INDEX_TIMESTAMP),
+      readAllByIndex<ConnectedDevice>(tx, STORE_DEVICES, INDEX_CONNECTED_AT),
+    ]);
+
+    const chatMessages =
+      storeGenerations.chat === capturedGenerations.chat
+        ? chatRaw.slice(-CHAT_HISTORY_LIMIT)
+        : [];
+    const clipboardItems =
+      storeGenerations.clipboard === capturedGenerations.clipboard
+        ? clipboardRaw.reverse().slice(0, CLIPBOARD_HISTORY_LIMIT)
+        : [];
+    const devices =
+      storeGenerations.devices === capturedGenerations.devices
+        ? devicesRaw.slice(0, CACHED_DEVICES_LIMIT)
+        : [];
+
+    return { chatMessages, clipboardItems, devices };
+  } catch {
+    return { chatMessages: [], clipboardItems: [], devices: [] };
+  }
+}
+
+export async function putChatMessage(message: ChatMessage): Promise<void> {
+  const gen = storeGenerations.chat;
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.chat !== gen) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CHAT, 'readwrite');
+      const store = tx.objectStore(STORE_CHAT);
+      store.put(message);
+      pruneStoreByIndex(store, INDEX_TIMESTAMP, CHAT_HISTORY_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function putChatMessages(messages: ChatMessage[]): Promise<void> {
+  if (!Array.isArray(messages) || messages.length === 0) return;
+  const gen = storeGenerations.chat;
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.chat !== gen) return;
+
+  const trimmed =
+    messages.length > CHAT_HISTORY_LIMIT
+      ? [...messages].sort((a, b) => a.timestamp - b.timestamp).slice(-CHAT_HISTORY_LIMIT)
+      : messages;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CHAT, 'readwrite');
+      const store = tx.objectStore(STORE_CHAT);
+      for (const msg of trimmed) {
+        if (msg && typeof msg.id === 'string') {
+          store.put(msg);
+        }
+      }
+      pruneStoreByIndex(store, INDEX_TIMESTAMP, CHAT_HISTORY_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function putClipboardItem(item: ClipboardItem): Promise<void> {
+  const gen = storeGenerations.clipboard;
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.clipboard !== gen) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
+      const store = tx.objectStore(STORE_CLIPBOARD);
+      store.put(item);
+      pruneStoreByIndex(store, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function putClipboardItems(items: ClipboardItem[]): Promise<void> {
+  if (!Array.isArray(items) || items.length === 0) return;
+  const gen = storeGenerations.clipboard;
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.clipboard !== gen) return;
+
+  const trimmed =
+    items.length > CLIPBOARD_HISTORY_LIMIT
+      ? [...items].sort((a, b) => b.timestamp - a.timestamp).slice(0, CLIPBOARD_HISTORY_LIMIT)
+      : items;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
+      const store = tx.objectStore(STORE_CLIPBOARD);
+      for (const item of trimmed) {
+        if (item && typeof item.id === 'string') {
+          store.put(item);
+        }
+      }
+      pruneStoreByIndex(store, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function replaceCachedDevices(devices: ConnectedDevice[]): Promise<void> {
+  storeGenerations.devices += 1;
+  const gen = storeGenerations.devices;
+  safeRemoveLegacyKey(LEGACY_DEVICES_KEY);
+
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.devices !== gen) return;
+
+  const trimmed = devices.slice(0, CACHED_DEVICES_LIMIT);
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_DEVICES, 'readwrite');
+      const store = tx.objectStore(STORE_DEVICES);
+      store.clear();
+      for (const device of trimmed) {
+        if (device && typeof device.id === 'string') {
+          store.put(device);
+        }
+      }
+      pruneStoreByIndex(store, INDEX_CONNECTED_AT, CACHED_DEVICES_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function clearChatHistory(): Promise<void> {
+  storeGenerations.chat += 1;
+  safeRemoveLegacyKey(LEGACY_CHAT_KEY);
+
+  const db = await openHistoryDB();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CHAT, 'readwrite');
+      tx.objectStore(STORE_CHAT).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function clearClipboardHistory(): Promise<void> {
+  storeGenerations.clipboard += 1;
+  safeRemoveLegacyKey(LEGACY_CLIPBOARD_KEY);
+
+  const db = await openHistoryDB();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
+      tx.objectStore(STORE_CLIPBOARD).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
