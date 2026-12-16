@@ -67,6 +67,13 @@ function unregisterActiveDeviceIp(deviceId, ip) {
 }
 
 /**
+ * Generates a cryptographically secure 4-digit Room PIN (1000-9999)
+ */
+function generateRoomPin() {
+  return String(crypto.randomInt(1000, 10000));
+}
+
+/**
  * Constant-time PIN comparator preventing timing side-channels
  */
 function verifyPinTimingSafe(candidatePin, expectedPin) {
@@ -514,6 +521,7 @@ module.exports = {
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
+  generateRoomPin,
   verifyPinTimingSafe,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,

@@ -62,4 +62,31 @@ describe('State Persistence & Atomic Concurrency', () => {
     fs.rmSync(tempAppData, { recursive: true, force: true });
     fs.rmSync(tempUploads, { recursive: true, force: true });
   });
+
+  it('generates initial 4-digit Room PINs independently of Math.random()', () => {
+    const originalRandom = Math.random;
+    Math.random = () => 0.1372; // Would deterministically produce '2234' with Math.random
+    const tempDirs = [];
+    try {
+      const pins = [];
+      for (let i = 0; i < 20; i++) {
+        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-pin-test-'));
+        tempDirs.push(tempDir);
+        const store = new StateStore({ appDataDir: tempDir });
+        const pin = store.getState().officeSecurity.pin;
+        assert.match(pin, /^[1-9]\d{3}$/);
+        const numericPin = Number(pin);
+        assert.ok(numericPin >= 1000 && numericPin <= 9999);
+        pins.push(pin);
+      }
+
+      assert.ok(pins.some((p) => p !== '2234'), 'Initial PINs should not be determined by Math.random()');
+      assert.ok(new Set(pins).size > 1, 'Initial PINs should vary across new StateStore instances');
+    } finally {
+      Math.random = originalRandom;
+      for (const dir of tempDirs) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
 });

@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { generateRoomPin } = require('../middleware/auth');
 
 /**
  * Resolves standard OS Application Support directory for AirBridge
@@ -38,7 +39,7 @@ class StateStore {
       knownDevices: [],
       officeSecurity: {
         enabled: false,
-        pin: String(Math.floor(1000 + Math.random() * 9000)),
+        pin: generateRoomPin(),
         requireApproval: false, // When true, host must explicitly approve each non-host peer
       },
       roomSettings: {
