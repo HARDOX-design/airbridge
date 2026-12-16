@@ -76,6 +76,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
+  const [autoReceiveDrops, setAutoReceiveDrops] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('airbridge_auto_receive') === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   const executeDelete = async (filename: string) => {
     try {
@@ -219,6 +226,24 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  React.useEffect(() => {
+    if (!autoReceiveDrops) return;
+    const onFilesArrived = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ files?: VaultFileItem[]; sender?: string }>).detail;
+      const arrived = Array.isArray(detail?.files) ? detail.files : [];
+      if (arrived.length === 0) return;
+      let myName = '';
+      try { myName = localStorage.getItem('airbridge_device_name') || ''; } catch {}
+      if (detail?.sender && myName && detail.sender.toLowerCase() === myName.toLowerCase()) return;
+      const first = arrived.find((f) => f && f.path && f.name);
+      if (first) {
+        void handleSafeDownload(first.path, first.name, first.size);
+      }
+    };
+    window.addEventListener('airbridge_files_arrived', onFilesArrived);
+    return () => window.removeEventListener('airbridge_files_arrived', onFilesArrived);
+  }, [autoReceiveDrops]);
+
   const getFileBadge = (name: string, isDirectory?: boolean) => {
     if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
     const ext = name.split('.').pop()?.toLowerCase();
@@ -297,7 +322,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
           {allFiles.length > 0 && (
             <button
-              onClick={() => handleSafeDownload('/api/download-zip', 'AirBridge_Files.zip')}
+              onClick={() => handleSafeDownload('/api/download-zip', 'AirBridge_Files.zip', totalVaultSize)}
               disabled={downloadingName === 'AirBridge_Files.zip'}
               className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
             >
@@ -309,6 +334,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               <span>Download All ({formatByteCount(totalVaultSize)})</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !autoReceiveDrops;
+              setAutoReceiveDrops(next);
+              try {
+                localStorage.setItem('airbridge_auto_receive', next ? 'true' : 'false');
+              } catch {}
+              showToast(next ? 'Auto-Save ON: incoming drops download automatically' : 'Auto-Save OFF');
+            }}
+            aria-pressed={autoReceiveDrops}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+            style={autoReceiveDrops ? { borderColor: 'var(--success)', color: 'var(--success)' } : undefined}
+            title="Automatically download newly dropped files from other devices"
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${autoReceiveDrops ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+            <span>{autoReceiveDrops ? 'Auto-Save ON' : 'Auto-Save OFF'}</span>
+          </button>
 
           {allFiles.length > 0 && (
             <div

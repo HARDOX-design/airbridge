@@ -75,7 +75,11 @@ function createFilesRouter(options) {
     return isDirectory ? normalized : null;
   }
 
+  let vaultWatchTimer = null;
+  let lastHttpMutationAt = 0;
+
   function invalidateCache(affectedFolders) {
+    lastHttpMutationAt = Date.now();
     cacheGeneration++;
     cachedFilesList = null;
     inflightFilesListPromise = null;
@@ -98,6 +102,41 @@ function createFilesRouter(options) {
       dirStatsCache.delete(dirKey);
       inflightDirStats.delete(dirKey);
     }
+  }
+
+  // Live watch UPLOADS_DIR so files dropped directly in Finder/Explorer appear immediately on all LAN devices
+  const shouldWatchVault = !process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test' && !process.env.AIRBRIDGE_DATA_DIR;
+  if (shouldWatchVault) {
+    try {
+      const watcher = fs.watch(UPLOADS_DIR, { recursive: true }, (_eventType, filename) => {
+        const nameStr = filename ? String(filename).replace(/\\/g, '/') : '';
+        if (nameStr) {
+          const base = path.posix.basename(nameStr);
+          if (base.startsWith('.') || base.endsWith('.part') || base === 'Thumbs.db') return;
+        }
+        if (vaultWatchTimer) clearTimeout(vaultWatchTimer);
+        vaultWatchTimer = setTimeout(() => {
+          vaultWatchTimer = null;
+          if (Date.now() - lastHttpMutationAt < 400) return;
+          cacheGeneration++;
+          cachedFilesList = null;
+          inflightFilesListPromise = null;
+          if (nameStr) {
+            const topFolder = getTopFolderFromRelativePath(nameStr, false);
+            if (topFolder) {
+              const dirKey = path.resolve(UPLOADS_DIR, topFolder);
+              dirStatsCache.delete(dirKey);
+              inflightDirStats.delete(dirKey);
+            }
+          }
+          if (typeof broadcast === 'function') {
+            broadcast({ type: 'vault_changed' });
+          }
+        }, 250);
+        vaultWatchTimer.unref?.();
+      });
+      watcher?.unref?.();
+    } catch (_) {}
   }
 
   function hasSufficientDiskSpace(requiredBytes = 0) {

@@ -628,10 +628,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             case 'files_uploaded': {
               const files: UploadedFileItem[] = data.files || [];
               setRecentUploadedFiles((prev) => [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT));
+              window.dispatchEvent(new CustomEvent('airbridge_files_arrived', { detail: { files, sender: data.sender } }));
               // Zero sound on file uploading / receiving
               if (data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase()) {
                 showToast(`Received ${files.length} file(s) from ${data.sender}!`);
               }
+              break;
+            }
+
+            case 'vault_changed': {
+              window.dispatchEvent(new CustomEvent('airbridge_vault_changed'));
               break;
             }
 

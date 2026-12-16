@@ -134,8 +134,15 @@ export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
       }
       scheduleRefresh();
     };
+    const handleVaultChanged = () => {
+      scheduleRefresh();
+    };
     window.addEventListener('airbridge_file_deleted', handleFileDeleted);
-    return () => window.removeEventListener('airbridge_file_deleted', handleFileDeleted);
+    window.addEventListener('airbridge_vault_changed', handleVaultChanged);
+    return () => {
+      window.removeEventListener('airbridge_file_deleted', handleFileDeleted);
+      window.removeEventListener('airbridge_vault_changed', handleVaultChanged);
+    };
   }, [removeFilesOptimistically, scheduleRefresh]);
 
   return {

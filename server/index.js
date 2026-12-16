@@ -560,7 +560,8 @@ function broadcastFilesUploaded(files, sender) {
           }));
         }
       }
-    }, 1000);
+    }, 150);
+    uploadBroadcastTimer.unref?.();
   }
 }
 
