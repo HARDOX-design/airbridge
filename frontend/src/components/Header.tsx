@@ -666,7 +666,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   setTempName(deviceName);
                                   setIsEditingName(true);
                                 }}
-                                className={`p-1 rounded-md transition-colors ${islandMuted} ${islandHoverBg}`}
+                                className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandMuted} ${islandHoverBg}`}
                                 title="Rename device"
                               >
                                 <Pencil className="w-3 h-3" />
@@ -763,7 +763,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => onKickDevice(dev.id)}
-                                      className={`p-1 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
+                                      className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
                                       title={`Remove ${dev.name} from room`}
                                     >
                                       <UserMinus className="w-3.5 h-3.5" />

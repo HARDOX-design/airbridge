@@ -287,7 +287,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           </span>
                           <button
                             onClick={() => handleCopy(msg.text, msg.id)}
-                            className="apple-press p-0.5 rounded"
+                            className="apple-press min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded"
                             title="Copy"
                           >
                             {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}

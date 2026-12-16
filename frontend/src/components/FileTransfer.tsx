@@ -724,7 +724,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     onClick={() => toggleSelectFile(file.name)}
-                    className="w-5 h-5 flex items-center justify-center shrink-0"
+                    className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center shrink-0"
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
                     title={isSelected ? 'Deselect' : 'Select'}
                   >
