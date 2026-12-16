@@ -44,8 +44,13 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    ```bash
    node -c server/index.js
    ```
-5. Commit messages must be clear, conventional, and free of emojis.
-6. Submit a pull request targeting `main` with a clear explanation of changes.
+5. If modifying GitHub Actions workflows, run workflow linters locally:
+   ```bash
+   actionlint
+   zizmor --strict-collection --collect=workflows .
+   ```
+6. Commit messages must be clear, conventional, and free of emojis.
+7. Submit a pull request targeting `main` with a clear explanation of changes.
 
 ## Release & Extension Packaging
 
