@@ -7,7 +7,6 @@ const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { isSafeVaultPath, isSafeVaultPathAsync } = require('../lib/uploadPaths');
-const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,

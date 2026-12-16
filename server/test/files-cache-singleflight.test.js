@@ -283,7 +283,7 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
 
     try {
       const sharedFolder = populateFolder('shared_peer_folder', 6, 'shared');
-      const privateFolder = populateFolder('private_peer_folder', 2, 'secret');
+      populateFolder('private_peer_folder', 2, 'secret');
       fs.writeFileSync(path.join(UPLOADS_DIR, 'secret_for_alice.txt'), 'alice-only');
 
       // Mark private_peer_folder files and secret_for_alice.txt as targeted to peer_alice
