@@ -406,14 +406,17 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
 
       // Upload a chunked file into bulk_scoped_a and verify bulk_scoped_b is still not re-walked
       readdirCalls.length = 0;
+      const chunkPayload = 'chunked-file-content';
       const chunkForm = new FormData();
-      chunkForm.append('chunk', new Blob(['chunked-file-content'], { type: 'text/plain' }), 'new_in_a.txt');
+      chunkForm.append('chunk', new Blob([chunkPayload], { type: 'text/plain' }), 'new_in_a.txt');
       chunkForm.append('fileId', 'chunk_scoped_test_01');
       chunkForm.append('chunkIndex', '0');
       chunkForm.append('totalChunks', '1');
+      chunkForm.append('chunkSize', String(chunkPayload.length));
+      chunkForm.append('fileSize', String(chunkPayload.length));
       chunkForm.append('filename', 'new_in_a.txt');
       chunkForm.append('relativePath', 'bulk_scoped_a/new_in_a.txt');
-      const chunkRes = await fetch(`${baseUrl}/api/upload-chunk`, {
+      const chunkRes = await fetch(`${baseUrl}/api/upload-parallel`, {
         method: 'POST',
         body: chunkForm,
       });
