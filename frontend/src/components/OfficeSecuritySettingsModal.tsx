@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import { ToggleCard } from './ToggleCard';
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
@@ -18,59 +19,6 @@ interface OfficeSecuritySettingsModalProps {
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
   showToast: (msg: string) => void;
 }
-
-interface LuxuryToggleProps {
-  checked: boolean;
-  onChange: () => void;
-  disabled?: boolean;
-  activeColor?: string;
-  ariaLabel?: string;
-}
-
-const LuxuryToggle: React.FC<LuxuryToggleProps> = ({
-  checked,
-  onChange,
-  disabled = false,
-  activeColor = 'bg-[#10B981]',
-  ariaLabel,
-}) => {
-  const [isPressed, setIsPressed] = useState(false);
-
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      onPointerDown={() => !disabled && setIsPressed(true)}
-      onPointerUp={() => setIsPressed(false)}
-      onPointerCancel={() => setIsPressed(false)}
-      onPointerLeave={() => setIsPressed(false)}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (!disabled) onChange();
-      }}
-      className={`relative inline-flex h-[30px] w-[50px] shrink-0 items-center rounded-full p-[3px] transition-colors duration-250 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#0071E3] ${
-        checked ? activeColor : 'bg-[#E5E7EB] dark:bg-[#2C303E]'
-      } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
-    >
-      <motion.span
-        animate={{
-          x: checked ? (isPressed ? 17 : 20) : 0,
-          width: isPressed ? 27 : 24,
-        }}
-        transition={{
-          type: 'spring',
-          stiffness: 700,
-          damping: 35,
-          mass: 0.8,
-        }}
-        className="pointer-events-none block h-[24px] rounded-full bg-white shadow-[0_2px_5px_rgba(0,0,0,0.18),0_1px_1px_rgba(0,0,0,0.1)] ring-0.5 ring-black/[0.04]"
-      />
-    </button>
-  );
-};
 
 export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalProps> = ({
   isOpen,
@@ -233,26 +181,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             </div>
 
             {/* Main Toggle Card */}
-            <div 
-              onClick={handleToggle}
-              className="bento-card rounded-2xl p-4 flex items-center justify-between gap-3 mb-3 border border-black/[0.06] dark:border-white/[0.08] cursor-pointer hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150"
-            >
-              <div>
-                <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
-                  Office Room Protection
-                </h4>
-                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                  Require 4-digit PIN for unauthorized devices on this Wi-Fi
-                </p>
-              </div>
-
-              <LuxuryToggle
-                checked={localEnabled}
-                onChange={handleToggle}
-                activeColor="bg-[#10B981]"
-                ariaLabel="Toggle Office Room Protection"
-              />
-            </div>
+            <ToggleCard
+              title="Office Room Protection"
+              description="Require 4-digit PIN for unauthorized devices on this Wi-Fi"
+              checked={localEnabled}
+              onChange={handleToggle}
+              activeColor="bg-[#10B981]"
+              ariaLabel="Toggle Office Room Protection"
+              className="mb-3"
+            />
 
             {/* Room Member Limit Selector */}
             {onUpdateRoomSettings && (
@@ -321,29 +258,18 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
                   transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                  className="overflow-hidden"
+                  className="overflow-hidden px-1 -mx-1 py-0.5"
                 >
-                  <div 
-                    onClick={handleToggleRequireApproval}
-                    className="bento-card rounded-2xl p-4 flex items-center justify-between gap-3 mb-3 border border-black/[0.06] dark:border-white/[0.08] cursor-pointer hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150"
-                  >
-                    <div>
-                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white flex items-center gap-1.5">
-                        <Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />
-                        <span>Host Approval Whitelist</span>
-                      </h4>
-                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                        Colleagues must be manually approved by you before they can view or download files.
-                      </p>
-                    </div>
-
-                    <LuxuryToggle
-                      checked={localRequireApproval}
-                      onChange={handleToggleRequireApproval}
-                      activeColor="bg-[#0071E3]"
-                      ariaLabel="Toggle Host Approval Whitelist"
-                    />
-                  </div>
+                  <ToggleCard
+                    title="Host Approval Whitelist"
+                    description="Colleagues must be manually approved by you before they can view or download files."
+                    icon={<Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />}
+                    checked={localRequireApproval}
+                    onChange={handleToggleRequireApproval}
+                    activeColor="bg-[#0071E3]"
+                    ariaLabel="Toggle Host Approval Whitelist"
+                    className="mb-3"
+                  />
                 </motion.div>
               )}
             </AnimatePresence>

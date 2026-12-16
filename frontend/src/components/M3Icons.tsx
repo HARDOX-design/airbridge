@@ -359,23 +359,23 @@ export const M3BatteryPill: React.FC<{ level: number; charging?: boolean; classN
   const fillBg = isLow ? 'bg-red-500' : 'bg-emerald-500';
 
   return (
-    <div className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums font-semibold bg-black/[0.05] dark:bg-white/[0.08] text-[#0F1115] dark:text-[#F3F4F6] border border-black/[0.05] dark:border-white/[0.08] ${className}`}>
+    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums font-semibold bg-black/[0.05] dark:bg-white/[0.08] text-[#0F1115] dark:text-[#F3F4F6] border border-black/[0.05] dark:border-white/[0.08] ${className}`}>
       {/* Battery shell */}
-      <div className="relative w-5 h-2.5 rounded-[3px] border border-black/40 dark:border-white/40 p-[1px] flex items-center">
-        <div 
-          className={`h-full rounded-[1.5px] transition-all duration-300 ${fillBg}`}
+      <span className="relative w-5 h-2.5 rounded-[3px] border border-black/40 dark:border-white/40 p-[1px] inline-flex items-center">
+        <span 
+          className={`block h-full rounded-[1.5px] transition-all duration-300 ${fillBg}`}
           style={{ width: `${Math.min(100, Math.max(10, level))}%` }}
         />
         {/* Positive terminal nub */}
-        <div className="absolute -right-[2.5px] top-[2px] w-[1.5px] h-[3px] rounded-r-[0.5px] bg-black/40 dark:bg-white/40" />
-      </div>
+        <span className="block absolute -right-[2.5px] top-[2px] w-[1.5px] h-[3px] rounded-r-[0.5px] bg-black/40 dark:bg-white/40" />
+      </span>
       <span>{level}%</span>
       {charging && (
         <svg className="w-2.5 h-2.5 fill-[#F59E0B] text-[#F59E0B]" viewBox="0 0 24 24">
           <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
         </svg>
       )}
-    </div>
+    </span>
   );
 };
 

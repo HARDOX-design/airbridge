@@ -211,8 +211,11 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               {kind === 'image' && (
                 <button
+                  type="button"
                   onClick={() => setZoomed((z) => !z)}
-                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
+                  aria-pressed={zoomed}
+                  aria-label={zoomed ? `Zoom out ${file.name}` : `Zoom in ${file.name}`}
+                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
                   title={zoomed ? 'Fit to screen' : 'Zoom in'}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
@@ -270,15 +273,24 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               {kind === 'image' && (
-                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}>
-                  <img
-                    src={mediaUrl}
-                    alt={file.name}
+                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}>
+                  <button
+                    type="button"
                     onClick={() => setZoomed((z) => !z)}
-                    className={`transition-transform duration-300 ${
-                      zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                    aria-pressed={zoomed}
+                    aria-label={zoomed ? `Zoom out ${file.name}` : `Zoom in ${file.name}`}
+                    className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
+                      zoomed ? 'cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
                     }`}
-                  />
+                  >
+                    <img
+                      src={mediaUrl}
+                      alt={file.name}
+                      className={`transition-transform duration-300 ${
+                        zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                      }`}
+                    />
+                  </button>
                 </div>
               )}
 
