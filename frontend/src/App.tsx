@@ -3,6 +3,7 @@ import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
+import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { DevicePairingQR } from './components/DevicePairingQR';
@@ -554,6 +555,8 @@ export const App: React.FC = () => {
       className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
       style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
     >
+      <SkipLink />
+
       {/* Full-Screen Drag & Drop Portal */}
       <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
 
@@ -598,7 +601,11 @@ export const App: React.FC = () => {
       />
 
       {/* Centered Single-Focus Content */}
-      <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6 focus:outline-none"
+      >
         {/* Room Full Capacity Notice */}
         {roomFullInfo && (
           <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40">
@@ -607,9 +614,9 @@ export const App: React.FC = () => {
                 <Users className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
                   Room Capacity Reached ({roomFullInfo.currentCount}/{roomFullInfo.maxParticipants})
-                </h4>
+                </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                   This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.
                 </p>
@@ -640,9 +647,9 @@ export const App: React.FC = () => {
                     <Users className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
                       Connection Request ({serverInfo.pendingApprovalRequests!.length})
-                    </h4>
+                    </h2>
                     <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
                       <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{firstReq.name}</span>
                       {' '}({firstReq.ip}) verified the PIN
@@ -699,7 +706,7 @@ export const App: React.FC = () => {
                 <Download className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <h4 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>Install AirBridge</h4>
+                <h2 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>Install AirBridge</h2>
                 <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>Add to Home Screen</p>
               </div>
             </div>
@@ -708,61 +715,6 @@ export const App: React.FC = () => {
             </button>
           </div>
         )}
-
-        {/* Mobile Bottom Navigation */}
-        <div className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none">
-          <div
-            className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
-            style={{
-              background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
-              border: '1px solid var(--border)',
-            }}
-          >
-            {(
-              [
-                { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
-                { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
-                { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
-                { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
-              ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => handleTabChange(tab.id)}
-                  className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
-                  style={{
-                    color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
-                    fontWeight: active ? 600 : 500,
-                  }}
-                >
-                  {active && (
-                    <motion.div
-                      layoutId="mobileNavPill"
-                      className="absolute inset-0 rounded-xl"
-                      style={{ background: 'var(--text-primary)' }}
-                      transition={{ type: "spring", stiffness: 500, damping: 36 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center justify-center">
-                    {tab.icon}
-                    {tab.badge && tab.badge > 0 ? (
-                      <span
-                        className={`ml-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
-                          active ? 'bg-white/20 dark:bg-black/15' : 'bg-black/[0.06] dark:bg-white/[0.08]'
-                        }`}
-                      >
-                        {tab.badge}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="relative z-10 font-display text-[10px] leading-tight">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
         {activeTab === 'files' && (
@@ -986,6 +938,64 @@ export const App: React.FC = () => {
           </motion.div>
         )}
       </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none"
+      >
+        <div
+          className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
+          style={{
+            background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          {(
+            [
+              { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
+              { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
+              { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
+              { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
+            ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => handleTabChange(tab.id)}
+                className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
+                style={{
+                  color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
+                  fontWeight: active ? 600 : 500,
+                }}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="mobileNavPill"
+                    className="absolute inset-0 rounded-xl"
+                    style={{ background: 'var(--text-primary)' }}
+                    transition={{ type: "spring", stiffness: 500, damping: 36 }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center justify-center">
+                  {tab.icon}
+                  {tab.badge && tab.badge > 0 ? (
+                    <span
+                      className={`ml-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
+                        active ? 'bg-white/20 dark:bg-black/15' : 'bg-black/[0.06] dark:bg-white/[0.08]'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="relative z-10 font-display text-[10px] leading-tight">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {/* Modals */}
       <DevicePairingQR

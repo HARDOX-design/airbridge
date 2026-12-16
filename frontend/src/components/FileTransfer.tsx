@@ -268,9 +268,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {/* Header Row: shows item count + total size cleanly on mobile & desktop */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 min-w-0">
-          <h3 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          <h2 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             Shared Vault
-          </h3>
+          </h2>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
             {allFiles.length > 0 ? ` · ${formatBytes(totalVaultSize)}` : ''}

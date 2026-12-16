@@ -82,9 +82,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       {/* Composer */}
       <div className="ab-card p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
             Universal Clipboard
-          </h2>
+          </h1>
           <span className="ab-kicker">Real-Time Sync</span>
         </div>
 
@@ -130,9 +130,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       <div className="space-y-3">
         <div className="flex items-center justify-between px-1">
           <div className="flex items-baseline gap-2">
-            <h3 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+            <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               History
-            </h3>
+            </h2>
             <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
               {items.length}
             </span>

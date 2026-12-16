@@ -312,7 +312,7 @@ export const Header: React.FC<HeaderProps> = ({
       </AnimatePresence>
 
       {/* Floating Dynamic Island (Theme-Adaptive: Light in Light Mode, Obsidian in Dark Mode) */}
-      <div className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
+      <header className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
         <motion.div
           initial={false}
           animate={{
@@ -372,7 +372,7 @@ export const Header: React.FC<HeaderProps> = ({
             {onTabChange && (
               <>
                 <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
-                <nav className="hidden md:flex items-center gap-0.5 shrink-0">
+                <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-0.5 shrink-0">
                   {tabs.map((tab) => {
                     const active = activeTab === tab.id;
                     return (
@@ -1122,7 +1122,7 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </AnimatePresence>
         </motion.div>
-      </div>
+      </header>
     </>
   );
 };

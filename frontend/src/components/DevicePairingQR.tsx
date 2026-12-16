@@ -79,6 +79,9 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
         >
           <motion.div 
             key="qr-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="device-pairing-qr-title"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
             exit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
@@ -100,7 +103,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               <div className="relative inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11] mb-3">
                 <M3AirDropIcon className="w-6 h-6" filled />
               </div>
-              <h2 className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+              <h2
+                id="device-pairing-qr-title"
+                className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]"
+              >
                 AirBridge Pairing
               </h2>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-xs mx-auto">

@@ -93,9 +93,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       {/* Connected Devices */}
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
-          <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
             Devices
-          </h2>
+          </h1>
           <span className="text-xs font-mono" style={{ color: 'var(--text-tertiary)' }}>
             {displayDevices.length} online
           </span>
@@ -135,9 +135,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
       {/* Remote Actions */}
       <div className="space-y-2.5">
-        <h3 className="font-display text-sm font-bold px-1" style={{ color: 'var(--text-primary)' }}>
+        <h2 className="font-display text-sm font-bold px-1" style={{ color: 'var(--text-primary)' }}>
           Remote Actions
-        </h3>
+        </h2>
 
         <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
           <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>

@@ -129,9 +129,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             </div>
 
             <div className="min-w-0">
-              <h3 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+              <h1 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
                 {peerDisplayName}
-              </h3>
+              </h1>
               <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
                 {isPeerOnline ? 'Online · Direct LAN' : 'Waiting for peer'}
               </p>
