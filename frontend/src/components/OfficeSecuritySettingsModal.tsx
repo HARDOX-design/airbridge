@@ -201,6 +201,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         >
           <motion.div
             key="office-security-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="office-security-settings-title"
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 6 }}
@@ -223,7 +226,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-display text-lg font-black tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
+                <h3
+                  id="office-security-settings-title"
+                  className="font-display text-lg font-black tracking-tight text-[#0F1115] dark:text-[#F3F4F6]"
+                >
                   Office Space Security & Isolation
                 </h3>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">

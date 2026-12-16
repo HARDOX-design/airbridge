@@ -29,6 +29,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const [isRingingLocal, setIsRingingLocal] = useState(false);
 
   const hostLabel = getHostLabel(serverInfo);
+  const isHost = Boolean(serverInfo?.isHost);
 
   const handleOpenRemoteUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,6 +50,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       if (res.ok) {
         showToast(`Opened on ${hostLabel}`);
         setRemoteUrl('');
+      } else if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
       } else {
         showToast('Failed to open URL');
       }
@@ -89,9 +93,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       {/* Connected Devices */}
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
-          <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
             Devices
-          </h2>
+          </h1>
           <span className="text-xs font-mono" style={{ color: 'var(--text-tertiary)' }}>
             {displayDevices.length} online
           </span>
@@ -131,9 +135,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
       {/* Remote Actions */}
       <div className="space-y-2.5">
-        <h3 className="font-display text-sm font-bold px-1" style={{ color: 'var(--text-primary)' }}>
+        <h2 className="font-display text-sm font-bold px-1" style={{ color: 'var(--text-primary)' }}>
           Remote Actions
-        </h3>
+        </h2>
 
         <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
           <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
@@ -179,33 +183,35 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </button>
           </div>
 
-          <div className="p-4 space-y-3" style={{ borderColor: 'var(--border)' }}>
-            <div className="flex items-center gap-3 min-w-0">
-              <Globe className="w-5 h-5 shrink-0" style={{ color: 'var(--accent)' }} />
-              <div className="min-w-0">
-                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Open URL on {hostLabel}
-                </p>
-                <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                  Launch any webpage in the host browser
-                </p>
+          {isHost && (
+            <div className="p-4 space-y-3" style={{ borderColor: 'var(--border)' }}>
+              <div className="flex items-center gap-3 min-w-0">
+                <Globe className="w-5 h-5 shrink-0" style={{ color: 'var(--accent)' }} />
+                <div className="min-w-0">
+                  <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Open URL on {hostLabel}
+                  </p>
+                  <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    Launch any webpage in the host browser
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <form onSubmit={handleOpenRemoteUrl} className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={remoteUrl}
-                onChange={(e) => setRemoteUrl(e.target.value)}
-                placeholder="https://example.com"
-                className="ab-input flex-1 text-xs h-9 px-3.5"
-              />
-              <button type="submit" disabled={!remoteUrl.trim()} className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0">
-                <span>Open</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </button>
-            </form>
-          </div>
+              <form onSubmit={handleOpenRemoteUrl} className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={remoteUrl}
+                  onChange={(e) => setRemoteUrl(e.target.value)}
+                  placeholder="https://example.com"
+                  className="ab-input flex-1 text-xs h-9 px-3.5"
+                />
+                <button type="submit" disabled={!remoteUrl.trim()} className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0">
+                  <span>Open</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            </div>
+          )}
         </div>
       </div>
     </div>

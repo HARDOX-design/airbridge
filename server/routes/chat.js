@@ -11,7 +11,7 @@ function createChatRouter(options) {
 
   router.post('/clear', async (req, res) => {
     const { isHostRequest } = require('../middleware/auth');
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can clear chat history' });
     }
     const state = stateStore.getState();

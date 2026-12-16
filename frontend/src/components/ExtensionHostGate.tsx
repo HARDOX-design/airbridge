@@ -5,8 +5,7 @@ import { useTheme } from '../hooks/useTheme';
 import { serverUrl } from '../utils/serverUrl';
 
 type NativeRuntime = {
-  lastError?: { message?: string };
-  sendNativeMessage: (host: string, message: { action: string }, callback: (response: unknown) => void) => void;
+  sendNativeMessage: (host: string, message: { action: string }) => Promise<unknown>;
 };
 type NativeChrome = { runtime?: NativeRuntime };
 type StartupIssue = 'setup' | 'start' | 'timeout' | 'disabled';
@@ -32,31 +31,37 @@ async function isHostReady(timeout = 1200): Promise<boolean> {
   }
 }
 
-function launchHost(deadline: number): Promise<StartupResult> {
+async function launchHost(deadline: number): Promise<StartupResult> {
   const runtime = (globalThis as typeof globalThis & { chrome?: NativeChrome }).chrome?.runtime;
-  if (!runtime?.sendNativeMessage) return Promise.resolve({ ready: false, issue: 'setup' });
-  return new Promise(resolve => {
-    const timer = window.setTimeout(() => resolve({ ready: false, issue: 'timeout' }), Math.max(0, deadline - Date.now()));
-    try {
-      runtime.sendNativeMessage('com.airbridge.host', { action: 'ensureServer' }, response => {
-        window.clearTimeout(timer);
-        const error = runtime.lastError?.message;
-        if (error) {
-          const setupRequired = /not found|forbidden|not registered|not installed|native messaging host/i.test(error);
-          resolve({ ready: false, issue: setupRequired ? 'setup' : 'start' });
-          return;
-        }
-        const success = response && typeof response === 'object' && (response as Record<string, unknown>).ok === true;
-        const message = response && typeof response === 'object' && typeof (response as Record<string, unknown>).error === 'string'
-          ? String((response as Record<string, unknown>).error).slice(0, 300)
-          : undefined;
-        resolve(success ? { ready: true } : { ready: false, issue: 'start', message });
-      });
-    } catch {
-      window.clearTimeout(timer);
-      resolve({ ready: false, issue: 'setup' });
-    }
-  });
+  if (!runtime?.sendNativeMessage) return { ready: false, issue: 'setup' };
+  const timedOut = Symbol('timeout');
+  let timer: number | undefined;
+  try {
+    const response = await Promise.race([
+      runtime.sendNativeMessage('com.airbridge.host', { action: 'ensureServer' }),
+      new Promise<typeof timedOut>(resolve => {
+        timer = window.setTimeout(() => resolve(timedOut), Math.max(0, deadline - Date.now()));
+      }),
+    ]);
+    if (response === timedOut) return { ready: false, issue: 'timeout' };
+    const success = response && typeof response === 'object' && (response as Record<string, unknown>).ok === true;
+    const message = response && typeof response === 'object' && typeof (response as Record<string, unknown>).error === 'string'
+      ? String((response as Record<string, unknown>).error).slice(0, 300)
+      : undefined;
+    return success ? { ready: true } : { ready: false, issue: 'start', message };
+  } catch (err) {
+    const error = err instanceof Error
+      ? err.message
+      : typeof err === 'object' && err !== null && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+      ? (err as { message: string }).message
+      : typeof err === 'string'
+      ? err
+      : '';
+    const setupRequired = !error || /not found|forbidden|not registered|not installed|native messaging host/i.test(error);
+    return { ready: false, issue: setupRequired ? 'setup' : 'start' };
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 async function startHost(): Promise<StartupResult> {
