@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2 } from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
@@ -20,6 +20,8 @@ interface UniversalClipboardProps {
   hostLabel?: string;
   isHost?: boolean;
   showToast: (msg: string) => void;
+  initialDraft?: string;
+  onConsumeDraft?: () => void;
 }
 
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
@@ -32,10 +34,19 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   hostLabel,
   isHost = false,
   showToast,
+  initialDraft,
+  onConsumeDraft,
 }) => {
-  const [inputText, setInputText] = useState('');
+  const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialDraft) {
+      setInputText(initialDraft);
+      onConsumeDraft?.();
+    }
+  }, [initialDraft, onConsumeDraft]);
 
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
