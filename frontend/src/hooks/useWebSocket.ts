@@ -144,6 +144,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   });
 
   const [isOfficeLocked, setIsOfficeLocked] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [officeSecurityEnabled, setOfficeSecurityEnabled] = useState(false);
   const [roomSettings, setRoomSettings] = useState<RoomSettings>({
     roomName: 'AirBridge Room',
@@ -329,8 +330,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           setOfficeSecurityEnabled(isSec);
           if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
             setIsOfficeLocked(true);
+            setIsAuthenticated(false);
           } else {
             setIsOfficeLocked(false);
+            setIsAuthenticated(true);
           }
           if (info.officeSecurity.pin) {
             setOfficePin(info.officeSecurity.pin);
@@ -340,6 +343,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           }
         } else {
           setIsOfficeLocked(false);
+          setIsAuthenticated(true);
           setOfficeSecurityEnabled(false);
         }
       })
@@ -431,6 +435,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               const secEnabled = Boolean(data.officeSecurity);
               if (secEnabled) {
                 setIsOfficeLocked(true);
+                setIsAuthenticated(false);
                 setOfficeSecurityEnabled(true);
               } else {
                 setIsOfficeLocked(false);
@@ -441,6 +446,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'auth_failed': {
               setIsOfficeLocked(true);
+              setIsAuthenticated(false);
               showToast('Incorrect Office Room PIN');
               break;
             }
@@ -505,6 +511,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (!secEnabled || data.isHost) {
                 setIsOfficeLocked(false);
               }
+              setIsAuthenticated(true);
               if (data.isHost && data.hostToken) {
                 try { localStorage.setItem('airbridge_host_token', data.hostToken); } catch (_) {}
               }
@@ -675,9 +682,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 if (data.deviceId === myDeviceId) {
                   if (data.approved) {
                     setIsOfficeLocked(false);
+                    setIsAuthenticated(true);
                     showToast('Host Approved Access! Workspace Unlocked');
                   } else {
                     setIsOfficeLocked(true);
+                    setIsAuthenticated(false);
                     showToast('Host Denied Access to this Workspace');
                   }
                 }
@@ -696,6 +705,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 });
                 if (data.deviceId === myDeviceId) {
                   setIsOfficeLocked(true);
+                  setIsAuthenticated(false);
                   showToast('Access revoked by host');
                 }
               }
@@ -837,6 +847,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }
 
         setIsOfficeLocked(false);
+        setIsAuthenticated(true);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: 'authenticate', pin: cleanPin, deviceId: devId }));
         } else {
@@ -1119,6 +1130,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     isLinux,
     officePin,
     isOfficeLocked,
+    isAuthenticated,
     officeSecurityEnabled,
     verifyAndSetOfficePin,
     configureOfficeSecurity,

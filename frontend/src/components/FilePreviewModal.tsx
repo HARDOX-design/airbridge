@@ -20,6 +20,7 @@ import {
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import { getDeviceId, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
+import { formatByteCount } from '../utils/formatDuration';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -148,14 +149,6 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [file, prevFile, nextFile, onSelectFile, onClose]);
 
-  const formatBytes = (bytes: number) => {
-    if (!bytes) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  };
-
   const handleCopySnippet = async () => {
     if (!textContent) return;
     const ok = await copyToClipboard(textContent);
@@ -201,7 +194,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   {file.name}
                 </p>
                 <p className="font-mono text-[10px] text-slate-400">
-                  {formatBytes(file.size)}
+                  {formatByteCount(file.size)}
                   {previewableList.length > 1 && ` • ${currentIdx + 1} of ${previewableList.length}`}
                   {' • Use ← → arrows'}
                 </p>

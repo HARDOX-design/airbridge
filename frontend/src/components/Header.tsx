@@ -140,6 +140,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
   const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
   const [showIslandQr, setShowIslandQr] = useState(false);
+  const [pairingProtocol, setPairingProtocol] = useState<'https' | 'http'>('https');
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
@@ -156,8 +157,13 @@ export const Header: React.FC<HeaderProps> = ({
     setTempMaxLimit(String(roomSettings.maxParticipants || 0));
   }, [roomSettings.roomName, roomSettings.maxParticipants]);
 
+  const hasHttps = Boolean(serverInfo?.httpsPort);
+  const useHttps = hasHttps && pairingProtocol === 'https';
+
   const rawPairingUrl = serverInfo
-    ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
+    ? useHttps
+      ? `https://${serverInfo.primaryIp}:${serverInfo.httpsPort}`
+      : `http://${serverInfo.primaryIp}:${serverInfo.port}`
     : typeof window !== 'undefined'
     ? serverOrigin()
     : '';
@@ -808,8 +814,46 @@ export const Header: React.FC<HeaderProps> = ({
                                   />
                                 </div>
                                 <div className="space-y-1.5 text-center sm:text-left min-w-0 flex-1">
-                                  <p className="text-xs font-semibold">Scan to join room</p>
+                                  <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
+                                    <p className="text-xs font-semibold">Scan to join room</p>
+                                    {hasHttps && (
+                                      <div
+                                        className={`inline-flex items-center p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
+                                        role="group"
+                                        aria-label="Quick QR protocol"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => setPairingProtocol('https')}
+                                          aria-pressed={useHttps}
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                            useHttps ? islandPillActive : islandMuted
+                                          }`}
+                                        >
+                                          <Lock className="w-2.5 h-2.5" />
+                                          <span>HTTPS</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setPairingProtocol('http')}
+                                          aria-pressed={!useHttps}
+                                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                            !useHttps ? islandPillActive : islandMuted
+                                          }`}
+                                        >
+                                          HTTP
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
                                   <p className="text-[11px] font-mono text-sky-500 truncate">{pairingUrl}</p>
+                                  {hasHttps && (
+                                    <p className={`text-[10px] leading-snug ${islandMuted}`}>
+                                      {useHttps
+                                        ? 'Accept the local certificate prompt on first visit to install PWA.'
+                                        : 'Switch to HTTPS for PWA install & OS Share.'}
+                                    </p>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={handleCopyPairingUrl}
