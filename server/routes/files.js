@@ -39,6 +39,9 @@ function createFilesRouter(options) {
 
   let cachedFilesList = null;
   let lastFilesListTime = 0;
+  let cacheGeneration = 0;
+  let inflightFilesListPromise = null;
+  let inflightFilesListGeneration = 0;
 
   // Short-lived download leases so parallel byte-range downloads count as 1 logical download
   const activeDownloadGrants = new Map();
@@ -59,10 +62,41 @@ function createFilesRouter(options) {
   }, 60000).unref?.();
 
   const dirStatsCache = new Map();
+  const inflightDirStats = new Map();
 
-  function invalidateCache() {
+  function getTopFolderFromRelativePath(relPath, isDirectory = false) {
+    if (!relPath || typeof relPath !== 'string') return null;
+    const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!normalized || normalized.startsWith('..')) return null;
+    if (normalized.includes('/')) {
+      return normalized.split('/')[0] || null;
+    }
+    return isDirectory ? normalized : null;
+  }
+
+  function invalidateCache(affectedFolders) {
+    cacheGeneration++;
     cachedFilesList = null;
-    dirStatsCache.clear();
+    inflightFilesListPromise = null;
+
+    if (affectedFolders === undefined || affectedFolders === null) {
+      dirStatsCache.clear();
+      inflightDirStats.clear();
+      return;
+    }
+
+    const targets = (Array.isArray(affectedFolders) || affectedFolders instanceof Set)
+      ? affectedFolders
+      : [affectedFolders];
+    const rootDir = path.resolve(UPLOADS_DIR);
+    for (const folder of targets) {
+      if (typeof folder !== 'string' || !folder.trim()) continue;
+      const topFolder = folder.replace(/\\/g, '/').replace(/^\/+/, '').split('/')[0];
+      if (!topFolder || topFolder === '.' || topFolder === '..') continue;
+      const dirKey = path.resolve(rootDir, topFolder);
+      dirStatsCache.delete(dirKey);
+      inflightDirStats.delete(dirKey);
+    }
   }
 
   function hasSufficientDiskSpace(requiredBytes = 0) {
@@ -174,24 +208,45 @@ function createFilesRouter(options) {
   }
 
   async function getDirectoryStatsAsync(dirPath, rootMtimeMs) {
-    const cached = dirStatsCache.get(dirPath);
+    const dirKey = path.resolve(dirPath);
+    const cached = dirStatsCache.get(dirKey);
     const now = Date.now();
     if (cached && cached.mtimeMs === rootMtimeMs && now - cached.cachedAt < 30000) {
       return { count: cached.count, totalBytes: cached.totalBytes };
     }
 
-    const entries = await collectArchiveEntriesAsync(dirPath, '');
-    let totalBytes = 0;
-    for (let i = 0; i < entries.length; i++) {
-      totalBytes += entries[i].size;
+    const existing = inflightDirStats.get(dirKey);
+    if (existing && existing.mtimeMs === rootMtimeMs) {
+      return existing.promise;
     }
-    dirStatsCache.set(dirPath, {
-      mtimeMs: rootMtimeMs,
-      count: entries.length,
-      totalBytes,
-      cachedAt: Date.now(),
-    });
-    return { count: entries.length, totalBytes };
+
+    const entry = { mtimeMs: rootMtimeMs, promise: null };
+    entry.promise = (async () => {
+      try {
+        const entries = await collectArchiveEntriesAsync(dirPath, '');
+        let totalBytes = 0;
+        for (let i = 0; i < entries.length; i++) {
+          totalBytes += entries[i].size;
+        }
+        const result = { count: entries.length, totalBytes };
+        if (inflightDirStats.get(dirKey) === entry) {
+          dirStatsCache.set(dirKey, {
+            mtimeMs: rootMtimeMs,
+            count: result.count,
+            totalBytes: result.totalBytes,
+            cachedAt: Date.now(),
+          });
+        }
+        return result;
+      } finally {
+        if (inflightDirStats.get(dirKey) === entry) {
+          inflightDirStats.delete(dirKey);
+        }
+      }
+    })();
+
+    inflightDirStats.set(dirKey, entry);
+    return entry.promise;
   }
 
   function collectPermittedArchiveEntries(dirPath, req) {
@@ -341,7 +396,7 @@ function createFilesRouter(options) {
     if (targetedMeta) {
       stateStore.save();
     }
-    invalidateCache();
+    invalidateCache(uploadedFiles.map((f) => f.folder).filter(Boolean));
 
     // Broadcast WebSocket notification only to targeted recipients (or everyone if untargeted)
     broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device');
@@ -531,7 +586,7 @@ function createFilesRouter(options) {
           targeted: Boolean(finalMeta && finalMeta.recipientIds.length > 0),
         };
 
-        invalidateCache();
+        invalidateCache(topFolder ? [topFolder] : []);
         broadcastFilesUploaded([fileInfo], sender || 'Unknown Device');
 
         return res.json({
@@ -819,7 +874,7 @@ function createFilesRouter(options) {
           targeted: Boolean(transfer.targetedMeta && transfer.targetedMeta.recipientIds.length > 0),
         };
 
-        invalidateCache();
+        invalidateCache(topFolder ? [topFolder] : []);
         broadcastFilesUploaded([fileInfo], transfer.sender);
 
         completedTransfers.set(safeFileId, {
@@ -903,7 +958,9 @@ function createFilesRouter(options) {
         });
       }
 
-      invalidateCache();
+      const snapRelFromUploads = req.file.path ? path.relative(UPLOADS_DIR, req.file.path).replace(/\\/g, '/') : '';
+      const snapTopFolder = getTopFolderFromRelativePath(snapRelFromUploads, false);
+      invalidateCache(snapTopFolder ? [snapTopFolder] : []);
       broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera');
 
       res.json({ success: true, file: fileInfo });
@@ -913,67 +970,99 @@ function createFilesRouter(options) {
     }
   });
 
-  // List files (filters targeted files and private folders for unauthorized peers without blocking event loop)
-  router.get('/files', async (req, res) => {
-    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-    const now = Date.now();
+  async function scanFilesList(req, isHost, hasTargeted) {
+    const items = await fs.promises.readdir(UPLOADS_DIR);
+    const files = [];
 
-    if ((isHost || !hasTargeted) && cachedFilesList && (now - lastFilesListTime < 5000)) {
-      return res.json({ files: cachedFilesList });
-    }
+    await Promise.all(
+      items.map(async (item) => {
+        if (item.startsWith('.')) return;
+        const fullPath = path.join(UPLOADS_DIR, item);
+        try {
+          const stats = await fs.promises.lstat(fullPath);
+          if (stats.isDirectory()) {
+            const { permitted, excludedCount } = (isHost || !hasTargeted)
+              ? { permitted: [], excludedCount: 0 }
+              : collectPermittedArchiveEntries(fullPath, req);
 
-    try {
-      const items = await fs.promises.readdir(UPLOADS_DIR);
-      const files = [];
+            if (!isHost && excludedCount > 0 && permitted.length === 0) {
+              return;
+            }
 
-      await Promise.all(
-        items.map(async (item) => {
-          if (item.startsWith('.')) return;
-          const fullPath = path.join(UPLOADS_DIR, item);
-          try {
-            const stats = await fs.promises.lstat(fullPath);
-            if (stats.isDirectory()) {
-              const { permitted, excludedCount } = (isHost || !hasTargeted)
-                ? { permitted: [], excludedCount: 0 }
-                : collectPermittedArchiveEntries(fullPath, req);
-
-              if (!isHost && excludedCount > 0 && permitted.length === 0) {
-                return;
-              }
-
-              const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
-              files.push({
-                name: item,
-                isDirectory: true,
-                fileCount: !isHost && excludedCount > 0 ? permitted.length : dirStats.count,
-                size: dirStats.totalBytes,
-                modifiedAt: stats.mtimeMs,
-                path: `/api/download-folder/${encodeURIComponent(item)}`,
-              });
-            } else if (stats.isFile()) {
+            const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
+            files.push({
+              name: item,
+              isDirectory: true,
+              fileCount: !isHost && excludedCount > 0 ? permitted.length : dirStats.count,
+              size: dirStats.totalBytes,
+              modifiedAt: stats.mtimeMs,
+              path: `/api/download-folder/${encodeURIComponent(item)}`,
+            });
+          } else if (stats.isFile()) {
+            if (!isHost && hasTargeted) {
               const access = isClientPermittedForFile(req, item);
               if (!access.permitted) {
                 return;
               }
-              files.push({
-                name: item,
-                isDirectory: false,
-                size: stats.size,
-                modifiedAt: stats.mtimeMs,
-                path: `/api/files/${encodeURIComponent(item)}`,
-              });
             }
-          } catch (e) {}
-        })
-      );
+            files.push({
+              name: item,
+              isDirectory: false,
+              size: stats.size,
+              modifiedAt: stats.mtimeMs,
+              path: `/api/files/${encodeURIComponent(item)}`,
+            });
+          }
+        } catch (e) {}
+      })
+    );
 
-      files.sort((a, b) => b.modifiedAt - a.modifiedAt);
-      if (isHost || !hasTargeted) {
-        cachedFilesList = files;
-        lastFilesListTime = Date.now();
+    files.sort((a, b) => b.modifiedAt - a.modifiedAt);
+    return files;
+  }
+
+  // List files (filters targeted files and private folders for unauthorized peers without blocking event loop)
+  router.get('/files', async (req, res) => {
+    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
+    const canUseSharedList = isHost || !hasTargeted;
+    const now = Date.now();
+
+    if (canUseSharedList && cachedFilesList && (now - lastFilesListTime < 5000)) {
+      return res.json({ files: cachedFilesList });
+    }
+
+    try {
+      if (canUseSharedList) {
+        let scanPromise = inflightFilesListPromise;
+        if (!scanPromise || inflightFilesListGeneration !== cacheGeneration) {
+          const scanGen = cacheGeneration;
+          let createdPromise;
+          createdPromise = (async () => {
+            try {
+              const files = await scanFilesList(req, true, false);
+              if (scanGen === cacheGeneration) {
+                cachedFilesList = files;
+                lastFilesListTime = Date.now();
+              }
+              return files;
+            } finally {
+              if (inflightFilesListPromise === createdPromise) {
+                inflightFilesListPromise = null;
+              }
+            }
+          })();
+          inflightFilesListPromise = createdPromise;
+          inflightFilesListGeneration = scanGen;
+          scanPromise = createdPromise;
+        }
+
+        const files = await scanPromise;
+        return res.json({ files });
       }
-      res.json({ files });
+
+      const files = await scanFilesList(req, isHost, hasTargeted);
+      return res.json({ files });
     } catch (err) {
       res.status(500).json({ error: 'Failed to read directory' });
     }
@@ -1326,11 +1415,17 @@ function createFilesRouter(options) {
     if (!isSafeVaultPath(ROOT, targetPath)) throw new Error('Access denied: symbolic links are not allowed');
 
     if (!fs.existsSync(targetPath)) {
-      return false;
+      return { deleted: false, topFolder: null };
     }
 
+    let isDirectory = false;
+    try {
+      isDirectory = fs.lstatSync(targetPath).isDirectory();
+    } catch (_) {}
+
+    const topFolder = getTopFolderFromRelativePath(rel, isDirectory);
     fs.rmSync(targetPath, { recursive: true, force: true });
-    return true;
+    return { deleted: true, topFolder };
   }
 
   const handleDeleteFileRequest = (req, res) => {
@@ -1368,9 +1463,9 @@ function createFilesRouter(options) {
     }
 
     try {
-      const deleted = deleteFileOrDirectory(filename);
+      const { deleted, topFolder } = deleteFileOrDirectory(filename);
       if (deleted) {
-        invalidateCache();
+        invalidateCache(topFolder ? [topFolder] : []);
         if (stateStore.removeTargetedFile) {
           stateStore.removeTargetedFile(relFromUploads);
           stateStore.save();
@@ -1393,6 +1488,7 @@ function createFilesRouter(options) {
 
     const deleted = [];
     const errors = [];
+    const affectedFolders = new Set();
 
     for (const name of rawFiles) {
       if (typeof name !== 'string' || !name.trim()) continue;
@@ -1415,9 +1511,12 @@ function createFilesRouter(options) {
         }
       }
       try {
-        const ok = deleteFileOrDirectory(safeName);
+        const { deleted: ok, topFolder } = deleteFileOrDirectory(safeName);
         if (ok) {
           deleted.push(safeName);
+          if (topFolder) {
+            affectedFolders.add(topFolder);
+          }
           if (stateStore.removeTargetedFile) {
             stateStore.removeTargetedFile(relFromUploads);
           }
@@ -1431,7 +1530,7 @@ function createFilesRouter(options) {
     }
 
     if (deleted.length > 0) {
-      invalidateCache();
+      invalidateCache(Array.from(affectedFolders));
       stateStore.save();
     }
 
