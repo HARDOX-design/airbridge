@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { WebSocket } = require('ws');
 
 const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-bulk-test-'));
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
@@ -13,7 +14,7 @@ after(async () => {
   try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
 });
 
-const { app, stateStore, UPLOADS_DIR } = require('../index');
+const { app, server, stateStore, UPLOADS_DIR } = require('../index');
 
 describe('Bulk Delete Integration Tests', () => {
   it('validates request format, protects against traversal, and deletes files/folders in batch', async () => {
@@ -77,6 +78,228 @@ describe('Bulk Delete Integration Tests', () => {
       assert.equal(batchData.deletedCount, 2);
       assert.equal(fs.existsSync(file2), false);
       assert.equal(fs.existsSync(testDir), false);
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('rejects symbolic links in single and bulk deletes without touching external targets', async (t) => {
+    const outsideDir = path.join(TEST_ROOT_DIR, 'outside_symlink_target');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const outsideSecret = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideSecret, 'do-not-delete');
+
+    const linkedFile = path.join(UPLOADS_DIR, 'linked_secret.txt');
+    const linkedDir = path.join(UPLOADS_DIR, 'linked_dir');
+    try {
+      fs.symlinkSync(outsideSecret, linkedFile);
+      fs.symlinkSync(outsideDir, linkedDir, 'dir');
+    } catch (err) {
+      if (err.code === 'EPERM' || err.code === 'EACCES') {
+        t.skip('Symlinks are not permitted in this environment');
+        return;
+      }
+      throw err;
+    }
+
+    const validFile = path.join(UPLOADS_DIR, 'valid_alongside_symlink.txt');
+    fs.writeFileSync(validFile, 'ok to delete');
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    try {
+      // Single delete rejects symlink file and file inside symlinked directory
+      const singleFileRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: 'linked_secret.txt' }),
+      });
+      assert.equal(singleFileRes.status, 500);
+      const singleFileData = await singleFileRes.json();
+      assert.match(singleFileData.error, /symbolic links/i);
+      assert.equal(fs.existsSync(outsideSecret), true);
+      assert.equal(fs.lstatSync(linkedFile).isSymbolicLink(), true);
+
+      const singleDirChildRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: 'linked_dir/secret.txt' }),
+      });
+      assert.equal(singleDirChildRes.status, 500);
+      assert.equal(fs.existsSync(outsideSecret), true);
+
+      // Simulated peer gets 403 for symlink target
+      const peerRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ filename: 'linked_secret.txt' }),
+      });
+      assert.equal(peerRes.status, 403);
+
+      // Bulk delete rejects symlinks while still deleting valid files
+      const bulkRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filenames: ['linked_secret.txt', 'linked_dir', 'valid_alongside_symlink.txt'],
+        }),
+      });
+      assert.equal(bulkRes.status, 200);
+      const bulkData = await bulkRes.json();
+      assert.equal(bulkData.deletedCount, 1);
+      assert.deepEqual(bulkData.deleted, ['valid_alongside_symlink.txt']);
+      assert.equal(bulkData.errors.length, 2);
+      assert.ok(bulkData.errors.some((e) => e.filename === 'linked_secret.txt'));
+      assert.ok(bulkData.errors.some((e) => e.filename === 'linked_dir'));
+      assert.equal(fs.existsSync(validFile), false);
+      assert.equal(fs.existsSync(outsideSecret), true);
+      assert.equal(fs.lstatSync(linkedFile).isSymbolicLink(), true);
+      assert.equal(fs.lstatSync(linkedDir).isSymbolicLink(), true);
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+      try { fs.unlinkSync(linkedFile); } catch (_) {}
+      try { fs.unlinkSync(linkedDir); } catch (_) {}
+    }
+  });
+
+  it('emits a single batched files_deleted broadcast for bulk delete and file_deleted for single delete', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const state = stateStore.getState();
+    const prevSec = state.officeSecurity.enabled;
+    state.officeSecurity.enabled = false;
+
+    const received = [];
+    let ws = null;
+
+    try {
+      ws = await new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_bulk_ws&name=BulkTestClient`);
+        sock.on('open', () => resolve(sock));
+        sock.on('error', reject);
+      });
+
+      ws.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'file_deleted' || msg.type === 'files_deleted') {
+            received.push(msg);
+          }
+        } catch (_) {}
+      });
+
+      const batchNames = ['ws_batch_1.txt', 'ws_batch_2.txt', 'ws_batch_3.txt'];
+      for (const name of batchNames) {
+        fs.writeFileSync(path.join(UPLOADS_DIR, name), `content ${name}`);
+      }
+
+      const bulkRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames: batchNames }),
+      });
+      assert.equal(bulkRes.status, 200);
+      const bulkData = await bulkRes.json();
+      assert.equal(bulkData.deletedCount, 3);
+
+      // Wait briefly for WebSocket delivery
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      const batchedMsgs = received.filter((m) => m.type === 'files_deleted');
+      const singleMsgs = received.filter((m) => m.type === 'file_deleted');
+      assert.equal(batchedMsgs.length, 1);
+      assert.equal(singleMsgs.length, 0);
+      assert.deepEqual(batchedMsgs[0].filenames, batchNames);
+
+      // Verify single delete still emits file_deleted
+      const singleName = 'ws_single_delete.txt';
+      fs.writeFileSync(path.join(UPLOADS_DIR, singleName), 'single');
+      const singleRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: singleName }),
+      });
+      assert.equal(singleRes.status, 200);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      const singleMsgsAfter = received.filter((m) => m.type === 'file_deleted');
+      assert.equal(singleMsgsAfter.length, 1);
+      assert.equal(singleMsgsAfter[0].filename, singleName);
+    } finally {
+      state.officeSecurity.enabled = prevSec;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('keeps event loop timers running during large folder deletes and handles concurrent deletes cleanly', async () => {
+    const largeDirName = 'large_async_delete_folder';
+    const largeDir = path.join(UPLOADS_DIR, largeDirName);
+    for (let d = 0; d < 20; d++) {
+      const subDir = path.join(largeDir, `sub_${d}`);
+      fs.mkdirSync(subDir, { recursive: true });
+      for (let f = 0; f < 60; f++) {
+        fs.writeFileSync(path.join(subDir, `file_${f}.txt`), 'x');
+      }
+    }
+
+    const concurrentFile = 'concurrent_delete_target.txt';
+    fs.writeFileSync(path.join(UPLOADS_DIR, concurrentFile), 'race me');
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    try {
+      let timerTicks = 0;
+      const timer = setInterval(() => {
+        timerTicks++;
+      }, 1);
+
+      let res;
+      try {
+        res = await fetch(`${baseUrl}/api/files/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: largeDirName }),
+        });
+      } finally {
+        clearInterval(timer);
+      }
+
+      assert.equal(res.status, 200);
+      assert.equal(fs.existsSync(largeDir), false);
+      assert.ok(timerTicks > 0, `Expected event loop timers to fire during async folder delete, got ${timerTicks} ticks`);
+
+      // Concurrent delete of the same file returns 200 and 404 cleanly (never 500)
+      const [r1, r2] = await Promise.all([
+        fetch(`${baseUrl}/api/files/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: concurrentFile }),
+        }),
+        fetch(`${baseUrl}/api/files/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: concurrentFile }),
+        }),
+      ]);
+      const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+      assert.ok(
+        (statuses[0] === 200 && statuses[1] === 404) || (statuses[0] === 200 && statuses[1] === 200),
+        `Expected clean concurrent delete statuses, got ${JSON.stringify(statuses)}`
+      );
+      assert.equal(fs.existsSync(path.join(UPLOADS_DIR, concurrentFile)), false);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
     }

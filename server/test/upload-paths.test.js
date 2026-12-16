@@ -1,8 +1,10 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
-const { resolveUploadTarget, getCachedUploadPaths } = require('../lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPathAsync, getCachedUploadPaths } = require('../lib/uploadPaths');
 
 const VAULT = path.resolve('/tmp/airbridge-test-vault');
 
@@ -72,6 +74,40 @@ describe('resolveUploadTarget', () => {
         resolved.startsWith(VAULT + path.sep),
         `${JSON.stringify(raw)} escaped to ${resolved}`
       );
+    }
+  });
+});
+
+describe('isSafeVaultPathAsync', () => {
+  it('allows safe existing and missing paths inside root and rejects escapes and symlinks', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-safe-async-'));
+    const vaultDir = path.join(tmpRoot, 'vault');
+    const outsideDir = path.join(tmpRoot, 'outside');
+    fs.mkdirSync(path.join(vaultDir, 'nested'), { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(vaultDir, 'nested', 'ok.txt'), 'ok');
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret');
+
+    try {
+      assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(vaultDir, 'nested', 'ok.txt')), true);
+      assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(vaultDir, 'does-not-exist', 'new.txt')), true);
+      assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(outsideDir, 'secret.txt')), false);
+      assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(vaultDir, '..', 'outside', 'secret.txt')), false);
+
+      let symlinkCreated = true;
+      const linkPath = path.join(vaultDir, 'sym-dir');
+      try {
+        fs.symlinkSync(outsideDir, linkPath, 'dir');
+      } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+        else throw err;
+      }
+      if (symlinkCreated) {
+        assert.equal(await isSafeVaultPathAsync(vaultDir, linkPath), false);
+        assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(linkPath, 'secret.txt')), false);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

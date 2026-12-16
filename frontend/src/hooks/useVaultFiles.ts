@@ -120,13 +120,17 @@ export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
     scheduleRefresh();
   }, [recentUploadedFiles, scheduleRefresh]);
 
-  // Listen for WebSocket file_deleted broadcasts and coalesce burst refreshes
+  // Listen for WebSocket file_deleted / files_deleted broadcasts and coalesce burst refreshes
   useEffect(() => {
     const handleFileDeleted = (e: Event) => {
-      const customEvent = e as CustomEvent<{ filename?: string }>;
-      const deletedName = customEvent.detail?.filename;
-      if (deletedName) {
-        removeFilesOptimistically(deletedName);
+      const customEvent = e as CustomEvent<{ filename?: string; filenames?: string[] }>;
+      const deletedNames = Array.isArray(customEvent.detail?.filenames)
+        ? customEvent.detail.filenames
+        : customEvent.detail?.filename
+          ? [customEvent.detail.filename]
+          : [];
+      if (deletedNames.length > 0) {
+        removeFilesOptimistically(deletedNames);
       }
       scheduleRefresh();
     };

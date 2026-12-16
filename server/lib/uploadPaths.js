@@ -21,6 +21,24 @@ function isSafeVaultPath(root, target) {
   return true;
 }
 
+async function isSafeVaultPathAsync(root, target) {
+  const base = path.resolve(root);
+  const resolved = path.resolve(target);
+  const relative = path.relative(base, resolved);
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+  let current = base;
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    try {
+      if ((await fs.promises.lstat(current)).isSymbolicLink()) return false;
+    } catch (err) {
+      if (err.code === 'ENOENT') return true;
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Resolves a client-supplied relative upload path into a vault-contained target.
  * Strips leading ../ and absolute prefixes; any path that would still resolve
@@ -75,4 +93,4 @@ function getCachedUploadPaths(req) {
   return req._parsedPaths;
 }
 
-module.exports = { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths };
+module.exports = { resolveUploadTarget, isSafeVaultPath, isSafeVaultPathAsync, getCachedUploadPaths };
