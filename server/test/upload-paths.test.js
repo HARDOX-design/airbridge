@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { resolveUploadTarget, isSafeVaultPathAsync } = require('../lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPathAsync, getCachedUploadPaths } = require('../lib/uploadPaths');
 
 const VAULT = path.resolve('/tmp/airbridge-test-vault');
 
@@ -109,5 +109,127 @@ describe('isSafeVaultPathAsync', () => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe('getCachedUploadPaths', () => {
+  function resolveForFile(req, file) {
+    let rawRel = file.originalname || '';
+    const pathsArray = getCachedUploadPaths(req);
+    if (pathsArray) {
+      if (req._fileIndex === undefined) req._fileIndex = 0;
+      if (pathsArray[req._fileIndex]) {
+        rawRel = pathsArray[req._fileIndex];
+      }
+    }
+    const target = resolveUploadTarget(VAULT, rawRel);
+    req._fileIndex = (req._fileIndex || 0) + 1;
+    return target;
+  }
+
+  it('parses JSON.parse once across multiple files on the same request and resolves each by index', () => {
+    const paths = ['folder/a.txt', 'folder/sub/b.txt', 'c.txt'];
+    const req = { body: { paths: JSON.stringify(paths) } };
+    const originalParse = JSON.parse;
+    let parseCount = 0;
+    JSON.parse = (...args) => {
+      parseCount += 1;
+      return originalParse(...args);
+    };
+
+    try {
+      const files = [
+        { originalname: 'a.txt' },
+        { originalname: 'b.txt' },
+        { originalname: 'c.txt' },
+      ];
+      const targets = files.map((file) => resolveForFile(req, file));
+      assert.equal(parseCount, 1);
+      assert.deepEqual(
+        targets.map((t) => t.cleanRel),
+        ['folder/a.txt', 'folder/sub/b.txt', 'c.txt']
+      );
+      assert.deepEqual(req._parsedPaths, paths);
+    } finally {
+      JSON.parse = originalParse;
+    }
+  });
+
+  it('caches null on malformed JSON without reparsing and falls back to file.originalname', () => {
+    const req = { body: { paths: '{malformed-json' } };
+    const originalParse = JSON.parse;
+    let parseCount = 0;
+    JSON.parse = (...args) => {
+      parseCount += 1;
+      return originalParse(...args);
+    };
+
+    try {
+      const t1 = resolveForFile(req, { originalname: 'first.txt' });
+      const t2 = resolveForFile(req, { originalname: 'second.txt' });
+      assert.equal(parseCount, 1);
+      assert.equal(req._parsedPaths, null);
+      assert.equal(t1.cleanRel, 'first.txt');
+      assert.equal(t2.cleanRel, 'second.txt');
+    } finally {
+      JSON.parse = originalParse;
+    }
+  });
+
+  it('caches null on valid non-array JSON payloads without reparsing', () => {
+    const req = { body: { paths: JSON.stringify({ not: 'an-array' }) } };
+    const originalParse = JSON.parse;
+    let parseCount = 0;
+    JSON.parse = (...args) => {
+      parseCount += 1;
+      return originalParse(...args);
+    };
+
+    try {
+      assert.equal(getCachedUploadPaths(req), null);
+      assert.equal(getCachedUploadPaths(req), null);
+      assert.equal(parseCount, 1);
+      assert.equal(req._parsedPaths, null);
+    } finally {
+      JSON.parse = originalParse;
+    }
+  });
+
+  it('supports pre-parsed array values without invoking JSON.parse', () => {
+    const paths = ['dir/one.txt', 'dir/two.txt'];
+    const req = { body: { paths } };
+    const originalParse = JSON.parse;
+    let parseCount = 0;
+    JSON.parse = (...args) => {
+      parseCount += 1;
+      return originalParse(...args);
+    };
+
+    try {
+      assert.strictEqual(getCachedUploadPaths(req), paths);
+      assert.strictEqual(getCachedUploadPaths(req), paths);
+      assert.equal(parseCount, 0);
+      assert.strictEqual(req._parsedPaths, paths);
+    } finally {
+      JSON.parse = originalParse;
+    }
+  });
+
+  it('leaves _parsedPaths unset when req.body.paths is missing so late-arriving fields work', () => {
+    const req = { body: {} };
+    assert.equal(getCachedUploadPaths(req), null);
+    assert.equal(req._parsedPaths, undefined);
+
+    req.body.paths = JSON.stringify(['late/file.txt']);
+    assert.deepEqual(getCachedUploadPaths(req), ['late/file.txt']);
+    assert.deepEqual(req._parsedPaths, ['late/file.txt']);
+  });
+
+  it('falls back to file.originalname when req._fileIndex is out of bounds', () => {
+    const req = { body: { paths: JSON.stringify(['only/first.txt']) } };
+    const t1 = resolveForFile(req, { originalname: 'first.txt' });
+    const t2 = resolveForFile(req, { originalname: 'extra.txt' });
+    assert.equal(t1.cleanRel, 'only/first.txt');
+    assert.equal(t2.cleanRel, 'extra.txt');
   });
 });

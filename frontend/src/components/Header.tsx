@@ -167,6 +167,10 @@ export const Header: React.FC<HeaderProps> = ({
       ? `${rawPairingUrl}/?pin=${encodeURIComponent(officePin)}`
       : rawPairingUrl;
 
+  const quickQrLabel = pairingUrl
+    ? `QR code to connect to AirBridge at ${pairingUrl}`
+    : 'QR code to connect to AirBridge';
+
   useEffect(() => {
     if (!isExpanded) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -425,6 +429,7 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenSecuritySettings}
                   className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
+                  aria-label={`Room PIN Active: ${officePin}`}
                   title={`Room PIN Active: ${officePin}`}
                 >
                   <M3ShieldLockIcon className="w-3.5 h-3.5" filled />
@@ -780,7 +785,13 @@ export const Header: React.FC<HeaderProps> = ({
                             >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
                                 <div className="p-2 bg-white rounded-xl border border-black/10 shrink-0">
-                                  <QRCodeSVG value={pairingUrl} size={92} level="M" />
+                                  <QRCodeSVG
+                                    value={pairingUrl}
+                                    size={92}
+                                    level="M"
+                                    title={quickQrLabel}
+                                    aria-label={quickQrLabel}
+                                  />
                                 </div>
                                 <div className="space-y-1.5 text-center sm:text-left min-w-0 flex-1">
                                   <p className="text-xs font-semibold">Scan to join room</p>

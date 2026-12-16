@@ -3,19 +3,26 @@ import React from 'react';
 interface LogoProps {
   className?: string;
   color?: string;
+  'aria-label'?: string;
 }
 
 export const AirBridgeEmblem: React.FC<LogoProps> = ({ 
   className = "w-6 h-6", 
-  color = "currentColor" 
+  color = "currentColor",
+  'aria-label': ariaLabel,
 }) => {
+  const hasLabel = Boolean(ariaLabel?.trim());
+
   return (
     <svg 
       className={className} 
       viewBox="0 0 1000 1000" 
       fill="none" 
       xmlns="http://www.w3.org/2000/svg"
-      aria-label="AirBridge Logo"
+      role={hasLabel ? 'img' : undefined}
+      aria-label={hasLabel ? ariaLabel : undefined}
+      aria-hidden={hasLabel ? undefined : true}
+      focusable="false"
     >
       {/* Left Frame */}
       <path 
