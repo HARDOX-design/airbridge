@@ -522,6 +522,18 @@ export function useWebSocket() {
               break;
             }
 
+            case 'files_deleted': {
+              const deletedFilenames: string[] = Array.isArray(data.filenames)
+                ? data.filenames.filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                : [];
+              if (deletedFilenames.length > 0) {
+                const deletedSet = new Set(deletedFilenames);
+                setRecentUploadedFiles((prev) => prev.filter((f) => !deletedSet.has(f.name)));
+                window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filenames: deletedFilenames } }));
+              }
+              break;
+            }
+
             case 'ring_device': {
               const myOs = isAndroid ? 'android' : isMac ? 'mac' : 'browser';
               const target = data.target;

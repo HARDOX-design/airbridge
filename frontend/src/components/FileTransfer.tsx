@@ -107,10 +107,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   useEffect(() => {
     const handleFileDeleted = (e: Event) => {
-      const customEvent = e as CustomEvent<{ filename: string }>;
-      const deletedName = customEvent.detail?.filename;
-      if (deletedName) {
-        setAllFiles((prev) => prev.filter((f) => f.name !== deletedName));
+      const customEvent = e as CustomEvent<{ filename?: string; filenames?: string[] }>;
+      const deletedNames = Array.isArray(customEvent.detail?.filenames)
+        ? customEvent.detail.filenames
+        : customEvent.detail?.filename
+          ? [customEvent.detail.filename]
+          : [];
+      if (deletedNames.length > 0) {
+        const deletedSet = new Set(deletedNames);
+        setAllFiles((prev) => prev.filter((f) => !deletedSet.has(f.name)));
       }
       fetchFiles();
     };

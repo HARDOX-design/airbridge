@@ -6,7 +6,7 @@ const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
-const { isSafeVaultPath } = require('../lib/uploadPaths');
+const { isSafeVaultPath, isSafeVaultPathAsync } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,
@@ -238,6 +238,54 @@ function createFilesRouter(options) {
     }
 
     recurse(dirPath);
+    return { permitted, excludedCount };
+  }
+
+  async function collectPermittedArchiveEntriesAsync(dirPath, req) {
+    const permitted = [];
+    let excludedCount = 0;
+    const ROOT = path.resolve(UPLOADS_DIR);
+
+    async function recurse(current) {
+      let items = [];
+      try {
+        items = await fs.promises.readdir(current);
+      } catch (_) {
+        return;
+      }
+      for (const item of items) {
+        if (item.startsWith('.') || item === 'Thumbs.db') continue;
+        const full = path.join(current, item);
+        let st;
+        try {
+          st = await fs.promises.lstat(full);
+        } catch (_) {
+          continue;
+        }
+        if (st.isDirectory()) {
+          await recurse(full);
+        } else if (st.isFile()) {
+          const relFromUploads = path.relative(ROOT, full).replace(/\\/g, '/');
+          const access = isClientPermittedForFile(req, relFromUploads, item);
+          if (access.permitted) {
+            const relInsideArchive = path.relative(dirPath, full).replace(/\\/g, '/');
+            permitted.push({
+              fullPath: full,
+              archiveName: relInsideArchive,
+              relFromUploads,
+              filename: item,
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+              access,
+            });
+          } else {
+            excludedCount++;
+          }
+        }
+      }
+    }
+
+    await recurse(dirPath);
     return { permitted, excludedCount };
   }
 
@@ -1312,7 +1360,7 @@ function createFilesRouter(options) {
   });
 
   // Delete files/folders
-  function deleteFileOrDirectory(targetName) {
+  async function deleteFileOrDirectory(targetName) {
     if (!targetName || typeof targetName !== 'string') {
       throw new Error('Invalid filename');
     }
@@ -1325,17 +1373,24 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
       throw new Error('Access denied: cannot delete outside root uploads folder');
     }
-    if (!isSafeVaultPath(ROOT, targetPath)) throw new Error('Access denied: symbolic links are not allowed');
-
-    if (!fs.existsSync(targetPath)) {
-      return false;
+    if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
+      throw new Error('Access denied: symbolic links are not allowed');
     }
 
-    fs.rmSync(targetPath, { recursive: true, force: true });
+    try {
+      await fs.promises.lstat(targetPath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return false;
+      }
+      throw err;
+    }
+
+    await fs.promises.rm(targetPath, { recursive: true, force: true });
     return true;
   }
 
-  const handleDeleteFileRequest = (req, res) => {
+  const handleDeleteFileRequest = async (req, res) => {
     let filename = '';
     if (req.body && req.body.filename) {
       filename = req.body.filename;
@@ -1350,7 +1405,7 @@ function createFilesRouter(options) {
       return res.status(400).json({ error: 'Filename is required' });
     }
 
-    const canDeleteTarget = (targetName) => {
+    const canDeleteTarget = async (targetName) => {
       const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       if (isHostRequest(req) && !isSimulatedPeer) return true;
       const ROOT = path.resolve(UPLOADS_DIR);
@@ -1360,19 +1415,26 @@ function createFilesRouter(options) {
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
         return true; // Let deleteFileOrDirectory reject traversal normally
       }
-      if (!isSafeVaultPath(ROOT, targetPath)) return false;
-      if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
-        return collectPermittedArchiveEntries(targetPath, req).excludedCount === 0;
+      if (!(await isSafeVaultPathAsync(ROOT, targetPath))) return false;
+      let st = null;
+      try {
+        st = await fs.promises.lstat(targetPath);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') return false;
+      }
+      if (st && st.isSymbolicLink()) return false;
+      if (st && st.isDirectory()) {
+        return (await collectPermittedArchiveEntriesAsync(targetPath, req)).excludedCount === 0;
       }
       return isClientPermittedForFile(req, cleanTarget, path.basename(targetPath)).permitted;
     };
 
-    if (!canDeleteTarget(filename)) {
+    if (!(await canDeleteTarget(filename))) {
       return res.status(403).json({ error: 'Forbidden: cannot delete another recipient\'s targeted file' });
     }
 
     try {
-      const deleted = deleteFileOrDirectory(filename);
+      const deleted = await deleteFileOrDirectory(filename);
       if (deleted) {
         invalidateCache();
         if (stateStore.removeTargetedFile) {
@@ -1389,7 +1451,7 @@ function createFilesRouter(options) {
   };
 
   // Bulk / Batch Delete Endpoint
-  const handleBulkDeleteFilesRequest = (req, res) => {
+  const handleBulkDeleteFilesRequest = async (req, res) => {
     const rawFiles = req.body && req.body.filenames;
     if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
       return res.status(400).json({ error: 'Array of filenames is required' });
@@ -1407,28 +1469,42 @@ function createFilesRouter(options) {
         const cleanTarget = path.normalize(safeName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
         const targetPath = path.resolve(ROOT, cleanTarget);
         const rel = path.relative(ROOT, targetPath);
-        if (!isSafeVaultPath(ROOT, targetPath)) {
+        if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
           errors.push({ filename: safeName, error: 'Forbidden' });
           continue;
         }
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath.startsWith(ROOT + path.sep) && fs.existsSync(targetPath)) {
-          const allowed = fs.statSync(targetPath).isDirectory()
-            ? collectPermittedArchiveEntries(targetPath, req).excludedCount === 0
-            : isClientPermittedForFile(req, cleanTarget, path.basename(targetPath)).permitted;
-          if (!allowed) {
-            errors.push({ filename: safeName, error: 'Forbidden' });
-            continue;
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath.startsWith(ROOT + path.sep)) {
+          let st = null;
+          try {
+            st = await fs.promises.lstat(targetPath);
+          } catch (err) {
+            if (err && err.code !== 'ENOENT') {
+              errors.push({ filename: safeName, error: 'Forbidden' });
+              continue;
+            }
+          }
+          if (st) {
+            if (st.isSymbolicLink()) {
+              errors.push({ filename: safeName, error: 'Forbidden' });
+              continue;
+            }
+            const allowed = st.isDirectory()
+              ? (await collectPermittedArchiveEntriesAsync(targetPath, req)).excludedCount === 0
+              : isClientPermittedForFile(req, cleanTarget, path.basename(targetPath)).permitted;
+            if (!allowed) {
+              errors.push({ filename: safeName, error: 'Forbidden' });
+              continue;
+            }
           }
         }
       }
       try {
-        const ok = deleteFileOrDirectory(safeName);
+        const ok = await deleteFileOrDirectory(safeName);
         if (ok) {
           deleted.push(safeName);
           if (stateStore.removeTargetedFile) {
             stateStore.removeTargetedFile(safeName);
           }
-          broadcast({ type: 'file_deleted', filename: safeName });
         } else {
           errors.push({ filename: name, error: 'Not found' });
         }
@@ -1440,6 +1516,7 @@ function createFilesRouter(options) {
     if (deleted.length > 0) {
       invalidateCache();
       stateStore.save();
+      broadcast({ type: 'files_deleted', filenames: deleted });
     }
 
     return res.json({
