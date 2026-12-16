@@ -15,6 +15,7 @@ interface PeerChatProps {
   deviceName: string;
   chatMessages: ChatMessage[];
   onSendMessage: (text: string) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
   onClearChat?: () => void;
   showToast: (msg: string) => void;
@@ -30,6 +31,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   deviceName,
   chatMessages,
   onSendMessage,
+  onPasteFiles,
   onRingDevice,
   onClearChat,
   showToast,
@@ -302,7 +304,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Message, link, or snippet..."
+              onPaste={(e) => {
+                if (onPasteFiles?.(e.clipboardData)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.nativeEvent.stopPropagation();
+                }
+              }}
+              placeholder="Message, link, or paste a screenshot..."
               className="ab-input flex-1 h-10 px-3.5 text-sm"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
