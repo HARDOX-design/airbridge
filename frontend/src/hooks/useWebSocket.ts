@@ -3,6 +3,20 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import type { ToastInfo } from '../components/DynamicIsland';
 import { getDeviceId, getDeviceName, getHostToken, getAuthHeaders } from '../utils/device';
+import {
+  CHAT_HISTORY_LIMIT,
+  CLIPBOARD_HISTORY_LIMIT,
+  clearChatHistory,
+  clearClipboardHistory,
+  hydrateHistory,
+  putChatMessage,
+  putChatMessages,
+  putClipboardItem,
+  putClipboardItems,
+  replaceCachedDevices,
+} from '../utils/historyStore';
+
+const RECENT_UPLOADED_FILES_LIMIT = 100;
 
 export interface ConnectedDevice {
   id: string;
@@ -103,7 +117,13 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
   return Array.from(map.values()).slice(0, 50);
 }
 
-export function useWebSocket() {
+export interface UseWebSocketOptions {
+  onToast?: (toast: ToastInfo) => void;
+}
+
+export function useWebSocket(options?: UseWebSocketOptions) {
+  const onToastRef = useRef(options?.onToast);
+  onToastRef.current = options?.onToast;
   const [isConnected, setIsConnected] = useState(false);
 
   // Office Room PIN & Security states
@@ -139,41 +159,22 @@ export function useWebSocket() {
   // Persistent device ID - stable for the entire browser session
   const [myDeviceId] = useState<string>(() => getDeviceId());
 
-  // Cached devices to prevent blank flash on refresh, strictly deduplicated
-  const [devices, setDevices] = useState<ConnectedDevice[]>(() => {
-    try {
-      const cached = localStorage.getItem('airbridge_cached_devices');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        const clean = deduplicateDevices(parsed);
-        if (Array.isArray(parsed) && parsed.length > clean.length) {
-          localStorage.setItem('airbridge_cached_devices', JSON.stringify(clean));
-        }
-        return clean;
-      }
-    } catch (e) {}
-    return [];
-  });
+  // Cached devices hydrated asynchronously from IndexedDB
+  const [devices, setDevices] = useState<ConnectedDevice[]>([]);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
 
-  // Persistent Clipboard history
-  const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>(() => {
-    try {
-      const cached = localStorage.getItem('airbridge_clipboard_history');
-      if (cached) return JSON.parse(cached);
-    } catch (e) {}
-    return [];
-  });
+  // Persistent Clipboard history hydrated asynchronously from IndexedDB
+  const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>([]);
 
-  // Persistent Chat messages
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => {
-    try {
-      const cached = localStorage.getItem('airbridge_chat_history');
-      if (cached) return JSON.parse(cached);
-    } catch (e) {}
-    return [];
-  });
+  // Persistent Chat messages hydrated asynchronously from IndexedDB
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+
+  const hasLiveDevicesRef = useRef(false);
+  const chatClearEpochRef = useRef(0);
+  const clipboardClearEpochRef = useRef(0);
+  const chatMessagesRef = useRef<ChatMessage[]>([]);
+  const clipboardItemsRef = useRef<ClipboardItem[]>([]);
 
   const [isRinging, setIsRinging] = useState(false);
   const [ringSource, setRingSource] = useState<string>('');
@@ -182,6 +183,9 @@ export function useWebSocket() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<any>(null);
+  const hasConnectedOnceRef = useRef(false);
+  const hasLoadedInfoRef = useRef(false);
+  const infoInFlightRef = useRef<Promise<void> | null>(null);
 
   // Auto-detect this device
   const ua = navigator.userAgent;
@@ -219,26 +223,53 @@ export function useWebSocket() {
   const myDeviceIdRef = useRef(myDeviceId);
   myDeviceIdRef.current = myDeviceId;
 
-  // Sync state to localStorage
+  // Hydrate persisted chat, clipboard, and cached devices asynchronously from IndexedDB
   useEffect(() => {
-    try {
-      localStorage.setItem('airbridge_chat_history', JSON.stringify(chatMessages));
-    } catch (e) {}
-  }, [chatMessages]);
+    let cancelled = false;
+    const startChatEpoch = chatClearEpochRef.current;
+    const startClipboardEpoch = clipboardClearEpochRef.current;
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('airbridge_clipboard_history', JSON.stringify(clipboardItems));
-    } catch (e) {}
-  }, [clipboardItems]);
+    hydrateHistory()
+      .then(({ chatMessages: persistedChat, clipboardItems: persistedClipboard, devices: persistedDevices }) => {
+        if (cancelled) return;
 
-  useEffect(() => {
-    if (devices.length > 0) {
-      try {
-        localStorage.setItem('airbridge_cached_devices', JSON.stringify(devices));
-      } catch (e) {}
-    }
-  }, [devices]);
+        if (!hasLiveDevicesRef.current && persistedDevices.length > 0) {
+          const clean = deduplicateDevices(persistedDevices);
+          if (clean.length > 0) {
+            setDevices((prev) => (hasLiveDevicesRef.current || prev.length > 0 ? prev : clean));
+          }
+        }
+
+        if (chatClearEpochRef.current === startChatEpoch && persistedChat.length > 0) {
+          setChatMessages((prev) => {
+            const map = new Map<string, ChatMessage>();
+            persistedChat.forEach((m) => map.set(m.id, m));
+            prev.forEach((m) => map.set(m.id, m));
+            const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+            const capped = merged.length > CHAT_HISTORY_LIMIT ? merged.slice(-CHAT_HISTORY_LIMIT) : merged;
+            chatMessagesRef.current = capped;
+            return capped;
+          });
+        }
+
+        if (clipboardClearEpochRef.current === startClipboardEpoch && persistedClipboard.length > 0) {
+          setClipboardItems((prev) => {
+            const map = new Map<string, ClipboardItem>();
+            persistedClipboard.forEach((c) => map.set(c.id, c));
+            prev.forEach((c) => map.set(c.id, c));
+            const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
+            const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
+            clipboardItemsRef.current = capped;
+            return capped;
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const showToast = useCallback((msg: string, type?: 'info' | 'success' | 'error' | 'warning') => {
     const detectedType = type || (
@@ -249,10 +280,77 @@ export function useWebSocket() {
     );
     const toastObj: ToastInfo = { message: msg, type: detectedType, id: Date.now() };
     setActiveToast(toastObj);
+    onToastRef.current?.(toastObj);
     setTimeout(() => {
       setActiveToast((curr: any) => (curr?.id === toastObj.id ? null : curr));
     }, 4500);
   }, []);
+
+  const applyServerInfo = useCallback((updater: (prev: ServerInfo | null) => ServerInfo | null) => {
+    setServerInfo((prev) => {
+      const next = updater(prev);
+      if (prev === next) return prev;
+      if (prev && next) {
+        try {
+          if (JSON.stringify(prev) === JSON.stringify(next)) {
+            return prev;
+          }
+        } catch (_) {}
+      }
+      return next;
+    });
+  }, []);
+
+  const refreshInfo = useCallback(() => {
+    if (infoInFlightRef.current) return infoInFlightRef.current;
+
+    const req = fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((info) => {
+        if (!info) return;
+        hasLoadedInfoRef.current = true;
+        applyServerInfo(() => info);
+        if (info.roomSettings && typeof info.roomSettings === 'object') {
+          setRoomSettings((prev) => {
+            try {
+              if (JSON.stringify(prev) === JSON.stringify(info.roomSettings)) return prev;
+            } catch (_) {}
+            return info.roomSettings;
+          });
+        }
+        if (info.isHost) {
+          setIsOfficeLocked(false);
+          if (info.hostToken) {
+            try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+          }
+        }
+        if (info.officeSecurity) {
+          const isSec = Boolean(info.officeSecurity.enabled);
+          setOfficeSecurityEnabled(isSec);
+          if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
+            setIsOfficeLocked(true);
+          } else {
+            setIsOfficeLocked(false);
+          }
+          if (info.officeSecurity.pin) {
+            setOfficePin(info.officeSecurity.pin);
+            try {
+              localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
+            } catch (e) {}
+          }
+        } else {
+          setIsOfficeLocked(false);
+          setOfficeSecurityEnabled(false);
+        }
+      })
+      .catch((e) => console.log('Info fetch error:', e))
+      .finally(() => {
+        infoInFlightRef.current = null;
+      });
+
+    infoInFlightRef.current = req;
+    return req;
+  }, [applyServerInfo]);
 
   const connect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
@@ -305,17 +403,12 @@ export function useWebSocket() {
           } catch (e) {}
         }
 
-        // Refresh /api/info on every WS open/reconnect so hostToken stays valid across server restarts
-        fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
-          .then((res) => (res.ok ? res.json() : null))
-          .then((info) => {
-            if (!info) return;
-            setServerInfo((prev) => ({ ...prev, ...info }));
-            if (info.isHost && info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
-            }
-          })
-          .catch(() => {});
+        // Refresh /api/info on reconnect (or if initial fetch failed) so hostToken stays valid across server restarts
+        const isReconnect = hasConnectedOnceRef.current;
+        hasConnectedOnceRef.current = true;
+        if (isReconnect || !hasLoadedInfoRef.current) {
+          void refreshInfo();
+        }
 
         // Identify this client with persistent device ID
         ws.send(JSON.stringify({
@@ -424,40 +517,43 @@ export function useWebSocket() {
                 }
               }
               if (data.devices && Array.isArray(data.devices)) {
+                hasLiveDevicesRef.current = true;
                 const uniqueDevs = deduplicateDevices(data.devices);
                 setDevices(uniqueDevs);
-                try {
-                  localStorage.setItem('airbridge_cached_devices', JSON.stringify(uniqueDevs));
-                } catch (e) {}
+                if (uniqueDevs.length > 0) {
+                  void replaceCachedDevices(uniqueDevs);
+                }
               }
               // Merge server chat history with local messages
               if (data.chatHistory && Array.isArray(data.chatHistory)) {
+                const serverChat: ChatMessage[] = data.chatHistory;
                 setChatMessages((prev) => {
                   const map = new Map<string, ChatMessage>();
-                  data.chatHistory.forEach((m: ChatMessage) => map.set(m.id, m));
+                  serverChat.forEach((m: ChatMessage) => map.set(m.id, m));
                   prev.forEach((m: ChatMessage) => map.set(m.id, m));
                   const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
-                  try {
-                    localStorage.setItem('airbridge_chat_history', JSON.stringify(merged));
-                  } catch (e) {}
-                  return merged;
+                  const capped = merged.length > CHAT_HISTORY_LIMIT ? merged.slice(-CHAT_HISTORY_LIMIT) : merged;
+                  chatMessagesRef.current = capped;
+                  return capped;
                 });
+                void putChatMessages(serverChat);
               }
               // Merge server clipboard history with local clipboard
               if (data.clipboardHistory && Array.isArray(data.clipboardHistory)) {
+                const serverClipboard: ClipboardItem[] = data.clipboardHistory;
                 setClipboardItems((prev) => {
                   const map = new Map<string, ClipboardItem>();
-                  data.clipboardHistory.forEach((c: ClipboardItem) => map.set(c.id, c));
+                  serverClipboard.forEach((c: ClipboardItem) => map.set(c.id, c));
                   prev.forEach((c: ClipboardItem) => map.set(c.id, c));
                   const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
-                  try {
-                    localStorage.setItem('airbridge_clipboard_history', JSON.stringify(merged));
-                  } catch (e) {}
-                  return merged;
+                  const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
+                  clipboardItemsRef.current = capped;
+                  return capped;
                 });
+                void putClipboardItems(serverClipboard);
               }
               if (data.serverInfo) {
-                setServerInfo((prev) => ({
+                applyServerInfo((prev) => ({
                   ...prev,
                   ...data.serverInfo,
                   isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
@@ -468,17 +564,24 @@ export function useWebSocket() {
 
             case 'devices_update': {
               if (data.devices && Array.isArray(data.devices)) {
+                hasLiveDevicesRef.current = true;
                 const uniqueDevs = deduplicateDevices(data.devices);
                 setDevices(uniqueDevs);
-                try {
-                  localStorage.setItem('airbridge_cached_devices', JSON.stringify(uniqueDevs));
-                } catch (e) {}
+                if (uniqueDevs.length > 0) {
+                  void replaceCachedDevices(uniqueDevs);
+                }
               }
               break;
             }
 
             case 'clipboard_sync': {
               const incoming: ClipboardItem = data.payload;
+              const isDuplicate = clipboardItemsRef.current.some(
+                (c) => c.id === incoming.id || (c.text === incoming.text && Math.abs(c.timestamp - incoming.timestamp) < 2000)
+              );
+              if (isDuplicate) {
+                break;
+              }
               const autoSync = (() => {
                 try {
                   return localStorage.getItem('airbridge_auto_clip') !== 'false';
@@ -486,26 +589,26 @@ export function useWebSocket() {
                   return true;
                 }
               })();
+              if (autoSync && incoming.text && document.visibilityState === 'visible' && navigator.clipboard?.writeText) {
+                navigator.clipboard.writeText(incoming.text).catch(() => {});
+              }
+              showToast(`Synced clipboard from ${incoming.from}`);
+              clipboardItemsRef.current = [incoming, ...clipboardItemsRef.current].slice(0, CLIPBOARD_HISTORY_LIMIT);
               setClipboardItems((prev) => {
                 if (prev.some((c) => c.id === incoming.id || (c.text === incoming.text && Math.abs(c.timestamp - incoming.timestamp) < 2000))) {
                   return prev;
                 }
-                if (autoSync && incoming.text && document.visibilityState === 'visible' && navigator.clipboard?.writeText) {
-                  navigator.clipboard.writeText(incoming.text).catch(() => {});
-                }
-                showToast(`Synced clipboard from ${incoming.from}`);
-                const next = [incoming, ...prev.slice(0, 49)];
-                try {
-                  localStorage.setItem('airbridge_clipboard_history', JSON.stringify(next));
-                } catch (e) {}
+                const next = [incoming, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+                clipboardItemsRef.current = next;
                 return next;
               });
+              void putClipboardItem(incoming);
               break;
             }
 
             case 'files_uploaded': {
               const files: UploadedFileItem[] = data.files || [];
-              setRecentUploadedFiles((prev) => [...files, ...prev]);
+              setRecentUploadedFiles((prev) => [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT));
               // Zero sound on file uploading / receiving
               if (data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase()) {
                 showToast(`Received ${files.length} file(s) from ${data.sender}!`);
@@ -601,33 +704,38 @@ export function useWebSocket() {
 
             case 'chat_message': {
               const incoming: ChatMessage = data.payload;
+              if (chatMessagesRef.current.some((m) => m.id === incoming.id)) {
+                break;
+              }
+              const nextRef = [...chatMessagesRef.current, incoming];
+              chatMessagesRef.current = nextRef.length > CHAT_HISTORY_LIMIT ? nextRef.slice(-CHAT_HISTORY_LIMIT) : nextRef;
               setChatMessages((prev) => {
                 if (prev.some((m) => m.id === incoming.id)) {
                   return prev;
                 }
                 const next = [...prev, incoming];
-                try {
-                  localStorage.setItem('airbridge_chat_history', JSON.stringify(next));
-                } catch (e) {}
-                return next;
+                const capped = next.length > CHAT_HISTORY_LIMIT ? next.slice(-CHAT_HISTORY_LIMIT) : next;
+                chatMessagesRef.current = capped;
+                return capped;
               });
+              void putChatMessage(incoming);
               break;
             }
 
             case 'chat_cleared': {
+              chatClearEpochRef.current += 1;
+              chatMessagesRef.current = [];
               setChatMessages([]);
-              try {
-                localStorage.removeItem('airbridge_chat_history');
-              } catch (e) {}
+              void clearChatHistory();
               showToast('Chat history cleared');
               break;
             }
 
             case 'clipboard_cleared': {
+              clipboardClearEpochRef.current += 1;
+              clipboardItemsRef.current = [];
               setClipboardItems([]);
-              try {
-                localStorage.removeItem('airbridge_clipboard_history');
-              } catch (e) {}
+              void clearClipboardHistory();
               showToast('Clipboard cleared');
               break;
             }
@@ -659,63 +767,34 @@ export function useWebSocket() {
         reconnectTimeoutRef.current = setTimeout(connect, 3000);
       }
     }
-  }, [isAndroid, isMac, showToast]);
+  }, [isAndroid, isMac, showToast, refreshInfo, applyServerInfo]);
 
   useEffect(() => {
     connect();
+    void refreshInfo();
 
-    const refreshInfo = () => {
-      // Fetch server info with auth headers (including deviceId, pin, and host token)
-      fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
-        .then((res) => res.json())
-        .then((info) => {
-          setServerInfo(info);
-          if (info.roomSettings && typeof info.roomSettings === 'object') {
-            setRoomSettings(info.roomSettings);
-          }
-          if (info.isHost) {
-            setIsOfficeLocked(false);
-            if (info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
-            }
-          }
-          if (info.officeSecurity) {
-            const isSec = Boolean(info.officeSecurity.enabled);
-            setOfficeSecurityEnabled(isSec);
-            if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
-              setIsOfficeLocked(true);
-            } else {
-              setIsOfficeLocked(false);
-            }
-            if (info.officeSecurity.pin) {
-              setOfficePin(info.officeSecurity.pin);
-              try {
-                localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
-              } catch (e) {}
-            }
-          } else {
-            setIsOfficeLocked(false);
-            setOfficeSecurityEnabled(false);
-          }
-        })
-        .catch((e) => console.log('Info fetch error:', e));
-    };
-
-    refreshInfo();
+    const isWsOpen = () => wsRef.current?.readyState === WebSocket.OPEN;
 
     // Auto-refresh IPs when switching to a Phone Hotspot / USB tethering / offline LAN
-    const onNetOrFocus = () => refreshInfo();
-    window.addEventListener('online', onNetOrFocus);
-    window.addEventListener('focus', onNetOrFocus);
+    const onOnline = () => {
+      void refreshInfo();
+    };
+    const onFocus = () => {
+      if (!isWsOpen()) {
+        void refreshInfo();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('focus', onFocus);
     const infoPoll = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refreshInfo();
+      if (document.visibilityState === 'visible' && !isWsOpen()) {
+        void refreshInfo();
       }
     }, 10000);
 
     return () => {
-      window.removeEventListener('online', onNetOrFocus);
-      window.removeEventListener('focus', onNetOrFocus);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onFocus);
       clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (wsRef.current) wsRef.current.close();
@@ -887,10 +966,10 @@ export function useWebSocket() {
   }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
 
   const clearClipboard = useCallback(() => {
+    clipboardClearEpochRef.current += 1;
+    clipboardItemsRef.current = [];
     setClipboardItems([]);
-    try {
-      localStorage.removeItem('airbridge_clipboard_history');
-    } catch (e) {}
+    void clearClipboardHistory();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'clear_clipboard' }));
     }
@@ -957,10 +1036,10 @@ export function useWebSocket() {
   }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
 
   const clearChat = useCallback(() => {
+    chatClearEpochRef.current += 1;
+    chatMessagesRef.current = [];
     setChatMessages([]);
-    try {
-      localStorage.removeItem('airbridge_chat_history');
-    } catch (e) {}
+    void clearChatHistory();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'clear_chat' }));
     }

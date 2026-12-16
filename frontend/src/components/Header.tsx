@@ -53,11 +53,11 @@ export interface UiPreferences {
 }
 
 export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; darkHex: string; soft: string }> = {
-  blue: { label: 'Sky Blue', hex: '#3B82F6', darkHex: '#60A5FA', soft: 'rgba(59, 130, 246, 0.10)' },
-  emerald: { label: 'Emerald', hex: '#10B981', darkHex: '#34D399', soft: 'rgba(16, 185, 129, 0.10)' },
-  violet: { label: 'Violet', hex: '#8B5CF6', darkHex: '#A78BFA', soft: 'rgba(139, 92, 246, 0.10)' },
-  amber: { label: 'Amber', hex: '#F59E0B', darkHex: '#FBBF24', soft: 'rgba(245, 158, 11, 0.10)' },
-  rose: { label: 'Rose', hex: '#F43F5E', darkHex: '#FB7185', soft: 'rgba(244, 63, 94, 0.10)' },
+  blue: { label: 'Sky Blue', hex: '#1D4ED8', darkHex: '#60A5FA', soft: 'rgba(59, 130, 246, 0.10)' },
+  emerald: { label: 'Emerald', hex: '#047857', darkHex: '#34D399', soft: 'rgba(16, 185, 129, 0.10)' },
+  violet: { label: 'Violet', hex: '#6D28D9', darkHex: '#A78BFA', soft: 'rgba(139, 92, 246, 0.10)' },
+  amber: { label: 'Amber', hex: '#92400E', darkHex: '#FBBF24', soft: 'rgba(245, 158, 11, 0.10)' },
+  rose: { label: 'Rose', hex: '#BE123C', darkHex: '#FB7185', soft: 'rgba(244, 63, 94, 0.10)' },
 };
 
 interface HeaderProps {
@@ -167,6 +167,10 @@ export const Header: React.FC<HeaderProps> = ({
       ? `${rawPairingUrl}/?pin=${encodeURIComponent(officePin)}`
       : rawPairingUrl;
 
+  const quickQrLabel = pairingUrl
+    ? `QR code to connect to AirBridge at ${pairingUrl}`
+    : 'QR code to connect to AirBridge';
+
   useEffect(() => {
     if (!isExpanded) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -245,10 +249,10 @@ export const Header: React.FC<HeaderProps> = ({
       : activeToast;
 
   const toastIcon = {
-    error: <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />,
-    success: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />,
-    warning: <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />,
-    info: <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" />,
+    error: <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" aria-hidden="true" />,
+    success: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" aria-hidden="true" />,
+    warning: <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />,
+    info: <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />,
   };
 
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
@@ -277,7 +281,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   // Theme-adaptive Dynamic Island tokens (Light surface in Light Mode, Obsidian in Dark Mode)
   const islandText = isDark ? 'text-white' : 'text-[#111827]';
-  const islandMuted = isDark ? 'text-zinc-400' : 'text-gray-500';
+  const islandMuted = isDark ? 'text-zinc-400' : 'text-gray-600';
   const islandDivider = isDark ? 'bg-white/10' : 'bg-black/10';
   const islandPillActive = isDark ? 'bg-white text-[#0B0B0E]' : 'bg-[#111827] text-white';
   const islandSoftBg = isDark ? 'bg-white/[0.06]' : 'bg-black/[0.04]';
@@ -308,7 +312,7 @@ export const Header: React.FC<HeaderProps> = ({
       </AnimatePresence>
 
       {/* Floating Dynamic Island (Theme-Adaptive: Light in Light Mode, Obsidian in Dark Mode) */}
-      <div className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
+      <header className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
         <motion.div
           initial={false}
           animate={{
@@ -358,7 +362,10 @@ export const Header: React.FC<HeaderProps> = ({
                       : 'bg-emerald-500'
                   }`}
                 />
-                <span className={isConnected ? 'text-emerald-500 font-semibold' : 'text-amber-500'}>
+                <span
+                  className={isConnected ? 'font-semibold' : undefined}
+                  style={{ color: isConnected ? 'var(--status-success-text)' : 'var(--status-warning-text)' }}
+                >
                   {statusText}
                 </span>
               </span>
@@ -368,7 +375,7 @@ export const Header: React.FC<HeaderProps> = ({
             {onTabChange && (
               <>
                 <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
-                <nav className="hidden md:flex items-center gap-0.5 shrink-0">
+                <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-0.5 shrink-0">
                   {tabs.map((tab) => {
                     const active = activeTab === tab.id;
                     return (
@@ -425,6 +432,7 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenSecuritySettings}
                   className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
+                  aria-label={`Room PIN Active: ${officePin}`}
                   title={`Room PIN Active: ${officePin}`}
                 >
                   <M3ShieldLockIcon className="w-3.5 h-3.5" filled />
@@ -467,11 +475,19 @@ export const Header: React.FC<HeaderProps> = ({
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
                 {isTransferring ? (
-                  <div className="px-4 py-2 space-y-1">
+                  <div
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(Math.min(100, Math.max(0, transferProgress)))}
+                    aria-valuetext={`${Math.round(transferProgress)}%${transferFileName ? ` — ${transferFileName}` : ''}${transferSpeedMBs !== undefined && transferSpeedMBs > 0 ? `, ${transferSpeedMBs} MB/s` : ''}`}
+                    aria-label={transferFileName ? `Uploading ${transferFileName}` : 'File upload progress'}
+                    className="px-4 py-2 space-y-1"
+                  >
                     <div className="flex items-center justify-between gap-2.5 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
                         <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
-                          <svg className="w-4 h-4 -rotate-90">
+                          <svg className="w-4 h-4 -rotate-90" aria-hidden="true">
                             <circle
                               cx="8"
                               cy="8"
@@ -492,7 +508,7 @@ export const Header: React.FC<HeaderProps> = ({
                               strokeLinecap="round"
                             />
                           </svg>
-                          <Upload className="w-2 h-2 absolute" />
+                          <Upload className="w-2 h-2 absolute" aria-hidden="true" />
                         </div>
                         <span className="font-medium truncate max-w-[180px] sm:max-w-[300px]">
                           {transferFileName || 'Sending files...'}
@@ -504,7 +520,7 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className={islandMuted}>{formatSecondsCompact(transferElapsedSecs)}</span>
                         )}
                         {transferSpeedMBs !== undefined && transferSpeedMBs > 0 && (
-                          <span className="text-emerald-500">{transferSpeedMBs} MB/s</span>
+                          <span style={{ color: 'var(--status-success-text)' }}>{transferSpeedMBs} MB/s</span>
                         )}
                         <span className="font-semibold" style={{ color: 'var(--accent)' }}>
                           {transferProgress}%
@@ -650,7 +666,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   setTempName(deviceName);
                                   setIsEditingName(true);
                                 }}
-                                className={`p-1 rounded-md transition-colors ${islandMuted} ${islandHoverBg}`}
+                                className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandMuted} ${islandHoverBg}`}
                                 title="Rename device"
                               >
                                 <Pencil className="w-3 h-3" />
@@ -677,9 +693,10 @@ export const Header: React.FC<HeaderProps> = ({
                             }}
                             className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
                               officeSecurityEnabled
-                                ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                                ? 'bg-emerald-500/15 border-emerald-500/30'
                                 : `${islandSoftBg} ${islandHoverBg} ${islandBorder}`
                             }`}
+                            style={officeSecurityEnabled ? { color: 'var(--status-success-text)' } : undefined}
                           >
                             <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
                             <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : 'Security'}</span>
@@ -704,7 +721,8 @@ export const Header: React.FC<HeaderProps> = ({
                                 onRingPhone();
                                 onShowToast?.('Ringing paired phones...', 'info');
                               }}
-                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium text-emerald-500 inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              style={{ color: 'var(--status-success-text)' }}
                             >
                               <Volume2 className="w-3 h-3 shrink-0" />
                               <span>Ring</span>
@@ -716,7 +734,8 @@ export const Header: React.FC<HeaderProps> = ({
                                 onPingMac();
                                 onShowToast?.(`Pinged ${hostLabel}`, 'info');
                               }}
-                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium text-sky-500 inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              style={{ color: 'var(--accent)' }}
                             >
                               <Zap className="w-3 h-3 shrink-0" />
                               <span>Ping {hostLabel}</span>
@@ -744,7 +763,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => onKickDevice(dev.id)}
-                                      className={`p-1 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
+                                      className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
                                       title={`Remove ${dev.name} from room`}
                                     >
                                       <UserMinus className="w-3.5 h-3.5" />
@@ -780,7 +799,13 @@ export const Header: React.FC<HeaderProps> = ({
                             >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
                                 <div className="p-2 bg-white rounded-xl border border-black/10 shrink-0">
-                                  <QRCodeSVG value={pairingUrl} size={92} level="M" />
+                                  <QRCodeSVG
+                                    value={pairingUrl}
+                                    size={92}
+                                    level="M"
+                                    title={quickQrLabel}
+                                    aria-label={quickQrLabel}
+                                  />
                                 </div>
                                 <div className="space-y-1.5 text-center sm:text-left min-w-0 flex-1">
                                   <p className="text-xs font-semibold">Scan to join room</p>
@@ -834,7 +859,10 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className={`text-[10px] font-mono uppercase tracking-wider ${islandMuted}`}>
                             Room Name &amp; Capacity
                           </span>
-                          <span className="text-[11px] font-mono text-emerald-500 font-semibold tabular-nums">
+                          <span
+                            className="text-[11px] font-mono font-semibold tabular-nums"
+                            style={{ color: 'var(--status-success-text)' }}
+                          >
                             {maxLimit > 0 ? `${totalOnline} / ${maxLimit} People` : `${totalOnline} Joined · Unlimited`}
                           </span>
                         </div>
@@ -998,7 +1026,7 @@ export const Header: React.FC<HeaderProps> = ({
                           >
                             <div className="min-w-0">
                               <span className="text-[11px] font-semibold block truncate">{perm.label}</span>
-                              <span className="text-[10px] font-mono opacity-75 block">
+                              <span className={`text-[10px] font-mono block ${perm.val ? islandMuted : ''}`}>
                                 {perm.val ? 'Allowed' : 'Paused'}
                               </span>
                             </div>
@@ -1082,7 +1110,7 @@ export const Header: React.FC<HeaderProps> = ({
                         {(
                           [
                             { key: 'confettiEnabled', label: 'Confetti', onLabel: 'On', offLabel: 'Off', val: uiPrefs.confettiEnabled },
-                            { key: 'soundEnabled', label: 'Alert Sounds', onLabel: 'On', offLabel: 'Muted', val: uiPrefs.soundEnabled },
+                            { key: 'soundEnabled', label: 'Alert Vibration', onLabel: 'On', offLabel: 'Off', val: uiPrefs.soundEnabled },
                             { key: 'compactStage', label: 'Drop Zone', onLabel: 'Compact', offLabel: 'Spacious', val: uiPrefs.compactStage },
                           ] as const
                         ).map((pref) => (
@@ -1100,7 +1128,9 @@ export const Header: React.FC<HeaderProps> = ({
                             }`}
                           >
                             <span className="text-[11px] font-semibold block">{pref.label}</span>
-                            <span className="text-[10px] font-mono opacity-75">{pref.val ? pref.onLabel : pref.offLabel}</span>
+                            <span className={`text-[10px] font-mono ${pref.val ? islandMuted : ''}`}>
+                              {pref.val ? pref.onLabel : pref.offLabel}
+                            </span>
                           </motion.button>
                         ))}
                       </div>
@@ -1111,7 +1141,7 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </AnimatePresence>
         </motion.div>
-      </div>
+      </header>
     </>
   );
 };

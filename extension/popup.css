@@ -26,7 +26,7 @@ body {
 }
 
 .brand-row img { width: 38px; height: 38px; border-radius: 12px; }
-.brand { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
+.brand { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
 .caption { margin-top: 3px; color: #888891; font-size: 9px; font-weight: 650; letter-spacing: 0.14em; }
 
 .status-card {
@@ -96,4 +96,4 @@ body {
 .secondary[hidden] { display: none; }
 .secondary:focus-visible { outline: 2px solid #f5f5f7; outline-offset: 2px; }
 .message { min-height: 16px; margin: 10px 0 0; color: #f3b6a6; font-size: 11px; line-height: 1.4; }
-footer { padding-top: 12px; color: #777780; font-size: 10px; line-height: 1.45; border-top: 1px solid #2a2a2e; }
+footer { padding-top: 12px; color: #8E8E98; font-size: 10px; line-height: 1.45; border-top: 1px solid #2a2a2e; }

@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const os = require('os');
+const { normalizeTargetedFileKey } = require('../lib/stateStore');
 
 // Per-boot cryptographically secure random secret for host-only endpoints
 const BOOT_HOST_SECRET = crypto.randomBytes(32).toString('hex');
@@ -130,10 +131,12 @@ function isHostRequest(req, requireToken = false) {
   const token = (req.headers && req.headers['x-airbridge-host-token']) ||
     (req.query && req.query.hostToken);
 
-  if (typeof token === 'string' &&
-      token.length === BOOT_HOST_SECRET.length &&
-      crypto.timingSafeEqual(Buffer.from(token, 'utf8'), Buffer.from(BOOT_HOST_SECRET, 'utf8'))) {
-    return true;
+  if (typeof token === 'string') {
+    const tokenBuf = Buffer.from(token, 'utf8');
+    const secretBuf = Buffer.from(BOOT_HOST_SECRET, 'utf8');
+    if (tokenBuf.length === secretBuf.length && crypto.timingSafeEqual(tokenBuf, secretBuf)) {
+      return true;
+    }
   }
 
   if (requireToken) {
@@ -176,8 +179,38 @@ function getHostAddresses() {
 // Chrome derives this stable ID from the public key in the extension manifest.
 const AIRBRIDGE_EXTENSION_ORIGIN = 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc';
 
-function isAllowedBrowserOrigin(req) {
-  const origin = req.headers.origin;
+function normalizePort(port) {
+  if (port === null || port === undefined || port === '') return null;
+  const num = Number(port);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) return null;
+  return String(num);
+}
+
+const DEFAULT_HTTP_PORT = normalizePort(process.env.PORT || 5050) || '5050';
+const DEFAULT_HTTPS_PORT = process.env.DISABLE_HTTPS === '1'
+  ? null
+  : normalizePort(process.env.HTTPS_PORT || (Number(DEFAULT_HTTP_PORT) + 393));
+
+const allowedOriginPorts = {
+  httpPort: DEFAULT_HTTP_PORT,
+  httpsPort: DEFAULT_HTTPS_PORT,
+};
+
+function setAllowedOriginPorts({ httpPort, httpsPort } = {}) {
+  if (httpPort !== undefined) {
+    allowedOriginPorts.httpPort = normalizePort(httpPort);
+  }
+  if (httpsPort !== undefined) {
+    allowedOriginPorts.httpsPort = normalizePort(httpsPort);
+  }
+}
+
+function getAllowedOriginPorts() {
+  return { ...allowedOriginPorts };
+}
+
+function isAllowedBrowserOrigin(req, ports = null) {
+  const origin = req && req.headers ? req.headers.origin : null;
   if (!origin) return true;
   if (origin === AIRBRIDGE_EXTENSION_ORIGIN) {
     return isLoopbackAddress(getNormalizedRemoteAddress(req));
@@ -186,6 +219,18 @@ function isAllowedBrowserOrigin(req) {
   try {
     const parsed = new URL(origin);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+
+    const effectivePort = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    const httpPort = normalizePort(
+      ports && ports.httpPort !== undefined ? ports.httpPort : allowedOriginPorts.httpPort
+    );
+    const httpsPort = normalizePort(
+      ports && ports.httpsPort !== undefined ? ports.httpsPort : allowedOriginPorts.httpsPort
+    );
+    const expectedPort = parsed.protocol === 'https:' ? httpsPort : httpPort;
+    if (!expectedPort || effectivePort !== expectedPort) {
+      return false;
+    }
 
     const host = parsed.hostname.toLowerCase();
     const osHostname = os.hostname().toLowerCase();
@@ -491,6 +536,51 @@ function createRequireOfficeAuth(getState) {
   };
 }
 
+/**
+ * Checks whether the requesting client is allowed to access or modify a file.
+ * Host is ALWAYS allowed (unless simulating a peer).
+ * If file is targeted, enforces expiration, recipient whitelist, and download limits.
+ */
+function isClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant = null) {
+  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+  if (isHostRequest(req) && !isSimulatedPeer) {
+    return { permitted: true };
+  }
+
+  const resolvedKey = normalizeTargetedFileKey(fileKey);
+  const targetInfo = (resolvedKey && stateStore && stateStore.getTargetedFile)
+    ? stateStore.getTargetedFile(resolvedKey)
+    : null;
+
+  if (!targetInfo) {
+    // Normal untargeted file: accessible to anyone authorized in room
+    return { permitted: true };
+  }
+
+  const clientDevId = getClientDeviceId(req);
+
+  // Check expiration
+  if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) {
+    return { permitted: false, reason: 'File link has expired' };
+  }
+
+  // Check recipient whitelist BEFORE exposing download limit
+  if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+    if (!clientDevId || !targetInfo.recipientIds.includes(clientDevId)) {
+      return { permitted: false, reason: 'This file is targeted to specific recipients only' };
+    }
+  }
+
+  // Check max download limit (allow active multi-range transfer grant)
+  if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) {
+    if (!(typeof hasActiveDownloadGrant === 'function' && hasActiveDownloadGrant(req, resolvedKey))) {
+      return { permitted: false, reason: 'File download limit reached' };
+    }
+  }
+
+  return { permitted: true, targetInfo, targetKey: resolvedKey };
+}
+
 module.exports = {
   BOOT_HOST_SECRET,
   SESSION_SECRET,
@@ -500,6 +590,8 @@ module.exports = {
   isHostRequest,
   getHostAddresses,
   AIRBRIDGE_EXTENSION_ORIGIN,
+  setAllowedOriginPorts,
+  getAllowedOriginPorts,
   isAllowedBrowserOrigin,
   parseCookies,
   getCookie,
@@ -519,5 +611,6 @@ module.exports = {
   unregisterActiveDeviceIp,
   getClientDeviceId,
   isAuthorizedRequest,
+  isClientPermittedForFile,
   createRequireOfficeAuth,
 };

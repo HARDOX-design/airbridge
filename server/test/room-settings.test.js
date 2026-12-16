@@ -13,7 +13,7 @@ after(async () => {
   try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
 });
 
-const { server, stateStore } = require('../index');
+const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 
 describe('Customizable Room Settings & Member Limit Enforcement', () => {
   it('enforces host-only /api/office/room-settings and WebSocket maxParticipants cap', async () => {
@@ -46,7 +46,10 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
       // 2. Host customizes room name, limit = 1, and permissions
       const hostRes = await fetch(`${baseUrl}/api/office/room-settings`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
         body: JSON.stringify({
           roomName: 'Design Studio',
           maxParticipants: 1,
@@ -95,7 +98,10 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
       // 5. Host raises limit to 2; second device can now join
       const raiseRes = await fetch(`${baseUrl}/api/office/room-settings`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
         body: JSON.stringify({ maxParticipants: 2 }),
       });
       assert.equal(raiseRes.status, 200);
