@@ -50,7 +50,17 @@ class StateStore {
   constructor(options = {}) {
     this.appDataDir = options.appDataDir || getAppDataDir();
     this.stateFilePath = path.join(this.appDataDir, '.airbridge_state.json');
+    this.walFilePath = path.join(this.appDataDir, '.airbridge_state.wal');
+    this.walCompactingPath = path.join(this.appDataDir, '.airbridge_state.wal.compacting');
     this.legacyUploadsDir = options.legacyUploadsDir || null;
+    this.compactDebounceMs =
+      Number.isFinite(options.compactDebounceMs) && options.compactDebounceMs >= 0
+        ? options.compactDebounceMs
+        : 500;
+    this.compactMaxWalEntries =
+      Number.isInteger(options.compactMaxWalEntries) && options.compactMaxWalEntries > 0
+        ? options.compactMaxWalEntries
+        : 100;
 
     this.state = {
       chatHistory: [],
@@ -73,6 +83,22 @@ class StateStore {
     };
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
+    this.mutationSeq = 0;
+    this.walEntryCount = 0;
+
+    this._pendingWalLines = [];
+    this._walBatchPromise = null;
+    this._walWritePromise = Promise.resolve();
+    this._walRotating = false;
+    this._walRotatePromise = Promise.resolve();
+    this._walModeEnsured = false;
+
+    this._compactTimer = null;
+    this._compactInFlight = null;
+    this._compactQueued = false;
+    this._pendingSavePromise = null;
+    this._snapshotDirty = false;
+
     this.writeQueue = Promise.resolve();
     this.init();
   }
@@ -103,11 +129,125 @@ class StateStore {
     return removed;
   }
 
+  _applyMutation(op, payload) {
+    switch (op) {
+      case 'chat_add': {
+        if (!payload || typeof payload !== 'object') return;
+        this.state.chatHistory.push(payload);
+        if (this.state.chatHistory.length > 500) {
+          this.state.chatHistory = this.state.chatHistory.slice(-500);
+        }
+        break;
+      }
+      case 'chat_clear': {
+        this.state.chatHistory = [];
+        break;
+      }
+      case 'clipboard_add': {
+        if (!payload || typeof payload !== 'object') return;
+        this.state.clipboardHistory = [
+          payload,
+          ...this.state.clipboardHistory.filter((c) => c.id !== payload.id),
+        ].slice(0, 100);
+        break;
+      }
+      case 'clipboard_clear': {
+        this.state.clipboardHistory = [];
+        break;
+      }
+      case 'device_upsert': {
+        if (!payload || typeof payload !== 'object') return;
+        const existingIdx = this.state.knownDevices.findIndex(
+          (d) =>
+            (payload.id && d.id === payload.id) ||
+            (payload.ip && payload.os && d.ip === payload.ip && d.os === payload.os)
+        );
+        if (existingIdx >= 0) {
+          this.state.knownDevices[existingIdx] = {
+            ...this.state.knownDevices[existingIdx],
+            ...payload,
+          };
+        } else {
+          this.state.knownDevices.push({ ...payload });
+        }
+        if (this.state.knownDevices.length > 10) {
+          this.state.knownDevices = this.state.knownDevices.slice(-10);
+        }
+        break;
+      }
+      case 'targeted_download': {
+        if (!payload || typeof payload !== 'object') return;
+        const rawKey = typeof payload.key === 'string' ? payload.key : payload.filename;
+        const key = normalizeTargetedFileKey(rawKey);
+        if (!key) return;
+        const existing = this.targetedFiles.get(key);
+        if (existing && typeof existing === 'object') {
+          if (typeof payload.downloadCount === 'number' && Number.isFinite(payload.downloadCount)) {
+            existing.downloadCount = payload.downloadCount;
+          } else {
+            existing.downloadCount = (existing.downloadCount || 0) + 1;
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  _replayWalFile(filePath, snapshotSeq) {
+    let raw;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        console.warn('[StateStore] Error reading WAL file:', err.message);
+      }
+      return 0;
+    }
+
+    if (!raw) return 0;
+
+    const lines = raw.split('\n');
+    let replayed = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch (err) {
+        // Ignore truncated trailing line from a mid-write crash
+        if (i === lines.length - 1 || (i === lines.length - 2 && lines[lines.length - 1] === '')) {
+          console.warn('[StateStore] Ignoring truncated trailing WAL entry:', err.message);
+          break;
+        }
+        console.warn('[StateStore] Skipping corrupt WAL entry:', err.message);
+        continue;
+      }
+
+      if (!entry || typeof entry !== 'object' || typeof entry.op !== 'string') {
+        continue;
+      }
+
+      if (typeof entry.seq === 'number' && Number.isFinite(entry.seq)) {
+        if (entry.seq <= snapshotSeq || entry.seq <= this.mutationSeq) {
+          continue;
+        }
+        this.mutationSeq = entry.seq;
+      }
+
+      this._applyMutation(entry.op, entry.payload);
+      replayed++;
+    }
+
+    return replayed;
+  }
+
   init() {
     try {
-      if (!fs.existsSync(this.appDataDir)) {
-        fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
-      }
+      fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
     } catch (e) {
       console.error('[StateStore] Failed to create appDataDir:', e.message);
     }
@@ -129,10 +269,16 @@ class StateStore {
       }
     }
 
-    // Load state from file
+    let snapshotSeq = 0;
+
+    // Load state from snapshot file
     try {
       const raw = fs.readFileSync(this.stateFilePath, 'utf8');
       const parsed = JSON.parse(raw);
+      if (Number.isInteger(parsed.walSeq) && parsed.walSeq >= 0) {
+        snapshotSeq = parsed.walSeq;
+        this.mutationSeq = snapshotSeq;
+      }
       if (Array.isArray(parsed.chatHistory)) this.state.chatHistory = parsed.chatHistory;
       if (Array.isArray(parsed.clipboardHistory)) this.state.clipboardHistory = parsed.clipboardHistory;
       if (Array.isArray(parsed.knownDevices)) this.state.knownDevices = parsed.knownDevices;
@@ -181,6 +327,14 @@ class StateStore {
         console.warn('[StateStore] Error reading state file, starting fresh:', err.message);
       }
     }
+
+    // Replay any uncompacted WAL entries (compacting WAL first, then active WAL)
+    const replayedCompacting = this._replayWalFile(this.walCompactingPath, snapshotSeq);
+    const replayedActive = this._replayWalFile(this.walFilePath, snapshotSeq);
+    this.walEntryCount = replayedCompacting + replayedActive;
+    if (this.walEntryCount > 0) {
+      console.log(`[StateStore] Replayed ${this.walEntryCount} WAL mutation(s) on startup.`);
+    }
   }
 
   getState() {
@@ -188,62 +342,310 @@ class StateStore {
   }
 
   /**
-   * Serialized atomic async write
+   * Append an incremental mutation to the WAL and schedule debounced compaction.
    */
-  async save() {
-    this.writeQueue = this.writeQueue.then(async () => {
+  appendMutation(op, payload = null) {
+    this._applyMutation(op, payload);
+    const seq = ++this.mutationSeq;
+    const record = JSON.stringify({ seq, op, payload, ts: Date.now() }) + '\n';
+    this._pendingWalLines.push(record);
+    this.walEntryCount++;
+
+    const writePromise = this._enqueueWalFlush();
+    this._scheduleCompaction();
+    return writePromise;
+  }
+
+  recordChatMessage(chatMsg) {
+    return this.appendMutation('chat_add', chatMsg);
+  }
+
+  recordChatClear() {
+    return this.appendMutation('chat_clear', null);
+  }
+
+  recordClipboardItem(clipItem) {
+    return this.appendMutation('clipboard_add', clipItem);
+  }
+
+  recordClipboardClear() {
+    return this.appendMutation('clipboard_clear', null);
+  }
+
+  recordDeviceUpdate(device) {
+    return this.appendMutation('device_upsert', device);
+  }
+
+  recordTargetedDownload(key, downloadCount) {
+    const normalizedKey = normalizeTargetedFileKey(key);
+    if (!normalizedKey) return Promise.resolve();
+    return this.appendMutation('targeted_download', { key: normalizedKey, downloadCount });
+  }
+
+  _enqueueWalFlush() {
+    if (!this._walBatchPromise) {
+      this._walBatchPromise = Promise.resolve().then(() => this._drainWalBuffer());
+      this.writeQueue = this.writeQueue.catch(() => {}).then(() => this._walBatchPromise);
+    }
+    return this._walBatchPromise;
+  }
+
+  async _drainWalBuffer() {
+    this._walBatchPromise = null;
+    const lines = this._pendingWalLines.splice(0);
+    if (lines.length === 0) return;
+
+    const chunk = lines.join('');
+
+    while (this._walRotating) {
+      await this._walRotatePromise;
+    }
+
+    const doAppend = async () => {
       try {
-        if (!fs.existsSync(this.appDataDir)) {
-          fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
-        }
-
-        const serialized = JSON.stringify({
-          chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
-          clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
-          knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
-          approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
-          targetedFiles: Array.from(this.targetedFiles.entries()),
-          officeSecurity: {
-            enabled: Boolean(this.state.officeSecurity?.enabled),
-            pin: String(this.state.officeSecurity?.pin || ''),
-            requireApproval: Boolean(this.state.officeSecurity?.requireApproval),
-          },
-          roomSettings: {
-            roomName: String(this.state.roomSettings?.roomName || 'AirBridge Room'),
-            maxParticipants: Number(this.state.roomSettings?.maxParticipants) || 0,
-            allowUploads: this.state.roomSettings?.allowUploads !== false,
-            allowChat: this.state.roomSettings?.allowChat !== false,
-            allowClipboard: this.state.roomSettings?.allowClipboard !== false,
-          },
-        }, null, 2);
-
-        const tempFile = path.join(
-          this.appDataDir,
-          `.airbridge_state_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
-        );
-
-        await fs.promises.writeFile(tempFile, serialized, { mode: 0o600 });
-        try {
-          if (process.platform !== 'win32') {
-            await fs.promises.chmod(tempFile, 0o600);
-          }
-        } catch (_) {}
-
-        await fs.promises.rename(tempFile, this.stateFilePath);
-
-        try {
-          if (process.platform !== 'win32') {
-            await fs.promises.chmod(this.stateFilePath, 0o600);
-          }
-        } catch (_) {}
+        await fs.promises.appendFile(this.walFilePath, chunk, { mode: 0o600 });
       } catch (err) {
-        console.error('[StateStore] Error saving persistent state:', err.message);
+        if (err && err.code === 'ENOENT') {
+          fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
+          await fs.promises.appendFile(this.walFilePath, chunk, { mode: 0o600 });
+        } else {
+          throw err;
+        }
       }
-    }).catch((err) => {
-      console.error('[StateStore] Uncaught error in write queue:', err);
+      if (process.platform !== 'win32' && !this._walModeEnsured) {
+        try {
+          await fs.promises.chmod(this.walFilePath, 0o600);
+          this._walModeEnsured = true;
+        } catch (_) {}
+      }
+    };
+
+    this._walWritePromise = this._walWritePromise
+      .catch(() => {})
+      .then(doAppend)
+      .catch((err) => {
+        console.error('[StateStore] Error appending to WAL:', err.message);
+      });
+
+    await this._walWritePromise;
+  }
+
+  _clearCompactTimer() {
+    if (this._compactTimer) {
+      clearTimeout(this._compactTimer);
+      this._compactTimer = null;
+    }
+  }
+
+  _scheduleCompaction() {
+    if (this.walEntryCount >= this.compactMaxWalEntries) {
+      this._clearCompactTimer();
+      const pendingBatch = this._walBatchPromise;
+      if (pendingBatch) {
+        const trigger = pendingBatch
+          .catch(() => {})
+          .then(() => this._runCompaction())
+          .catch((err) => {
+            console.error('[StateStore] Background compaction failed:', err.message);
+          });
+        this.writeQueue = this.writeQueue.catch(() => {}).then(() => trigger);
+      } else {
+        this._triggerBackgroundCompaction();
+      }
+      return;
+    }
+    this._clearCompactTimer();
+    this._compactTimer = setTimeout(() => {
+      this._compactTimer = null;
+      this._triggerBackgroundCompaction();
+    }, this.compactDebounceMs);
+    if (typeof this._compactTimer.unref === 'function') {
+      this._compactTimer.unref();
+    }
+  }
+
+  _triggerBackgroundCompaction() {
+    this._runCompaction().catch((err) => {
+      console.error('[StateStore] Background compaction failed:', err.message);
+    });
+  }
+
+  _serializeState(walSeq) {
+    return JSON.stringify({
+      walSeq,
+      chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
+      clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
+      knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
+      approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
+      targetedFiles: Array.from(this.targetedFiles.entries()),
+      officeSecurity: {
+        enabled: Boolean(this.state.officeSecurity?.enabled),
+        pin: String(this.state.officeSecurity?.pin || ''),
+        requireApproval: Boolean(this.state.officeSecurity?.requireApproval),
+      },
+      roomSettings: {
+        roomName: String(this.state.roomSettings?.roomName || 'AirBridge Room'),
+        maxParticipants: Number(this.state.roomSettings?.maxParticipants) || 0,
+        allowUploads: this.state.roomSettings?.allowUploads !== false,
+        allowChat: this.state.roomSettings?.allowChat !== false,
+        allowClipboard: this.state.roomSettings?.allowClipboard !== false,
+      },
+    });
+  }
+
+  async _rotateWalForCompaction() {
+    let resolveRotate;
+    this._walRotating = true;
+    this._walRotatePromise = new Promise((resolve) => {
+      resolveRotate = resolve;
     });
 
-    return this.writeQueue;
+    try {
+      await this._walWritePromise.catch(() => {});
+
+      const snapshotSeq = this.mutationSeq;
+      const serialized = this._serializeState(snapshotSeq);
+      this.walEntryCount = this._pendingWalLines.length;
+
+      // Atomically rotate active WAL to .wal.compacting without overwriting any prior uncompacted WAL
+      try {
+        try {
+          await fs.promises.link(this.walFilePath, this.walCompactingPath);
+          await fs.promises.unlink(this.walFilePath);
+        } catch (err) {
+          if (
+            err &&
+            (err.code === 'EEXIST' ||
+              err.code === 'EXDEV' ||
+              err.code === 'EPERM' ||
+              err.code === 'ENOTSUP')
+          ) {
+            const activeRaw = await fs.promises.readFile(this.walFilePath, 'utf8');
+            if (activeRaw) {
+              await fs.promises.appendFile(this.walCompactingPath, activeRaw, { mode: 0o600 });
+            }
+            await fs.promises.unlink(this.walFilePath);
+          } else {
+            throw err;
+          }
+        }
+        this._walModeEnsured = false;
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') {
+          console.warn('[StateStore] Error rotating WAL:', err.message);
+        }
+      }
+
+      return serialized;
+    } finally {
+      this._walRotating = false;
+      resolveRotate();
+    }
+  }
+
+  async _compactSnapshot() {
+    await fs.promises.mkdir(this.appDataDir, { recursive: true, mode: 0o700 });
+
+    const serialized = await this._rotateWalForCompaction();
+
+    const tempFile = path.join(
+      this.appDataDir,
+      `.airbridge_state_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
+    );
+
+    await fs.promises.writeFile(tempFile, serialized, { mode: 0o600 });
+    try {
+      if (process.platform !== 'win32') {
+        await fs.promises.chmod(tempFile, 0o600);
+      }
+    } catch (_) {}
+
+    await fs.promises.rename(tempFile, this.stateFilePath);
+
+    try {
+      if (process.platform !== 'win32') {
+        await fs.promises.chmod(this.stateFilePath, 0o600);
+      }
+    } catch (_) {}
+
+    try {
+      await fs.promises.unlink(this.walCompactingPath);
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        console.warn('[StateStore] Error removing compacted WAL:', err.message);
+      }
+    }
+
+    if (this.walEntryCount > 0 && !this._compactTimer) {
+      this._scheduleCompaction();
+    }
+  }
+
+  _runCompaction() {
+    if (this._compactInFlight) {
+      this._compactQueued = true;
+      return this._compactInFlight;
+    }
+
+    const run = (async () => {
+      try {
+        do {
+          this._compactQueued = false;
+          this._snapshotDirty = false;
+          await this._compactSnapshot();
+        } while (this._compactQueued || this._snapshotDirty);
+      } catch (err) {
+        console.error('[StateStore] Error saving persistent state:', err.message);
+      } finally {
+        this._compactInFlight = null;
+      }
+    })();
+
+    this._compactInFlight = run;
+    this.writeQueue = this.writeQueue.catch(() => {}).then(() => run);
+    return run;
+  }
+
+  /**
+   * Compatibility method: coalesces concurrent calls into an atomic snapshot and truncates the WAL.
+   */
+  save() {
+    this._clearCompactTimer();
+    this._snapshotDirty = true;
+    if (!this._pendingSavePromise) {
+      this._pendingSavePromise = Promise.resolve().then(() => {
+        this._pendingSavePromise = null;
+        return this._runCompaction();
+      });
+      this.writeQueue = this.writeQueue.catch(() => {}).then(() => this._pendingSavePromise);
+    }
+    return this._pendingSavePromise;
+  }
+
+  /**
+   * Flushes any pending WAL entries and compacts the state snapshot cleanly (e.g. on shutdown).
+   */
+  async flush() {
+    this._clearCompactTimer();
+    if (this._walBatchPromise) {
+      await this._walBatchPromise.catch(() => {});
+    }
+    if (this._pendingSavePromise) {
+      await this._pendingSavePromise.catch(() => {});
+    }
+    const hasWalFile =
+      fs.existsSync(this.walFilePath) || fs.existsSync(this.walCompactingPath);
+    if (
+      this._compactInFlight ||
+      this._snapshotDirty ||
+      this.walEntryCount > 0 ||
+      this._pendingWalLines.length > 0 ||
+      hasWalFile
+    ) {
+      this._snapshotDirty = true;
+      await this._runCompaction();
+    }
+    await this._walWritePromise.catch(() => {});
   }
 }
 
