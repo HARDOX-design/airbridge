@@ -29,11 +29,39 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref?.();
 
-function registerActiveDeviceIp(deviceId, ip) {
-  if (!deviceId || !ip) return;
+function normalizeIpAddress(ip) {
+  if (!ip) return '';
+  return String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+}
+
+function isDeviceIdBoundToOtherIp(deviceId, ip) {
+  if (!deviceId || !ip) return false;
   const cleanId = String(deviceId).trim();
-  const cleanIp = String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
-  if (!cleanId || !cleanIp) return;
+  const cleanIp = normalizeIpAddress(ip);
+  if (!cleanId || !cleanIp) return false;
+
+  const activeIps = activeDeviceIps.get(cleanId);
+  if (activeIps && activeIps.size > 0 && !activeIps.has(cleanIp)) {
+    return true;
+  }
+  const knownIps = knownDeviceIps.get(cleanId);
+  if (knownIps && knownIps.size > 0 && !knownIps.has(cleanIp)) {
+    return true;
+  }
+  return false;
+}
+
+function registerActiveDeviceIp(deviceId, ip, options = {}) {
+  if (!deviceId || !ip) return false;
+  const cleanId = String(deviceId).trim();
+  const cleanIp = normalizeIpAddress(ip);
+  if (!cleanId || !cleanIp) return false;
+
+  const allowOverride = Boolean(options && options.allowHostOverride);
+  if (!allowOverride && isDeviceIdBoundToOtherIp(cleanId, cleanIp)) {
+    return false;
+  }
+
   let ips = activeDeviceIps.get(cleanId);
   if (!ips) {
     ips = new Set();
@@ -51,12 +79,13 @@ function registerActiveDeviceIp(deviceId, ip) {
     knownDeviceIps.set(cleanId, known);
   }
   known.add(cleanIp);
+  return true;
 }
 
 function unregisterActiveDeviceIp(deviceId, ip) {
   if (!deviceId || !ip) return;
   const cleanId = String(deviceId).trim();
-  const cleanIp = String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+  const cleanIp = normalizeIpAddress(ip);
   const ips = activeDeviceIps.get(cleanId);
   if (ips) {
     ips.delete(cleanIp);
@@ -92,8 +121,7 @@ function getNormalizedRemoteAddress(req) {
   } else if (req.connection && req.connection.remoteAddress) {
     remote = req.connection.remoteAddress;
   }
-  remote = String(remote || '').trim().toLowerCase();
-  return remote.replace(/^::ffff:/, '');
+  return normalizeIpAddress(remote);
 }
 
 /**
@@ -515,6 +543,7 @@ module.exports = {
   resetPinAttempts,
   getPinLockoutInfo,
   verifyPinTimingSafe,
+  isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
   getClientDeviceId,

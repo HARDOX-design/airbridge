@@ -17,6 +17,7 @@ after(async () => {
 const { app, server, stateStore, UPLOADS_DIR } = require('../index');
 const {
   isAllowedBrowserOrigin,
+  isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
   getClientDeviceId,
@@ -636,6 +637,185 @@ describe('Security Loophole Regression Tests', () => {
       try { fs.unlinkSync(jsonPath); } catch (_) {}
       try { fs.unlinkSync(jpgPath); } catch (_) {}
       await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('refuses cross-IP device ID binding in registerActiveDeviceIp while preserving same-IP normalization', () => {
+    const devId = 'dev_exclusive_bind_unit';
+    assert.equal(registerActiveDeviceIp(devId, '192.168.50.10'), true);
+    // Same IP (including IPv4-mapped IPv6 form) is allowed
+    assert.equal(registerActiveDeviceIp(devId, '::ffff:192.168.50.10'), true);
+    assert.equal(isDeviceIdBoundToOtherIp(devId, '192.168.50.10'), false);
+
+    // Distinct IP is refused and does not mutate activeDeviceIps or knownDeviceIps
+    assert.equal(isDeviceIdBoundToOtherIp(devId, '192.168.50.20'), true);
+    assert.equal(registerActiveDeviceIp(devId, '192.168.50.20'), false);
+    assert.equal(getClientDeviceId({
+      socket: { remoteAddress: '192.168.50.20' },
+      headers: { 'x-airbridge-device-id': devId },
+      query: {},
+    }), null);
+
+    // Offline protection remains enforced via knownDeviceIps after unregistering active socket
+    unregisterActiveDeviceIp(devId, '192.168.50.10');
+    assert.equal(isDeviceIdBoundToOtherIp(devId, '192.168.50.20'), true);
+    assert.equal(registerActiveDeviceIp(devId, '192.168.50.20'), false);
+    assert.equal(registerActiveDeviceIp(devId, '192.168.50.10'), true);
+    unregisterActiveDeviceIp(devId, '192.168.50.10');
+  });
+
+  it('blocks WebSocket device ID spoofing from a second IP and preserves targeted file isolation', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    state.officeSecurity.enabled = false;
+    state.officeSecurity.requireApproval = false;
+
+    const markerName = 'ws_ip_bind_marker.txt';
+    const markerPath = path.join(UPLOADS_DIR, markerName);
+    fs.writeFileSync(markerPath, 'targeted-secret-marker');
+
+    const httpRequestFromIp = (localAddress, reqPath, options = {}) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        localAddress,
+        path: reqPath,
+        method: options.method || 'GET',
+        headers: options.headers || {},
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({
+          status: res.statusCode,
+          body: Buffer.concat(chunks).toString('utf8'),
+        }));
+      });
+      req.on('error', reject);
+      if (options.body) req.write(options.body);
+      req.end();
+    });
+
+    let peerAWs1 = null;
+    let peerAWs2 = null;
+    let peerBWs = null;
+
+    try {
+      // 1. Peer A (127.0.0.1) connects via WebSocket as dev_peer_a_iso
+      const peerAId = 'dev_peer_a_iso';
+      peerAWs1 = await new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA`, {
+          localAddress: '127.0.0.1',
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        sock.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'init') {
+            assert.equal(msg.clientId, peerAId);
+            resolve(sock);
+          }
+        });
+        sock.on('error', reject);
+      });
+
+      // Same-IP second tab for Peer A succeeds
+      peerAWs2 = await new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA-Tab2`, {
+          localAddress: '127.0.0.1',
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        sock.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'init') {
+            assert.equal(msg.clientId, peerAId);
+            resolve(sock);
+          }
+        });
+        sock.on('error', reject);
+      });
+
+      stateStore.setTargetedFile(markerName, {
+        recipientIds: [peerAId],
+        maxDownloads: 5,
+        downloadCount: 0,
+        expiresAt: Date.now() + 60000,
+      });
+
+      // 2. Peer B (127.0.0.2) is blocked from downloading targeted file before WS attempt
+      const beforeRes = await httpRequestFromIp('127.0.0.2', `/api/files/${markerName}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': peerAId,
+        },
+      });
+      assert.equal(beforeRes.status, 403);
+
+      // 3. Peer B (127.0.0.2) attempts WebSocket connection with Peer A's device ID -> rejected
+      const peerBOutcome = await new Promise((resolve) => {
+        let gotInit = false;
+        let upgradeStatus = null;
+        peerBWs = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerB`, {
+          localAddress: '127.0.0.2',
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        peerBWs.on('unexpected-response', (_req, res) => {
+          upgradeStatus = res.statusCode;
+          res.resume();
+          resolve({ gotInit, upgradeStatus });
+        });
+        peerBWs.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'init' && msg.clientId === peerAId) gotInit = true;
+        });
+        peerBWs.on('close', (code) => {
+          resolve({ gotInit, upgradeStatus, code });
+        });
+        peerBWs.on('error', () => {});
+      });
+      assert.equal(peerBOutcome.gotInit, false);
+      assert.equal(peerBOutcome.upgradeStatus, 403);
+      assert.equal(isDeviceIdBoundToOtherIp(peerAId, '127.0.0.2'), true);
+
+      // 4. Peer B (127.0.0.2) still gets HTTP 403 on targeted file download and /api/office/verify-pin
+      const afterFileRes = await httpRequestFromIp('127.0.0.2', `/api/files/${markerName}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': peerAId,
+        },
+      });
+      assert.equal(afterFileRes.status, 403);
+
+      const verifyPinRes = await httpRequestFromIp('127.0.0.2', '/api/office/verify-pin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': peerAId,
+        },
+        body: JSON.stringify({ pin: '', deviceId: peerAId, deviceName: 'PeerB' }),
+      });
+      assert.equal(verifyPinRes.status, 403);
+
+      // Peer A (127.0.0.1) can still download its targeted file
+      const peerAFileRes = await httpRequestFromIp('127.0.0.1', `/api/files/${markerName}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': peerAId,
+        },
+      });
+      assert.equal(peerAFileRes.status, 200);
+      assert.equal(peerAFileRes.body, 'targeted-secret-marker');
+    } finally {
+      try { peerAWs1?.terminate(); } catch (_) {}
+      try { peerAWs2?.terminate(); } catch (_) {}
+      try { peerBWs?.terminate(); } catch (_) {}
+      stateStore.removeTargetedFile(markerName);
+      try { fs.unlinkSync(markerPath); } catch (_) {}
+      state.officeSecurity = prevSec;
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });
