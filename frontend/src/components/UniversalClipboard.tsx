@@ -12,23 +12,25 @@ import { getAuthHeaders } from '../utils/device';
 interface UniversalClipboardProps {
   items: ClipboardItem[];
   onSendClipboard: (text: string) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onClearClipboard?: () => Promise<boolean> | void;
-  isHost?: boolean;
   isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
   hostLabel?: string;
+  isHost?: boolean;
   showToast: (msg: string) => void;
 }
 
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   items,
   onSendClipboard,
+  onPasteFiles,
   onClearClipboard,
-  isHost = false,
   isMac,
   isWindows = false,
   hostLabel,
+  isHost = false,
   showToast,
 }) => {
   const [inputText, setInputText] = useState('');
@@ -72,6 +74,11 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       });
       if (res.ok) {
         showToast(`Opened on ${resolvedHostLabel}`);
+      } else if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        showToast(data?.error || `Only ${resolvedHostLabel} can open URLs in the host browser`);
+      } else {
+        showToast(`Failed to open on ${resolvedHostLabel}`);
       }
     } catch (e) {
       showToast('Failed to trigger browser');
@@ -93,7 +100,14 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           <textarea
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder="Paste text, links, code snippets, or Wi-Fi credentials to sync..."
+            onPaste={(e) => {
+              if (onPasteFiles?.(e.clipboardData)) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.nativeEvent.stopPropagation();
+              }
+            }}
+            placeholder="Paste text, links, screenshots, or code snippets to sync..."
             rows={3}
             className="ab-input p-3.5 text-sm resize-none"
             onKeyDown={(e) => {
@@ -207,7 +221,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         )}
                       </button>
 
-                      {item.isUrl && (
+                      {isHost && item.isUrl && (
                         <button
                           onClick={() => handleOpenRemoteMacUrl(item.text)}
                           className="ab-btn ab-btn-ghost h-8 px-3 text-xs"

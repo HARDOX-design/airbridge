@@ -53,6 +53,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     ? `${baseUrl}/?pin=${encodeURIComponent(officePin)}`
     : baseUrl;
 
+  const qrLabel = currentUrl
+    ? `QR code to connect to AirBridge at ${currentUrl}`
+    : 'QR code to connect to AirBridge';
+
   const handleCopy = async () => {
     const success = await copyToClipboard(currentUrl);
     if (success) {
@@ -116,6 +120,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 size={180}
                 level="H"
                 includeMargin={true}
+                title={qrLabel}
+                aria-label={qrLabel}
               />
             </div>
 

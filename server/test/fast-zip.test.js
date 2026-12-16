@@ -150,4 +150,86 @@ describe('Fast Stored ZIP Streamer', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('aborts ZIP streaming and destroys active file streams on premature response close without req aborted listeners', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-abortzip-test-'));
+    const srcDir = path.join(tmpDir, 'payload');
+    fs.mkdirSync(srcDir, { recursive: true });
+    // >4MB incompressible file ensures streaming ReadStream path in both stored and compressed streamers
+    const mediaBuf = Buffer.alloc(6 * 1024 * 1024, 0x5a);
+    fs.writeFileSync(path.join(srcDir, 'clip.mp4'), mediaBuf);
+
+    const entries = collectArchiveEntriesFast(srcDir, 'payload');
+    assert.equal(entries.length, 1);
+
+    try {
+      for (const streamer of [streamStoredZipResponse, streamCompressedZipResponse]) {
+        const createdStreams = [];
+        const origCreateReadStream = fs.createReadStream;
+        const mock = t.mock.method(fs, 'createReadStream', (...args) => {
+          const rs = origCreateReadStream.apply(fs, args);
+          createdStreams.push(rs);
+          return rs;
+        });
+
+        try {
+          const req = new EventEmitter();
+          req.method = 'GET';
+
+          const res = new EventEmitter();
+          res.headersSent = false;
+          res.destroyed = false;
+          res.writableEnded = false;
+          res.setHeader = () => {};
+
+          let endCalled = false;
+          res.end = () => {
+            endCalled = true;
+            res.writableEnded = true;
+          };
+
+          let bytesWritten = 0;
+          let closedEarly = false;
+          res.write = (chunk) => {
+            assert.equal(req.listenerCount('aborted'), 0);
+            bytesWritten += chunk.length;
+            if (!closedEarly && createdStreams.length > 0) {
+              closedEarly = true;
+              res.destroyed = true;
+              res.emit('close');
+            }
+            return true;
+          };
+
+          let streamErr = null;
+          try {
+            await streamer(entries, req, res);
+          } catch (err) {
+            streamErr = err;
+          }
+
+          if (streamErr) {
+            assert.ok(
+              streamErr.code === 'ERR_STREAM_PREMATURE_CLOSE' ||
+                streamErr.message === 'Response closed' ||
+                streamErr.message === 'Stream aborted',
+              `Unexpected stream error: ${streamErr.code || streamErr.message}`,
+            );
+          }
+
+          assert.equal(closedEarly, true);
+          assert.equal(req.listenerCount('aborted'), 0);
+          assert.equal(res.listenerCount('close'), 0);
+          assert.equal(endCalled, false);
+          assert.ok(bytesWritten < mediaBuf.length, `Expected early abort, wrote ${bytesWritten} bytes`);
+          assert.ok(createdStreams.length >= 1, 'Expected at least one active ReadStream');
+          assert.ok(createdStreams.every((rs) => rs.destroyed), 'Expected all active ReadStreams to be destroyed');
+        } finally {
+          mock.mock.restore();
+        }
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

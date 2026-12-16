@@ -71,7 +71,9 @@ function probeAirBridge(deadline) {
         }
       });
       response.on('error', () => finish('occupied'));
-      response.on('aborted', () => finish('occupied'));
+      response.on('close', () => {
+        if (!response.complete) finish('occupied');
+      });
     });
     const timeout = setTimeout(() => {
       finish('occupied');

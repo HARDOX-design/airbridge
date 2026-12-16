@@ -23,25 +23,17 @@ function setRunning(value) {
   openButton.hidden = !value;
 }
 
-function sendNativeMessage(action) {
-  return new Promise((resolve, reject) => {
-    try {
-      chrome.runtime.sendNativeMessage('com.airbridge.host', { action }, response => {
-        const runtimeError = chrome.runtime.lastError;
-        if (runtimeError) {
-          reject(new Error('AirBridge host setup is missing. Run install-host-macos.command from the extension folder.'));
-          return;
-        }
-        if (!response || response.ok !== true) {
-          reject(new Error(response?.error || 'AirBridge could not complete that action.'));
-          return;
-        }
-        resolve(response);
-      });
-    } catch {
-      reject(new Error('AirBridge host setup is missing. Run install-host-macos.command from the extension folder.'));
-    }
-  });
+async function sendNativeMessage(action) {
+  let response;
+  try {
+    response = await chrome.runtime.sendNativeMessage('com.airbridge.host', { action });
+  } catch {
+    throw new Error('AirBridge host setup is missing. Run install-host-macos.command from the extension folder.');
+  }
+  if (!response || response.ok !== true) {
+    throw new Error(response?.error || 'AirBridge could not complete that action.');
+  }
+  return response;
 }
 
 function setExtensionEnabled(value) {

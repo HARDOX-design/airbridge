@@ -15,6 +15,7 @@ interface PeerChatProps {
   deviceName: string;
   chatMessages: ChatMessage[];
   onSendMessage: (text: string) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
   onClearChat?: () => Promise<boolean> | void;
   isHost?: boolean;
@@ -31,9 +32,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   deviceName,
   chatMessages,
   onSendMessage,
+  onPasteFiles,
   onRingDevice,
   onClearChat,
-  isHost,
+  isHost: isHostProp,
   showToast,
   isMac,
   isWindows = false,
@@ -44,7 +46,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  const canClearChat = Boolean(isHost ?? serverInfo?.isHost);
+  const isHost = Boolean(isHostProp ?? serverInfo?.isHost);
+  const canClearChat = isHost;
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
 
   useEffect(() => {
@@ -94,6 +97,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       });
       if (res.ok) {
         showToast(`Opened on ${hostLabel}`);
+      } else if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
       } else {
         showToast(`Failed to open on ${hostLabel}`);
       }
@@ -266,7 +272,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               >
                                 {copiedId === `url-${msg.id}` ? 'Copied' : 'Copy'}
                               </button>
-                              {!isMac && !isWindows && (
+                              {isHost && (
                                 <button
                                   onClick={() => handleOpenRemoteUrl(detectedUrl)}
                                   className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500 text-white"
@@ -307,7 +313,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Message, link, or snippet..."
+              onPaste={(e) => {
+                if (onPasteFiles?.(e.clipboardData)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.nativeEvent.stopPropagation();
+                }
+              }}
+              placeholder="Message, link, or paste a screenshot..."
               className="ab-input flex-1 h-10 px-3.5 text-sm"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
