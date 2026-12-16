@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, ShieldCheck } from 'lucide-react';
 import type { TraversedFile } from '../utils/folderUpload';
+import { formatByteCount } from '../utils/formatDuration';
 import { M3FolderIcon, M3AirDropIcon } from './M3Icons';
 import { AccessibleModal } from './AccessibleModal';
 
@@ -10,14 +11,6 @@ export interface FolderBeamModalProps {
   files: TraversedFile[];
   onConfirm: (selectedFiles: TraversedFile[]) => void;
   onClose: () => void;
-}
-
-function formatBytes(bytes: number): string {
-  if (!bytes || bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
 export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
@@ -99,7 +92,7 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                     {files.length.toLocaleString()} files
                   </p>
                   <p className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                    {formatBytes(totalBytes)}
+                    {formatByteCount(totalBytes)}
                   </p>
                 </div>
               </div>

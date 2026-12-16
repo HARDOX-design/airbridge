@@ -22,7 +22,10 @@ fi
 # Check if server is already running
 if ! curl -s http://localhost:5050/api/info > /dev/null 2>&1; then
     # Start server in background
-    AUTO_OPEN=false "$NODE_BIN" server/index.js > /tmp/airbridge.log 2>&1 &
+    LOG_DIR="$HOME/Library/Logs/AirBridge"
+    mkdir -p "$LOG_DIR"
+    chmod 700 "$LOG_DIR"
+    AUTO_OPEN=false "$NODE_BIN" server/index.js > "$LOG_DIR/airbridge.log" 2>&1 &
     
     # Wait up to 5s for server to start
     for i in {1..20}; do

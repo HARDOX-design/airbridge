@@ -27,7 +27,7 @@ import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
 import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
-import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -218,14 +218,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const formatBytes = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  };
-
   const getFileBadge = (name: string, isDirectory?: boolean) => {
     if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
     const ext = name.split('.').pop()?.toLowerCase();
@@ -283,7 +275,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           </h2>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
-            {allFiles.length > 0 ? ` · ${formatBytes(totalVaultSize)}` : ''}
+            {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
           </span>
           <span className="hidden md:inline text-xs font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
             · {vaultPathLabel}
@@ -313,7 +305,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               ) : (
                 <Download className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>Download All ({formatBytes(totalVaultSize)})</span>
+              <span>Download All ({formatByteCount(totalVaultSize)})</span>
             </button>
           )}
 
@@ -590,10 +582,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       <span>·</span>
                       {isDirectory ? (
                         <span className="truncate">
-                          {file.fileCount || 0} items · {formatBytes(file.size)}
+                          {file.fileCount || 0} items · {formatByteCount(file.size)}
                         </span>
                       ) : (
-                        <span>{formatBytes(file.size)}</span>
+                        <span>{formatByteCount(file.size)}</span>
                       )}
                       {timing && (
                         <>
@@ -716,7 +708,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full"
                       style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
                     >
-                      {formatBytes(file.size)}
+                      {formatByteCount(file.size)}
                     </span>
                   </div>
                 )}
@@ -738,8 +730,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
                       {badge.label} ·{' '}
                       {isDirectory
-                        ? `${file.fileCount || 0} items · ${formatBytes(file.size)}`
-                        : formatBytes(file.size)}
+                        ? `${file.fileCount || 0} items · ${formatByteCount(file.size)}`
+                        : formatByteCount(file.size)}
                       {cardTiming ? ` · ${cardTiming.kind === 'upload' ? 'Up' : 'Down'} ${formatDurationMs(cardTiming.durationMs)}` : ''}
                     </p>
                   </div>

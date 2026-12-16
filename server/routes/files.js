@@ -1328,7 +1328,7 @@ function createFilesRouter(options) {
   // Raw file preview (sandboxed CSP + attachment fallback for scripting types)
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
 
-  async function streamZipFiltered(req, res, dirPath, downloadFilename, nativeZipArgs, nativeCwd, enforceNonEmpty = false) {
+  async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false) {
     const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
     const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
     let { permitted, excludedCount } = (isHost || !hasTargeted)
@@ -1441,8 +1441,6 @@ function createFilesRouter(options) {
       res,
       folderPath,
       folderName,
-      ['-0', '-q', '-r', '-', '--', folderName],
-      path.dirname(folderPath),
       true
     );
   });
@@ -1454,8 +1452,6 @@ function createFilesRouter(options) {
       res,
       UPLOADS_DIR,
       'AirBridge_Files',
-      ['-0', '-q', '-r', '-', '.', '-x', '.*', '*/.*', '.chunks_temp/*'],
-      UPLOADS_DIR,
       false
     );
   });
@@ -1614,7 +1610,6 @@ function createFilesRouter(options) {
   router.delete('/files/bulk-delete', handleBulkDeleteFilesRequest);
 
   router.delete(/^\/files\/(.*)/, handleDeleteFileRequest);
-  router.delete('/files/{*filename}', handleDeleteFileRequest);
   router.post('/files/delete', handleDeleteFileRequest);
 
   // System File Manager Reveal
@@ -1680,7 +1675,6 @@ function createFilesRouter(options) {
   };
 
   router.post('/open-in-finder', handleRevealInFileManager);
-  router.post('/reveal-file', handleRevealInFileManager);
 
   // Open URL on host browser (host-only)
   router.post('/open-url', (req, res) => {

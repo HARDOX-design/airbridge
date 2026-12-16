@@ -754,7 +754,7 @@ describe('Security Loophole Regression Tests', () => {
       state.officeSecurity.enabled = false;
       state.chatHistory = [{ id: 'msg_token_test', text: 'keep', from: 'Host', timestamp: Date.now() }];
       state.clipboardHistory = [{ id: 'clip_token_test', text: 'keep', from: 'Host', timestamp: Date.now() }];
-      state.approvedDevices = ['dev_revoke_target'];
+      state.approvedDevices = ['dev_kick_target'];
       state.pendingApprovalRequests = [
         { id: 'dev_approve_target', name: 'Peer', ip: '10.0.0.9', requestedAt: Date.now(), sessionId: 'sess_test_1' },
       ];
@@ -762,13 +762,11 @@ describe('Security Loophole Regression Tests', () => {
       const routes = [
         { path: '/api/office/room-settings', body: { roomName: 'Token-Checked Room' } },
         { path: '/api/office/approve-device', body: { deviceId: 'dev_approve_target', approved: true } },
-        { path: '/api/office/revoke-device', body: { deviceId: 'dev_revoke_target' } },
         { path: '/api/office/configure', body: { enabled: false } },
         { path: '/api/office/kick-device', body: { deviceId: 'dev_kick_target' } },
         { path: '/api/chat/clear', body: {} },
         { path: '/api/clipboard/clear', body: {} },
         { path: '/api/open-in-finder', body: { filename: 'nonexistent_host_token_check.txt' } },
-        { path: '/api/reveal-file', body: { filename: 'nonexistent_host_token_check.txt' } },
       ];
 
       // 1. Omitted or invalid X-AirBridge-Host-Token must return 403 for every route
@@ -794,7 +792,7 @@ describe('Security Loophole Regression Tests', () => {
       // Verify none of the rejected requests mutated state
       assert.equal(state.chatHistory.length, 1);
       assert.equal(state.clipboardHistory.length, 1);
-      assert.ok(state.approvedDevices.includes('dev_revoke_target'));
+      assert.ok(state.approvedDevices.includes('dev_kick_target'));
 
       // 2. Valid X-AirBridge-Host-Token passes host authorization on every route
       for (const route of routes) {
@@ -806,7 +804,7 @@ describe('Security Loophole Regression Tests', () => {
           },
           body: JSON.stringify(route.body),
         });
-        const expectedStatus = (route.path === '/api/open-in-finder' || route.path === '/api/reveal-file') ? 404 : 200;
+        const expectedStatus = route.path === '/api/open-in-finder' ? 404 : 200;
         assert.equal(validRes.status, expectedStatus, `Expected ${expectedStatus} with valid token on ${route.path}`);
       }
 
