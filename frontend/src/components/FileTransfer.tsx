@@ -24,6 +24,7 @@ import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { InteractiveSurface } from './InteractiveSurface';
 import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
@@ -530,6 +531,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
+            const canPreview = isPreviewableFile(file.name, isDirectory);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const isThisDownloading = downloadingName === downloadKey;
@@ -568,16 +570,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     )}
                   </div>
 
-                  <div
-                    onClick={() => {
-                      if (isPreviewableFile(file.name, isDirectory)) setPreviewFile(file);
-                    }}
-                    className={`min-w-0 flex-1 ${isPreviewableFile(file.name, isDirectory) ? 'cursor-pointer' : ''}`}
+                  <InteractiveSurface
+                    onClick={canPreview ? () => setPreviewFile(file) : undefined}
+                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    className="min-w-0 flex-1 rounded-lg"
                   >
-                    <p className="font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                    <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                       {file.name}
-                    </p>
-                    <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    </span>
+                    <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
                       <span>{badge.label}</span>
                       <span>·</span>
                       {isDirectory ? (
@@ -596,8 +597,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           </span>
                         </>
                       )}
-                    </div>
-                  </div>
+                    </span>
+                  </InteractiveSurface>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
@@ -652,6 +653,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
+            const canPreview = isPreviewableFile(file.name, isDirectory);
             const isImg = isImageFile(file.name, isDirectory) && !brokenImages.has(file.name);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
@@ -670,9 +672,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               >
                 {/* Uniform Visual Top Preview Area (Thumbnail or Folder/File Emblem) */}
                 {isImg ? (
-                  <div
-                    onClick={() => setPreviewFile(file)}
-                    className="relative w-full h-28 mb-3 rounded-lg overflow-hidden cursor-pointer bg-black/5 dark:bg-black/20"
+                  <InteractiveSurface
+                    onClick={canPreview ? () => setPreviewFile(file) : undefined}
+                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    className="relative block w-full h-28 mb-3 rounded-lg overflow-hidden bg-black/5 dark:bg-black/20"
                     style={{ border: '1px solid var(--border)' }}
                   >
                     <img
@@ -688,15 +691,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         });
                       }}
                     />
-                  </div>
+                  </InteractiveSurface>
                 ) : (
-                  <div
-                    onClick={() => {
-                      if (isPreviewableFile(file.name, isDirectory)) setPreviewFile(file);
-                    }}
-                    className={`relative w-full h-28 mb-3 rounded-lg flex flex-col items-center justify-center gap-1.5 ${
-                      isPreviewableFile(file.name, isDirectory) ? 'cursor-pointer' : ''
-                    }`}
+                  <InteractiveSurface
+                    onClick={canPreview ? () => setPreviewFile(file) : undefined}
+                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    className="relative w-full h-28 mb-3 rounded-lg flex flex-col items-center justify-center gap-1.5"
                     style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
                   >
                     {isDirectory ? (
@@ -710,7 +710,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     >
                       {formatByteCount(file.size)}
                     </span>
-                  </div>
+                  </InteractiveSurface>
                 )}
 
                 <div className="flex items-center gap-2.5 min-w-0">
