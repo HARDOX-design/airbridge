@@ -28,22 +28,23 @@ const isMobile =
 
 function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): number {
   if (mobileMode) {
-    if (fileSize >= 64 * 1024 * 1024) return 4 * 1024 * 1024; // 4MB slices
-    if (fileSize >= 16 * 1024 * 1024) return 2 * 1024 * 1024; // 2MB slices
-    return 1024 * 1024; // 1MB slices keep all 6 mobile sockets evenly loaded
+    if (fileSize >= 256 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB slices maximize mobile TCP throughput
+    if (fileSize >= 64 * 1024 * 1024) return 8 * 1024 * 1024;   // 8MB slices
+    if (fileSize >= 16 * 1024 * 1024) return 4 * 1024 * 1024;   // 4MB slices
+    return 2 * 1024 * 1024; // 2MB slices
   }
-  if (fileSize >= 10 * 1024 * 1024 * 1024) return 32 * 1024 * 1024;
-  if (fileSize >= 1024 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB slices keep all 6 workers balanced
-  if (fileSize >= 256 * 1024 * 1024) return 8 * 1024 * 1024;   // 8MB slices
-  if (fileSize >= 64 * 1024 * 1024) return 4 * 1024 * 1024;    // 4MB slices
-  return 2 * 1024 * 1024; // 2MB slices
+  if (fileSize >= 2 * 1024 * 1024 * 1024) return 64 * 1024 * 1024; // 64MB slices for multi-GB transfers
+  if (fileSize >= 512 * 1024 * 1024) return 32 * 1024 * 1024;      // 32MB slices
+  if (fileSize >= 128 * 1024 * 1024) return 16 * 1024 * 1024;      // 16MB slices
+  if (fileSize >= 32 * 1024 * 1024) return 8 * 1024 * 1024;        // 8MB slices
+  return 4 * 1024 * 1024; // 4MB slices
 }
 
 const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Desktop & Mobile
 const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;   // 2MB threshold for full 6-channel mobile speed
 const MOBILE_MAX_BLOB_SIZE = 256 * 1024 * 1024;     // 256MB incremental Blob cap on mobile
 const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;  // 4MB threshold for desktop LAN acceleration
-const DESKTOP_DISK_MIN_SIZE = 256 * 1024 * 1024;    // 256MB threshold for direct disk write when available
+const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024;     // 64MB threshold for direct disk write when available
 const DESKTOP_MAX_BLOB_SIZE = 768 * 1024 * 1024;    // 768MB incremental Blob cap when save picker unavailable
 
 function toCompressedRangeUrl(url: string): string {
@@ -120,9 +121,9 @@ async function fetchRangePartsStreamed(
         throw new Error('Server returned an unexpected byte range');
       }
 
-      // On mobile or <= 4MB slices, C++ response.arrayBuffer() avoids hundreds of JS reader microtasks
+      // Use native C++ response.arrayBuffer() on mobile or <=32MB slices to avoid JS reader microtask overhead
       const expectedLen = end - start + 1;
-      if (!isMobile && expectedLen > 4 * 1024 * 1024 && response.body && typeof response.body.getReader === 'function') {
+      if (!isMobile && expectedLen > 32 * 1024 * 1024 && response.body && typeof response.body.getReader === 'function') {
         const reader = response.body.getReader();
         // Copy each received chunk directly into its destination, releasing
         // network buffers sooner and avoiding a later range-sized allocation.
@@ -259,12 +260,19 @@ async function downloadParallelToDisk(
 ): Promise<boolean> {
   const writable = await handle.createWritable();
   let writeChain: Promise<void> = Promise.resolve();
+  let pendingWriteCount = 0;
   const queueDiskWrite = (position: number, data: ArrayBuffer) => {
     const view = new Uint8Array(data);
-    writeChain = writeChain.then(() =>
-      writable.write({ type: 'write', position, data: view })
-    );
-    return writeChain;
+    pendingWriteCount++;
+    const p = (writeChain = writeChain.then(async () => {
+      try {
+        await writable.write({ type: 'write', position, data: view });
+      } finally {
+        pendingWriteCount--;
+      }
+    }));
+    // Only backpressure the network worker if > 3 slices are already queued for SSD write
+    return pendingWriteCount > 3 ? p : Promise.resolve();
   };
 
   try {
@@ -283,6 +291,107 @@ async function downloadParallelToDisk(
     try { await writable.abort?.(); } catch {}
     throw err;
   }
+}
+
+interface ManifestFile {
+  relativePath: string;
+  size: number;
+  url: string;
+}
+
+async function getOrCreateSubdir(rootDir: any, parts: string[]): Promise<any> {
+  let curr = rootDir;
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') continue;
+    curr = await curr.getDirectoryHandle(part, { create: true });
+  }
+  return curr;
+}
+
+/**
+ * LocalSend-style direct folder download via File System Access showDirectoryPicker:
+ * streams individual files straight into their local folder hierarchy with zero ZIP/unzip overhead.
+ */
+async function downloadFolderDirect(
+  archiveUrl: string,
+  onProgress?: (info: DownloadProgressInfo) => void
+): Promise<{ status: 'done' | 'cancelled' | 'unsupported'; totalBytes: number }> {
+  if (typeof window === 'undefined' || !('showDirectoryPicker' in window)) {
+    return { status: 'unsupported', totalBytes: 0 };
+  }
+
+  const manifestPath = archiveUrl.includes('/api/download-folder/')
+    ? archiveUrl.replace('/api/download-folder/', '/api/folder-manifest/')
+    : archiveUrl.replace('/api/download-zip', '/api/folder-manifest');
+
+  const manifestRes = await fetch(manifestPath, { headers: getAuthHeaders({ Accept: 'application/json' }) });
+  if (!manifestRes.ok) {
+    return { status: 'unsupported', totalBytes: 0 };
+  }
+  const manifest = await manifestRes.json() as { folderName: string; totalBytes: number; files: ManifestFile[] };
+  if (!manifest || !Array.isArray(manifest.files) || manifest.files.length === 0) {
+    return { status: 'unsupported', totalBytes: 0 };
+  }
+
+  let pickedDir: any;
+  try {
+    pickedDir = await (window as any).showDirectoryPicker({ mode: 'readwrite' });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') return { status: 'cancelled', totalBytes: 0 };
+    return { status: 'unsupported', totalBytes: 0 };
+  }
+
+  const targetRoot = await pickedDir.getDirectoryHandle(manifest.folderName || 'AirBridge_Files', { create: true });
+  const totalBytes = Math.max(1, Number(manifest.totalBytes) || 0);
+  const loadedPerFile = new Float64Array(manifest.files.length);
+  const emitProgress = createProgressReporter(loadedPerFile, totalBytes, onProgress);
+
+  const authHeaders = getAuthHeaders({ Accept: '*/*' });
+  let cursor = 0;
+  const worker = async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= manifest.files.length) break;
+      const entry = manifest.files[idx];
+      const segments = entry.relativePath.split('/').filter(Boolean);
+      const fileName = segments.pop() || `file_${idx}`;
+      const parentDir = segments.length > 0 ? await getOrCreateSubdir(targetRoot, segments) : targetRoot;
+      const fileHandle = await parentDir.getFileHandle(fileName, { create: true });
+
+      if (entry.size >= 16 * 1024 * 1024) {
+        await downloadParallelToDisk(serverUrl(entry.url), fileHandle, entry.size, (p) => {
+          emitProgress(idx, Math.round((p.percent / 100) * entry.size));
+        });
+        emitProgress(idx, entry.size, true);
+      } else {
+        const writable = await fileHandle.createWritable();
+        try {
+          if (entry.size > 0) {
+            const resp = await fetch(serverUrl(entry.url), { headers: authHeaders });
+            if (!resp.ok) throw new Error(`Failed to fetch ${entry.relativePath}`);
+            if (resp.body && typeof resp.body.pipeTo === 'function') {
+              await resp.body.pipeTo(writable);
+            } else {
+              const buf = await resp.arrayBuffer();
+              await writable.write(buf);
+              await writable.close();
+            }
+          } else {
+            await writable.close();
+          }
+        } catch (err) {
+          try { await writable.abort?.(); } catch {}
+          throw err;
+        }
+        emitProgress(idx, entry.size, true);
+      }
+    }
+  };
+
+  const workers = Math.min(MAX_PARALLEL_RANGES, manifest.files.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  if (onProgress) onProgress({ percent: 100 });
+  return { status: 'done', totalBytes: manifest.totalBytes };
 }
 
 /**
@@ -385,6 +494,26 @@ export async function downloadFileSafely(
   const isArchiveUrl = url.includes('/api/download-folder/') || url.includes('/api/download-zip');
   let rangedTargetSize = fileSize;
   let archiveRangeReady = false;
+
+  // Desktop LocalSend-style fast path for folders: write files directly to a chosen directory with zero ZIP overhead
+  if (isArchiveUrl && !isMobile && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
+    try {
+      const directRes = await withTransferGuard(() => downloadFolderDirect(url, onProgress));
+      if (directRes.status === 'done') {
+        if (onComplete) {
+          const durationMs = Math.max(1, performance.now() - startedAt);
+          const avgSpeedMBs = directRes.totalBytes > 0
+            ? parseFloat((directRes.totalBytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
+            : undefined;
+          onComplete({ durationMs, avgSpeedMBs, mode: 'disk' });
+        }
+        return true;
+      }
+      if (directRes.status === 'cancelled') return true;
+    } catch (directErr) {
+      console.warn('Direct folder download failed, falling back to ZIP:', directErr);
+    }
+  }
 
   if (isArchiveUrl && (!fileSize || fileSize >= MOBILE_PARALLEL_MIN_SIZE)) {
     const probed = await resolveRangedArchiveSize(url);

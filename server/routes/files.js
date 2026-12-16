@@ -1353,6 +1353,61 @@ function createFilesRouter(options) {
     );
   });
 
+  // Folder manifest for direct LocalSend-style multi-stream file-by-file download (bypasses ZIP packaging)
+  async function handleFolderManifest(req, res, dirPath, folderName, enforceNonEmpty) {
+    try {
+      const ROOT = path.resolve(UPLOADS_DIR);
+      const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
+      const entries = (isHost || !hasTargeted)
+        ? await collectArchiveEntriesAsync(dirPath, '')
+        : collectPermittedArchiveEntries(dirPath, req).permitted;
+
+      if (enforceNonEmpty && !isHost && hasTargeted && entries.length === 0) {
+        return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
+      }
+
+      let totalBytes = 0;
+      const files = [];
+      for (const e of entries) {
+        const relFromVault = path.relative(ROOT, e.fullPath).replace(/\\/g, '/');
+        if (!relFromVault || relFromVault.startsWith('..') || path.isAbsolute(relFromVault)) continue;
+        const size = Number(e.size) || 0;
+        totalBytes += size;
+        files.push({
+          relativePath: String(e.archiveName || relFromVault).replace(/^\/+/, ''),
+          size,
+          url: `/api/files/${relFromVault.split('/').map(encodeURIComponent).join('/')}`,
+        });
+      }
+
+      return res.json({ folderName, totalBytes, files });
+    } catch (err) {
+      return res.status(500).json({ error: err?.message || 'Failed to build folder manifest' });
+    }
+  }
+
+  router.get(/^\/folder-manifest\/(.*)/, (req, res) => {
+    const folderRelPath = decodeURIComponent(req.params[0] || '');
+    const ROOT = path.resolve(UPLOADS_DIR);
+    const cleanRel = path.normalize(folderRelPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+    const folderPath = path.resolve(ROOT, cleanRel);
+    const rel = path.relative(ROOT, folderPath);
+
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
+      return res.status(403).json({ error: 'Access denied: Invalid folder path' });
+    }
+    if (!isSafeVaultPath(ROOT, folderPath)) return res.status(403).json({ error: 'Forbidden' });
+    if (!fs.existsSync(folderPath)) return res.status(404).json({ error: 'Folder not found' });
+    if (!fs.statSync(folderPath).isDirectory()) return res.status(400).json({ error: 'Not a directory' });
+
+    return handleFolderManifest(req, res, folderPath, path.basename(folderPath), true);
+  });
+
+  router.get('/folder-manifest', (req, res) => {
+    return handleFolderManifest(req, res, UPLOADS_DIR, 'AirBridge_Files', false);
+  });
+
   // Delete files/folders
   function resolveVaultDeleteTarget(targetName) {
     const ROOT = path.resolve(UPLOADS_DIR);
