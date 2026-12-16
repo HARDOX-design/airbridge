@@ -47,10 +47,31 @@ const DESKTOP_DISK_MIN_SIZE = 256 * 1024 * 1024;    // 256MB threshold for direc
 const DESKTOP_MAX_BLOB_SIZE = 768 * 1024 * 1024;    // 768MB incremental Blob cap when save picker unavailable
 
 function toCompressedRangeUrl(url: string): string {
+  const isArchive = url.includes('/api/download-folder/') || url.includes('/api/download-zip');
+  if (isArchive) {
+    return url.includes('compress=') ? url : `${url}${url.includes('?') ? '&' : '?'}compress=0`;
+  }
   const ranged = url.replace('/api/files/', '/api/files-ranged/');
   return ranged.includes('compress=')
     ? ranged
     : `${ranged}${ranged.includes('?') ? '&' : '?'}compress=1`;
+}
+
+async function resolveRangedArchiveSize(url: string): Promise<{ size: number; acceptsRanges: boolean } | null> {
+  try {
+    const rangedUrl = toCompressedRangeUrl(url);
+    const res = await fetch(rangedUrl, {
+      method: 'HEAD',
+      headers: getAuthHeaders({ Accept: '*/*' }),
+    });
+    if (!res.ok) return null;
+    const len = Number(res.headers.get('content-length'));
+    const acceptRanges = (res.headers.get('accept-ranges') || '').toLowerCase() === 'bytes';
+    if (!Number.isFinite(len) || len <= 0 || !acceptRanges) return null;
+    return { size: len, acceptsRanges: true };
+  } catch {
+    return null;
+  }
 }
 
 function concatUint8Arrays(chunks: Uint8Array[], totalLength: number): ArrayBuffer {
@@ -361,17 +382,29 @@ export async function downloadFileSafely(
   }
 
   const isSingleFileUrl = url.includes('/api/files/');
+  const isArchiveUrl = url.includes('/api/download-folder/') || url.includes('/api/download-zip');
+  let rangedTargetSize = fileSize;
+  let archiveRangeReady = false;
+
+  if (isArchiveUrl && (!fileSize || fileSize >= MOBILE_PARALLEL_MIN_SIZE)) {
+    const probed = await resolveRangedArchiveSize(url);
+    if (probed) {
+      rangedTargetSize = probed.size;
+      archiveRangeReady = true;
+    }
+  }
+  const supportsParallel = isSingleFileUrl || (isArchiveUrl && archiveRangeReady);
 
   if (isMobile) {
     if (
-      fileSize &&
-      fileSize >= MOBILE_PARALLEL_MIN_SIZE &&
-      fileSize <= MOBILE_MAX_BLOB_SIZE &&
-      isSingleFileUrl
+      rangedTargetSize &&
+      rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE &&
+      rangedTargetSize <= MOBILE_MAX_BLOB_SIZE &&
+      supportsParallel
     ) {
       try {
         const result = await withTransferGuard(() =>
-          downloadFileParallel(url, filename, fileSize, onProgress)
+          downloadFileParallel(url, filename, rangedTargetSize!, onProgress)
         );
         if (result) {
           reportDone('parallel');
@@ -390,16 +423,16 @@ export async function downloadFileSafely(
   if (
     typeof window !== 'undefined' &&
     'showSaveFilePicker' in window &&
-    fileSize &&
-    fileSize >= DESKTOP_DISK_MIN_SIZE &&
-    isSingleFileUrl
+    rangedTargetSize &&
+    rangedTargetSize >= DESKTOP_DISK_MIN_SIZE &&
+    supportsParallel
   ) {
     try {
       const handle = await (window as any).showSaveFilePicker({
         suggestedName: filename,
       });
       const ok = await withTransferGuard(() =>
-        downloadParallelToDisk(url, handle, fileSize, onProgress)
+        downloadParallelToDisk(url, handle, rangedTargetSize!, onProgress)
       );
       if (ok) {
         reportDone('disk');
@@ -413,14 +446,14 @@ export async function downloadFileSafely(
 
   // Tier 2 (Desktop LAN 4MB - 768MB): 6-channel parallel range acceleration with incremental Blobs
   if (
-    fileSize &&
-    fileSize >= DESKTOP_PARALLEL_MIN_SIZE &&
-    fileSize <= DESKTOP_MAX_BLOB_SIZE &&
-    isSingleFileUrl
+    rangedTargetSize &&
+    rangedTargetSize >= DESKTOP_PARALLEL_MIN_SIZE &&
+    rangedTargetSize <= DESKTOP_MAX_BLOB_SIZE &&
+    supportsParallel
   ) {
     try {
       const result = await withTransferGuard(() =>
-        downloadFileParallel(url, filename, fileSize, onProgress)
+        downloadFileParallel(url, filename, rangedTargetSize!, onProgress)
       );
       if (result) {
         reportDone('parallel');

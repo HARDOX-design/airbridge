@@ -168,8 +168,13 @@ function buildStoredZipPlan(entries) {
     const cdExtraPayload = (needCdSize64 ? 16 : 0) + (needCdOff64 ? 8 : 0);
     const cdExtraLen = cdExtraPayload > 0 ? 4 + cdExtraPayload : 0;
 
+    const dataStart = offset + localHeaderLen;
+    const dataEnd = dataStart + size;
+    const endOffset = dataEnd + descLen;
+
     plan.push({
       fullPath: e.fullPath,
+      mtimeMs: e.mtimeMs || 0,
       nameBuf,
       sizeNum,
       size,
@@ -178,6 +183,9 @@ function buildStoredZipPlan(entries) {
       method: 0,
       hasDescriptor: true,
       offset,
+      dataStart,
+      dataEnd,
+      endOffset,
       needZip64,
       needCdUncomp64: needCdSize64,
       needCdComp64: needCdSize64,
@@ -188,7 +196,7 @@ function buildStoredZipPlan(entries) {
       crc: 0,
     });
 
-    offset += localHeaderLen + size + descLen;
+    offset = endOffset;
     cdSize += 46n + BigInt(nameBuf.length) + BigInt(cdExtraLen);
   }
 
@@ -375,18 +383,120 @@ function buildCentralDirectoryBuffer(plan) {
   return Buffer.concat(parts);
 }
 
+const ENTRY_CRC_CACHE = new Map();
+const MAX_ENTRY_CRC_CACHE = 4096;
+
+async function computeEntryCrcAsync(item) {
+  if (item.sizeNum === 0) return 0;
+  const cacheKey = `${item.fullPath}:${item.sizeNum}:${item.mtimeMs || 0}`;
+  const cached = ENTRY_CRC_CACHE.get(cacheKey);
+  if (cached !== undefined) {
+    ENTRY_CRC_CACHE.delete(cacheKey);
+    ENTRY_CRC_CACHE.set(cacheKey, cached);
+    return cached;
+  }
+
+  let crc = 0;
+  const rs = fs.createReadStream(item.fullPath, {
+    start: 0,
+    end: item.sizeNum - 1,
+    highWaterMark: ZIP_STREAM_HWM,
+  });
+  let readBytes = 0;
+  for await (const chunk of rs) {
+    crc = zlib.crc32(chunk, crc);
+    readBytes += chunk.length;
+  }
+  if (readBytes !== item.sizeNum) {
+    throw new Error(`Entry size changed during ZIP stream: ${item.fullPath}`);
+  }
+  const finalCrc = crc >>> 0;
+  if (ENTRY_CRC_CACHE.size >= MAX_ENTRY_CRC_CACHE) {
+    const oldest = ENTRY_CRC_CACHE.keys().next().value;
+    if (oldest !== undefined) ENTRY_CRC_CACHE.delete(oldest);
+  }
+  ENTRY_CRC_CACHE.set(cacheKey, finalCrc);
+  return finalCrc;
+}
+
+async function populatePlanCrcs(items, signal, concurrency = 8) {
+  const pending = items.filter((it) => it.sizeNum > 0 && it.crc === 0);
+  if (pending.length === 0) return;
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, pending.length) }, async () => {
+    while (cursor < pending.length && !signal.aborted) {
+      const item = pending[cursor++];
+      item.crc = await computeEntryCrcAsync(item);
+    }
+  });
+  await Promise.all(workers);
+}
+
+function parseSingleByteRange(rangeHeader, totalBytes) {
+  if (!rangeHeader || typeof rangeHeader !== 'string' || totalBytes <= 0n) return null;
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!m) return { invalid: true };
+  const [, rawStart, rawEnd] = m;
+  if (!rawStart && !rawEnd) return { invalid: true };
+
+  let start;
+  let end;
+  if (!rawStart) {
+    const suffixLen = BigInt(rawEnd);
+    if (suffixLen <= 0n) return { invalid: true };
+    start = suffixLen >= totalBytes ? 0n : totalBytes - suffixLen;
+    end = totalBytes - 1n;
+  } else {
+    start = BigInt(rawStart);
+    end = rawEnd ? BigInt(rawEnd) : totalBytes - 1n;
+    if (end >= totalBytes) end = totalBytes - 1n;
+  }
+  if (start < 0n || start >= totalBytes || end < start) {
+    return { invalid: true };
+  }
+  return { start, end };
+}
+
+function sliceForRange(buf, bufStart, rangeStart, rangeEnd) {
+  const bufEnd = bufStart + BigInt(buf.length) - 1n;
+  if (bufEnd < rangeStart || bufStart > rangeEnd) return null;
+  const lo = bufStart < rangeStart ? Number(rangeStart - bufStart) : 0;
+  const hi = bufEnd > rangeEnd ? Number(rangeEnd - bufStart) + 1 : buf.length;
+  return lo === 0 && hi === buf.length ? buf : buf.subarray(lo, hi);
+}
+
 /**
- * Streams an uncompressed STORED ZIP directly over an HTTP response with exact Content-Length
- * and native hardware-accelerated CRC-32 calculation.
+ * Streams an uncompressed STORED ZIP with exact Content-Length, Accept-Ranges: bytes,
+ * hardware-accelerated CRC-32, coalesced small-file writes, and 206 byte-range support.
  */
 async function streamStoredZipResponse(entries, req, res) {
   if (!HAS_NATIVE_CRC32) {
     throw new Error('zlib.crc32 unavailable on this Node runtime');
   }
 
-  const { plan, totalBytes } = buildStoredZipPlan(entries);
+  const { plan, cdOffset, totalBytes } = buildStoredZipPlan(entries);
+  const rangeSpec = req && req.headers ? parseSingleByteRange(req.headers.range, totalBytes) : null;
+
+  if (rangeSpec && rangeSpec.invalid) {
+    if (!res.headersSent) {
+      res.statusCode = 416;
+      res.setHeader('Content-Range', `bytes */${totalBytes.toString()}`);
+      res.setHeader('Content-Length', '0');
+    }
+    res.end();
+    return;
+  }
+
   if (!res.headersSent) {
-    res.setHeader('Content-Length', totalBytes.toString());
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (rangeSpec) {
+      const len = rangeSpec.end - rangeSpec.start + 1n;
+      res.statusCode = 206;
+      res.setHeader('Content-Range', `bytes ${rangeSpec.start.toString()}-${rangeSpec.end.toString()}/${totalBytes.toString()}`);
+      res.setHeader('Content-Length', len.toString());
+    } else {
+      res.setHeader('Content-Length', totalBytes.toString());
+    }
   }
   res.socket?.setNoDelay?.(true);
 
@@ -406,17 +516,103 @@ async function streamStoredZipResponse(entries, req, res) {
   };
   res.on('close', onAbort);
 
-  let cursorOffset = 0n;
+  let pendingChunks = [];
+  let pendingBytes = 0;
+  const flushCoalesced = async () => {
+    if (pendingBytes === 0) return;
+    const batch = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
+    pendingChunks = [];
+    pendingBytes = 0;
+    await writeWithBackpressure(res, batch, signal);
+  };
+  const writeCoalesced = async (buf) => {
+    if (!buf || buf.length === 0) return;
+    if (buf.length >= COALESCE_WRITE_BYTES) {
+      await flushCoalesced();
+      await writeWithBackpressure(res, buf, signal);
+      return;
+    }
+    pendingChunks.push(buf);
+    pendingBytes += buf.length;
+    if (pendingBytes >= COALESCE_WRITE_BYTES) {
+      await flushCoalesced();
+    }
+  };
+
   try {
+    if (rangeSpec) {
+      const { start: rStart, end: rEnd } = rangeSpec;
+      for (const item of plan) {
+        if (signal.aborted) break;
+        if (item.endOffset <= rStart) continue;
+        if (item.offset > rEnd) break;
+
+        if (rStart < item.dataStart && rEnd >= item.offset) {
+          const lfh = buildLocalFileHeader(item);
+          const part = sliceForRange(lfh, item.offset, rStart, rEnd);
+          await writeCoalesced(part);
+        }
+
+        if (item.sizeNum > 0 && rStart < item.dataEnd && rEnd >= item.dataStart) {
+          const fStart = rStart > item.dataStart ? Number(rStart - item.dataStart) : 0;
+          const fEnd = rEnd < item.dataEnd - 1n ? Number(rEnd - item.dataStart) : item.sizeNum - 1;
+          await flushCoalesced();
+          const rs = fs.createReadStream(item.fullPath, {
+            start: fStart,
+            end: fEnd,
+            highWaterMark: ZIP_STREAM_HWM,
+          });
+          activeReadStream = rs;
+          let streamedBytes = 0;
+          const expected = fEnd - fStart + 1;
+          for await (const chunk of rs) {
+            if (signal.aborted) break;
+            streamedBytes += chunk.length;
+            await writeWithBackpressure(res, chunk, signal);
+          }
+          activeReadStream = null;
+          if (signal.aborted) break;
+          if (streamedBytes !== expected) {
+            throw new Error(`Entry size changed during ZIP range stream: ${item.fullPath}`);
+          }
+        }
+
+        if (rStart < item.endOffset && rEnd >= item.dataEnd) {
+          if (item.sizeNum > 0 && item.crc === 0) {
+            item.crc = await computeEntryCrcAsync(item);
+          }
+          const dd = buildDataDescriptor(item);
+          const part = sliceForRange(dd, item.dataEnd, rStart, rEnd);
+          await writeCoalesced(part);
+        }
+      }
+
+      if (!signal.aborted && rEnd >= cdOffset) {
+        await populatePlanCrcs(plan, signal);
+        if (!signal.aborted) {
+          const footer = buildCentralDirectoryBuffer(plan);
+          const part = sliceForRange(footer, cdOffset, rStart, rEnd);
+          await writeCoalesced(part);
+        }
+      }
+
+      if (!signal.aborted) {
+        await flushCoalesced();
+        res.end();
+      }
+      return;
+    }
+
     for (const item of plan) {
       if (signal.aborted) break;
-      item.offset = cursorOffset;
       const lfh = buildLocalFileHeader(item);
-      await writeWithBackpressure(res, lfh, signal);
-      cursorOffset += BigInt(lfh.length);
+      await writeCoalesced(lfh);
 
       let crc = 0;
       if (item.sizeNum > 0) {
+        if (item.sizeNum >= COALESCE_WRITE_BYTES) {
+          await flushCoalesced();
+        }
         const rs = fs.createReadStream(item.fullPath, {
           start: 0,
           end: item.sizeNum - 1,
@@ -428,25 +624,29 @@ async function streamStoredZipResponse(entries, req, res) {
           if (signal.aborted) break;
           crc = zlib.crc32(chunk, crc);
           bytesReadForEntry += chunk.length;
-          await writeWithBackpressure(res, chunk, signal);
+          await writeCoalesced(chunk);
         }
         activeReadStream = null;
         if (signal.aborted) break;
         if (bytesReadForEntry !== item.sizeNum) {
           throw new Error(`Entry size changed during ZIP stream: ${item.fullPath}`);
         }
-        cursorOffset += item.size;
       }
       item.crc = crc >>> 0;
+      if (item.sizeNum > 0) {
+        const cacheKey = `${item.fullPath}:${item.sizeNum}:${item.mtimeMs || 0}`;
+        if (ENTRY_CRC_CACHE.size < MAX_ENTRY_CRC_CACHE) {
+          ENTRY_CRC_CACHE.set(cacheKey, item.crc);
+        }
+      }
       const dd = buildDataDescriptor(item);
-      await writeWithBackpressure(res, dd, signal);
-      cursorOffset += BigInt(dd.length);
-      item.endOffset = cursorOffset;
+      await writeCoalesced(dd);
     }
 
     if (!signal.aborted) {
       const footer = buildCentralDirectoryBuffer(plan);
-      await writeWithBackpressure(res, footer, signal);
+      await writeCoalesced(footer);
+      await flushCoalesced();
       res.end();
     }
   } finally {

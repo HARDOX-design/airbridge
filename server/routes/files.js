@@ -1174,9 +1174,21 @@ function createFilesRouter(options) {
       ? { permitted: null, excludedCount: 0 }
       : collectPermittedArchiveEntries(dirPath, req);
 
+    let rangeInfo = null;
+    const rawRangeHeader = req.headers && req.headers.range;
+    if (typeof rawRangeHeader === 'string') {
+      const rm = /bytes=(\d+)-(\d*)/.exec(rawRangeHeader);
+      if (rm) {
+        rangeInfo = {
+          start: parseInt(rm[1], 10),
+          end: rm[2] ? parseInt(rm[2], 10) : Number.MAX_SAFE_INTEGER,
+        };
+      }
+    }
+
     if (permitted !== null && req.method !== 'HEAD') {
       permitted = permitted.filter((entry) => {
-        const allowed = consumeTargetedDownload(req, entry.access);
+        const allowed = consumeTargetedDownload(req, entry.access, rangeInfo);
         if (!allowed) excludedCount++;
         return allowed;
       });
@@ -1194,8 +1206,9 @@ function createFilesRouter(options) {
     res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
-    // Fast path: stream selective lossless DEFLATE on remote LAN/Mobile (shrinking data 2x-4x)
-    // or zero-overhead STORED ZIP with exact Content-Length on same-host loopback.
+    // Fast path: use STORED ZIP with exact Content-Length & 206 byte ranges for Range probes,
+    // HEAD size probes (unless ?compress=1), and large (>64MB) folders so 1GB+ downloads never stall on single-core deflate.
+    // Small folders (<=64MB) on remote LAN/Mobile default to selective lossless DEFLATE unless compress=0.
     if (HAS_NATIVE_CRC32) {
       try {
         let zipEntries;
@@ -1213,10 +1226,16 @@ function createFilesRouter(options) {
           zipEntries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
         }
 
+        const totalRawBytes = zipEntries.reduce((sum, entry) => sum + (Number(entry.size) || 0), 0);
+        const LARGE_FOLDER_STORED_THRESHOLD = 64 * 1024 * 1024;
         const remoteIp = getNormalizedRemoteAddress(req);
         const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
         const compressParam = req.query && req.query.compress;
-        const useCompression = compressParam === '1' || (compressParam !== '0' && isRemoteClient);
+        const hasRange = Boolean(rangeInfo || (typeof rawRangeHeader === 'string' && rawRangeHeader.length > 0));
+        const useCompression = !hasRange && (
+          compressParam === '1' ||
+          (compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD')
+        );
 
         if (useCompression) {
           await streamCompressedZipResponse(zipEntries, req, res);

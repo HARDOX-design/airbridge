@@ -232,4 +232,63 @@ describe('Fast Stored ZIP Streamer', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('supports HTTP 206 byte ranges for parallel stored ZIP downloads matching the 200 archive byte-for-byte', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-rangezip-test-'));
+    const srcDir = path.join(tmpDir, 'bundle');
+    fs.mkdirSync(path.join(srcDir, 'sub'), { recursive: true });
+    const a = Buffer.from('alpha-'.repeat(7000));
+    const b = crypto.randomBytes(95000);
+    fs.writeFileSync(path.join(srcDir, 'empty.txt'), '');
+    fs.writeFileSync(path.join(srcDir, 'a.txt'), a);
+    fs.writeFileSync(path.join(srcDir, 'sub', 'b.bin'), b);
+
+    const entries = await collectArchiveEntriesAsync(srcDir, 'bundle');
+    const srv = http.createServer(async (req, res) => {
+      res.setHeader('Content-Type', 'application/zip');
+      await streamStoredZipResponse(entries, req, res);
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+
+    try {
+      const headRes = await fetch(`http://127.0.0.1:${port}/`, { method: 'HEAD' });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+      const totalLen = Number(headRes.headers.get('content-length'));
+      assert.ok(totalLen > a.length + b.length);
+
+      const fullRes = await fetch(`http://127.0.0.1:${port}/`);
+      assert.equal(fullRes.status, 200);
+      const fullBuf = Buffer.from(await fullRes.arrayBuffer());
+      assert.equal(fullBuf.length, totalLen);
+
+      // Request 5 parallel slices covering headers, payloads, data descriptors, and central directory
+      const sliceSize = Math.ceil(totalLen / 5);
+      const ranges = Array.from({ length: 5 }, (_, i) => {
+        const start = i * sliceSize;
+        const end = Math.min(totalLen - 1, start + sliceSize - 1);
+        return { i, start, end };
+      });
+      const parts = await Promise.all(ranges.map(async ({ start, end }) => {
+        const r = await fetch(`http://127.0.0.1:${port}/`, {
+          headers: { Range: `bytes=${start}-${end}` },
+        });
+        assert.equal(r.status, 206);
+        assert.equal(r.headers.get('content-range'), `bytes ${start}-${end}/${totalLen}`);
+        return Buffer.from(await r.arrayBuffer());
+      }));
+      const reassembled = Buffer.concat(parts);
+      assert.equal(reassembled.equals(fullBuf), true);
+
+      // Invalid range returns 416
+      const badRangeRes = await fetch(`http://127.0.0.1:${port}/`, {
+        headers: { Range: `bytes=${totalLen}-${totalLen + 10}` },
+      });
+      assert.equal(badRangeRes.status, 416);
+    } finally {
+      await new Promise((r) => srv.close(r));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
