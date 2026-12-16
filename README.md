@@ -103,7 +103,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 ### System Requirements
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
-- **Node.js**: v18.0 or newer.
+- **Node.js**: v20.0 or newer (tested in CI on Node.js 20 and 22).
 - **Network**: All devices connected to the same local Wi-Fi router, office LAN switch, or mobile hotspot.
 
 ---

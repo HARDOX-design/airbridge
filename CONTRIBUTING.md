@@ -5,7 +5,7 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
 ## Development Setup
 
 ### Prerequisites
-- Node.js 18 or newer
+- Node.js 20 or newer (tested in CI on Node.js 20 and 22)
 - npm 9 or newer
 - macOS for native host testing
 
