@@ -53,11 +53,11 @@ export interface UiPreferences {
 }
 
 export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; darkHex: string; soft: string }> = {
-  blue: { label: 'Sky Blue', hex: '#3B82F6', darkHex: '#60A5FA', soft: 'rgba(59, 130, 246, 0.10)' },
-  emerald: { label: 'Emerald', hex: '#10B981', darkHex: '#34D399', soft: 'rgba(16, 185, 129, 0.10)' },
-  violet: { label: 'Violet', hex: '#8B5CF6', darkHex: '#A78BFA', soft: 'rgba(139, 92, 246, 0.10)' },
-  amber: { label: 'Amber', hex: '#F59E0B', darkHex: '#FBBF24', soft: 'rgba(245, 158, 11, 0.10)' },
-  rose: { label: 'Rose', hex: '#F43F5E', darkHex: '#FB7185', soft: 'rgba(244, 63, 94, 0.10)' },
+  blue: { label: 'Sky Blue', hex: '#1D4ED8', darkHex: '#60A5FA', soft: 'rgba(59, 130, 246, 0.10)' },
+  emerald: { label: 'Emerald', hex: '#047857', darkHex: '#34D399', soft: 'rgba(16, 185, 129, 0.10)' },
+  violet: { label: 'Violet', hex: '#6D28D9', darkHex: '#A78BFA', soft: 'rgba(139, 92, 246, 0.10)' },
+  amber: { label: 'Amber', hex: '#92400E', darkHex: '#FBBF24', soft: 'rgba(245, 158, 11, 0.10)' },
+  rose: { label: 'Rose', hex: '#BE123C', darkHex: '#FB7185', soft: 'rgba(244, 63, 94, 0.10)' },
 };
 
 interface HeaderProps {
@@ -281,7 +281,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   // Theme-adaptive Dynamic Island tokens (Light surface in Light Mode, Obsidian in Dark Mode)
   const islandText = isDark ? 'text-white' : 'text-[#111827]';
-  const islandMuted = isDark ? 'text-zinc-400' : 'text-gray-500';
+  const islandMuted = isDark ? 'text-zinc-400' : 'text-gray-600';
   const islandDivider = isDark ? 'bg-white/10' : 'bg-black/10';
   const islandPillActive = isDark ? 'bg-white text-[#0B0B0E]' : 'bg-[#111827] text-white';
   const islandSoftBg = isDark ? 'bg-white/[0.06]' : 'bg-black/[0.04]';
@@ -362,7 +362,10 @@ export const Header: React.FC<HeaderProps> = ({
                       : 'bg-emerald-500'
                   }`}
                 />
-                <span className={isConnected ? 'text-emerald-500 font-semibold' : 'text-amber-500'}>
+                <span
+                  className={isConnected ? 'font-semibold' : undefined}
+                  style={{ color: isConnected ? 'var(--status-success-text)' : 'var(--status-warning-text)' }}
+                >
                   {statusText}
                 </span>
               </span>
@@ -509,7 +512,7 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className={islandMuted}>{formatSecondsCompact(transferElapsedSecs)}</span>
                         )}
                         {transferSpeedMBs !== undefined && transferSpeedMBs > 0 && (
-                          <span className="text-emerald-500">{transferSpeedMBs} MB/s</span>
+                          <span style={{ color: 'var(--status-success-text)' }}>{transferSpeedMBs} MB/s</span>
                         )}
                         <span className="font-semibold" style={{ color: 'var(--accent)' }}>
                           {transferProgress}%
@@ -682,9 +685,10 @@ export const Header: React.FC<HeaderProps> = ({
                             }}
                             className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
                               officeSecurityEnabled
-                                ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                                ? 'bg-emerald-500/15 border-emerald-500/30'
                                 : `${islandSoftBg} ${islandHoverBg} ${islandBorder}`
                             }`}
+                            style={officeSecurityEnabled ? { color: 'var(--status-success-text)' } : undefined}
                           >
                             <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
                             <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : 'Security'}</span>
@@ -709,7 +713,8 @@ export const Header: React.FC<HeaderProps> = ({
                                 onRingPhone();
                                 onShowToast?.('Ringing paired phones...', 'info');
                               }}
-                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium text-emerald-500 inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              style={{ color: 'var(--status-success-text)' }}
                             >
                               <Volume2 className="w-3 h-3 shrink-0" />
                               <span>Ring</span>
@@ -721,7 +726,8 @@ export const Header: React.FC<HeaderProps> = ({
                                 onPingMac();
                                 onShowToast?.(`Pinged ${hostLabel}`, 'info');
                               }}
-                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium text-sky-500 inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              style={{ color: 'var(--accent)' }}
                             >
                               <Zap className="w-3 h-3 shrink-0" />
                               <span>Ping {hostLabel}</span>
@@ -845,7 +851,10 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className={`text-[10px] font-mono uppercase tracking-wider ${islandMuted}`}>
                             Room Name &amp; Capacity
                           </span>
-                          <span className="text-[11px] font-mono text-emerald-500 font-semibold tabular-nums">
+                          <span
+                            className="text-[11px] font-mono font-semibold tabular-nums"
+                            style={{ color: 'var(--status-success-text)' }}
+                          >
                             {maxLimit > 0 ? `${totalOnline} / ${maxLimit} People` : `${totalOnline} Joined · Unlimited`}
                           </span>
                         </div>
@@ -1009,7 +1018,7 @@ export const Header: React.FC<HeaderProps> = ({
                           >
                             <div className="min-w-0">
                               <span className="text-[11px] font-semibold block truncate">{perm.label}</span>
-                              <span className="text-[10px] font-mono opacity-75 block">
+                              <span className={`text-[10px] font-mono block ${perm.val ? islandMuted : ''}`}>
                                 {perm.val ? 'Allowed' : 'Paused'}
                               </span>
                             </div>
@@ -1111,7 +1120,9 @@ export const Header: React.FC<HeaderProps> = ({
                             }`}
                           >
                             <span className="text-[11px] font-semibold block">{pref.label}</span>
-                            <span className="text-[10px] font-mono opacity-75">{pref.val ? pref.onLabel : pref.offLabel}</span>
+                            <span className={`text-[10px] font-mono ${pref.val ? islandMuted : ''}`}>
+                              {pref.val ? pref.onLabel : pref.offLabel}
+                            </span>
                           </motion.button>
                         ))}
                       </div>

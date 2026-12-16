@@ -96,4 +96,4 @@ body {
 .secondary[hidden] { display: none; }
 .secondary:focus-visible { outline: 2px solid #f5f5f7; outline-offset: 2px; }
 .message { min-height: 16px; margin: 10px 0 0; color: #f3b6a6; font-size: 11px; line-height: 1.4; }
-footer { padding-top: 12px; color: #777780; font-size: 10px; line-height: 1.45; border-top: 1px solid #2a2a2e; }
+footer { padding-top: 12px; color: #8E8E98; font-size: 10px; line-height: 1.45; border-top: 1px solid #2a2a2e; }
