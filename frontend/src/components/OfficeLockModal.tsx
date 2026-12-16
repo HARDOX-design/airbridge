@@ -1,9 +1,9 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
+import { AccessibleModal } from './AccessibleModal';
 import { useAnnouncer } from './LiveAnnouncer';
 
 interface OfficeLockModalProps {
@@ -21,6 +21,8 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   showToast,
   serverInfo,
 }) => {
+  const titleId = useId();
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -106,24 +108,20 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   };
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="office-lock-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#090C12]/75 backdrop-blur-xl"
-        >
-          <motion.div
-            key="office-lock-card"
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-sm p-6 sm:p-7"
-          >
+    <AccessibleModal
+      isOpen={isOpen}
+      role="dialog"
+      ariaLabelledBy={titleId}
+      dismissible={false}
+      initialFocusRef={pinInputRef}
+      wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
+      backdropClassName="!bg-[#090C12]/75 !backdrop-blur-xl"
+      className="max-w-sm p-6 sm:p-7"
+      panelInitial={{ opacity: 0, scale: 0.95, y: 10 }}
+      panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
+      panelExit={{ opacity: 0, scale: 0.96, y: 8 }}
+      backdropTransition={{ duration: 0.2 }}
+    >
             {isWaitingApproval ? (
               /* State 2: Waiting for Host Approval */
               <div className="flex flex-col items-center text-center space-y-4">
@@ -137,7 +135,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 </div>
 
                 <div>
-                  <h3 className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
+                  <h3 id={titleId} className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
                     Waiting for Host Approval
                   </h3>
                   <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1.5 leading-relaxed">
@@ -173,7 +171,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                   </div>
 
                   <div>
-                    <h3 className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
+                    <h3 id={titleId} className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
                       Office Room Protected
                     </h3>
                     <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
@@ -190,6 +188,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                         <M3KeyIcon className="w-4 h-4" aria-hidden="true" />
                       </div>
                       <input
+                        ref={pinInputRef}
                         type="password"
                         inputMode="numeric"
                         pattern="[0-9]*"
@@ -231,9 +230,6 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 Protected local LAN connection. No internet cloud transfer.
               </p>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </AccessibleModal>
   );
 };

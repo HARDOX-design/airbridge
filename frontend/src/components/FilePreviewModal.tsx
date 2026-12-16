@@ -1,6 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useId } from 'react';
+import { motion } from 'framer-motion';
+import { AccessibleModal } from './AccessibleModal';
 import {
   X,
   Download,
@@ -90,6 +91,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
+  const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
@@ -137,9 +139,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   useEffect(() => {
     if (!file) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      } else if (e.key === 'ArrowLeft' && prevFile) {
+      if (e.key === 'ArrowLeft' && prevFile) {
         onSelectFile(prevFile);
       } else if (e.key === 'ArrowRight' && nextFile) {
         onSelectFile(nextFile);
@@ -147,7 +147,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [file, prevFile, nextFile, onSelectFile, onClose]);
+  }, [file, prevFile, nextFile, onSelectFile]);
 
   const handleCopySnippet = async () => {
     if (!textContent) return;
@@ -162,17 +162,23 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const mediaUrl = file ? buildRawMediaUrl(file.path) : '';
 
   return (
-    <AnimatePresence>
+    <AccessibleModal
+      isOpen={Boolean(file)}
+      onClose={onClose}
+      role="dialog"
+      ariaLabelledBy={titleId}
+      barePanel
+      wrapperClassName="fixed inset-0 z-50 flex flex-col items-center justify-center p-3 sm:p-6"
+      backdropClassName="!bg-black/85 !backdrop-blur-2xl"
+      className="w-full h-full flex flex-col items-center justify-center"
+      panelInitial={{ opacity: 0 }}
+      panelAnimate={{ opacity: 1 }}
+      panelExit={{ opacity: 0 }}
+      panelTransition={{ duration: 0.18 }}
+      backdropTransition={{ duration: 0.18 }}
+    >
       {file && (
-        <motion.div
-          key="quicklook-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-2xl flex flex-col items-center justify-center p-3 sm:p-6"
-        >
+        <>
           {/* Top HUD Bar */}
           <motion.div
             initial={{ opacity: 0, y: -10 }}
@@ -190,7 +196,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 {(kind === 'pdf' || kind === 'unknown') && <FileText className="w-4 h-4" />}
               </div>
               <div className="min-w-0">
-                <p className="font-display text-xs sm:text-sm font-bold truncate text-white">
+                <p id={titleId} className="font-display text-xs sm:text-sm font-bold truncate text-white">
                   {file.name}
                 </p>
                 <p className="font-mono text-[10px] text-slate-400">
@@ -351,8 +357,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
             )}
           </div>
-        </motion.div>
+        </>
       )}
-    </AnimatePresence>
+    </AccessibleModal>
   );
 };

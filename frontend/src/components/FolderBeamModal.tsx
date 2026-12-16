@@ -1,9 +1,9 @@
-import React, { useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React from 'react';
 import { X, ShieldCheck } from 'lucide-react';
 import type { TraversedFile } from '../utils/folderUpload';
 import { formatByteCount } from '../utils/formatDuration';
 import { M3FolderIcon, M3AirDropIcon } from './M3Icons';
+import { AccessibleModal } from './AccessibleModal';
 
 export interface FolderBeamModalProps {
   isOpen: boolean;
@@ -24,49 +24,28 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
     return files.reduce((acc, curr) => acc + (curr.file?.size || 0), 0);
   }, [files]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, files, onConfirm, onClose]);
-
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-x-hidden overflow-y-auto">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={onClose}
-            className="ab-modal-backdrop"
-          />
-
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-            className="ab-modal max-w-md p-6 overflow-hidden"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="folder-transfer-title"
-          >
-            <button
-              onClick={onClose}
-              className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center transition-colors"
-              style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
-              aria-label="Close dialog"
-            >
-              <X className="w-4 h-4" />
-            </button>
+    <AccessibleModal
+      isOpen={isOpen}
+      onClose={onClose}
+      role="dialog"
+      ariaLabelledBy="folder-transfer-title"
+      className="max-w-md p-6 overflow-hidden"
+      panelInitial={{ opacity: 0, scale: 0.96, y: 8 }}
+      panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
+      panelExit={{ opacity: 0, scale: 0.96, y: 8 }}
+      panelTransition={{ type: 'spring', stiffness: 460, damping: 34 }}
+      backdropTransition={{ duration: 0.16 }}
+    >
+      <button
+        type="button"
+        onClick={onClose}
+        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center transition-colors"
+        style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
+        aria-label="Close dialog"
+      >
+        <X className="w-4 h-4" />
+      </button>
 
             <div className="flex items-start gap-3.5">
               <div
@@ -147,9 +126,6 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                 <span>Send {files.length.toLocaleString()} {files.length === 1 ? 'file' : 'files'}</span>
               </button>
             </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+    </AccessibleModal>
   );
 };
