@@ -14,6 +14,8 @@
   --text-tertiary: #9CA3AF;
   --accent: #3B82F6;
   --accent-soft: #EFF6FF;
+  --focus-ring: #2563EB;
+  --focus-ring-offset: var(--surface);
   --success: #10B981;
   --danger: #EF4444;
 }
@@ -29,14 +31,39 @@
   --text-tertiary: #71717A;
   --accent: #60A5FA;
   --accent-soft: rgba(96, 165, 250, 0.08);
+  --focus-ring: #60A5FA;
+  --focus-ring-offset: var(--surface);
   --success: #34D399;
   --danger: #F87171;
 }
 
 @layer base {
+  html {
+    scroll-padding-top: 4.5rem;
+    scroll-padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 640px) {
+    html {
+      scroll-padding-top: 6rem;
+    }
+  }
+
+  @media (min-width: 768px) {
+    html {
+      scroll-padding-bottom: 1.5rem;
+    }
+  }
+
   html, body {
-    overflow-x: hidden;
+    overflow-x: clip;
     max-width: 100%;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--focus-ring-offset);
   }
 
   body {
@@ -106,6 +133,16 @@ button, [role="button"], a {
     padding: 0 16px;
   }
 
+  .ab-btn:focus-visible,
+  .ab-btn-primary:focus-visible,
+  .ab-btn-ghost:focus-visible,
+  .bento-btn-primary:focus-visible,
+  .bento-btn-secondary:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+
   .ab-btn-primary {
     background: var(--text-primary);
     color: var(--surface);
@@ -137,10 +174,26 @@ button, [role="button"], a {
   .ab-input::placeholder {
     color: var(--text-tertiary);
   }
-  .ab-input:focus {
-    outline: none;
-    border-color: var(--accent);
+  .ab-input:focus,
+  .bento-input:focus {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    border-color: var(--focus-ring);
     box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .ab-input:focus-visible,
+  .bento-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+
+  /* Inset two-color focus indicator for controls inside overflow-hidden containers */
+  .ab-focus-inset:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+    box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
   }
 
   /* ── Modal backdrop ── */

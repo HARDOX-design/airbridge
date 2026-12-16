@@ -285,8 +285,8 @@ export const Header: React.FC<HeaderProps> = ({
   const islandBorder = isDark ? 'border-white/[0.08]' : 'border-black/[0.08]';
   const islandCard = isDark ? 'bg-white/[0.04] border-white/[0.07]' : 'bg-black/[0.025] border-black/[0.07]';
   const islandInput = isDark
-    ? 'bg-white/[0.07] border-white/10 text-white placeholder-zinc-500 focus:border-white/30'
-    : 'bg-white border-black/10 text-[#111827] placeholder-gray-400 focus:border-black/30';
+    ? 'bg-white/[0.07] border-white/10 text-white placeholder-zinc-500 focus-visible:border-[var(--focus-ring)]'
+    : 'bg-white border-black/10 text-[#111827] placeholder-gray-400 focus-visible:border-[var(--focus-ring)]';
 
   return (
     <>
@@ -555,7 +555,7 @@ export const Header: React.FC<HeaderProps> = ({
                             key={t.id}
                             type="button"
                             onClick={() => setIslandTab(t.id)}
-                            className={`relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
+                            className={`ab-focus-inset relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
                               active
                                 ? isDark
                                   ? 'text-[#0B0B0E] font-semibold'
@@ -627,7 +627,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 type="text"
                                 value={tempName}
                                 onChange={(e) => setTempName(e.target.value)}
-                                className={`border rounded-lg px-2.5 py-1 text-xs focus:outline-none w-36 ${islandInput}`}
+                                className={`border rounded-lg px-2.5 py-1 text-xs w-36 ${islandInput}`}
                                 autoFocus
                               />
                               <button type="submit" className={`p-1.5 rounded-lg ${islandPillActive}`} title="Save">
@@ -788,7 +788,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   <button
                                     type="button"
                                     onClick={handleCopyPairingUrl}
-                                    className={`apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] ${islandSoftBg} ${islandHoverBg}`}
+                                    className={`ab-focus-inset apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] ${islandSoftBg} ${islandHoverBg}`}
                                   >
                                     {copiedUrl ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                                     <span>{copiedUrl ? 'Copied' : 'Copy URL'}</span>
@@ -861,7 +861,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 onChange={(e) => setTempRoomName(e.target.value)}
                                 maxLength={40}
                                 placeholder="Room name..."
-                                className={`flex-1 border rounded-xl px-3 h-8 text-xs focus:outline-none ${islandInput}`}
+                                className={`flex-1 border rounded-xl px-3 h-8 text-xs ${islandInput}`}
                               />
                               <button
                                 type="submit"
@@ -912,7 +912,7 @@ export const Header: React.FC<HeaderProps> = ({
                                           if (!isNaN(n)) handleApplyRoomLimit(n);
                                         }
                                       }}
-                                      className="w-12 h-7 text-center bg-transparent text-xs font-mono font-semibold tabular-nums focus:outline-none p-0"
+                                      className="ab-focus-inset w-12 h-7 text-center bg-transparent rounded-md text-xs font-mono font-semibold tabular-nums p-0"
                                       aria-label="Room people limit"
                                     />
                                   </motion.div>

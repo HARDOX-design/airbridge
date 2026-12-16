@@ -288,7 +288,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   controls
                   autoPlay
                   playsInline
-                  className="w-full h-full max-h-[76vh] bg-black outline-none"
+                  className="ab-focus-inset w-full h-full max-h-[76vh] rounded-3xl bg-black"
                 />
               )}
 
