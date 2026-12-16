@@ -7,8 +7,7 @@ const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { isSafeVaultPath } = require('../lib/uploadPaths');
-const { normalizeTargetedFileKey } = require('../lib/stateStore');
-const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress } = require('../middleware/auth');
+const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -314,43 +313,7 @@ function createFilesRouter(options) {
    * Checks download limits and expiration.
    */
   function isClientPermittedForFile(req, fileKey) {
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    if (isHostRequest(req) && !isSimulatedPeer) {
-      return { permitted: true };
-    }
-
-    const resolvedKey = normalizeTargetedFileKey(fileKey);
-    const targetInfo = (resolvedKey && stateStore.getTargetedFile)
-      ? stateStore.getTargetedFile(resolvedKey)
-      : null;
-
-    if (!targetInfo) {
-      // Normal untargeted file: visible to anyone authorized in room
-      return { permitted: true };
-    }
-
-    const clientDevId = getClientDeviceId(req);
-
-    // Check expiration
-    if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) {
-      return { permitted: false, reason: 'File link has expired' };
-    }
-
-    // Check recipient whitelist BEFORE exposing download limit
-    if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
-      if (!clientDevId || !targetInfo.recipientIds.includes(clientDevId)) {
-        return { permitted: false, reason: 'This file is targeted to specific recipients only' };
-      }
-    }
-
-    // Check max download limit (allow active multi-range transfer grant)
-    if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) {
-      if (!hasActiveDownloadGrant(req, resolvedKey)) {
-        return { permitted: false, reason: 'File download limit reached' };
-      }
-    }
-
-    return { permitted: true, targetInfo, targetKey: resolvedKey };
+    return checkClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant);
   }
 
   // Upload endpoint (supports targeted recipient list and ephemeral limits)
@@ -821,9 +784,18 @@ function createFilesRouter(options) {
           return res.status(403).json({ error: 'Access denied: Invalid directory' });
         }
 
+        const baseName = path.basename(resolvedFinalPath);
+        const normalizedRel = rel.replace(/\\/g, '/');
+        if (normalizedRel.includes('/') && fs.existsSync(resolvedFinalPath)) {
+          const access = isClientPermittedForFile(req, normalizedRel);
+          if (!access.permitted) {
+            cleanupTempChunk();
+            return res.status(403).json({ error: access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file' });
+          }
+        }
+
         fs.mkdirSync(targetDir, { recursive: true });
 
-        const baseName = path.basename(resolvedFinalPath);
         const partPath = path.resolve(targetDir, `.${baseName}.${safeFileId}.part`);
         if (!isSafeVaultPath(ROOT, partPath)) {
           cleanupTempChunk();
@@ -925,6 +897,12 @@ function createFilesRouter(options) {
             const base = path.basename(transfer.baseName, ext);
             finalDest = path.join(transfer.targetDir, `${base}_${Date.now()}${ext}`);
           } else {
+            const access = isClientPermittedForFile(req, transfer.relativePath);
+            if (!access.permitted) {
+              activeTransfers.delete(safeFileId);
+              try { fs.unlinkSync(transfer.partPath); } catch (_) { }
+              return res.status(403).json({ error: access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file' });
+            }
             try { fs.unlinkSync(finalDest); } catch (e) { }
           }
         }

@@ -39,6 +39,7 @@ const {
   unregisterActiveDeviceIp,
   isCurrentSession,
   isSessionApproved,
+  isClientPermittedForFile,
 } = require('./middleware/auth');
 
 const { createInfoRouter } = require('./routes/info');
@@ -327,12 +328,20 @@ const storage = multer.diskStorage({
     const targetDir = target.targetDir;
 
     let finalName = target.fileName;
+    const destPath = path.join(targetDir, finalName);
     if (!target.isNested) {
-      const destPath = path.join(targetDir, finalName);
       if (fs.existsSync(destPath)) {
         const ext = path.extname(finalName);
         const base = path.basename(finalName, ext);
         finalName = `${base}_${Date.now()}${ext}`;
+      }
+    } else if (fs.existsSync(destPath)) {
+      const relFromUploads = path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
+      const access = isClientPermittedForFile(req, stateStore, relFromUploads);
+      if (!access.permitted) {
+        const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
+        err.status = 403;
+        return cb(err);
       }
     }
     req._fileIndex = (req._fileIndex || 0) + 1;
