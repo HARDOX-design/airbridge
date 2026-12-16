@@ -243,7 +243,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
             {uploadsDisabled
               ? 'You can still browse and download shared files below'
-              : 'or use the buttons below · direct LAN transfer with no size cap'}
+              : 'or paste screenshots & files (⌘V / Ctrl+V) · direct LAN transfer with no size cap'}
           </p>
 
           {!uploadsDisabled && (

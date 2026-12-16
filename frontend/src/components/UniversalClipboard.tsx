@@ -12,6 +12,7 @@ import { getAuthHeaders } from '../utils/device';
 interface UniversalClipboardProps {
   items: ClipboardItem[];
   onSendClipboard: (text: string) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onClearClipboard?: () => void;
   isAndroid: boolean;
   isMac: boolean;
@@ -24,6 +25,7 @@ interface UniversalClipboardProps {
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   items,
   onSendClipboard,
+  onPasteFiles,
   onClearClipboard,
   isMac,
   isWindows = false,
@@ -90,7 +92,14 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           <textarea
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder="Paste text, links, code snippets, or Wi-Fi credentials to sync..."
+            onPaste={(e) => {
+              if (onPasteFiles?.(e.clipboardData)) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.nativeEvent.stopPropagation();
+              }
+            }}
+            placeholder="Paste text, links, screenshots, or code snippets to sync..."
             rows={3}
             className="ab-input p-3.5 text-sm resize-none"
             onKeyDown={(e) => {

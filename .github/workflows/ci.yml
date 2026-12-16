@@ -49,7 +49,7 @@ jobs:
 
       - name: Typecheck TypeScript
         working-directory: frontend
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Lint code
         working-directory: frontend
