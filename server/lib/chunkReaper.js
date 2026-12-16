@@ -1,9 +1,17 @@
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const crypto = require('crypto');
+const { getAppDataDir } = require('./stateStore');
 
-const CHUNKS_TEMP_DIR = path.join(os.tmpdir(), 'airbridge_chunks');
+const CHUNKS_TEMP_DIR = path.join(getAppDataDir(), 'chunks');
+
+function enforcePrivateDirMode(dir) {
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch (_) {}
+  }
+}
 
 /**
  * Reaps abandoned chunks older than maxAgeMs (default: 2 hours).
@@ -12,9 +20,12 @@ const CHUNKS_TEMP_DIR = path.join(os.tmpdir(), 'airbridge_chunks');
 function cleanupAbandonedChunks(dir = CHUNKS_TEMP_DIR, maxAgeMs = 2 * 60 * 60 * 1000) {
   try {
     if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      enforcePrivateDirMode(dir);
       return { cleaned: 0, errors: 0 };
     }
+
+    enforcePrivateDirMode(dir);
 
     const files = fs.readdirSync(dir);
     const now = Date.now();
@@ -24,8 +35,8 @@ function cleanupAbandonedChunks(dir = CHUNKS_TEMP_DIR, maxAgeMs = 2 * 60 * 60 * 
     for (const file of files) {
       const fullPath = path.join(dir, file);
       try {
-        const stat = fs.statSync(fullPath);
-        if (now - stat.mtimeMs > maxAgeMs) {
+        const stat = fs.lstatSync(fullPath);
+        if (!stat.isDirectory() && now - stat.mtimeMs > maxAgeMs) {
           fs.unlinkSync(fullPath);
           cleaned++;
         }

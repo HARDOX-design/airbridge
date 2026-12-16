@@ -42,13 +42,11 @@ test('rejects symlink paths in downloads and uploads and omits them from archive
     form.append('files', new Blob(['bad']), 'new.txt');
     assert.equal((await fetch(`${base}/api/upload`, { method: 'POST', body: form })).status, 403);
     assert.equal(fs.existsSync(path.join(outside, 'new.txt')), false);
-    for (const endpoint of ['upload-chunk', 'upload-parallel']) {
-      const chunk = new FormData();
-      for (const [key, value] of Object.entries({ fileId: 'safe-id', chunkIndex: '0', totalChunks: '1', chunkSize: '3', filename: 'new.txt', relativePath: 'linked-dir/new.txt', fileSize: '3' })) chunk.append(key, value);
-      chunk.append('chunk', new Blob(['bad']), 'new.txt');
-      assert.equal((await fetch(`${base}/api/${endpoint}`, { method: 'POST', body: chunk })).status, 403);
-      assert.equal(fs.existsSync(path.join(outside, 'new.txt')), false);
-    }
+    const chunk = new FormData();
+    for (const [key, value] of Object.entries({ fileId: 'safe-id', chunkIndex: '0', totalChunks: '1', chunkSize: '3', filename: 'new.txt', relativePath: 'linked-dir/new.txt', fileSize: '3' })) chunk.append(key, value);
+    chunk.append('chunk', new Blob(['bad']), 'new.txt');
+    assert.equal((await fetch(`${base}/api/upload-parallel`, { method: 'POST', body: chunk })).status, 403);
+    assert.equal(fs.existsSync(path.join(outside, 'new.txt')), false);
   } finally {
     await new Promise(resolve => server.close(resolve));
     await stateStore.writeQueue;

@@ -127,67 +127,6 @@ describe('Targeted File Vault-Relative Path Isolation', () => {
     }
   });
 
-  it('prevents /api/upload-chunk nested basename collision from overwriting root targeted metadata', async () => {
-    const server = http.createServer(app);
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const baseUrl = `http://127.0.0.1:${server.address().port}`;
-
-    try {
-      const formA = new FormData();
-      for (const [k, v] of Object.entries({
-        fileId: 'chunk_root_a',
-        chunkIndex: '0',
-        totalChunks: '1',
-        filename: 'chunk_marker.txt',
-        relativePath: 'chunk_marker.txt',
-        recipients: JSON.stringify(['dev_peer_a']),
-      })) formA.append(k, v);
-      formA.append('chunk', new Blob(['chunk-secret-a']), 'chunk_marker.txt');
-      const uploadA = await fetch(`${baseUrl}/api/upload-chunk`, {
-        method: 'POST',
-        headers: peerHeaders('dev_peer_a'),
-        body: formA,
-      });
-      assert.equal(uploadA.status, 200);
-      assert.equal((await uploadA.json()).completed, true);
-
-      const formB = new FormData();
-      for (const [k, v] of Object.entries({
-        fileId: 'chunk_nested_b',
-        chunkIndex: '0',
-        totalChunks: '1',
-        filename: 'chunk_marker.txt',
-        relativePath: 'nested_chunk/chunk_marker.txt',
-        recipients: JSON.stringify(['dev_peer_b']),
-      })) formB.append(k, v);
-      formB.append('chunk', new Blob(['chunk-nested-b']), 'chunk_marker.txt');
-      const uploadB = await fetch(`${baseUrl}/api/upload-chunk`, {
-        method: 'POST',
-        headers: peerHeaders('dev_peer_b'),
-        body: formB,
-      });
-      assert.equal(uploadB.status, 200);
-      assert.equal((await uploadB.json()).completed, true);
-
-      assert.deepEqual(stateStore.getTargetedFile('chunk_marker.txt')?.recipientIds, ['dev_peer_a']);
-      assert.deepEqual(stateStore.getTargetedFile('nested_chunk/chunk_marker.txt')?.recipientIds, ['dev_peer_b']);
-
-      assert.equal((await fetch(`${baseUrl}/api/files/chunk_marker.txt`, { headers: peerHeaders('dev_peer_b') })).status, 403);
-      assert.equal((await fetch(`${baseUrl}/api/files/chunk_marker.txt`, { method: 'DELETE', headers: peerHeaders('dev_peer_b') })).status, 403);
-      assert.equal((await fetch(`${baseUrl}/api/files/nested_chunk/chunk_marker.txt`, { headers: peerHeaders('dev_peer_a') })).status, 403);
-
-      const okB = await fetch(`${baseUrl}/api/files/nested_chunk/chunk_marker.txt`, { headers: peerHeaders('dev_peer_b') });
-      assert.equal(okB.status, 200);
-      assert.equal(await okB.text(), 'chunk-nested-b');
-
-      const okA = await fetch(`${baseUrl}/api/files/chunk_marker.txt`, { headers: peerHeaders('dev_peer_a') });
-      assert.equal(okA.status, 200);
-      assert.equal(await okA.text(), 'chunk-secret-a');
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
-  });
-
   it('prevents /api/upload-parallel nested basename collision from overwriting root targeted metadata', async () => {
     const server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

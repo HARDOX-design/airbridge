@@ -356,11 +356,14 @@ const upload = multer({
   },
 });
 
-// Configure disk storage for temporary chunk streaming in system temp directory
+// Configure disk storage for temporary chunk streaming in private app data directory
 const chunkStorage = multer.diskStorage({
   destination: function (req, file, cb) {
     if (!fs.existsSync(CHUNKS_TEMP_DIR)) {
-      try { fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true }); } catch (e) {}
+      try { fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true, mode: 0o700 }); } catch (e) {}
+    }
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(CHUNKS_TEMP_DIR, 0o700); } catch (e) {}
     }
     cb(null, CHUNKS_TEMP_DIR);
   },
@@ -1332,7 +1335,10 @@ server.on('error', failToStart);
 function ensureSelfSignedCert(ips) {
   try {
     const sslDir = path.join(os.homedir(), '.airbridge_ssl');
-    fs.mkdirSync(sslDir, { recursive: true });
+    fs.mkdirSync(sslDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(sslDir, 0o700); } catch (_) {}
+    }
     const keyPath = path.join(sslDir, 'key.pem');
     const certPath = path.join(sslDir, 'cert.pem');
     const metaPath = path.join(sslDir, 'ips.txt');
@@ -1346,6 +1352,9 @@ function ensureSelfSignedCert(ips) {
     let certBuf = null;
     if (prevSan === sanStr) {
       try {
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(keyPath, 0o600); } catch (_) {}
+        }
         keyBuf = fs.readFileSync(keyPath);
         certBuf = fs.readFileSync(certPath);
       } catch (_) {
@@ -1361,8 +1370,11 @@ function ensureSelfSignedCert(ips) {
         '-subj', '/CN=AirBridge Local',
         '-addext', `subjectAltName=${sanStr}`,
       ], { stdio: 'ignore', timeout: 10000 });
+      if (process.platform !== 'win32') {
+        try { fs.chmodSync(keyPath, 0o600); } catch (_) {}
+      }
       const tmpMeta = path.join(sslDir, `.ips.${process.pid}.tmp`);
-      fs.writeFileSync(tmpMeta, sanStr, 'utf8');
+      fs.writeFileSync(tmpMeta, sanStr, { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmpMeta, metaPath);
       keyBuf = fs.readFileSync(keyPath);
       certBuf = fs.readFileSync(certPath);
@@ -1454,4 +1466,5 @@ module.exports = {
   stateStore,
   BOOT_HOST_SECRET,
   UPLOADS_DIR,
+  ensureSelfSignedCert,
 };

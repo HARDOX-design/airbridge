@@ -3,6 +3,9 @@
 # Register AirBridge LaunchAgent background service
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 mkdir -p ~/Library/LaunchAgents
+LOG_DIR="$HOME/Library/Logs/AirBridge"
+mkdir -p "$LOG_DIR"
+chmod 700 "$LOG_DIR"
 
 NODE_BIN=$(which node || echo "/opt/homebrew/bin/node")
 
@@ -34,9 +37,9 @@ cat <<EOF > ~/Library/LaunchAgents/com.airbridge.server.plist
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/tmp/airbridge.log</string>
+    <string>$LOG_DIR/airbridge.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/airbridge.log</string>
+    <string>$LOG_DIR/airbridge.log</string>
 </dict>
 </plist>
 EOF
