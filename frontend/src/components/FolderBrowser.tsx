@@ -1,0 +1,427 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Download,
+  Eye,
+  FolderOpen,
+  Loader2,
+  Lock,
+  Search,
+  X,
+} from 'lucide-react';
+import type { VaultFileItem } from '../hooks/useVaultFiles';
+import type { TransferTimingRecord } from './FileTransfer';
+import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
+import { InteractiveSurface } from './InteractiveSurface';
+import { isPreviewableFile } from './FilePreviewModal';
+import { getAuthHeaders } from '../utils/device';
+import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import type { DownloadProgressInfo } from '../utils/download';
+import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
+import { serverUrl } from '../utils/serverUrl';
+import {
+  shouldRefreshFolderForFileDeleted,
+  shouldRefreshFolderForFilesArrived,
+  shouldRefreshFolderForVaultChanged,
+  type FileDeletedEventDetail,
+  type FilesArrivedEventDetail,
+  type VaultChangedEventDetail,
+} from '../utils/folderBrowserEvents';
+
+export interface OpenedFolderState {
+  name: string;
+  archivePath: string;
+  totalBytes: number;
+  files: VaultFileItem[];
+}
+
+function getFileTypeLabel(name: string): string {
+  const ext = name.split('.').pop()?.toLowerCase();
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '')) {
+    return ext?.toUpperCase() || 'IMG';
+  }
+  if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext || '')) {
+    return ext?.toUpperCase() || 'VID';
+  }
+  if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext || '')) {
+    return ext?.toUpperCase() || 'AUDIO';
+  }
+  if (ext === 'apk') {
+    return 'APK';
+  }
+  return ext?.toUpperCase() || 'FILE';
+}
+
+interface FolderBrowserProps {
+  folder: OpenedFolderState;
+  downloadingName: string | null;
+  downloadProgress: DownloadProgressInfo | null;
+  localDownloadTimings: Record<string, TransferTimingRecord>;
+  onBack: () => void;
+  onUpdateFolder: (updater: (prev: OpenedFolderState | null) => OpenedFolderState | null) => void;
+  onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
+  onPreviewFile: (file: VaultFileItem) => void;
+  onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
+}
+
+const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
+
+export const FolderBrowser: React.FC<FolderBrowserProps> = ({
+  folder,
+  downloadingName,
+  downloadProgress,
+  localDownloadTimings,
+  onBack,
+  onUpdateFolder,
+  onDownload,
+  onPreviewFile,
+  onDecryptFile,
+}) => {
+  const [folderSearchQuery, setFolderSearchQuery] = useState('');
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const onBackRef = useRef(onBack);
+  const onUpdateFolderRef = useRef(onUpdateFolder);
+  useEffect(() => {
+    onBackRef.current = onBack;
+    onUpdateFolderRef.current = onUpdateFolder;
+  }, [onBack, onUpdateFolder]);
+
+  useEffect(() => {
+    const targetFolderName = folder.name;
+    let isDisposed = false;
+
+    const refreshManifest = async () => {
+      if (isDisposed) return;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      try {
+        const res = await fetch(serverUrl(`/api/folder-manifest/${encodeURIComponent(targetFolderName)}`), {
+          headers: getAuthHeaders({ Accept: 'application/json' }),
+          signal: controller.signal,
+        });
+        if (isDisposed || controller.signal.aborted) return;
+        if (res.status === 404) {
+          onBackRef.current();
+          return;
+        }
+        if (!res.ok) return;
+
+        const data = (await res.json()) as {
+          folderName?: string;
+          totalBytes?: number;
+          files?: Array<{ relativePath: string; size: number; url: string }>;
+        };
+        if (isDisposed || controller.signal.aborted) return;
+
+        const mappedFiles: VaultFileItem[] = (Array.isArray(data.files) ? data.files : []).map((entry) => ({
+          name: entry.relativePath,
+          size: entry.size,
+          path: entry.url,
+          isDirectory: false,
+        }));
+
+        onUpdateFolderRef.current((prev) => {
+          if (!prev || prev.name !== targetFolderName) return prev;
+          return {
+            ...prev,
+            name: data.folderName || prev.name,
+            totalBytes: Number.isFinite(Number(data.totalBytes)) ? Number(data.totalBytes) : 0,
+            files: mappedFiles,
+          };
+        });
+      } catch (err: unknown) {
+        if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+          return;
+        }
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+      }
+    };
+
+    const scheduleManifestRefresh = () => {
+      if (isDisposed) return;
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+      debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = null;
+        void refreshManifest();
+      }, MANIFEST_REFRESH_DEBOUNCE_MS);
+    };
+
+    const handleVaultChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<VaultChangedEventDetail>).detail;
+      if (shouldRefreshFolderForVaultChanged(detail, targetFolderName)) {
+        scheduleManifestRefresh();
+      }
+    };
+
+    const handleFileDeleted = (ev: Event) => {
+      const detail = (ev as CustomEvent<FileDeletedEventDetail>).detail;
+      if (shouldRefreshFolderForFileDeleted(detail, targetFolderName)) {
+        scheduleManifestRefresh();
+      }
+    };
+
+    const handleFilesArrived = (ev: Event) => {
+      const detail = (ev as CustomEvent<FilesArrivedEventDetail>).detail;
+      if (shouldRefreshFolderForFilesArrived(detail, targetFolderName)) {
+        scheduleManifestRefresh();
+      }
+    };
+
+    window.addEventListener('airbridge_vault_changed', handleVaultChanged);
+    window.addEventListener('airbridge_file_deleted', handleFileDeleted);
+    window.addEventListener('airbridge_files_arrived', handleFilesArrived);
+
+    return () => {
+      isDisposed = true;
+      window.removeEventListener('airbridge_vault_changed', handleVaultChanged);
+      window.removeEventListener('airbridge_file_deleted', handleFileDeleted);
+      window.removeEventListener('airbridge_files_arrived', handleFilesArrived);
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, [folder.name]);
+
+  const trimmedQuery = folderSearchQuery.trim();
+  const filteredEntries = useMemo(() => {
+    if (!trimmedQuery) return folder.files;
+    const needle = trimmedQuery.toLowerCase();
+    return folder.files.filter((f) => f.name.toLowerCase().includes(needle));
+  }, [folder.files, trimmedQuery]);
+
+  const isZipDownloading = downloadingName === `${folder.name}.zip`;
+
+  return (
+    <div className="space-y-3" data-testid="folder-browser">
+      <div
+        className="p-3 rounded-xl flex flex-wrap items-center justify-between gap-2"
+        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+          <M3FolderIcon className="w-4 h-4 text-amber-500 shrink-0" />
+          <div className="min-w-0">
+            <p className="font-display text-xs sm:text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+              {folder.name}
+            </p>
+            <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+              {folder.files.length} {folder.files.length === 1 ? 'file' : 'files'} · {formatByteCount(folder.totalBytes)}
+              {trimmedQuery ? ` · ${filteredEntries.length} shown` : ''}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onDownload(folder.archivePath, `${folder.name}.zip`, folder.totalBytes)}
+          disabled={isZipDownloading || folder.files.length === 0}
+          className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0 disabled:opacity-50"
+        >
+          {isZipDownloading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Download className="w-3.5 h-3.5" />
+          )}
+          <span>Download Folder ZIP</span>
+        </button>
+      </div>
+
+      {folder.files.length > 0 && (
+        <div className="relative w-full sm:w-72">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
+            style={{ color: 'var(--text-tertiary)' }}
+          />
+          <input
+            type="text"
+            placeholder={`Search inside ${folder.name}...`}
+            aria-label={`Search files in ${folder.name}`}
+            value={folderSearchQuery}
+            onChange={(e) => setFolderSearchQuery(e.target.value)}
+            className="ab-input pl-9 pr-8 h-9 text-xs w-full"
+          />
+          {folderSearchQuery && (
+            <button
+              type="button"
+              onClick={() => setFolderSearchQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center"
+              style={{ color: 'var(--text-tertiary)' }}
+              aria-label="Clear folder search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {folder.files.length === 0 ? (
+        <div
+          className="py-10 px-4 text-center rounded-2xl flex flex-col items-center gap-2"
+          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+        >
+          <div
+            className="w-10 h-10 rounded-xl flex items-center justify-center mb-1"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
+            <FolderOpen className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
+          </div>
+          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            This folder is empty
+          </p>
+          <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
+            No files are currently inside {folder.name}. New files added to this folder will appear automatically.
+          </p>
+          <button
+            type="button"
+            onClick={onBack}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs mt-2"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to vault</span>
+          </button>
+        </div>
+      ) : filteredEntries.length === 0 ? (
+        <div
+          className="py-10 px-4 text-center rounded-2xl flex flex-col items-center gap-2"
+          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+        >
+          <div
+            className="w-10 h-10 rounded-xl flex items-center justify-center mb-1"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
+            <Search className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
+          </div>
+          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            No matching files
+          </p>
+          <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
+            No files in {folder.name} match &ldquo;{trimmedQuery}&rdquo;.
+          </p>
+          <button
+            type="button"
+            onClick={() => setFolderSearchQuery('')}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs mt-2"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Clear search</span>
+          </button>
+        </div>
+      ) : (
+        <div
+          className="rounded-2xl overflow-hidden divide-y"
+          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+        >
+          {filteredEntries.map((entry) => {
+            const leafName = entry.name.split('/').pop() || entry.name;
+            const trackingKey = `${folder.name}/${entry.name}`;
+            const canPreview = isPreviewableFile(leafName, false);
+            const typeLabel = getFileTypeLabel(leafName);
+            const isEntryDownloading = downloadingName === trackingKey;
+            const timing = localDownloadTimings[trackingKey];
+
+            return (
+              <div
+                key={entry.name}
+                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+              >
+                <InteractiveSurface
+                  onClick={canPreview ? () => onPreviewFile({ ...entry, name: leafName }) : undefined}
+                  aria-label={canPreview ? `Preview ${leafName}` : undefined}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
+                >
+                  <div
+                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                  >
+                    <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {entry.name}
+                    </span>
+                    <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                      <span>{typeLabel}</span>
+                      <span>·</span>
+                      <span>{formatByteCount(entry.size)}</span>
+                      {timing && (
+                        <>
+                          <span>·</span>
+                          <span style={{ color: 'var(--success)' }}>
+                            Down {formatDurationMs(timing.durationMs)}
+                            {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                </InteractiveSurface>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {canPreview && (
+                    <button
+                      type="button"
+                      onClick={() => onPreviewFile({ ...entry, name: leafName })}
+                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center"
+                      style={{ color: 'var(--text-secondary)' }}
+                      title="Preview"
+                    >
+                      <Eye className="w-4 h-4" />
+                    </button>
+                  )}
+                  {isEncryptedPayloadFilename(leafName) && (
+                    <button
+                      type="button"
+                      onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
+                      className="ab-btn h-8 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                      title="Decrypt encrypted file locally in browser"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Decrypt</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
+                    disabled={isEntryDownloading}
+                    className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
+                  >
+                    {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    <span>
+                      {isEntryDownloading && downloadProgress
+                        ? `${downloadProgress.percent}%`
+                        : 'Save'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

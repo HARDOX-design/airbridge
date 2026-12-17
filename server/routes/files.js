@@ -161,38 +161,74 @@ function createFilesRouter(options) {
 
   // Live watch UPLOADS_DIR so files dropped directly in Finder/Explorer appear immediately on all LAN devices
   const shouldWatchVault = !process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test' && !process.env.AIRBRIDGE_DATA_DIR;
-  if (shouldWatchVault) {
+  const watchVaultFn = typeof options.watchVault === 'function'
+    ? options.watchVault
+    : (shouldWatchVault ? fs.watch : null);
+  const vaultWatchDebounceMs = Number.isInteger(options.vaultWatchDebounceMs) && options.vaultWatchDebounceMs >= 0
+    ? options.vaultWatchDebounceMs
+    : 250;
+
+  if (watchVaultFn) {
+    const pendingWatchedFolders = new Set();
+    let pendingFullRefresh = false;
+
     try {
-      const watcher = fs.watch(UPLOADS_DIR, { recursive: true }, (_eventType, filename) => {
-        const nameStr = filename ? String(filename).replace(/\\/g, '/') : '';
+      const watcher = watchVaultFn(UPLOADS_DIR, { recursive: true }, (_eventType, filename) => {
+        const nameStr = filename ? String(filename).replace(/\\/g, '/').replace(/^\/+/, '') : '';
         if (nameStr) {
           const base = path.posix.basename(nameStr);
           if (base.startsWith('.') || base.endsWith('.part') || base === 'Thumbs.db') return;
+
+          let topFolder = getTopFolderFromRelativePath(nameStr, false);
+          if (!topFolder) {
+            const candidatePath = path.resolve(UPLOADS_DIR, nameStr);
+            let isDir = dirStatsCache.has(candidatePath);
+            if (!isDir) {
+              try {
+                isDir = fs.statSync(candidatePath).isDirectory();
+              } catch (_) {}
+            }
+            if (isDir) {
+              topFolder = getTopFolderFromRelativePath(nameStr, true);
+            }
+          }
+          if (topFolder) {
+            pendingWatchedFolders.add(topFolder);
+          }
+        } else {
+          pendingFullRefresh = true;
         }
+
         if (vaultWatchTimer) clearTimeout(vaultWatchTimer);
         vaultWatchTimer = setTimeout(() => {
           vaultWatchTimer = null;
+          const affectedFolders = Array.from(pendingWatchedFolders);
+          const fullRefresh = pendingFullRefresh;
+          pendingWatchedFolders.clear();
+          pendingFullRefresh = false;
+
           if (Date.now() - lastHttpMutationAt < 400) return;
           cacheGeneration++;
           cachedFilesList = null;
           inflightFilesListPromise = null;
-          if (nameStr) {
-            const topFolder = getTopFolderFromRelativePath(nameStr, false);
-            if (topFolder) {
+          if (fullRefresh) {
+            dirStatsCache.clear();
+            inflightDirStats.clear();
+            clearStoredZipPlans(null);
+          } else {
+            const invalidDirKeys = [];
+            for (const topFolder of affectedFolders) {
               const dirKey = path.resolve(UPLOADS_DIR, topFolder);
               dirStatsCache.delete(dirKey);
               inflightDirStats.delete(dirKey);
-              clearStoredZipPlans([dirKey]);
-            } else {
-              clearStoredZipPlans([]);
+              invalidDirKeys.push(dirKey);
             }
-          } else {
-            clearStoredZipPlans(null);
+            clearStoredZipPlans(invalidDirKeys);
           }
           if (typeof broadcast === 'function') {
-            broadcast({ type: 'vault_changed' });
+            broadcast({ type: 'vault_changed', affectedFolders, fullRefresh });
           }
-        }, 250);
+        }, vaultWatchDebounceMs);
         vaultWatchTimer.unref?.();
       });
       watcher?.unref?.();

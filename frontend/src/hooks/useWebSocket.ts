@@ -725,7 +725,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'vault_changed': {
-              window.dispatchEvent(new CustomEvent('airbridge_vault_changed'));
+              const affectedFolders: string[] | undefined = Array.isArray(data.affectedFolders)
+                ? data.affectedFolders.filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                : undefined;
+              const fullRefresh = typeof data.fullRefresh === 'boolean' ? data.fullRefresh : undefined;
+              window.dispatchEvent(
+                new CustomEvent('airbridge_vault_changed', {
+                  detail: { affectedFolders, fullRefresh },
+                })
+              );
               break;
             }
 

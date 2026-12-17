@@ -18,7 +18,6 @@ import {
   Square,
   Eye,
   FolderOpen,
-  ArrowLeft,
   Share2,
   Zap,
   CheckCircle2,
@@ -29,6 +28,7 @@ import {
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
+import { FolderBrowser, type OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
@@ -107,6 +107,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const mobileSaveHint = getMobileSaveHint();
   const [lastDownload, setLastDownload] = useState<{
     filename: string;
+    trackingKey?: string;
     path: string;
     size?: number;
     mode: DownloadStats['mode'];
@@ -116,12 +117,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     mimeType?: string;
     saveHint: string;
   } | null>(null);
-  const [openedFolder, setOpenedFolder] = useState<{
-    name: string;
-    archivePath: string;
-    totalBytes: number;
-    files: VaultFileItem[];
-  } | null>(null);
+  const [openedFolder, setOpenedFolder] = useState<OpenedFolderState | null>(null);
   const [loadingFolderName, setLoadingFolderName] = useState<string | null>(null);
   const [decryptTarget, setDecryptTarget] = useState<{ path: string; name: string; size?: number } | null>(null);
   const [decryptPassphrase, setDecryptPassphrase] = useState('');
@@ -300,13 +296,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         path: entry.url,
         isDirectory: false,
       }));
+      setSelectedFiles(new Set());
+      setShowBulkConfirm(false);
       setOpenedFolder({
         name: data.folderName || folder.name,
         archivePath: folder.path,
-        totalBytes: Number(data.totalBytes) || folder.size || 0,
+        totalBytes: Number.isFinite(Number(data.totalBytes)) ? Number(data.totalBytes) : (folder.size || 0),
         files: mappedFiles,
       });
-      setSearchQuery('');
     } catch {
       showToast('Could not load folder contents');
     } finally {
@@ -337,9 +334,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const handleSafeDownload = async (url: string, filename: string, fileSize?: number) => {
+  const handleSafeDownload = async (
+    url: string,
+    filename: string,
+    fileSize?: number,
+    trackingKey?: string
+  ) => {
+    const activeKey = trackingKey || filename;
     const progressTracker = createProgressTracker('download', filename);
-    setDownloadingName(filename);
+    setDownloadingName(activeKey);
     setDownloadProgress(null);
     progressTracker.start();
     showToast(`Downloading ${filename}...`);
@@ -366,9 +369,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           durationMs: captured.durationMs,
           speedMBs: captured.avgSpeedMBs,
         };
-        const rawKey = filename.endsWith('.zip') ? filename.slice(0, -4) : filename;
-        setLocalDownloadTimings((prev) => ({ ...prev, [filename]: rec, [rawKey]: rec }));
-        onRecordTiming?.(filename, rec);
+        if (trackingKey) {
+          setLocalDownloadTimings((prev) => ({ ...prev, [activeKey]: rec }));
+        } else {
+          const rawKey = filename.endsWith('.zip') ? filename.slice(0, -4) : filename;
+          setLocalDownloadTimings((prev) => ({ ...prev, [filename]: rec, [rawKey]: rec }));
+        }
+        onRecordTiming?.(activeKey, rec);
         const timeStr = formatDurationMs(captured.durationMs);
         const speedStr = captured.avgSpeedMBs ? ` (${captured.avgSpeedMBs} MB/s)` : '';
         const locationNote = isMobile ? ` -> ${captured.saveHint || mobileSaveHint}` : '';
@@ -377,6 +384,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(completeMessage);
         setLastDownload({
           filename,
+          trackingKey,
           path: url,
           size: fileSize,
           mode: captured.mode,
@@ -395,6 +403,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(startedMsg);
         setLastDownload({
           filename,
+          trackingKey,
           path: url,
           size: fileSize,
           mode: 'native',
@@ -594,7 +603,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           )}
 
-          {allFiles.length > 0 && (
+          {!openedFolder && allFiles.length > 0 && (
             <div
               className="flex items-center p-0.5 rounded-lg ml-auto sm:ml-0"
               style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
@@ -640,8 +649,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       </div>
 
-      {/* Filter Tabs + Search (only shown when files exist) */}
-      {allFiles.length > 0 && (
+      {/* Filter Tabs + Search (only shown in root vault when files exist) */}
+      {!openedFolder && allFiles.length > 0 && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
             className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
@@ -696,9 +705,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       )}
 
-      {/* Contextual Bulk Action Bar */}
+      {/* Contextual Bulk Action Bar (root vault only) */}
       <AnimatePresence>
-      {selectedFiles.size > 0 && (
+      {!openedFolder && selectedFiles.size > 0 && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -820,7 +829,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             )}
             <button
               type="button"
-              onClick={() => handleSafeDownload(lastDownload.path, lastDownload.filename, lastDownload.size)}
+              onClick={() => handleSafeDownload(lastDownload.path, lastDownload.filename, lastDownload.size, lastDownload.trackingKey)}
               className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs"
             >
               <Download className="w-3 h-3" />
@@ -862,144 +871,23 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       )}
 
-      {/* Inline Folder Browser (LocalSend-style direct per-file download inside folders) */}
+      {/* Folder Browser (extracted self-contained component) */}
       {openedFolder ? (
-        <div className="space-y-3">
-          <div
-            className="p-3 rounded-xl flex flex-wrap items-center justify-between gap-2"
-            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenedFolder(null);
-                  setSearchQuery('');
-                }}
-                className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back</span>
-              </button>
-              <M3FolderIcon className="w-4 h-4 text-amber-500 shrink-0" />
-              <div className="min-w-0">
-                <p className="font-display text-xs sm:text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                  {openedFolder.name}
-                </p>
-                <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                  {openedFolder.files.length} files · {formatByteCount(openedFolder.totalBytes)}
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleSafeDownload(openedFolder.archivePath, `${openedFolder.name}.zip`, openedFolder.totalBytes)}
-              disabled={downloadingName === `${openedFolder.name}.zip`}
-              className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0"
-            >
-              {downloadingName === `${openedFolder.name}.zip` ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Download className="w-3.5 h-3.5" />
-              )}
-              <span>Download Folder ZIP</span>
-            </button>
-          </div>
-
-          <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
-            {openedFolder.files
-              .filter((f) => !searchQuery.trim() || f.name.toLowerCase().includes(searchQuery.toLowerCase()))
-              .map((entry) => {
-                const leafName = entry.name.split('/').pop() || entry.name;
-                const canPreview = isPreviewableFile(leafName, false);
-                const badge = getFileBadge(leafName, false);
-                const isEntryDownloading = downloadingName === leafName;
-                const timing = localDownloadTimings[leafName];
-
-                return (
-                  <div
-                    key={entry.name}
-                    className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors"
-                    style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
-                  >
-                    <InteractiveSurface
-                      onClick={canPreview ? () => setPreviewFile({ ...entry, name: leafName }) : undefined}
-                      aria-label={canPreview ? `Preview ${leafName}` : undefined}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
-                    >
-                      <div
-                        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                      >
-                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                          {entry.name}
-                        </span>
-                        <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                          <span>{badge.label}</span>
-                          <span>·</span>
-                          <span>{formatByteCount(entry.size)}</span>
-                          {timing && (
-                            <>
-                              <span>·</span>
-                              <span style={{ color: 'var(--success)' }}>
-                                Down {formatDurationMs(timing.durationMs)}
-                                {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
-                              </span>
-                            </>
-                          )}
-                        </span>
-                      </div>
-                    </InteractiveSurface>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      {canPreview && (
-                        <button
-                          type="button"
-                          onClick={() => setPreviewFile({ ...entry, name: leafName })}
-                          className="apple-press w-8 h-8 rounded-lg flex items-center justify-center"
-                          style={{ color: 'var(--text-secondary)' }}
-                          title="Preview"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                      )}
-                      {isEncryptedPayloadFilename(leafName) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDecryptError('');
-                            setDecryptTarget({ path: entry.path, name: leafName, size: entry.size });
-                          }}
-                          className="ab-btn h-8 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-                          title="Decrypt encrypted file locally in browser"
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>Decrypt</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleSafeDownload(entry.path, leafName, entry.size)}
-                        disabled={isEntryDownloading}
-                        className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
-                      >
-                        {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                        <span>
-                          {isEntryDownloading && downloadProgress
-                            ? `${downloadProgress.percent}%`
-                            : 'Save'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-          </div>
-        </div>
+        <FolderBrowser
+          key={openedFolder.name}
+          folder={openedFolder}
+          downloadingName={downloadingName}
+          downloadProgress={downloadProgress}
+          localDownloadTimings={localDownloadTimings}
+          onBack={() => setOpenedFolder(null)}
+          onUpdateFolder={setOpenedFolder}
+          onDownload={handleSafeDownload}
+          onPreviewFile={setPreviewFile}
+          onDecryptFile={(target) => {
+            setDecryptError('');
+            setDecryptTarget(target);
+          }}
+        />
       ) : filteredFiles.length === 0 ? (
         <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
