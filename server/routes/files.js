@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
+const multer = require('multer');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
@@ -20,6 +21,7 @@ const {
 } = require('../lib/fastZip');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
+const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
 const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunkUpload
 const MAX_TOTAL_CHUNKS = 1000000;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
@@ -195,20 +197,44 @@ function createFilesRouter(options) {
     } catch (_) {}
   }
 
-  function hasSufficientDiskSpace(requiredBytes = 0) {
-    try {
-      const st = fs.statfsSync(UPLOADS_DIR);
-      const freeBytes = Number(st.bavail) * Number(st.bsize);
-      const needed = Math.max(0, Number(requiredBytes) || 0);
-      return (freeBytes - needed) >= MIN_FREE_DISK_BYTES;
-    } catch (_) {
-      return true;
+  let cachedFreeDiskBytes = null;
+  let cachedFreeDiskAt = 0;
+  let inflightDiskSpacePromise = null;
+
+  async function getFreeDiskBytes() {
+    const now = Date.now();
+    if (cachedFreeDiskBytes !== null && (now - cachedFreeDiskAt) < DISK_SPACE_CACHE_TTL_MS) {
+      return cachedFreeDiskBytes;
     }
+    if (inflightDiskSpacePromise) {
+      return inflightDiskSpacePromise;
+    }
+    inflightDiskSpacePromise = (async () => {
+      try {
+        const st = await fs.promises.statfs(UPLOADS_DIR);
+        const freeBytes = Number(st.bavail) * Number(st.bsize);
+        cachedFreeDiskBytes = freeBytes;
+        cachedFreeDiskAt = Date.now();
+        return freeBytes;
+      } catch (_) {
+        return null;
+      } finally {
+        inflightDiskSpacePromise = null;
+      }
+    })();
+    return inflightDiskSpacePromise;
   }
 
-  function checkDiskQuotaMiddleware(req, res, next) {
+  async function hasSufficientDiskSpace(requiredBytes = 0) {
+    const freeBytes = await getFreeDiskBytes();
+    if (freeBytes === null) return true;
+    const needed = Math.max(0, Number(requiredBytes) || 0);
+    return (freeBytes - needed) >= MIN_FREE_DISK_BYTES;
+  }
+
+  async function checkDiskQuotaMiddleware(req, res, next) {
     const contentLength = parseInt(req.headers['content-length'] || '0', 10) || 0;
-    if (!hasSufficientDiskSpace(contentLength)) {
+    if (!(await hasSufficientDiskSpace(contentLength))) {
       return res.status(507).json({ error: 'Insufficient disk space on host storage' });
     }
     next();
@@ -461,12 +487,12 @@ function createFilesRouter(options) {
   }
 
   // Upload endpoint (supports targeted recipient list and ephemeral limits)
-  router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), (req, res) => {
+  router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), async (req, res) => {
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 
-    if (!hasSufficientDiskSpace()) {
+    if (!(await hasSufficientDiskSpace())) {
       const safeUploadsDir = path.resolve(UPLOADS_DIR);
       req.files.forEach((f) => {
         if (!f || !f.path) return;
@@ -552,6 +578,8 @@ function createFilesRouter(options) {
   );
 
   const activeTransfers = new Map();
+  // Single-flight map for concurrent first chunks of the same fileId
+  const inflightTransferInits = new Map();
   // A lost response must not turn a retry into a new, incomplete transfer.
   const completedTransfers = new Map();
   // Per-IP sliding window timestamps for brand-new transfer creation to bound .part churn
@@ -561,6 +589,9 @@ function createFilesRouter(options) {
     let count = 0;
     for (const t of activeTransfers.values()) {
       if (t.clientIp === clientIp) count++;
+    }
+    for (const pending of inflightTransferInits.values()) {
+      if (pending.clientIp === clientIp) count++;
     }
     return count;
   }
@@ -591,8 +622,8 @@ function createFilesRouter(options) {
     }
     for (const [id, t] of activeTransfers.entries()) {
       if (now - t.lastActivity > parallelTransferIdleTimeoutMs && t.activeWrites === 0) {
-        try { if (fs.existsSync(t.partPath)) fs.unlinkSync(t.partPath); } catch (e) { }
         activeTransfers.delete(id);
+        fs.promises.unlink(t.partPath).catch(() => {});
       }
     }
     for (const ip of Array.from(newTransferTimestampsByIp.keys())) {
@@ -600,226 +631,656 @@ function createFilesRouter(options) {
     }
   }, 30000).unref?.();
 
-  router.post('/upload-parallel', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, chunkUpload.single('chunk'), async (req, res) => {
-    const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
-    const chunkFileName = path.basename(req.file ? req.file.path : '');
-    const safeChunkPath = path.resolve(safeChunksDir, chunkFileName);
-    const isChunkValid = chunkFileName.length > 0 && safeChunkPath.startsWith(safeChunksDir + path.sep);
+  function createHttpError(httpStatus, message) {
+    const err = new Error(message);
+    err.httpStatus = httpStatus;
+    return err;
+  }
 
-    const cleanupTempChunk = () => {
-      if (isChunkValid && fs.existsSync(safeChunkPath)) {
-        try { fs.unlinkSync(safeChunkPath); } catch (e) { }
+  function hasRequiredChunkMetadata(body) {
+    return Boolean(
+      body &&
+      body.fileId !== undefined &&
+      body.fileId !== '' &&
+      body.chunkIndex !== undefined &&
+      body.totalChunks !== undefined &&
+      body.filename !== undefined &&
+      body.filename !== ''
+    );
+  }
+
+  function parseChunkMetadata(body) {
+    const {
+      fileId,
+      chunkIndex,
+      totalChunks,
+      chunkSize,
+      filename,
+      relativePath,
+      sender,
+      fileSize,
+      expectedSha256,
+    } = body || {};
+
+    if (!fileId || chunkIndex === undefined || totalChunks === undefined || !filename) {
+      throw createHttpError(400, 'Missing or invalid parallel chunk upload parameters');
+    }
+
+    const cIndex = Number(chunkIndex);
+    const tChunks = Number(totalChunks);
+    const cSize = chunkSize !== undefined ? Number(chunkSize) : (16 * 1024 * 1024);
+    const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const declaredSize = fileSize === undefined ? null : Number(fileSize);
+    const requestedRelativePath = String(relativePath || filename);
+
+    if (safeFileId.length < 4 || safeFileId.length > 128) {
+      throw createHttpError(400, 'Invalid fileId format');
+    }
+    if (!Number.isInteger(tChunks) || tChunks < 1 || tChunks > MAX_TOTAL_CHUNKS) {
+      throw createHttpError(400, 'Invalid totalChunks value');
+    }
+    if (!Number.isInteger(cIndex) || cIndex < 0 || cIndex >= tChunks) {
+      throw createHttpError(400, 'Chunk index out of bounds');
+    }
+    if (!Number.isInteger(cSize) || cSize < 1 || cSize > MAX_CHUNK_SIZE_BYTES) {
+      throw createHttpError(400, 'Invalid chunkSize value');
+    }
+    if (declaredSize !== null && (typeof fileSize !== 'string' || fileSize.trim() === '' || !Number.isSafeInteger(declaredSize) || declaredSize < 0)) {
+      throw createHttpError(400, 'Invalid fileSize value');
+    }
+    if (declaredSize !== null && tChunks !== Math.max(1, Math.ceil(declaredSize / cSize))) {
+      throw createHttpError(400, 'Chunk count does not match fileSize');
+    }
+
+    const position = cIndex * cSize;
+    if (!Number.isSafeInteger(position) || position < 0) {
+      throw createHttpError(400, 'Invalid chunk byte offset');
+    }
+    const expectedChunkSize = declaredSize !== null ? Math.min(cSize, declaredSize - position) : cSize;
+    if (expectedChunkSize < 0 || !Number.isSafeInteger(position + expectedChunkSize)) {
+      throw createHttpError(400, 'Invalid chunk byte offset');
+    }
+    const isLegacyFinalChunk = declaredSize === null && cIndex === tChunks - 1;
+
+    return {
+      safeFileId,
+      cIndex,
+      tChunks,
+      cSize,
+      filename: String(filename),
+      requestedRelativePath,
+      sender: sender || 'Unknown Device',
+      declaredSize,
+      expectedSha256: expectedSha256 ? String(expectedSha256).trim() : null,
+      position,
+      expectedChunkSize,
+      isLegacyFinalChunk,
+    };
+  }
+
+  function validateTransferMatch(transfer, meta) {
+    if (
+      transfer.filename !== meta.filename ||
+      transfer.totalChunks !== meta.tChunks ||
+      transfer.chunkSize !== meta.cSize ||
+      transfer.requestedRelativePath !== meta.requestedRelativePath ||
+      transfer.fileSize !== meta.declaredSize
+    ) {
+      throw createHttpError(409, 'Conflicting upload parameters for active fileId');
+    }
+    if (transfer.finalizing) {
+      throw createHttpError(409, 'Transfer already finalizing');
+    }
+  }
+
+  async function getOrInitTransfer(req, meta) {
+    const { safeFileId, tChunks, cSize, filename, requestedRelativePath, sender, declaredSize, expectedSha256 } = meta;
+
+    let transfer = activeTransfers.get(safeFileId);
+    if (transfer) {
+      validateTransferMatch(transfer, meta);
+      if (!transfer.targetedMeta) {
+        transfer.targetedMeta = parseTargetedOptions(req.body);
+      }
+      if (!transfer.expectedSha256 && expectedSha256) {
+        transfer.expectedSha256 = expectedSha256;
+      }
+      return { transfer, completed: null };
+    }
+
+    const pendingInit = inflightTransferInits.get(safeFileId);
+    if (pendingInit) {
+      transfer = await pendingInit.promise;
+      validateTransferMatch(transfer, meta);
+      if (!transfer.targetedMeta) {
+        transfer.targetedMeta = parseTargetedOptions(req.body);
+      }
+      if (!transfer.expectedSha256 && expectedSha256) {
+        transfer.expectedSha256 = expectedSha256;
+      }
+      return { transfer, completed: null };
+    }
+
+    const completed = completedTransfers.get(safeFileId);
+    if (completed) {
+      if (
+        completed.filename !== filename ||
+        completed.totalChunks !== tChunks ||
+        completed.chunkSize !== cSize ||
+        completed.relativePath !== requestedRelativePath ||
+        completed.fileSize !== declaredSize
+      ) {
+        throw createHttpError(409, 'Conflicting upload parameters for completed fileId');
+      }
+      return { transfer: null, completed };
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
+    const now = Date.now();
+    if (getActiveTransferCountForIp(clientIp) >= maxActiveTransfersPerIp) {
+      throw createHttpError(429, 'Too many concurrent parallel uploads from this device. Please wait for active uploads to finish.');
+    }
+    if ((activeTransfers.size + inflightTransferInits.size) >= maxActiveTransfersGlobal) {
+      throw createHttpError(503, 'Server is at maximum concurrent parallel upload capacity. Please retry shortly.');
+    }
+    if (pruneNewTransferTimestamps(clientIp, now).length >= maxNewTransfersPerIp) {
+      throw createHttpError(429, 'Too many new parallel uploads started recently. Please wait a moment and retry.');
+    }
+
+    const initEntry = { clientIp, promise: null };
+    initEntry.promise = (async () => {
+      if (!(await hasSufficientDiskSpace(declaredSize ?? (tChunks * cSize)))) {
+        throw createHttpError(507, 'Insufficient disk space on host storage');
+      }
+
+      const ROOT = path.resolve(UPLOADS_DIR);
+      const cleanRel = path.normalize(requestedRelativePath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+      const resolvedFinalPath = path.resolve(ROOT, cleanRel);
+      const rel = path.relative(ROOT, resolvedFinalPath);
+
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedFinalPath.startsWith(ROOT + path.sep)) {
+        throw createHttpError(403, 'Access denied: Path traversal detected');
+      }
+
+      const targetDir = path.dirname(resolvedFinalPath);
+      if (!(await isSafeVaultPathAsync(ROOT, resolvedFinalPath))) {
+        recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload chunk final path blocked: ${cleanRel.slice(0, 80)}` });
+        throw createHttpError(403, 'Access denied: symbolic links are not allowed');
+      }
+      const dirRel = path.relative(ROOT, targetDir);
+      if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
+        throw createHttpError(403, 'Access denied: Invalid directory');
+      }
+
+      const baseName = path.basename(resolvedFinalPath);
+      const normalizedRel = rel.replace(/\\/g, '/');
+      if (normalizedRel.includes('/')) {
+        let destExists = false;
+        try {
+          await fs.promises.access(resolvedFinalPath);
+          destExists = true;
+        } catch (_) {
+          destExists = false;
+        }
+        if (destExists) {
+          const access = isClientPermittedForFile(req, normalizedRel);
+          if (!access.permitted) {
+            throw createHttpError(403, access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
+          }
+        }
+      }
+
+      if (targetDir !== ROOT && !targetDir.startsWith(ROOT + path.sep)) {
+        throw createHttpError(403, 'Access denied: Invalid directory');
+      }
+      await fs.promises.mkdir(targetDir, { recursive: true });
+
+      const partPath = path.resolve(targetDir, `.${baseName}.${safeFileId}.part`);
+      if (!(await isSafeVaultPathAsync(ROOT, partPath))) {
+        recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload temp part path blocked: ${baseName.slice(0, 80)}` });
+        throw createHttpError(403, 'Access denied: symbolic links are not allowed');
+      }
+      const partRel = path.relative(ROOT, partPath);
+      if (!partRel || partRel.startsWith('..') || path.isAbsolute(partRel) || !partPath.startsWith(ROOT + path.sep)) {
+        throw createHttpError(403, 'Access denied: Invalid temp path');
+      }
+
+      const initHandle = await fs.promises.open(partPath, fs.constants.O_RDWR | fs.constants.O_CREAT);
+      try {
+        // Immediately release descriptor so idle transfers hold zero OS file descriptors.
+      } finally {
+        await initHandle.close();
+      }
+
+      const created = {
+        clientIp,
+        targetDir,
+        baseName,
+        partPath,
+        resolvedFinalPath,
+        received: new Set(),
+        totalChunks: tChunks,
+        chunkSize: cSize,
+        filename,
+        relativePath: cleanRel,
+        requestedRelativePath,
+        sender,
+        fileSize: declaredSize,
+        expectedSize: declaredSize,
+        expectedSha256,
+        targetedMeta: parseTargetedOptions(req.body),
+        activeWrites: 0,
+        finalizing: false,
+        lastActivity: now,
+      };
+      activeTransfers.set(safeFileId, created);
+      recordNewTransferCreation(clientIp, now);
+      return created;
+    })();
+
+    inflightTransferInits.set(safeFileId, initEntry);
+    try {
+      transfer = await initEntry.promise;
+      return { transfer, completed: null };
+    } finally {
+      if (inflightTransferInits.get(safeFileId) === initEntry) {
+        inflightTransferInits.delete(safeFileId);
+      }
+    }
+  }
+
+  const DIRECT_WRITE_BATCH_BYTES = 1024 * 1024; // 1 MiB writev batch size
+  const directChunkResults = new WeakMap();
+
+  async function writeBuffersFully(fileHandle, buffers, offset) {
+    let remainingBuffers = buffers;
+    let currentOffset = offset;
+    while (remainingBuffers.length > 0) {
+      const { bytesWritten } = await fileHandle.writev(remainingBuffers, currentOffset);
+      if (bytesWritten <= 0) {
+        throw new Error('Short write to destination file');
+      }
+      currentOffset += bytesWritten;
+      let toSkip = bytesWritten;
+      let idx = 0;
+      while (idx < remainingBuffers.length && toSkip >= remainingBuffers[idx].length) {
+        toSkip -= remainingBuffers[idx].length;
+        idx++;
+      }
+      if (idx >= remainingBuffers.length) {
+        break;
+      }
+      if (toSkip > 0) {
+        remainingBuffers = [remainingBuffers[idx].subarray(toSkip), ...remainingBuffers.slice(idx + 1)];
+      } else {
+        remainingBuffers = remainingBuffers.slice(idx);
+      }
+    }
+  }
+
+  function createDirectChunkStorage() {
+    const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
+
+    return {
+      _handleFile(req, file, cb) {
+        let cbCalled = false;
+        const finish = (err, info) => {
+          if (cbCalled) return;
+          cbCalled = true;
+          cb(err, info);
+        };
+
+        let streamEnded = Boolean(file.stream.readableEnded);
+        let streamTruncated = false;
+        const onEnd = () => { streamEnded = true; };
+        const onLimit = () => { streamTruncated = true; };
+        file.stream.once('end', onEnd);
+        file.stream.once('limit', onLimit);
+
+        const isRequestAborted = () => Boolean(
+          req.aborted || (req.destroyed && !req.readableEnded && !req.complete)
+        );
+        const isStreamComplete = () => Boolean(streamEnded || file.stream.readableEnded);
+
+        (async () => {
+          // Standard path: metadata fields precede the chunk stream
+          if (hasRequiredChunkMetadata(req.body)) {
+            let meta;
+            try {
+              meta = parseChunkMetadata(req.body);
+            } catch (err) {
+              file.stream.resume();
+              return finish(err);
+            }
+
+            let resolved;
+            try {
+              resolved = await getOrInitTransfer(req, meta);
+            } catch (err) {
+              file.stream.resume();
+              return finish(err);
+            }
+
+            if (resolved.completed) {
+              let bytesRead = 0;
+              let oversized = false;
+              const maxAllowed = Math.min(meta.expectedChunkSize, MAX_CHUNK_SIZE_BYTES);
+              for await (const chunk of file.stream) {
+                bytesRead += chunk.length;
+                if (bytesRead > maxAllowed) {
+                  oversized = true;
+                }
+              }
+              if (streamTruncated || oversized) {
+                return finish(createHttpError(400, 'Chunk byte length does not match its expected file range'));
+              }
+              if (!isStreamComplete() || isRequestAborted()) {
+                return finish(createHttpError(499, 'Request aborted'));
+              }
+              if (!meta.isLegacyFinalChunk && bytesRead !== meta.expectedChunkSize) {
+                return finish(createHttpError(400, 'Chunk byte length does not match its expected file range'));
+              }
+              directChunkResults.set(req, {
+                alreadyCompleted: true,
+                completedFile: resolved.completed.file,
+                parsedMeta: meta,
+              });
+              return finish(null, {
+                size: bytesRead,
+                directWritten: true,
+              });
+            }
+
+            const { transfer } = resolved;
+            const maxAllowedBytes = Math.min(meta.expectedChunkSize, MAX_CHUNK_SIZE_BYTES);
+            let fileHandle = null;
+            let bytesWritten = 0;
+            let flushedBytes = 0;
+            let pendingBuffers = [];
+            let pendingBytes = 0;
+            let oversized = false;
+
+            transfer.activeWrites++;
+            transfer.lastActivity = Date.now();
+            try {
+              fileHandle = await fs.promises.open(transfer.partPath, 'r+');
+              for await (const chunk of file.stream) {
+                if (oversized || streamTruncated) {
+                  continue;
+                }
+                if (bytesWritten + chunk.length > maxAllowedBytes) {
+                  oversized = true;
+                  pendingBuffers = [];
+                  pendingBytes = 0;
+                  continue;
+                }
+                pendingBuffers.push(chunk);
+                pendingBytes += chunk.length;
+                bytesWritten += chunk.length;
+                if (pendingBytes >= DIRECT_WRITE_BATCH_BYTES) {
+                  await writeBuffersFully(fileHandle, pendingBuffers, meta.position + flushedBytes);
+                  flushedBytes += pendingBytes;
+                  pendingBuffers = [];
+                  pendingBytes = 0;
+                }
+              }
+              if (!oversized && !streamTruncated && pendingBuffers.length > 0) {
+                await writeBuffersFully(fileHandle, pendingBuffers, meta.position + flushedBytes);
+              }
+            } finally {
+              if (fileHandle) {
+                try { await fileHandle.close(); } catch (_) {}
+              }
+              transfer.activeWrites--;
+              transfer.lastActivity = Date.now();
+            }
+
+            const cleanupIfEmptyTransfer = async () => {
+              if (transfer.received.size === 0 && transfer.activeWrites === 0 && !transfer.finalizing) {
+                activeTransfers.delete(meta.safeFileId);
+                await fs.promises.unlink(transfer.partPath).catch(() => {});
+              }
+            };
+
+            if (streamTruncated) {
+              await cleanupIfEmptyTransfer();
+              return finish(createHttpError(400, 'Chunk exceeds maximum allowed size'));
+            }
+            if (!isStreamComplete() || isRequestAborted()) {
+              await cleanupIfEmptyTransfer();
+              return finish(createHttpError(499, 'Request aborted'));
+            }
+            if (!Number.isSafeInteger(meta.position + bytesWritten)) {
+              await cleanupIfEmptyTransfer();
+              return finish(createHttpError(400, 'Invalid chunk byte offset'));
+            }
+            if (oversized || bytesWritten > meta.expectedChunkSize || (!meta.isLegacyFinalChunk && bytesWritten !== meta.expectedChunkSize)) {
+              await cleanupIfEmptyTransfer();
+              return finish(createHttpError(400, 'Chunk byte length does not match its expected file range'));
+            }
+
+            directChunkResults.set(req, {
+              alreadyCompleted: false,
+              transfer,
+              parsedMeta: meta,
+            });
+            return finish(null, {
+              size: bytesWritten,
+              directWritten: true,
+            });
+          }
+
+          // Fallback path: non-standard client sent `chunk` before required metadata fields
+          const randomSuffix = crypto.randomBytes(16).toString('hex');
+          const tempName = `chunk_${Date.now()}_${randomSuffix}.tmp`;
+          const tempPath = path.resolve(safeChunksDir, tempName);
+          if (!tempPath.startsWith(safeChunksDir + path.sep)) {
+            file.stream.resume();
+            return finish(createHttpError(500, 'Invalid temporary chunk path'));
+          }
+
+          let tempHandle = null;
+          let bytesWritten = 0;
+          let flushedBytes = 0;
+          let pendingBuffers = [];
+          let pendingBytes = 0;
+          let oversized = false;
+
+          try {
+            try {
+              tempHandle = await fs.promises.open(tempPath, 'wx', 0o600);
+            } catch (err) {
+              if (err && err.code === 'ENOENT') {
+                await fs.promises.mkdir(safeChunksDir, { recursive: true, mode: 0o700 });
+                tempHandle = await fs.promises.open(tempPath, 'wx', 0o600);
+              } else {
+                throw err;
+              }
+            }
+
+            for await (const chunk of file.stream) {
+              if (oversized || streamTruncated) {
+                continue;
+              }
+              if (bytesWritten + chunk.length > MAX_CHUNK_SIZE_BYTES) {
+                oversized = true;
+                pendingBuffers = [];
+                pendingBytes = 0;
+                continue;
+              }
+              pendingBuffers.push(chunk);
+              pendingBytes += chunk.length;
+              bytesWritten += chunk.length;
+              if (pendingBytes >= DIRECT_WRITE_BATCH_BYTES) {
+                await writeBuffersFully(tempHandle, pendingBuffers, flushedBytes);
+                flushedBytes += pendingBytes;
+                pendingBuffers = [];
+                pendingBytes = 0;
+              }
+            }
+            if (!oversized && !streamTruncated && pendingBuffers.length > 0) {
+              await writeBuffersFully(tempHandle, pendingBuffers, flushedBytes);
+            }
+          } catch (err) {
+            if (tempHandle) {
+              try { await tempHandle.close(); } catch (_) {}
+              tempHandle = null;
+            }
+            await fs.promises.unlink(tempPath).catch(() => {});
+            return finish(err);
+          } finally {
+            if (tempHandle) {
+              try { await tempHandle.close(); } catch (_) {}
+            }
+          }
+
+          if (streamTruncated || oversized) {
+            await fs.promises.unlink(tempPath).catch(() => {});
+            return finish(createHttpError(400, 'Chunk exceeds maximum allowed size'));
+          }
+          if (!isStreamComplete() || isRequestAborted()) {
+            await fs.promises.unlink(tempPath).catch(() => {});
+            return finish(createHttpError(499, 'Request aborted'));
+          }
+
+          return finish(null, {
+            destination: safeChunksDir,
+            filename: tempName,
+            path: tempPath,
+            size: bytesWritten,
+            directWritten: false,
+            isTempStaged: true,
+          });
+        })().catch((err) => {
+          try { file.stream.resume(); } catch (_) {}
+          finish(err);
+        }).finally(() => {
+          file.stream.removeListener('end', onEnd);
+          file.stream.removeListener('limit', onLimit);
+        });
+      },
+
+      _removeFile(_req, file, cb) {
+        if (file && file.isTempStaged && file.path) {
+          const resolvedTemp = path.resolve(file.path);
+          if (resolvedTemp.startsWith(safeChunksDir + path.sep)) {
+            fs.promises.unlink(resolvedTemp).catch(() => {}).finally(() => cb(null));
+            return;
+          }
+        }
+        cb(null);
+      },
+    };
+  }
+
+  const parallelChunkUpload = chunkUpload || multer({
+    storage: createDirectChunkStorage(),
+    limits: { fileSize: MAX_CHUNK_SIZE_BYTES },
+    fileHwm: 1024 * 1024,
+  });
+
+  function parallelChunkUploadMiddleware(req, res, next) {
+    parallelChunkUpload.single('chunk')(req, res, (err) => {
+      if (!err) return next();
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ error: 'Chunk exceeds maximum allowed size' });
+      }
+      if (err.httpStatus && err.httpStatus >= 400 && err.httpStatus < 600) {
+        if (err.httpStatus === 499) {
+          if (!res.headersSent) return res.status(499).end();
+          return;
+        }
+        return res.status(err.httpStatus).json({ error: err.message });
+      }
+      if (err.status && err.status >= 400 && err.status < 600) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      if (err.message === 'Request aborted' || err.message === 'Request closed' || err.code === 'ECONNRESET' || err.type === 'request.aborted') {
+        if (!res.headersSent) return res.status(499).end();
+        return;
+      }
+      return next(err);
+    });
+  }
+
+  router.post('/upload-parallel', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, parallelChunkUploadMiddleware, async (req, res) => {
+    const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
+    const directResult = directChunkResults.get(req) || null;
+    directChunkResults.delete(req);
+    const isDirectWritten = Boolean(req.file && req.file.directWritten && directResult);
+    const chunkFileName = (!isDirectWritten && req.file && req.file.path) ? path.basename(req.file.path) : '';
+    const safeChunkPath = chunkFileName ? path.resolve(safeChunksDir, chunkFileName) : '';
+    const isChunkValid = isDirectWritten || (chunkFileName.length > 0 && safeChunkPath.startsWith(safeChunksDir + path.sep));
+
+    const cleanupTempChunk = async () => {
+      if (!isDirectWritten && chunkFileName.length > 0 && safeChunkPath.startsWith(safeChunksDir + path.sep)) {
+        await fs.promises.unlink(safeChunkPath).catch(() => {});
       }
     };
 
     try {
-      const {
-        fileId,
-        chunkIndex,
-        totalChunks,
-        chunkSize,
-        filename,
-        relativePath,
-        sender,
-        fileSize,
-        expectedSha256,
-      } = req.body;
-
-      if (!req.file || !fileId || chunkIndex === undefined || totalChunks === undefined || !filename || !isChunkValid) {
-        cleanupTempChunk();
+      if (!req.file || !isChunkValid) {
+        await cleanupTempChunk();
         return res.status(400).json({ error: 'Missing or invalid parallel chunk upload parameters' });
       }
 
-      const cIndex = Number(chunkIndex);
-      const tChunks = Number(totalChunks);
-      const cSize = chunkSize !== undefined ? Number(chunkSize) : (16 * 1024 * 1024);
-      const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
-      const declaredSize = fileSize === undefined ? null : Number(fileSize);
-      const requestedRelativePath = String(relativePath || filename);
-
-      if (safeFileId.length < 4 || safeFileId.length > 128) {
-        cleanupTempChunk();
-        return res.status(400).json({ error: 'Invalid fileId format' });
-      }
-      if (!Number.isInteger(tChunks) || tChunks < 1 || tChunks > MAX_TOTAL_CHUNKS) {
-        cleanupTempChunk();
-        return res.status(400).json({ error: 'Invalid totalChunks value' });
-      }
-      if (!Number.isInteger(cIndex) || cIndex < 0 || cIndex >= tChunks) {
-        cleanupTempChunk();
-        return res.status(400).json({ error: 'Chunk index out of bounds' });
-      }
-      if (!Number.isInteger(cSize) || cSize < 1 || cSize > MAX_CHUNK_SIZE_BYTES) {
-        cleanupTempChunk();
-        return res.status(400).json({ error: 'Invalid chunkSize value' });
-      }
-      if (declaredSize !== null && (typeof fileSize !== 'string' || fileSize.trim() === '' || !Number.isSafeInteger(declaredSize) || declaredSize < 0)) {
-        cleanupTempChunk();
-        return res.status(400).json({ error: 'Invalid fileSize value' });
-      }
-      if (declaredSize !== null && tChunks !== Math.max(1, Math.ceil(declaredSize / cSize))) {
-        cleanupTempChunk();
-        return res.status(400).json({ error: 'Chunk count does not match fileSize' });
+      if (isDirectWritten && directResult.alreadyCompleted) {
+        return res.json({ success: true, completed: true, file: directResult.completedFile });
       }
 
-      const position = cIndex * cSize;
-      if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(position + req.file.size)) {
-        cleanupTempChunk();
-        return res.status(400).json({ error: 'Invalid chunk byte offset' });
-      }
-      const expectedChunkSize = declaredSize !== null ? Math.min(cSize, declaredSize - position) : cSize;
-      const isLegacyFinalChunk = declaredSize === null && cIndex === tChunks - 1;
-      if (req.file.size > expectedChunkSize || (!isLegacyFinalChunk && req.file.size !== expectedChunkSize)) {
-        cleanupTempChunk();
-        return res.status(400).json({ error: 'Chunk byte length does not match its expected file range' });
-      }
+      let meta;
+      let transfer;
 
-      let transfer = activeTransfers.get(safeFileId);
-      if (!transfer) {
-        const completed = completedTransfers.get(safeFileId);
-        if (completed) {
-          cleanupTempChunk();
-          if (completed.filename !== String(filename) || completed.totalChunks !== tChunks || completed.chunkSize !== cSize || completed.relativePath !== requestedRelativePath || completed.fileSize !== declaredSize) {
-            return res.status(409).json({ error: 'Conflicting upload parameters for completed fileId' });
-          }
-          return res.json({ success: true, completed: true, file: completed.file });
-        }
-
-        const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
-        const now = Date.now();
-        if (getActiveTransferCountForIp(clientIp) >= maxActiveTransfersPerIp) {
-          cleanupTempChunk();
-          return res.status(429).json({ error: 'Too many concurrent parallel uploads from this device. Please wait for active uploads to finish.' });
-        }
-        if (activeTransfers.size >= maxActiveTransfersGlobal) {
-          cleanupTempChunk();
-          return res.status(503).json({ error: 'Server is at maximum concurrent parallel upload capacity. Please retry shortly.' });
-        }
-        if (pruneNewTransferTimestamps(clientIp, now).length >= maxNewTransfersPerIp) {
-          cleanupTempChunk();
-          return res.status(429).json({ error: 'Too many new parallel uploads started recently. Please wait a moment and retry.' });
-        }
-
-        if (!hasSufficientDiskSpace(declaredSize ?? (tChunks * cSize))) {
-          cleanupTempChunk();
-          return res.status(507).json({ error: 'Insufficient disk space on host storage' });
-        }
-
-        const ROOT = path.resolve(UPLOADS_DIR);
-        const rawTarget = String(relativePath || filename);
-        const cleanRel = path.normalize(rawTarget).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-        const resolvedFinalPath = path.resolve(ROOT, cleanRel);
-        const rel = path.relative(ROOT, resolvedFinalPath);
-
-        if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedFinalPath.startsWith(ROOT + path.sep)) {
-          cleanupTempChunk();
-          return res.status(403).json({ error: 'Access denied: Path traversal detected' });
-        }
-
-        const targetDir = path.dirname(resolvedFinalPath);
-        if (!isSafeVaultPath(ROOT, resolvedFinalPath)) {
-          recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload chunk final path blocked: ${cleanRel.slice(0, 80)}` });
-          cleanupTempChunk();
-          return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-        }
-        const dirRel = path.relative(ROOT, targetDir);
-        if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
-          cleanupTempChunk();
-          return res.status(403).json({ error: 'Access denied: Invalid directory' });
-        }
-
-        const baseName = path.basename(resolvedFinalPath);
-        const normalizedRel = rel.replace(/\\/g, '/');
-        if (normalizedRel.includes('/') && fs.existsSync(resolvedFinalPath)) {
-          const access = isClientPermittedForFile(req, normalizedRel);
-          if (!access.permitted) {
-            cleanupTempChunk();
-            return res.status(403).json({ error: access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file' });
-          }
-        }
-
-        fs.mkdirSync(targetDir, { recursive: true });
-
-        const partPath = path.resolve(targetDir, `.${baseName}.${safeFileId}.part`);
-        if (!isSafeVaultPath(ROOT, partPath)) {
-          recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload temp part path blocked: ${baseName.slice(0, 80)}` });
-          cleanupTempChunk();
-          return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-        }
-        const partRel = path.relative(ROOT, partPath);
-        if (!partRel || partRel.startsWith('..') || path.isAbsolute(partRel) || !partPath.startsWith(ROOT + path.sep)) {
-          cleanupTempChunk();
-          return res.status(403).json({ error: 'Access denied: Invalid temp path' });
-        }
-
-        const initFd = fs.openSync(partPath, fs.constants.O_RDWR | fs.constants.O_CREAT);
-        try {
-          // Immediately release descriptor so idle transfers hold zero OS file descriptors.
-        } finally {
-          fs.closeSync(initFd);
-        }
-
-        transfer = {
-          clientIp,
-          targetDir,
-          baseName,
-          partPath,
-          resolvedFinalPath,
-          received: new Set(),
-          totalChunks: tChunks,
-          chunkSize: cSize,
-          filename: String(filename),
-          relativePath: cleanRel,
-          requestedRelativePath,
-          sender: sender || 'Unknown Device',
-          fileSize: declaredSize,
-          expectedSize: declaredSize,
-          expectedSha256: expectedSha256 ? String(expectedSha256).trim() : null,
-          targetedMeta: parseTargetedOptions(req.body),
-          activeWrites: 0,
-          finalizing: false,
-          lastActivity: now,
-        };
-        activeTransfers.set(safeFileId, transfer);
-        recordNewTransferCreation(clientIp, now);
-      } else {
-        if (transfer.filename !== String(filename) || transfer.totalChunks !== tChunks || transfer.chunkSize !== cSize || transfer.requestedRelativePath !== requestedRelativePath || transfer.fileSize !== declaredSize) {
-          cleanupTempChunk();
-          return res.status(409).json({ error: 'Conflicting upload parameters for active fileId' });
-        }
-        if (transfer.finalizing) {
-          cleanupTempChunk();
-          return res.status(409).json({ error: 'Transfer already finalizing' });
-        }
+      if (isDirectWritten) {
+        meta = directResult.parsedMeta;
+        transfer = directResult.transfer;
+        // Apply any late-arriving optional metadata fields (e.g., recipients or expectedSha256 appended after chunk)
         if (!transfer.targetedMeta) {
           transfer.targetedMeta = parseTargetedOptions(req.body);
         }
-      }
-
-      if (!hasSufficientDiskSpace(req.file.size || 0)) {
-        cleanupTempChunk();
-        return res.status(507).json({ error: 'Insufficient disk space on host storage' });
-      }
-
-      let fileHandle = null;
-      transfer.activeWrites++;
-      try {
-        fileHandle = await fs.promises.open(transfer.partPath, 'r+');
-        await pipeline(
-          fs.createReadStream(safeChunkPath, { highWaterMark: 1024 * 1024 }),
-          fileHandle.createWriteStream({
-            start: position,
-            autoClose: true,
-            highWaterMark: 1024 * 1024,
-          })
-        );
-      } finally {
-        if (fileHandle) {
-          try { await fileHandle.close(); } catch (_) {}
+        if (!transfer.expectedSha256 && req.body && req.body.expectedSha256) {
+          transfer.expectedSha256 = String(req.body.expectedSha256).trim();
         }
-        transfer.activeWrites--;
-        cleanupTempChunk();
+      } else {
+        meta = parseChunkMetadata(req.body);
+        if (!Number.isSafeInteger(meta.position + req.file.size)) {
+          await cleanupTempChunk();
+          return res.status(400).json({ error: 'Invalid chunk byte offset' });
+        }
+        if (req.file.size > meta.expectedChunkSize || (!meta.isLegacyFinalChunk && req.file.size !== meta.expectedChunkSize)) {
+          await cleanupTempChunk();
+          return res.status(400).json({ error: 'Chunk byte length does not match its expected file range' });
+        }
+
+        const resolved = await getOrInitTransfer(req, meta);
+        if (resolved.completed) {
+          await cleanupTempChunk();
+          return res.json({ success: true, completed: true, file: resolved.completed.file });
+        }
+        transfer = resolved.transfer;
+
+        let fileHandle = null;
+        transfer.activeWrites++;
+        try {
+          fileHandle = await fs.promises.open(transfer.partPath, 'r+');
+          await pipeline(
+            fs.createReadStream(safeChunkPath, { highWaterMark: 1024 * 1024 }),
+            fileHandle.createWriteStream({
+              start: meta.position,
+              autoClose: true,
+              highWaterMark: 1024 * 1024,
+            })
+          );
+        } finally {
+          if (fileHandle) {
+            try { await fileHandle.close(); } catch (_) {}
+          }
+          transfer.activeWrites--;
+          await cleanupTempChunk();
+        }
       }
+
+      const { safeFileId, cIndex, tChunks, position, isLegacyFinalChunk } = meta;
 
       transfer.received.add(cIndex);
       if (isLegacyFinalChunk) transfer.expectedSize = position + req.file.size;
@@ -827,43 +1288,71 @@ function createFilesRouter(options) {
 
       if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing) {
         transfer.finalizing = true;
-        const actualSize = fs.statSync(transfer.partPath).size;
+        const uploadsRoot = path.resolve(UPLOADS_DIR);
+        const partPath = path.resolve(transfer.partPath);
+        let finalDest = path.resolve(transfer.resolvedFinalPath);
+        if (!partPath.startsWith(uploadsRoot + path.sep) || !finalDest.startsWith(uploadsRoot + path.sep)) {
+          activeTransfers.delete(safeFileId);
+          return res.status(403).json({ error: 'Access denied: Path traversal detected' });
+        }
+
+        const partStat = await fs.promises.stat(partPath);
+        const actualSize = partStat.size;
         if (actualSize !== transfer.expectedSize) {
           activeTransfers.delete(safeFileId);
-          fs.unlinkSync(transfer.partPath);
+          await fs.promises.unlink(partPath).catch(() => {});
           return res.status(400).json({ error: 'Uploaded file size does not match the expected complete file' });
         }
 
-        let finalDest = transfer.resolvedFinalPath;
         const isInsideFolder = transfer.relativePath.includes('/');
-        if (fs.existsSync(finalDest)) {
-          if (!isInsideFolder) {
-            const ext = path.extname(transfer.baseName);
-            const base = path.basename(transfer.baseName, ext);
-            finalDest = path.join(transfer.targetDir, `${base}_${Date.now()}${ext}`);
-          } else {
-            const access = isClientPermittedForFile(req, transfer.relativePath);
-            if (!access.permitted) {
-              activeTransfers.delete(safeFileId);
-              try { fs.unlinkSync(transfer.partPath); } catch (_) { }
-              return res.status(403).json({ error: access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file' });
+        if (!isInsideFolder) {
+          try {
+            await fs.promises.link(partPath, finalDest);
+            await fs.promises.unlink(partPath).catch(() => {});
+          } catch (linkErr) {
+            if (linkErr && linkErr.code === 'EEXIST') {
+              const targetDir = path.resolve(transfer.targetDir);
+              const baseName = path.basename(transfer.baseName);
+              const ext = path.extname(baseName);
+              const base = path.basename(baseName, ext);
+              finalDest = path.resolve(targetDir, `${base}_${Date.now()}${ext}`);
+              if (!finalDest.startsWith(uploadsRoot + path.sep)) {
+                activeTransfers.delete(safeFileId);
+                await fs.promises.unlink(partPath).catch(() => {});
+                return res.status(403).json({ error: 'Access denied: Path traversal detected' });
+              }
             }
-            try { fs.unlinkSync(finalDest); } catch (e) { }
+            await fs.promises.rename(partPath, finalDest);
+          }
+        } else {
+          const access = isClientPermittedForFile(req, transfer.relativePath);
+          if (!access.permitted) {
+            activeTransfers.delete(safeFileId);
+            await fs.promises.unlink(partPath).catch(() => {});
+            return res.status(403).json({ error: access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file' });
+          }
+          try {
+            await fs.promises.rename(partPath, finalDest);
+          } catch (renameErr) {
+            if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EEXIST')) {
+              await fs.promises.unlink(finalDest).catch(() => {});
+              await fs.promises.rename(partPath, finalDest);
+            } else {
+              throw renameErr;
+            }
           }
         }
-
-        fs.renameSync(transfer.partPath, finalDest);
 
         if (transfer.expectedSha256) {
           const actualSha256 = await computeFileSha256(finalDest);
           if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
-            try { fs.unlinkSync(finalDest); } catch (_) { }
+            await fs.promises.unlink(finalDest).catch(() => {});
             activeTransfers.delete(safeFileId);
             return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
           }
         }
 
-        const stats = fs.statSync(finalDest);
+        const stats = await fs.promises.stat(finalDest);
         const relFromUploads = path.relative(UPLOADS_DIR, finalDest).replace(/\\/g, '/');
         const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
         const storedName = path.basename(finalDest);
@@ -910,12 +1399,15 @@ function createFilesRouter(options) {
         totalChunks: tChunks,
       });
     } catch (err) {
-      cleanupTempChunk();
+      await cleanupTempChunk();
+      if (err && err.httpStatus && err.httpStatus >= 400 && err.httpStatus < 600) {
+        return res.status(err.httpStatus).json({ error: err.message });
+      }
       const failedId = String(req.body?.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
       const failedTransfer = activeTransfers.get(failedId);
       if (failedTransfer?.finalizing) {
         activeTransfers.delete(failedId);
-        try { fs.unlinkSync(failedTransfer.partPath); } catch (_) {}
+        await fs.promises.unlink(failedTransfer.partPath).catch(() => {});
       }
       console.error('Error in /api/upload-parallel:', err);
       res.status(500).json({ error: err.message });
@@ -923,13 +1415,13 @@ function createFilesRouter(options) {
   });
 
   // Instant Camera Snap
-  router.post('/upload-snap', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.single('file'), (req, res) => {
+  router.post('/upload-snap', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.single('file'), async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ error: 'No image uploaded' });
       }
 
-      if (!hasSufficientDiskSpace()) {
+      if (!(await hasSufficientDiskSpace())) {
         const safeUploadsDir = path.resolve(UPLOADS_DIR);
         const snapFileName = path.basename(req.file ? (req.file.path || req.file.filename || '') : '');
         const safeSnapPath = path.resolve(safeUploadsDir, snapFileName);
