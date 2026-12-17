@@ -31,6 +31,7 @@ import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { ShareDownloadPage } from './components/ShareDownloadPage';
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
@@ -47,7 +48,7 @@ import {
   readAndClearShareQueryParams,
 } from './utils/shareTarget';
 
-export const App: React.FC = () => {
+const RoomDashboardApp: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
   const {
@@ -1289,4 +1290,24 @@ export const App: React.FC = () => {
     </MotionConfig>
   );
 };
+
+function getScopedShareTokenFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/s\/([^/?#]+)/);
+  if (!match || !match[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+export const App: React.FC = () => {
+  const shareToken = getScopedShareTokenFromLocation();
+  if (shareToken) {
+    return <ShareDownloadPage token={shareToken} />;
+  }
+  return <RoomDashboardApp />;
+};
+
 export default App;

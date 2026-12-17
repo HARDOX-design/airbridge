@@ -11,6 +11,7 @@ const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { isSafeVaultPath, isSafeVaultPathAsync, hasHiddenPathSegment } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
+const { invalidateShareLinksForPath } = require('../security/shareLinks');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -1698,13 +1699,17 @@ function createFilesRouter(options) {
     }
   });
 
-  async function handleServeFile(req, res, { inlineSafe = false } = {}) {
+  async function handleServeFile(req, res, { inlineSafe = false, targetRelPath = null, skipTargetedCheck = false, cacheControl = null, onConsumeDownload = null } = {}) {
     try {
       let reqPath;
-      try {
-        reqPath = decodeURIComponent(req.params[0] || '');
-      } catch {
-        return res.status(400).json({ error: 'Invalid path encoding' });
+      if (typeof targetRelPath === 'string') {
+        reqPath = targetRelPath;
+      } else {
+        try {
+          reqPath = decodeURIComponent(req.params[0] || '');
+        } catch {
+          return res.status(400).json({ error: 'Invalid path encoding' });
+        }
       }
       const ROOT = path.resolve(UPLOADS_DIR);
       const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
@@ -1734,7 +1739,7 @@ function createFilesRouter(options) {
 
       const filename = path.basename(filePath);
       const relFromUploads = rel.replace(/\\/g, '/');
-      const access = isClientPermittedForFile(req, relFromUploads);
+      const access = skipTargetedCheck ? { permitted: true } : isClientPermittedForFile(req, relFromUploads);
       if (!access.permitted) {
         return res.status(403).json({ error: access.reason || 'Forbidden' });
       }
@@ -1767,14 +1772,20 @@ function createFilesRouter(options) {
         }
       }
 
-      // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
-      if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, rangeHeader ? { start: rangeStart, end: rangeEnd } : null)) {
+      const parsedRange = rangeHeader ? { start: rangeStart, end: rangeEnd } : null;
+      if (typeof onConsumeDownload === 'function') {
+        const allowed = onConsumeDownload(req, parsedRange);
+        if (allowed === false) {
+          return res.status(410).json({ error: 'This single-use share link has already been downloaded', status: 'exhausted' });
+        }
+      } else if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, parsedRange)) {
+        // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
         return res.status(403).json({ error: 'File download limit reached' });
       }
 
       res.socket?.setNoDelay?.(true);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
+      res.setHeader('Cache-Control', cacheControl || 'private, max-age=86400, no-transform');
 
       if (inlineSafe) {
         const ext = path.extname(filename).toLowerCase();
@@ -1909,17 +1920,25 @@ function createFilesRouter(options) {
 
   async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false, zipOptions = {}) {
     try {
+      const {
+        explicitEntries = null,
+        prefixArchiveEntries = undefined,
+        storeOnly = false,
+        skipTargetedCheck = false,
+        cacheControl = null,
+        onConsumeDownload = null,
+      } = zipOptions || {};
       const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-      const hasExplicitEntries = Array.isArray(zipOptions.explicitEntries);
-      const shouldPrefixEntries = typeof zipOptions.prefixArchiveEntries === 'boolean'
-        ? zipOptions.prefixArchiveEntries
+      const hasExplicitEntries = Array.isArray(explicitEntries);
+      const shouldPrefixEntries = typeof prefixArchiveEntries === 'boolean'
+        ? prefixArchiveEntries
         : enforceNonEmpty;
-      const forceStoreOnly = Boolean(zipOptions.storeOnly);
+      const forceStoreOnly = Boolean(storeOnly);
 
       let { permitted, excludedCount } = hasExplicitEntries
-        ? { permitted: [...zipOptions.explicitEntries], excludedCount: 0 }
-        : (isHost || !hasTargeted || !hasTargetedEntriesInDir(dirPath))
+        ? { permitted: [...explicitEntries], excludedCount: 0 }
+        : (skipTargetedCheck || isHost || !hasTargeted || !hasTargetedEntriesInDir(dirPath))
           ? { permitted: null, excludedCount: 0 }
           : await collectPermittedArchiveEntriesAsync(dirPath, req);
 
@@ -1935,7 +1954,12 @@ function createFilesRouter(options) {
         }
       }
 
-      if (permitted !== null && req.method !== 'HEAD') {
+      if (typeof onConsumeDownload === 'function') {
+        const allowed = onConsumeDownload(req, rangeInfo);
+        if (allowed === false) {
+          return res.status(410).json({ error: 'This single-use share link has already been downloaded', status: 'exhausted' });
+        }
+      } else if (permitted !== null && req.method !== 'HEAD') {
         permitted = permitted.filter((entry) => {
           const allowed = consumeTargetedDownload(req, entry.access, rangeInfo);
           if (!allowed) excludedCount++;
@@ -1943,7 +1967,7 @@ function createFilesRouter(options) {
         });
       }
 
-      if (enforceNonEmpty && !isHost && excludedCount > 0 && permitted.length === 0) {
+      if (enforceNonEmpty && !skipTargetedCheck && !isHost && excludedCount > 0 && permitted.length === 0) {
         return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
       }
 
@@ -1952,7 +1976,7 @@ function createFilesRouter(options) {
         'Content-Disposition',
         `attachment; filename="${encodeURIComponent(downloadFilename)}.zip"; filename*=UTF-8''${encodeURIComponent(downloadFilename)}.zip`
       );
-      res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
+      res.setHeader('Cache-Control', cacheControl || 'private, max-age=86400, no-transform');
       res.setHeader('X-Content-Type-Options', 'nosniff');
 
       // Fast path: use STORED ZIP with exact Content-Length & 206 byte ranges for Range probes,
@@ -2394,6 +2418,7 @@ function createFilesRouter(options) {
       const { deleted, topFolder } = await deleteFileOrDirectory(filename);
       if (deleted) {
         invalidateCache(topFolder ? [topFolder] : []);
+        invalidateShareLinksForPath(relFromUploads);
         if (stateStore.removeTargetedFile) {
           stateStore.removeTargetedFile(relFromUploads);
           stateStore.save();
@@ -2474,6 +2499,7 @@ function createFilesRouter(options) {
         const { deleted: ok, topFolder } = await deleteFileOrDirectory(safeName);
         if (ok) {
           deleted.push(safeName);
+          invalidateShareLinksForPath(relFromUploads);
           if (topFolder) {
             affectedFolders.add(topFolder);
           }
@@ -2615,6 +2641,21 @@ function createFilesRouter(options) {
       });
     }
   });
+
+  router.serveScopedFile = (req, res, targetRelPath, options = {}) =>
+    handleServeFile(req, res, {
+      ...options,
+      targetRelPath,
+      skipTargetedCheck: true,
+      cacheControl: 'no-store, no-cache, must-revalidate, private',
+    });
+
+  router.streamScopedFolderZip = (req, res, dirPath, downloadFilename, options = {}) =>
+    streamZipFiltered(req, res, dirPath, downloadFilename, true, {
+      ...options,
+      skipTargetedCheck: true,
+      cacheControl: 'no-store, no-cache, must-revalidate, private',
+    });
 
   return router;
 }

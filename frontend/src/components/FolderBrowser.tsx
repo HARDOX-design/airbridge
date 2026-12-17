@@ -4,6 +4,7 @@ import {
   Download,
   Eye,
   FolderOpen,
+  Link2,
   Loader2,
   Lock,
   Search,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TransferTimingRecord } from './FileTransfer';
+import type { ShareLinkTarget } from './ShareLinkModal';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { isPreviewableFile } from './FilePreviewModal';
@@ -62,6 +64,7 @@ interface FolderBrowserProps {
   onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
   onPreviewFile: (file: VaultFileItem) => void;
   onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
+  onShareFile?: (target: ShareLinkTarget) => void;
 }
 
 const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
@@ -76,6 +79,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   onDownload,
   onPreviewFile,
   onDecryptFile,
+  onShareFile,
 }) => {
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -401,6 +405,25 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                     >
                       <Lock className="w-3.5 h-3.5" />
                       <span>Decrypt</span>
+                    </button>
+                  )}
+                  {onShareFile && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onShareFile({
+                          relPath: `${folder.name}/${entry.name}`.replace(/\/+/g, '/'),
+                          name: leafName,
+                          size: entry.size,
+                          isDirectory: false,
+                        })
+                      }
+                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                      style={{ color: 'var(--text-secondary)' }}
+                      title="Share via Link"
+                      aria-label={`Share ${leafName} via Link`}
+                    >
+                      <Link2 className="w-4 h-4" />
                     </button>
                   )}
                   <button

@@ -6,6 +6,7 @@ const vaultPaths = require('./vaultPaths');
 const tlsCert = require('./tlsCert');
 const httpHardening = require('./httpHardening');
 const auditLog = require('./auditLog');
+const shareLinks = require('./shareLinks');
 
 module.exports = {
   ...session,
@@ -16,4 +17,5 @@ module.exports = {
   ...tlsCert,
   ...httpHardening,
   ...auditLog,
+  ...shareLinks,
 };

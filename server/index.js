@@ -62,6 +62,10 @@ const { createOfficeRouter } = require('./routes/office');
 const { createChatRouter } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
+const {
+  createShareLinksManagementRouter,
+  createShareLinksPublicRouter,
+} = require('./routes/shareLinks');
 
 const PORT = process.env.PORT || 5050;
 const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
@@ -1326,7 +1330,7 @@ app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
   broadcast,
 }));
 
-app.use('/api', requireOfficeAuth, createFilesRouter({
+const filesRouter = createFilesRouter({
   UPLOADS_DIR,
   CHUNKS_TEMP_DIR,
   upload,
@@ -1336,7 +1340,22 @@ app.use('/api', requireOfficeAuth, createFilesRouter({
   isWindows,
   isLinux,
   stateStore,
+});
+
+// Public scoped share-via-link routes (strictly outside requireOfficeAuth; never mint office_user sessions)
+app.use('/api/share', createShareLinksPublicRouter({
+  UPLOADS_DIR,
+  serveScopedFile: filesRouter.serveScopedFile,
+  streamScopedFolderZip: filesRouter.streamScopedFolderZip,
 }));
+
+// Authenticated share-via-link management routes
+app.use('/api/share-links', requireOfficeAuth, createShareLinksManagementRouter({
+  UPLOADS_DIR,
+  stateStore,
+}));
+
+app.use('/api', requireOfficeAuth, filesRouter);
 
 // Serve frontend in production (static build)
 const publicDir = path.join(__dirname, 'public');

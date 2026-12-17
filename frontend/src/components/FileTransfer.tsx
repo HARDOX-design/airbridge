@@ -24,6 +24,7 @@ import {
   X,
   Lock,
   EyeOff,
+  Link2,
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
@@ -32,6 +33,7 @@ import { FolderBrowser, type OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { ShareLinkModal, type ShareLinkTarget } from './ShareLinkModal';
 import { InteractiveSurface } from './InteractiveSurface';
 import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders, ensureDownloadToken } from '../utils/device';
@@ -120,6 +122,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [openedFolder, setOpenedFolder] = useState<OpenedFolderState | null>(null);
   const [loadingFolderName, setLoadingFolderName] = useState<string | null>(null);
   const [decryptTarget, setDecryptTarget] = useState<{ path: string; name: string; size?: number } | null>(null);
+  const [shareTarget, setShareTarget] = useState<ShareLinkTarget | null>(null);
   const [decryptPassphrase, setDecryptPassphrase] = useState('');
   const [showDecryptPass, setShowDecryptPass] = useState(false);
   const [isDecrypting, setIsDecrypting] = useState(false);
@@ -887,6 +890,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             setDecryptError('');
             setDecryptTarget(target);
           }}
+          onShareFile={(target) => setShareTarget(target)}
         />
       ) : filteredFiles.length === 0 ? (
         <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
@@ -1026,6 +1030,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       <span>Decrypt</span>
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShareTarget({
+                        relPath: file.name,
+                        name: file.name,
+                        size: file.size,
+                        isDirectory,
+                        fileCount: file.fileCount,
+                      })
+                    }
+                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                    style={{ color: 'var(--text-secondary)' }}
+                    title="Share via Link"
+                    aria-label={`Share ${file.name} via Link`}
+                  >
+                    <Link2 className="w-4 h-4" />
+                  </button>
 
                   <button
                     onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
@@ -1221,6 +1244,24 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       </button>
                     )}
                     <button
+                      type="button"
+                      onClick={() =>
+                        setShareTarget({
+                          relPath: file.name,
+                          name: file.name,
+                          size: file.size,
+                          isDirectory,
+                          fileCount: file.fileCount,
+                        })
+                      }
+                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                      style={{ color: 'var(--text-secondary)' }}
+                      title="Share via Link"
+                      aria-label={`Share ${file.name} via Link`}
+                    >
+                      <Link2 className="w-4 h-4" />
+                    </button>
+                    <button
                       onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-rose-500 transition-colors"
                       title="Delete"
@@ -1241,6 +1282,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         onSelectFile={setPreviewFile}
         onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
         onClose={() => setPreviewFile(null)}
+        showToast={showToast}
+      />
+
+      <ShareLinkModal
+        target={shareTarget}
+        onClose={() => setShareTarget(null)}
+        serverInfo={serverInfo}
         showToast={showToast}
       />
 
