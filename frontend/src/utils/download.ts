@@ -796,3 +796,55 @@ export async function downloadFileSafely(
     return false;
   }
 }
+
+/**
+ * Downloads a specific batch of vault-relative paths as a single store-only ZIP archive
+ * via POST /api/download-batch-zip, avoiding browser multi-download blocks.
+ */
+export async function downloadBatchZipSafely(
+  relativePaths: string[],
+  filename: string,
+  estimatedBytes?: number,
+  onComplete?: (stats: DownloadStats) => void
+): Promise<boolean> {
+  const cleanPaths = relativePaths.filter((p) => typeof p === 'string' && p.trim().length > 0);
+  if (cleanPaths.length === 0) return false;
+
+  const startedAt = performance.now();
+  const res = await fetch(serverUrl('/api/download-batch-zip'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      paths: cleanPaths,
+      filename,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Batch archive download failed (${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const blobUrl = window.URL.createObjectURL(blob);
+  const ok = triggerNativeDownload(blobUrl, filename, 120000, () => {
+    try { window.URL.revokeObjectURL(blobUrl); } catch {}
+  });
+
+  if (ok && onComplete) {
+    const durationMs = Math.max(1, performance.now() - startedAt);
+    const bytes = blob.size || estimatedBytes || 0;
+    const avgSpeedMBs = bytes > 0
+      ? parseFloat((bytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
+      : undefined;
+    onComplete({
+      durationMs,
+      avgSpeedMBs,
+      mode: 'native',
+      blobUrl,
+      mimeType: 'application/zip',
+      saveHint: getMobileSaveHint(),
+    });
+  }
+
+  return ok;
+}

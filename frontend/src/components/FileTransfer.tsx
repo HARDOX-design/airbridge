@@ -62,6 +62,10 @@ interface FileTransferProps {
   onRefreshFiles: () => void;
   transferTimings?: Record<string, TransferTimingRecord>;
   onRecordTiming?: (name: string, timing: TransferTimingRecord) => void;
+  autoReceiveDrops: boolean;
+  onToggleAutoReceiveDrops: () => void;
+  mobileTurboParallel: boolean;
+  onToggleMobileTurboParallel: () => void;
   showToast: (msg: string) => void;
   companionDeck?: React.ReactNode;
 }
@@ -79,6 +83,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onRefreshFiles,
   transferTimings = {},
   onRecordTiming,
+  autoReceiveDrops,
+  onToggleAutoReceiveDrops,
+  mobileTurboParallel,
+  onToggleMobileTurboParallel,
   showToast,
 }) => {
   const { createProgressTracker } = useAnnouncer();
@@ -94,23 +102,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
-  const [autoReceiveDrops, setAutoReceiveDrops] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('airbridge_auto_receive') === 'true';
-    } catch {
-      return false;
-    }
-  });
   const isMobile = isMobileDevice();
   const isIos = isIosDevice();
   const mobileSaveHint = getMobileSaveHint();
-  const [mobileTurboParallel, setMobileTurboParallel] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('airbridge_mobile_turbo') === 'true';
-    } catch {
-      return false;
-    }
-  });
   const [lastDownload, setLastDownload] = useState<{
     filename: string;
     path: string;
@@ -478,24 +472,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  React.useEffect(() => {
-    if (!autoReceiveDrops) return;
-    const onFilesArrived = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ files?: VaultFileItem[]; sender?: string }>).detail;
-      const arrived = Array.isArray(detail?.files) ? detail.files : [];
-      if (arrived.length === 0) return;
-      let myName = '';
-      try { myName = localStorage.getItem('airbridge_device_name') || ''; } catch {}
-      if (detail?.sender && myName && detail.sender.toLowerCase() === myName.toLowerCase()) return;
-      const first = arrived.find((f) => f && f.path && f.name);
-      if (first) {
-        void handleSafeDownload(first.path, first.name, first.size);
-      }
-    };
-    window.addEventListener('airbridge_files_arrived', onFilesArrived);
-    return () => window.removeEventListener('airbridge_files_arrived', onFilesArrived);
-  }, [autoReceiveDrops]);
-
   const getFileBadge = (name: string, isDirectory?: boolean) => {
     if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
     const ext = name.split('.').pop()?.toLowerCase();
@@ -594,14 +570,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              const next = !autoReceiveDrops;
-              setAutoReceiveDrops(next);
-              try {
-                localStorage.setItem('airbridge_auto_receive', next ? 'true' : 'false');
-              } catch {}
-              showToast(next ? 'Auto-Save ON: incoming drops download automatically' : 'Auto-Save OFF');
-            }}
+            onClick={onToggleAutoReceiveDrops}
             aria-pressed={autoReceiveDrops}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
             style={autoReceiveDrops ? { borderColor: 'var(--success)', color: 'var(--success)' } : undefined}
@@ -614,18 +583,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {isMobile && !isIos && (
             <button
               type="button"
-              onClick={() => {
-                const next = !mobileTurboParallel;
-                setMobileTurboParallel(next);
-                try {
-                  localStorage.setItem('airbridge_mobile_turbo', next ? 'true' : 'false');
-                } catch {}
-                showToast(
-                  next
-                    ? 'Turbo 4x ON: parallel chunks for 2-128 MB files'
-                    : 'Turbo OFF: OS Download Manager (recommended on HTTP)'
-                );
-              }}
+              onClick={onToggleMobileTurboParallel}
               aria-pressed={mobileTurboParallel}
               className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
               style={mobileTurboParallel ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : undefined}

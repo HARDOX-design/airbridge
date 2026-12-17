@@ -33,6 +33,7 @@ import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
+import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './components/LiveAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
@@ -176,6 +177,19 @@ export const App: React.FC = () => {
   } | null>(null);
   const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+
+  const {
+    autoReceiveDrops,
+    toggleAutoReceiveDrops,
+    mobileTurboParallel,
+    toggleMobileTurboParallel,
+  } = useAutoSaveDrops({
+    myDeviceId,
+    showToast,
+    onRecordTiming: (name, timing) =>
+      setTransferTimings((prev) => ({ ...prev, [name]: timing })),
+    createProgressTracker,
+  });
 
   // Folder Beam Confirmation Alert state
   const [pendingFolderUpload, setPendingFolderUpload] = useState<{
@@ -1050,6 +1064,10 @@ export const App: React.FC = () => {
               onRecordTiming={(name, timing) =>
                 setTransferTimings((prev) => ({ ...prev, [name]: timing }))
               }
+              autoReceiveDrops={autoReceiveDrops}
+              onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
+              mobileTurboParallel={mobileTurboParallel}
+              onToggleMobileTurboParallel={toggleMobileTurboParallel}
               showToast={showToast}
             />
           </motion.div>
@@ -1265,7 +1283,7 @@ export const App: React.FC = () => {
         onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
         onRingPhone={() => ringDevice('android')}
         onPingMac={pingMac}
-        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
+        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size, undefined, undefined, { mobileTurboParallel })}
       />
     </div>
     </MotionConfig>

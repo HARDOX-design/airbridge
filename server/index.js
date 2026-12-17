@@ -498,62 +498,92 @@ function broadcast(message, excludeWs = null) {
   });
 }
 
-// Coalescing broadcast for file uploads (filters targeted files per recipient)
-let pendingUploadFiles = [];
-let pendingUploadSender = '';
+// Coalescing broadcast for file uploads (grouped by senderDeviceId and filtered per recipient)
+const pendingUploadBatches = new Map();
 let uploadBroadcastTimer = null;
 
-function broadcastFilesUploaded(files, sender) {
-  const sanitizedFiles = (Array.isArray(files) ? files : []).map((file) => {
+function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
+  if (!Array.isArray(files) || files.length === 0) return;
+
+  const sanitizedFiles = files.map((file) => {
     if (!file || typeof file !== 'object') return file;
     const { fullPath: _omittedFullPath, ...safeFile } = file;
     return safeFile;
   });
-  pendingUploadFiles.push(...sanitizedFiles);
-  pendingUploadSender = sender || pendingUploadSender || 'Unknown Device';
+
+  const normalizedDeviceId = (typeof senderDeviceId === 'string' && senderDeviceId.trim().length > 0)
+    ? senderDeviceId.trim()
+    : null;
+  const senderLabel = (typeof sender === 'string' && sender.trim().length > 0)
+    ? sender.trim()
+    : 'Unknown Device';
+  const groupKey = normalizedDeviceId
+    ? `id:${normalizedDeviceId}`
+    : `name:${senderLabel.toLowerCase()}`;
+
+  let bucket = pendingUploadBatches.get(groupKey);
+  if (!bucket) {
+    bucket = {
+      files: [],
+      sender: senderLabel,
+      senderDeviceId: normalizedDeviceId,
+    };
+    pendingUploadBatches.set(groupKey, bucket);
+  } else if (sender && sender.trim()) {
+    bucket.sender = sender.trim();
+  }
+  bucket.files.push(...sanitizedFiles);
+
   if (!uploadBroadcastTimer) {
     uploadBroadcastTimer = setTimeout(() => {
-      const batch = pendingUploadFiles;
-      const batchSender = pendingUploadSender;
-      pendingUploadFiles = [];
-      pendingUploadSender = '';
+      const batches = Array.from(pendingUploadBatches.values());
+      pendingUploadBatches.clear();
       uploadBroadcastTimer = null;
 
       const state = stateStore.getState();
       const isSecEnabled = Boolean(state.officeSecurity?.enabled);
 
-      for (const clientWs of wss.clients) {
-        if (clientWs.readyState !== WebSocket.OPEN) continue;
-        if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+      for (const batchEntry of batches) {
+        for (const clientWs of wss.clients) {
+          if (clientWs.readyState !== WebSocket.OPEN) continue;
+          if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
 
-        const info = connectedClients.get(clientWs);
-        const visibleFiles = clientWs.isHost
-          ? batch
-          : batch.filter((file) => {
-              const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
-                ? file.relativePath
-                : file.name;
-              const normalizedKey = stateStore.normalizeTargetedKey
-                ? stateStore.normalizeTargetedKey(fileKey)
-                : fileKey;
-              const targetInfo = (normalizedKey && stateStore.getTargetedFile)
-                ? stateStore.getTargetedFile(normalizedKey)
-                : null;
-              if (!targetInfo) return true;
-              if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
-              if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) return false;
-              if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
-                return Boolean(info?.id && targetInfo.recipientIds.includes(info.id));
-              }
-              return true;
-            });
+          const info = connectedClients.get(clientWs);
+          const visibleFiles = clientWs.isHost
+            ? batchEntry.files
+            : batchEntry.files.filter((file) => {
+                const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
+                  ? file.relativePath
+                  : file.name;
+                const normalizedKey = stateStore.normalizeTargetedKey
+                  ? stateStore.normalizeTargetedKey(fileKey)
+                  : fileKey;
+                const targetInfo = (normalizedKey && stateStore.getTargetedFile)
+                  ? stateStore.getTargetedFile(normalizedKey)
+                  : null;
+                if (!targetInfo) return true;
+                if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
+                if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) return false;
+                if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+                  return Boolean(info?.id && targetInfo.recipientIds.includes(info.id));
+                }
+                return true;
+              });
 
-        if (visibleFiles.length > 0) {
-          clientWs.send(JSON.stringify({
-            type: 'files_uploaded',
-            files: visibleFiles,
-            sender: batchSender,
-          }));
+          if (visibleFiles.length > 0) {
+            const isSelfUpload = Boolean(
+              batchEntry.senderDeviceId &&
+              info?.id &&
+              info.id === batchEntry.senderDeviceId
+            );
+            clientWs.send(JSON.stringify({
+              type: 'files_uploaded',
+              files: visibleFiles,
+              sender: batchEntry.sender,
+              senderDeviceId: batchEntry.senderDeviceId,
+              isSelfUpload,
+            }));
+          }
         }
       }
     }, 150);

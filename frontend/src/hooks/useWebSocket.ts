@@ -92,6 +92,7 @@ export interface ClipboardItem {
 export interface UploadedFileItem {
   name: string;
   originalName?: string;
+  relativePath?: string;
   size: number;
   modifiedAt?: number;
   uploadedAt?: number;
@@ -99,6 +100,13 @@ export interface UploadedFileItem {
   mimetype?: string;
   isSnap?: boolean;
   note?: string;
+}
+
+export interface FilesArrivedEventDetail {
+  files: UploadedFileItem[];
+  sender?: string;
+  senderDeviceId?: string | null;
+  isSelfUpload?: boolean;
 }
 
 export interface ChatMessage {
@@ -693,10 +701,24 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'files_uploaded': {
               const files: UploadedFileItem[] = data.files || [];
+              const senderDeviceId = typeof data.senderDeviceId === 'string' && data.senderDeviceId.trim()
+                ? data.senderDeviceId.trim()
+                : null;
+              const hasServerSelfFlag = typeof data.isSelfUpload === 'boolean' || Boolean(senderDeviceId);
+              const isSelfUpload = Boolean(data.isSelfUpload) || Boolean(senderDeviceId && senderDeviceId === myDeviceId);
               setRecentUploadedFiles((prev) => [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT));
-              window.dispatchEvent(new CustomEvent('airbridge_files_arrived', { detail: { files, sender: data.sender } }));
+              const detail: FilesArrivedEventDetail = {
+                files,
+                sender: data.sender,
+                senderDeviceId,
+                isSelfUpload,
+              };
+              window.dispatchEvent(new CustomEvent<FilesArrivedEventDetail>('airbridge_files_arrived', { detail }));
               // Zero sound on file uploading / receiving
-              if (data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase()) {
+              const isFromOtherPeer = hasServerSelfFlag
+                ? !isSelfUpload
+                : Boolean(data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase());
+              if (isFromOtherPeer && data.sender) {
                 showToast(`Received ${files.length} file(s) from ${data.sender}!`);
               }
               break;
