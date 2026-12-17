@@ -19,6 +19,7 @@ const {
   isSessionApproved,
   setSessionApproval,
   rotateSessions,
+  revokeDeviceSessions,
   isAuthorizedRequest,
   recordSecurityEvent,
   getSecurityEvents,
@@ -551,6 +552,7 @@ function createOfficeRouter(options) {
     const state = stateStore.getState();
     state.approvedDevices = (state.approvedDevices || []).filter(id => id !== deviceId);
     setSessionApproval(deviceId, null, false);
+    revokeDeviceSessions(deviceId);
     state.pendingApprovalRequests = (state.pendingApprovalRequests || []).filter(r => r.id !== deviceId);
     lastApprovalBroadcastByDeviceId.delete(deviceId);
     await stateStore.save();

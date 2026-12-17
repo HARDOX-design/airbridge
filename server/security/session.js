@@ -4,16 +4,47 @@ const crypto = require('crypto');
 const BOOT_HOST_SECRET = crypto.randomBytes(32).toString('hex');
 const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
 // Approval belongs to the signed browser session that requested it, not a public device ID.
 const approvedSessions = new Map();
 // Tracks consumed single-use QR join tickets by jti -> expiration timestamp.
 const consumedTickets = new Map();
+// Tracks per-device session revocation timestamps: deviceId -> revokedAtMs.
+const revokedDevices = new Map();
 let authVersion = 0;
+
+function normalizeDeviceId(deviceId) {
+  if (typeof deviceId !== 'string') return '';
+  return deviceId.trim();
+}
+
+function getIssuedAtForDevice(deviceId) {
+  const now = Date.now();
+  const cleanId = normalizeDeviceId(deviceId);
+  if (!cleanId) return now;
+  const revokedAt = revokedDevices.get(cleanId);
+  return typeof revokedAt === 'number' ? Math.max(now, revokedAt + 1) : now;
+}
+
+function revokeDeviceSessions(deviceId) {
+  const cleanId = normalizeDeviceId(deviceId);
+  if (!cleanId) return;
+  const now = Date.now();
+  for (const [id, revokedAt] of revokedDevices.entries()) {
+    if (now - revokedAt > SESSION_TTL_MS) {
+      revokedDevices.delete(id);
+    }
+  }
+  const prev = revokedDevices.get(cleanId);
+  revokedDevices.set(cleanId, typeof prev === 'number' ? Math.max(now, prev + 1) : now);
+}
 
 function rotateSessions() {
   authVersion++;
   approvedSessions.clear();
   consumedTickets.clear();
+  revokedDevices.clear();
 }
 
 /**
@@ -127,14 +158,15 @@ function verifySessionToken(token) {
  * Issues a signed session token (valid for 24 hours).
  */
 function issueSession(ip, deviceId = null) {
+  const iat = getIssuedAtForDevice(deviceId);
   const payload = {
     sub: 'office_user',
     ip,
     deviceId: deviceId || null,
     sessionId: crypto.randomBytes(32).toString('hex'),
     authVersion,
-    iat: Date.now(),
-    exp: Date.now() + 24 * 60 * 60 * 1000,
+    iat,
+    exp: iat + SESSION_TTL_MS,
   };
   return signSessionToken(payload);
 }
@@ -149,14 +181,15 @@ function normalizeTokenIp(ip) {
  * so Room PINs never appear in download or preview URLs.
  */
 function issueDownloadToken(ip, deviceId = null, approved = false, ttlMs = 2 * 60 * 1000) {
+  const iat = getIssuedAtForDevice(deviceId);
   const payload = {
     sub: 'download_grant',
     ip: normalizeTokenIp(ip) || null,
     deviceId: deviceId || null,
     approved: Boolean(approved),
     authVersion,
-    iat: Date.now(),
-    exp: Date.now() + ttlMs,
+    iat,
+    exp: iat + ttlMs,
   };
   return signSessionToken(payload);
 }
@@ -231,7 +264,15 @@ function isSessionApproved(session, state) {
 }
 
 function isCurrentSession(session) {
-  return Boolean(session && session.authVersion === authVersion);
+  if (!session || session.authVersion !== authVersion) return false;
+  const cleanDeviceId = normalizeDeviceId(session.deviceId);
+  if (cleanDeviceId) {
+    const revokedAt = revokedDevices.get(cleanDeviceId);
+    if (typeof revokedAt === 'number' && (typeof session.iat !== 'number' || session.iat <= revokedAt)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -255,6 +296,7 @@ module.exports = {
   BOOT_HOST_SECRET,
   SESSION_SECRET,
   rotateSessions,
+  revokeDeviceSessions,
   generateRoomPin,
   verifyPinTimingSafe,
   parseCookies,

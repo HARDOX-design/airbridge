@@ -1025,4 +1025,216 @@ describe('Security Loophole Regression Tests', () => {
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
+
+  it('immediately revokes kicked device sessions across HTTP and WebSocket when requireApproval is false without affecting other peers', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const prevApproved = [...(state.approvedDevices || [])];
+    const prevPending = [...(state.pendingApprovalRequests || [])];
+
+    const kickedDeviceId = 'dev_kicked_peer_1';
+    const otherDeviceId = 'dev_unkicked_peer_2';
+    const sockets = [];
+
+    const extractSessionCookie = (res) => {
+      const setCookie = res.headers.get('set-cookie') || '';
+      const match = setCookie.match(/airbridge_session=([^;]+)/);
+      return match ? match[1] : null;
+    };
+
+    const connectWs = (deviceId, cookieToken) => new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          cookie: `airbridge_session=${cookieToken}`,
+        },
+      });
+      sockets.push(ws);
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for WS response')), 3000);
+      ws.once('message', (raw) => {
+        clearTimeout(timer);
+        resolve({ status: 101, type: JSON.parse(raw.toString()).type, ws });
+      });
+      ws.once('unexpected-response', (_req, res) => {
+        clearTimeout(timer);
+        res.resume();
+        resolve({ status: res.statusCode, type: null, ws });
+      });
+      ws.once('error', () => {
+        // Handled via unexpected-response or close
+      });
+    });
+
+    try {
+      resetPinAttempts('127.0.0.1');
+
+      // 1. Host enables Office Mode with requireApproval: false and PIN "4321"
+      const cfgRes = await fetch(`${baseUrl}/api/office/configure`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ enabled: true, requireApproval: false, pin: '4321' }),
+      });
+      assert.equal(cfgRes.status, 200);
+
+      // 2. Two simulated peers authenticate with PIN
+      const peer1AuthRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+        },
+        body: JSON.stringify({ pin: '4321', deviceId: kickedDeviceId, deviceName: 'Kicked Peer' }),
+      });
+      assert.equal(peer1AuthRes.status, 200);
+      const peer1Cookie = extractSessionCookie(peer1AuthRes);
+      const peer1Body = await peer1AuthRes.json();
+      assert.ok(peer1Cookie);
+      assert.ok(peer1Body.token);
+      assert.ok(peer1Body.downloadToken);
+
+      const peer2AuthRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': otherDeviceId,
+        },
+        body: JSON.stringify({ pin: '4321', deviceId: otherDeviceId, deviceName: 'Remaining Peer' }),
+      });
+      assert.equal(peer2AuthRes.status, 200);
+      const peer2Cookie = extractSessionCookie(peer2AuthRes);
+      const peer2Body = await peer2AuthRes.json();
+      assert.ok(peer2Cookie);
+      assert.ok(peer2Body.token);
+
+      // Verify both peers have access before kick
+      const preKickFiles = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          cookie: `airbridge_session=${peer1Cookie}`,
+        },
+      });
+      assert.equal(preKickFiles.status, 200);
+
+      const preKickWs = await connectWs(kickedDeviceId, peer1Cookie);
+      assert.equal(preKickWs.status, 101);
+      assert.equal(preKickWs.type, 'init');
+
+      // 3. Host kicks peer 1
+      const kickRes = await fetch(`${baseUrl}/api/office/kick-device`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ deviceId: kickedDeviceId }),
+      });
+      assert.equal(kickRes.status, 200);
+
+      // 4. Kicked peer's cookie, bearer token, download token, and WS reconnect must all fail with 401
+      const postKickCookieRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          cookie: `airbridge_session=${peer1Cookie}`,
+        },
+      });
+      assert.equal(postKickCookieRes.status, 401);
+
+      const postKickBearerRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          authorization: `Bearer ${peer1Body.token}`,
+        },
+      });
+      assert.equal(postKickBearerRes.status, 401);
+
+      const postKickDlTokenRes = await fetch(`${baseUrl}/api/files?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+        },
+      });
+      assert.equal(postKickDlTokenRes.status, 401);
+
+      const postKickWs = await connectWs(kickedDeviceId, peer1Cookie);
+      assert.equal(postKickWs.status, 401);
+
+      // 5. Un-kicked second peer retains HTTP (cookie & bearer) and WebSocket access
+      const peer2CookieRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': otherDeviceId,
+          cookie: `airbridge_session=${peer2Cookie}`,
+        },
+      });
+      assert.equal(peer2CookieRes.status, 200);
+
+      const peer2BearerRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': otherDeviceId,
+          authorization: `Bearer ${peer2Body.token}`,
+        },
+      });
+      assert.equal(peer2BearerRes.status, 200);
+
+      const peer2Ws = await connectWs(otherDeviceId, peer2Cookie);
+      assert.equal(peer2Ws.status, 101);
+      assert.equal(peer2Ws.type, 'init');
+
+      // 6. Kicked peer legitimately re-authenticating with the PIN receives a valid new session,
+      //    while its old pre-kick token remains revoked.
+      const reauthRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+        },
+        body: JSON.stringify({ pin: '4321', deviceId: kickedDeviceId, deviceName: 'Kicked Peer' }),
+      });
+      assert.equal(reauthRes.status, 200);
+      const newCookie = extractSessionCookie(reauthRes);
+      assert.ok(newCookie);
+
+      const reauthFilesRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          cookie: `airbridge_session=${newCookie}`,
+        },
+      });
+      assert.equal(reauthFilesRes.status, 200);
+
+      const oldCookieStillRevoked = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          cookie: `airbridge_session=${peer1Cookie}`,
+        },
+      });
+      assert.equal(oldCookieStillRevoked.status, 401);
+    } finally {
+      sockets.forEach((ws) => {
+        try { ws.terminate(); } catch (_) {}
+      });
+      state.officeSecurity = prevSec;
+      state.approvedDevices = prevApproved;
+      state.pendingApprovalRequests = prevPending;
+      resetPinAttempts('127.0.0.1');
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });
