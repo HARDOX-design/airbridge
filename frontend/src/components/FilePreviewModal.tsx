@@ -19,7 +19,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
-import { getDeviceId, getAuthHeaders, getDownloadToken } from '../utils/device';
+import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 
@@ -70,17 +70,7 @@ function getPreviewKind(name: string): 'image' | 'video' | 'audio' | 'code' | 'p
 
 function buildRawMediaUrl(filePath: string): string {
   const rawPath = serverUrl(filePath.replace('/api/files/', '/api/files-raw/'));
-  try {
-    const dlToken = getDownloadToken();
-    const devId = getDeviceId();
-    const params = new URLSearchParams();
-    if (dlToken) params.set('dlToken', dlToken);
-    if (devId) params.set('deviceId', devId);
-    const qs = params.toString();
-    return qs ? `${rawPath}?${qs}` : rawPath;
-  } catch {
-    return rawPath;
-  }
+  return appendAuthQueryParams(rawPath);
 }
 
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({

@@ -1,5 +1,5 @@
 import { isLoopbackServer, serverUrl } from './serverUrl';
-import { getDeviceId, getAuthHeaders, getDownloadToken, ensureDownloadToken } from './device';
+import { appendAuthQueryParams, getAuthHeaders, getDownloadToken, ensureDownloadToken } from './device';
 import { withTransferGuard } from './transferGuard';
 
 export interface DownloadProgressInfo {
@@ -535,14 +535,7 @@ export async function downloadFileSafely(
 
   const url = serverUrl(path);
   const dlToken = getDownloadToken();
-  const devId = getDeviceId();
-  let authedUrl = url;
-  if (dlToken && !authedUrl.includes('dlToken=')) {
-    authedUrl += (authedUrl.includes('?') ? '&' : '?') + `dlToken=${encodeURIComponent(dlToken)}`;
-  }
-  if (devId && !authedUrl.includes('deviceId=')) {
-    authedUrl += (authedUrl.includes('?') ? '&' : '?') + `deviceId=${encodeURIComponent(devId)}`;
-  }
+  let authedUrl = appendAuthQueryParams(url);
 
   // On Same-Host Loopback: native browser C++ streaming runs directly at >1.3 GB/s without JS copies.
   if (isLoopbackServer()) {
@@ -574,8 +567,8 @@ export async function downloadFileSafely(
   // Refresh short-lived scoped dlToken for non-synchronous fallback paths if needed
   if (!dlToken) {
     const freshDlToken = await ensureDownloadToken();
-    if (freshDlToken && !authedUrl.includes('dlToken=')) {
-      authedUrl += (authedUrl.includes('?') ? '&' : '?') + `dlToken=${encodeURIComponent(freshDlToken)}`;
+    if (freshDlToken) {
+      authedUrl = appendAuthQueryParams(authedUrl);
     }
   }
 

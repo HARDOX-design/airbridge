@@ -1,4 +1,4 @@
-import { serverUrl } from './serverUrl';
+import { serverUrl } from './serverUrl.ts';
 
 let memOfficePin = '';
 let memHostToken = '';
@@ -186,4 +186,46 @@ export function getAuthHeaders(extra?: Record<string, string>): Record<string, s
     headers['x-airbridge-host-token'] = hostToken;
   }
   return headers;
+}
+
+export function appendAuthQueryParams(url: string): string {
+  let dlToken = '';
+  try {
+    dlToken = getDownloadToken();
+  } catch {
+    dlToken = '';
+  }
+
+  let devId = '';
+  try {
+    devId = getDeviceId();
+  } catch {
+    devId = '';
+  }
+
+  const hashIndex = url.indexOf('#');
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : '';
+
+  const queryIndex = base.indexOf('?');
+  const existingQuery = queryIndex >= 0 ? base.slice(queryIndex + 1) : '';
+  const hasParam = (key: string) =>
+    existingQuery
+      .split('&')
+      .some((part) => part.startsWith(`${key}=`));
+
+  const additions: string[] = [];
+  if (dlToken && !hasParam('dlToken')) {
+    additions.push(`dlToken=${encodeURIComponent(dlToken)}`);
+  }
+  if (devId && !hasParam('deviceId')) {
+    additions.push(`deviceId=${encodeURIComponent(devId)}`);
+  }
+
+  if (additions.length === 0) {
+    return url;
+  }
+
+  const separator = queryIndex >= 0 ? (base.endsWith('?') || base.endsWith('&') ? '' : '&') : '?';
+  return `${base}${separator}${additions.join('&')}${hash}`;
 }
