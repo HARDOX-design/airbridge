@@ -9,7 +9,6 @@ const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
 const {
   HAS_NATIVE_CRC32,
-  collectArchiveEntriesFast,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
   streamStoredZipResponse,
@@ -42,7 +41,7 @@ describe('Fast Stored ZIP Streamer', () => {
     const bigBuf = Buffer.alloc(2 * 1024 * 1024, 0x4a);
     fs.writeFileSync(path.join(srcDir, 'nested', 'blob.bin'), bigBuf);
 
-    const entries = collectArchiveEntriesFast(srcDir, 'payload');
+    const entries = await collectArchiveEntriesAsync(srcDir, 'payload');
     assert.equal(entries.length, 2);
     const { totalBytes } = buildStoredZipPlan(entries);
 
@@ -159,7 +158,7 @@ describe('Fast Stored ZIP Streamer', () => {
     const mediaBuf = Buffer.alloc(6 * 1024 * 1024, 0x5a);
     fs.writeFileSync(path.join(srcDir, 'clip.mp4'), mediaBuf);
 
-    const entries = collectArchiveEntriesFast(srcDir, 'payload');
+    const entries = await collectArchiveEntriesAsync(srcDir, 'payload');
     assert.equal(entries.length, 1);
 
     try {

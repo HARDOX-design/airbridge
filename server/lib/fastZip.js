@@ -53,45 +53,6 @@ function toDosTimeDate(mtimeMs) {
 }
 
 /**
- * Synchronous entry collector (kept for callers requiring immediate return).
- */
-function collectArchiveEntriesFast(dirPath, prefixDir = '') {
-  const entries = [];
-  function walk(current) {
-    let items;
-    try {
-      items = fs.readdirSync(current);
-    } catch (_) {
-      return;
-    }
-    for (const item of items) {
-      if (item.startsWith('.') || item === 'Thumbs.db') continue;
-      const full = path.join(current, item);
-      let st;
-      try {
-        st = fs.lstatSync(full);
-      } catch (_) {
-        continue;
-      }
-      if (st.isDirectory()) {
-        walk(full);
-      } else if (st.isFile()) {
-        const rel = path.relative(dirPath, full).replace(/\\/g, '/');
-        const archiveName = prefixDir ? `${prefixDir}/${rel}` : rel;
-        entries.push({
-          fullPath: full,
-          archiveName: archiveName.replace(/^\/+/, ''),
-          size: st.size,
-          mtimeMs: st.mtimeMs,
-        });
-      }
-    }
-  }
-  walk(dirPath);
-  return entries;
-}
-
-/**
  * Non-blocking async parallel archive entry collector for huge folders.
  */
 async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
@@ -938,7 +899,6 @@ module.exports = {
   HAS_NATIVE_CRC32,
   INCOMPRESSIBLE_EXTS,
   isCompressiblePath,
-  collectArchiveEntriesFast,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
   streamStoredZipResponse,

@@ -256,7 +256,7 @@ function createFilesRouter(options) {
     const cached = dirStatsCache.get(dirKey);
     const now = Date.now();
     if (cached && cached.mtimeMs === rootMtimeMs && now - cached.cachedAt < 30000) {
-      return { count: cached.count, totalBytes: cached.totalBytes };
+      return { count: cached.count, totalBytes: cached.totalBytes, entries: cached.entries };
     }
 
     const existing = inflightDirStats.get(dirKey);
@@ -272,12 +272,13 @@ function createFilesRouter(options) {
         for (let i = 0; i < entries.length; i++) {
           totalBytes += entries[i].size;
         }
-        const result = { count: entries.length, totalBytes };
+        const result = { count: entries.length, totalBytes, entries };
         if (inflightDirStats.get(dirKey) === entry) {
           dirStatsCache.set(dirKey, {
             mtimeMs: rootMtimeMs,
             count: result.count,
             totalBytes: result.totalBytes,
+            entries,
             cachedAt: Date.now(),
           });
         }
@@ -293,99 +294,30 @@ function createFilesRouter(options) {
     return entry.promise;
   }
 
-  function collectPermittedArchiveEntries(dirPath, req) {
+  async function collectPermittedArchiveEntriesAsync(dirPath, req, precollectedEntries = null) {
     const permitted = [];
     let excludedCount = 0;
     const ROOT = path.resolve(UPLOADS_DIR);
+    const entries = precollectedEntries ?? await collectArchiveEntriesAsync(dirPath, '');
 
-    function recurse(current) {
-      let items = [];
-      try {
-        items = fs.readdirSync(current);
-      } catch (_) {
-        return;
-      }
-      for (const item of items) {
-        if (item.startsWith('.') || item === 'Thumbs.db') continue;
-        const full = path.join(current, item);
-        let st;
-        try {
-          st = fs.lstatSync(full);
-        } catch (_) {
-          continue;
-        }
-        if (st.isDirectory()) {
-          recurse(full);
-        } else if (st.isFile()) {
-          const relFromUploads = path.relative(ROOT, full).replace(/\\/g, '/');
-          const access = isClientPermittedForFile(req, relFromUploads);
-          if (access.permitted) {
-            const relInsideArchive = path.relative(dirPath, full).replace(/\\/g, '/');
-            permitted.push({
-              fullPath: full,
-              archiveName: relInsideArchive,
-              relFromUploads,
-              filename: item,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              access,
-            });
-          } else {
-            excludedCount++;
-          }
-        }
+    for (const entry of entries) {
+      const relFromUploads = path.relative(ROOT, entry.fullPath).replace(/\\/g, '/');
+      const access = isClientPermittedForFile(req, relFromUploads);
+      if (access.permitted) {
+        permitted.push({
+          fullPath: entry.fullPath,
+          archiveName: entry.archiveName,
+          relFromUploads,
+          filename: path.basename(entry.fullPath),
+          size: entry.size,
+          mtimeMs: entry.mtimeMs,
+          access,
+        });
+      } else {
+        excludedCount++;
       }
     }
 
-    recurse(dirPath);
-    return { permitted, excludedCount };
-  }
-
-  async function collectPermittedArchiveEntriesAsync(dirPath, req) {
-    const permitted = [];
-    let excludedCount = 0;
-    const ROOT = path.resolve(UPLOADS_DIR);
-
-    async function recurse(current) {
-      let items = [];
-      try {
-        items = await fs.promises.readdir(current);
-      } catch (_) {
-        return;
-      }
-      for (const item of items) {
-        if (item.startsWith('.') || item === 'Thumbs.db') continue;
-        const full = path.join(current, item);
-        let st;
-        try {
-          st = await fs.promises.lstat(full);
-        } catch (_) {
-          continue;
-        }
-        if (st.isDirectory()) {
-          await recurse(full);
-        } else if (st.isFile()) {
-          const relFromUploads = path.relative(ROOT, full).replace(/\\/g, '/');
-          const access = isClientPermittedForFile(req, relFromUploads);
-          if (access.permitted) {
-            const relInsideArchive = path.relative(dirPath, full).replace(/\\/g, '/');
-            permitted.push({
-              fullPath: full,
-              archiveName: relInsideArchive,
-              relFromUploads,
-              filename: item,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              access,
-            });
-          } else {
-            excludedCount++;
-          }
-        }
-      }
-    }
-
-    await recurse(dirPath);
     return { permitted, excludedCount };
   }
 
@@ -939,15 +871,15 @@ function createFilesRouter(options) {
         try {
           const stats = await fs.promises.lstat(fullPath);
           if (stats.isDirectory()) {
+            const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
             const { permitted, excludedCount } = (isHost || !hasTargeted)
               ? { permitted: [], excludedCount: 0 }
-              : collectPermittedArchiveEntries(fullPath, req);
+              : await collectPermittedArchiveEntriesAsync(fullPath, req, dirStats.entries);
 
             if (!isHost && excludedCount > 0 && permitted.length === 0) {
               return;
             }
 
-            const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
             files.push({
               name: item,
               isDirectory: true,
@@ -1227,7 +1159,7 @@ function createFilesRouter(options) {
     const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
     let { permitted, excludedCount } = (isHost || !hasTargeted)
       ? { permitted: null, excludedCount: 0 }
-      : collectPermittedArchiveEntries(dirPath, req);
+      : await collectPermittedArchiveEntriesAsync(dirPath, req);
 
     let rangeInfo = null;
     const rawRangeHeader = req.headers && req.headers.range;
@@ -1380,7 +1312,7 @@ function createFilesRouter(options) {
       const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
       const entries = (isHost || !hasTargeted)
         ? await collectArchiveEntriesAsync(dirPath, '')
-        : collectPermittedArchiveEntries(dirPath, req).permitted;
+        : (await collectPermittedArchiveEntriesAsync(dirPath, req)).permitted;
 
       if (enforceNonEmpty && !isHost && hasTargeted && entries.length === 0) {
         return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
