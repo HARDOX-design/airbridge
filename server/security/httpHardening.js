@@ -72,7 +72,7 @@ function applyNoStoreHeaders(_req, res, next) {
 function createApiRateLimiter() {
   return rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 50000,
+    limit: 50000,
     standardHeaders: true,
     legacyHeaders: false,
     validate: { trustProxy: false },
