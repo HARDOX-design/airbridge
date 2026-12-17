@@ -87,6 +87,7 @@ function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): n
 }
 
 const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Desktop
+const MAX_QUEUED_DISK_WRITES = 3; // Bound queued SSD write slices across a transfer
 const MOBILE_PARALLEL_RANGES = 4; // Balanced parallelism for mobile Wi-Fi radios and RAM
 const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;   // 2MB threshold for mobile range fallback/turbo
 const MOBILE_MAX_BLOB_SIZE = 128 * 1024 * 1024;     // 128MB cap prevents mobile WebKit/Chrome OOM
@@ -255,6 +256,37 @@ function buildRanges(fileSize: number): DownloadRange[] {
   return ranges;
 }
 
+export class AsyncSemaphore {
+  private available: number;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(permits: number) {
+    if (!Number.isInteger(permits) || permits < 1) {
+      throw new RangeError('Semaphore permits must be a positive integer');
+    }
+    this.available = permits;
+  }
+
+  async acquire(): Promise<void> {
+    if (this.available > 0) {
+      this.available--;
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      this.waiters.push(resolve);
+    });
+  }
+
+  release(): void {
+    const next = this.waiters.shift();
+    if (next) {
+      next();
+    } else {
+      this.available++;
+    }
+  }
+}
+
 async function runParallelRangeDownloads(
   url: string,
   fileSize: number,
@@ -263,7 +295,8 @@ async function runParallelRangeDownloads(
     parts: Uint8Array[],
     totalLength: number
   ) => Promise<void> | void,
-  onProgress?: (info: DownloadProgressInfo) => void
+  onProgress?: (info: DownloadProgressInfo) => void,
+  transferSemaphore?: AsyncSemaphore
 ): Promise<void> {
   const authHeaders: Record<string, string> = getAuthHeaders({ Accept: '*/*' });
   const rangedUrl = toCompressedRangeUrl(url);
@@ -272,22 +305,35 @@ async function runParallelRangeDownloads(
   const emitProgress = createProgressReporter(rangeLoaded, fileSize, onProgress);
 
   let cursor = 0;
+  let aborted = false;
   const worker = async (): Promise<void> => {
-    while (true) {
+    while (!aborted) {
       const idx = cursor++;
       if (idx >= ranges.length) break;
       const range = ranges[idx];
-      const { parts, totalLength } = await fetchRangePartsStreamed(
-        rangedUrl,
-        range.start,
-        range.end,
-        authHeaders,
-        (loaded) => {
-          emitProgress(range.index, loaded);
-        }
-      );
-      emitProgress(range.index, range.end - range.start + 1);
-      await onRangeComplete(range, parts, totalLength);
+      if (transferSemaphore) {
+        await transferSemaphore.acquire();
+      }
+      try {
+        if (aborted) break;
+        const { parts, totalLength } = await fetchRangePartsStreamed(
+          rangedUrl,
+          range.start,
+          range.end,
+          authHeaders,
+          (loaded) => {
+            emitProgress(range.index, loaded);
+          }
+        );
+        if (aborted) break;
+        emitProgress(range.index, range.end - range.start + 1);
+        await onRangeComplete(range, parts, totalLength);
+      } catch (err) {
+        aborted = true;
+        throw err;
+      } finally {
+        transferSemaphore?.release();
+      }
     }
   };
 
@@ -298,29 +344,47 @@ async function runParallelRangeDownloads(
 
 /**
  * Parallel 6-channel downloader streaming directly into a FileSystemWritableFileStream on disk.
- * Keeps peak JS heap bounded to ~6 active slices even for multi-10GB files.
+ * Keeps peak JS heap bounded to at most 6 active fetches + 3 queued writes across the transfer.
  */
-async function downloadParallelToDisk(
+export async function downloadParallelToDisk(
   url: string,
   handle: any,
   fileSize: number,
-  onProgress?: (info: DownloadProgressInfo) => void
+  onProgress?: (info: DownloadProgressInfo) => void,
+  transferSemaphore?: AsyncSemaphore,
+  writeSemaphore?: AsyncSemaphore
 ): Promise<boolean> {
   const writable = await handle.createWritable();
+  const activeWriteSemaphore = writeSemaphore ?? new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
   let writeChain: Promise<void> = Promise.resolve();
-  let pendingWriteCount = 0;
-  const queueDiskWrite = (position: number, data: ArrayBuffer) => {
+  let writeError: unknown = null;
+  const queueDiskWrite = async (position: number, data: ArrayBuffer) => {
+    if (writeError) throw writeError;
     const view = new Uint8Array(data);
-    pendingWriteCount++;
-    const p = (writeChain = writeChain.then(async () => {
-      try {
-        await writable.write({ type: 'write', position, data: view });
-      } finally {
-        pendingWriteCount--;
+    await activeWriteSemaphore.acquire();
+    if (writeError) {
+      activeWriteSemaphore.release();
+      throw writeError;
+    }
+    const p = (writeChain = writeChain.then(
+      async () => {
+        try {
+          await writable.write({ type: 'write', position, data: view });
+        } catch (err) {
+          writeError = err;
+          throw err;
+        } finally {
+          activeWriteSemaphore.release();
+        }
+      },
+      (prevErr) => {
+        activeWriteSemaphore.release();
+        throw prevErr;
       }
-    }));
-    // Only backpressure the network worker if > 3 slices are already queued for SSD write
-    return pendingWriteCount > 3 ? p : Promise.resolve();
+    ));
+    // Prevent unhandled rejection warnings while other workers are still settling;
+    // the error is still observed by `await writeChain` and subsequent `queueDiskWrite` calls.
+    p.catch(() => {});
   };
 
   try {
@@ -329,7 +393,8 @@ async function downloadParallelToDisk(
       fileSize,
       (range, parts, totalLength) =>
         queueDiskWrite(range.start, concatUint8Arrays(parts, totalLength)),
-      onProgress
+      onProgress,
+      transferSemaphore
     );
     await writeChain;
     await writable.close();
@@ -347,11 +412,32 @@ interface ManifestFile {
   url: string;
 }
 
-async function getOrCreateSubdir(rootDir: any, parts: string[]): Promise<any> {
+export async function getOrCreateSubdir(
+  rootDir: any,
+  parts: string[],
+  dirCache?: Map<string, Promise<any>>
+): Promise<any> {
   let curr = rootDir;
+  let prefix = '';
   for (const part of parts) {
     if (!part || part === '.' || part === '..') continue;
-    curr = await curr.getDirectoryHandle(part, { create: true });
+    prefix = prefix ? `${prefix}/${part}` : part;
+    let nextPromise = dirCache?.get(prefix);
+    if (!nextPromise) {
+      const parent = curr;
+      const cacheKey = prefix;
+      const created = Promise.resolve()
+        .then(() => parent.getDirectoryHandle(part, { create: true }))
+        .catch((err) => {
+          if (dirCache?.get(cacheKey) === created) {
+            dirCache.delete(cacheKey);
+          }
+          throw err;
+        });
+      dirCache?.set(cacheKey, created);
+      nextPromise = created;
+    }
+    curr = await nextPromise;
   }
   return curr;
 }
@@ -395,43 +481,65 @@ async function downloadFolderDirect(
   const emitProgress = createProgressReporter(loadedPerFile, totalBytes, onProgress);
 
   const authHeaders = getAuthHeaders({ Accept: '*/*' });
+  const transferSemaphore = new AsyncSemaphore(MAX_PARALLEL_RANGES);
+  const writeSemaphore = new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
+  const dirCache = new Map<string, Promise<any>>();
   let cursor = 0;
+  let aborted = false;
   const worker = async () => {
-    while (true) {
+    while (!aborted) {
       const idx = cursor++;
       if (idx >= manifest.files.length) break;
       const entry = manifest.files[idx];
       const segments = entry.relativePath.split('/').filter(Boolean);
       const fileName = segments.pop() || `file_${idx}`;
-      const parentDir = segments.length > 0 ? await getOrCreateSubdir(targetRoot, segments) : targetRoot;
-      const fileHandle = await parentDir.getFileHandle(fileName, { create: true });
+      try {
+        const parentDir =
+          segments.length > 0 ? await getOrCreateSubdir(targetRoot, segments, dirCache) : targetRoot;
+        const fileHandle = await parentDir.getFileHandle(fileName, { create: true });
 
-      if (entry.size >= 16 * 1024 * 1024) {
-        await downloadParallelToDisk(serverUrl(entry.url), fileHandle, entry.size, (p) => {
-          emitProgress(idx, Math.round((p.percent / 100) * entry.size));
-        });
-        emitProgress(idx, entry.size, true);
-      } else {
-        const writable = await fileHandle.createWritable();
-        try {
-          if (entry.size > 0) {
-            const resp = await fetch(serverUrl(entry.url), { headers: authHeaders });
-            if (!resp.ok) throw new Error(`Failed to fetch ${entry.relativePath}`);
-            if (resp.body && typeof resp.body.pipeTo === 'function') {
-              await resp.body.pipeTo(writable);
+        if (entry.size >= 16 * 1024 * 1024) {
+          await downloadParallelToDisk(
+            serverUrl(entry.url),
+            fileHandle,
+            entry.size,
+            (p) => {
+              emitProgress(idx, Math.round((p.percent / 100) * entry.size));
+            },
+            transferSemaphore,
+            writeSemaphore
+          );
+          emitProgress(idx, entry.size, true);
+        } else {
+          const writable = await fileHandle.createWritable();
+          try {
+            if (entry.size > 0) {
+              await transferSemaphore.acquire();
+              try {
+                const resp = await fetch(serverUrl(entry.url), { headers: authHeaders });
+                if (!resp.ok) throw new Error(`Failed to fetch ${entry.relativePath}`);
+                if (resp.body && typeof resp.body.pipeTo === 'function') {
+                  await resp.body.pipeTo(writable);
+                } else {
+                  const buf = await resp.arrayBuffer();
+                  await writable.write(buf);
+                  await writable.close();
+                }
+              } finally {
+                transferSemaphore.release();
+              }
             } else {
-              const buf = await resp.arrayBuffer();
-              await writable.write(buf);
               await writable.close();
             }
-          } else {
-            await writable.close();
+          } catch (err) {
+            try { await writable.abort?.(); } catch {}
+            throw err;
           }
-        } catch (err) {
-          try { await writable.abort?.(); } catch {}
-          throw err;
+          emitProgress(idx, entry.size, true);
         }
-        emitProgress(idx, entry.size, true);
+      } catch (err) {
+        aborted = true;
+        throw err;
       }
     }
   };
