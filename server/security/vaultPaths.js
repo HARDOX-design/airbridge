@@ -123,9 +123,24 @@ function getCachedUploadPaths(req) {
   return req._parsedPaths;
 }
 
+/**
+ * Returns true if any normalized path segment starts with a dot (e.g. `.env`,
+ * `.git/config`, `sub/.hidden/file.txt`, or Windows backslash equivalents).
+ * Callers handling URL inputs must decode percent-encoding before calling.
+ */
+function hasHiddenPathSegment(relPath) {
+  if (typeof relPath !== 'string' || !relPath) return false;
+  return relPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .some((segment) => segment.trim().startsWith('.'));
+}
+
 module.exports = {
   resolveUploadTarget,
   isSafeVaultPath,
   isSafeVaultPathAsync,
   getCachedUploadPaths,
+  hasHiddenPathSegment,
 };

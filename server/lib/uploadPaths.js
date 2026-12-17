@@ -3,6 +3,7 @@ const {
   isSafeVaultPath,
   isSafeVaultPathAsync,
   getCachedUploadPaths,
+  hasHiddenPathSegment,
 } = require('../security/vaultPaths');
 
 module.exports = {
@@ -10,4 +11,5 @@ module.exports = {
   isSafeVaultPath,
   isSafeVaultPathAsync,
   getCachedUploadPaths,
+  hasHiddenPathSegment,
 };

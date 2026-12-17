@@ -18,7 +18,7 @@ const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore, detectCaseInsensitiveFilesystem } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
-const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   BOOT_HOST_SECRET,
@@ -294,10 +294,18 @@ const storage = multer.diskStorage({
         rawRel = pathsArray[req._fileIndex];
       }
     }
+    const normalizedRaw = rawRel
+      ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
+      : '';
     const target = resolveUploadTarget(UPLOADS_DIR, rawRel);
     file._cleanRelPath = target.cleanRel;
 
     try {
+      if (hasHiddenPathSegment(normalizedRaw) || hasHiddenPathSegment(target.cleanRel)) {
+        const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
+        err.status = 403;
+        return cb(err);
+      }
       if (!isSafeVaultPath(UPLOADS_DIR, path.join(target.targetDir, target.fileName))) {
         const err = new Error('Access denied: symbolic links are not allowed');
         err.status = 403;

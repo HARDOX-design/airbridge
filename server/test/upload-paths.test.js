@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { resolveUploadTarget, isSafeVaultPathAsync, getCachedUploadPaths } = require('../lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('../lib/uploadPaths');
 
 const VAULT = path.resolve('/tmp/airbridge-test-vault');
 
@@ -251,5 +251,28 @@ describe('getCachedUploadPaths', () => {
     const t2 = resolveForFile(req, { originalname: 'extra.txt' });
     assert.equal(t1.cleanRel, 'only/first.txt');
     assert.equal(t2.cleanRel, 'extra.txt');
+  });
+});
+
+describe('hasHiddenPathSegment', () => {
+  it('detects top-level dotfiles, nested dotfiles, and dot-directories', () => {
+    assert.equal(hasHiddenPathSegment('.hidden_marker.txt'), true);
+    assert.equal(hasHiddenPathSegment('.env'), true);
+    assert.equal(hasHiddenPathSegment('folder/.secret.txt'), true);
+    assert.equal(hasHiddenPathSegment('.git/config'), true);
+    assert.equal(hasHiddenPathSegment('project/.hidden/nested/file.txt'), true);
+    assert.equal(hasHiddenPathSegment('project\\.hidden\\file.txt'), true);
+    assert.equal(hasHiddenPathSegment(' .leading_space_dot.txt'), true);
+    assert.equal(hasHiddenPathSegment('.active.bin.file123.part'), true);
+  });
+
+  it('allows normal files, interior dots, nested folders, and empty inputs', () => {
+    assert.equal(hasHiddenPathSegment('notes.txt'), false);
+    assert.equal(hasHiddenPathSegment('archive.tar.gz'), false);
+    assert.equal(hasHiddenPathSegment('project/src/app.v2.test.ts'), false);
+    assert.equal(hasHiddenPathSegment('project\\sub.dir\\report.2026.pdf'), false);
+    assert.equal(hasHiddenPathSegment(''), false);
+    assert.equal(hasHiddenPathSegment(null), false);
+    assert.equal(hasHiddenPathSegment(undefined), false);
   });
 });
