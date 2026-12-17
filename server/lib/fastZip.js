@@ -244,6 +244,38 @@ function writeWithBackpressure(res, buf, signal) {
   });
 }
 
+/**
+ * Coalesces small ZIP headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead.
+ */
+function createCoalescedWriter(res, signal) {
+  let pendingChunks = [];
+  let pendingBytes = 0;
+
+  const flush = async () => {
+    if (pendingBytes === 0) return;
+    const batch = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
+    pendingChunks = [];
+    pendingBytes = 0;
+    await writeWithBackpressure(res, batch, signal);
+  };
+
+  const write = async (buf) => {
+    if (!buf || buf.length === 0) return;
+    if (buf.length >= COALESCE_WRITE_BYTES) {
+      await flush();
+      await writeWithBackpressure(res, buf, signal);
+      return;
+    }
+    pendingChunks.push(buf);
+    pendingBytes += buf.length;
+    if (pendingBytes >= COALESCE_WRITE_BYTES) {
+      await flush();
+    }
+  };
+
+  return { write, flush };
+}
+
 function buildLocalFileHeader(item) {
   const flags = item.hasDescriptor ? (FLAG_UTF8 | FLAG_DATA_DESCRIPTOR) : FLAG_UTF8;
   const buf = Buffer.allocUnsafe(30 + item.nameBuf.length + (item.needZip64 ? 20 : 0));
@@ -521,28 +553,7 @@ async function streamStoredZipResponse(entries, req, res) {
   };
   res.on('close', onAbort);
 
-  let pendingChunks = [];
-  let pendingBytes = 0;
-  const flushCoalesced = async () => {
-    if (pendingBytes === 0) return;
-    const batch = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
-    pendingChunks = [];
-    pendingBytes = 0;
-    await writeWithBackpressure(res, batch, signal);
-  };
-  const writeCoalesced = async (buf) => {
-    if (!buf || buf.length === 0) return;
-    if (buf.length >= COALESCE_WRITE_BYTES) {
-      await flushCoalesced();
-      await writeWithBackpressure(res, buf, signal);
-      return;
-    }
-    pendingChunks.push(buf);
-    pendingBytes += buf.length;
-    if (pendingBytes >= COALESCE_WRITE_BYTES) {
-      await flushCoalesced();
-    }
-  };
+  const { write: writeCoalesced, flush: flushCoalesced } = createCoalescedWriter(res, signal);
 
   try {
     if (rangeSpec) {
@@ -765,30 +776,7 @@ async function streamCompressedZipResponse(entries, req, res) {
   let cursorOffset = 0n;
 
   // Coalesce thousands of small headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead
-  let pendingChunks = [];
-  let pendingBytes = 0;
-
-  const flushCoalesced = async () => {
-    if (pendingBytes === 0) return;
-    const batch = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
-    pendingChunks = [];
-    pendingBytes = 0;
-    await writeWithBackpressure(res, batch, signal);
-  };
-
-  const writeCoalesced = async (buf) => {
-    if (!buf || buf.length === 0) return;
-    if (buf.length >= COALESCE_WRITE_BYTES) {
-      await flushCoalesced();
-      await writeWithBackpressure(res, buf, signal);
-      return;
-    }
-    pendingChunks.push(buf);
-    pendingBytes += buf.length;
-    if (pendingBytes >= COALESCE_WRITE_BYTES) {
-      await flushCoalesced();
-    }
-  };
+  const { write: writeCoalesced, flush: flushCoalesced } = createCoalescedWriter(res, signal);
 
   // Launch sliding prefetch window of small/medium files across CPU cores
   const prefetchPromises = new Map();
