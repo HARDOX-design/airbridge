@@ -45,7 +45,7 @@
         "guid": "airbridge-reliability-grant",
         "status": "active",
         "name": "AirBridge setup and transfer reliability",
-        "description": "A three-month project to make AirBridge easier to set up and more reliable across devices. Budget: INR 75,000 for maintainer time and INR 15,000 for device testing and release costs. Month 1: simplify first-run setup and publish quick-start instructions for macOS, Windows and Linux. Month 2: create repeatable Android and iPhone browser tests covering QR joins, file and folder transfers and interrupted connections. Month 3: publish a release with fixes, test results and known limitations. All code and documentation produced by the grant will be public.",
+        "description": "Three months. INR 75,000 for maintainer time and INR 15,000 for device testing and release costs. Month 1: simplify setup and publish quick-start guides for macOS, Windows and Linux. Month 2: add repeatable Android and iPhone browser tests for QR joins, file and folder transfers, and interrupted connections. Month 3: publish a release with fixes, test results and known limits. All grant-funded code and docs will be public.",
         "amount": 90000,
         "currency": "INR",
         "frequency": "one-time",
