@@ -214,7 +214,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 value={currentUrl}
                 size={180}
                 level="H"
-                includeMargin={true}
+                marginSize={4}
                 title={qrLabel}
                 aria-label={qrLabel}
               />
