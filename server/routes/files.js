@@ -477,6 +477,20 @@ function createFilesRouter(options) {
     return inflightEntry.promise;
   }
 
+  function hasTargetedEntriesInDir(dirPath) {
+    if (!stateStore.targetedFiles || stateStore.targetedFiles.size === 0) return false;
+    const ROOT = path.resolve(UPLOADS_DIR);
+    const rel = path.relative(ROOT, path.resolve(dirPath)).replace(/\\/g, '/');
+    if (!rel) return true;
+    const prefix = `${rel}/`;
+    for (const key of stateStore.targetedFiles.keys()) {
+      if (key === rel || key.startsWith(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Checks whether the requesting client is allowed to see or download this file.
    * Host is ALWAYS allowed.
@@ -1491,7 +1505,7 @@ function createFilesRouter(options) {
           const stats = await fs.promises.lstat(fullPath);
           if (stats.isDirectory()) {
             const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
-            const { permitted, excludedCount } = (isHost || !hasTargeted)
+            const { permitted, excludedCount } = (isHost || !hasTargeted || !hasTargetedEntriesInDir(fullPath))
               ? { permitted: [], excludedCount: 0 }
               : await collectPermittedArchiveEntriesAsync(fullPath, req, dirStats.entries);
 
@@ -1785,56 +1799,55 @@ function createFilesRouter(options) {
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
 
   async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false) {
-    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-    let { permitted, excludedCount } = (isHost || !hasTargeted)
-      ? { permitted: null, excludedCount: 0 }
-      : await collectPermittedArchiveEntriesAsync(dirPath, req);
+    try {
+      const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
+      let { permitted, excludedCount } = (isHost || !hasTargeted || !hasTargetedEntriesInDir(dirPath))
+        ? { permitted: null, excludedCount: 0 }
+        : await collectPermittedArchiveEntriesAsync(dirPath, req);
 
-    let rangeInfo = null;
-    const rawRangeHeader = req.headers && req.headers.range;
-    if (typeof rawRangeHeader === 'string') {
-      const rm = /bytes=(\d+)-(\d*)/.exec(rawRangeHeader);
-      if (rm) {
-        rangeInfo = {
-          start: parseInt(rm[1], 10),
-          end: rm[2] ? parseInt(rm[2], 10) : Number.MAX_SAFE_INTEGER,
-        };
+      let rangeInfo = null;
+      const rawRangeHeader = req.headers && req.headers.range;
+      if (typeof rawRangeHeader === 'string') {
+        const rm = /bytes=(\d+)-(\d*)/.exec(rawRangeHeader);
+        if (rm) {
+          rangeInfo = {
+            start: parseInt(rm[1], 10),
+            end: rm[2] ? parseInt(rm[2], 10) : Number.MAX_SAFE_INTEGER,
+          };
+        }
       }
-    }
 
-    if (permitted !== null && req.method !== 'HEAD') {
-      permitted = permitted.filter((entry) => {
-        const allowed = consumeTargetedDownload(req, entry.access, rangeInfo);
-        if (!allowed) excludedCount++;
-        return allowed;
-      });
-    }
+      if (permitted !== null && req.method !== 'HEAD') {
+        permitted = permitted.filter((entry) => {
+          const allowed = consumeTargetedDownload(req, entry.access, rangeInfo);
+          if (!allowed) excludedCount++;
+          return allowed;
+        });
+      }
 
-    if (enforceNonEmpty && !isHost && excludedCount > 0 && permitted.length === 0) {
-      return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
-    }
+      if (enforceNonEmpty && !isHost && excludedCount > 0 && permitted.length === 0) {
+        return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
+      }
 
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${encodeURIComponent(downloadFilename)}.zip"; filename*=UTF-8''${encodeURIComponent(downloadFilename)}.zip`
-    );
-    res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${encodeURIComponent(downloadFilename)}.zip"; filename*=UTF-8''${encodeURIComponent(downloadFilename)}.zip`
+      );
+      res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
 
-    // Fast path: use STORED ZIP with exact Content-Length & 206 byte ranges for Range probes,
-    // HEAD size probes (unless ?compress=1), and large (>64MB) folders so 1GB+ downloads never stall on single-core deflate.
-    // Small folders (<=64MB) on remote LAN/Mobile default to selective lossless DEFLATE unless compress=0.
-    if (HAS_NATIVE_CRC32) {
-      try {
+      // Fast path: use STORED ZIP with exact Content-Length & 206 byte ranges for Range probes,
+      // HEAD size probes (unless ?compress=1), and large (>64MB) folders so 1GB+ downloads never stall on single-core deflate.
+      // Small folders (<=64MB) on remote LAN/Mobile default to selective lossless DEFLATE unless compress=0.
+      if (HAS_NATIVE_CRC32) {
         const prefixDir = enforceNonEmpty ? downloadFilename : '';
         const LARGE_FOLDER_STORED_THRESHOLD = 64 * 1024 * 1024;
         const remoteIp = getNormalizedRemoteAddress(req);
         const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
         const compressParam = req.query && req.query.compress;
         const hasRange = Boolean(rangeInfo || (typeof rawRangeHeader === 'string' && rawRangeHeader.length > 0));
-
         if (permitted !== null) {
           const zipEntries = [];
           let totalRawBytes = 0;
@@ -1899,33 +1912,33 @@ function createFilesRouter(options) {
             await streamStoredZipResponse(zipPlan, req, res);
           }
         }
-      } catch (err) {
-        if (!res.headersSent) {
-          res.status(500).json({ error: err?.message || 'Failed to stream archive' });
-        } else if (!res.destroyed) {
-          res.destroy();
+        return;
+      }
+
+      const archive = new ZipArchive({ store: true, highWaterMark: 4 * 1024 * 1024 });
+      archive.on('error', (err) => {
+        if (!res.headersSent) res.status(500).send({ error: err.message });
+      });
+      archive.pipe(res);
+
+      if (permitted !== null) {
+        for (const entry of permitted) {
+          const entryName = enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName;
+          archive.file(entry.fullPath, { name: entryName });
         }
+      } else {
+        const entries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
+        for (const entry of entries) archive.file(entry.fullPath, { name: entry.archiveName });
       }
-      return;
-    }
 
-    const archive = new ZipArchive({ store: true, highWaterMark: 4 * 1024 * 1024 });
-    archive.on('error', (err) => {
-      if (!res.headersSent) res.status(500).send({ error: err.message });
-    });
-    archive.pipe(res);
-
-    if (permitted !== null) {
-      for (const entry of permitted) {
-        const entryName = enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName;
-        archive.file(entry.fullPath, { name: entryName });
+      archive.finalize();
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({ error: err?.message || 'Failed to stream archive' });
+      } else if (!res.destroyed) {
+        res.destroy();
       }
-    } else {
-      const entries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
-      for (const entry of entries) archive.file(entry.fullPath, { name: entry.archiveName });
     }
-
-    archive.finalize();
   }
 
   // Download folder as ZIP (filters targeted files per recipient)
@@ -1980,7 +1993,7 @@ function createFilesRouter(options) {
       const ROOT = path.resolve(UPLOADS_DIR);
       const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-      const entries = (isHost || !hasTargeted)
+      const entries = (isHost || !hasTargeted || !hasTargetedEntriesInDir(dirPath))
         ? await collectArchiveEntriesAsync(dirPath, '')
         : (await collectPermittedArchiveEntriesAsync(dirPath, req)).permitted;
 
