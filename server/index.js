@@ -17,7 +17,7 @@ try {
 } catch (e) {}
 const qrcodeTerminal = require('qrcode-terminal');
 
-const { StateStore } = require('./lib/stateStore');
+const { StateStore, detectCaseInsensitiveFilesystem } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
@@ -98,8 +98,11 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 }
 
 // Initialize persistent state store with auto-migration from legacy UPLOADS_DIR
+// and startup detection of vault filesystem case sensitivity
+const isUploadsCaseInsensitive = detectCaseInsensitiveFilesystem(UPLOADS_DIR);
 const stateStore = new StateStore({
   legacyUploadsDir: UPLOADS_DIR,
+  caseInsensitive: isUploadsCaseInsensitive,
 });
 
 // Start startup + periodic 15-min chunk reaper (cleans abandoned chunks older than 2 hours)
@@ -526,8 +529,11 @@ function broadcastFilesUploaded(files, sender) {
               const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
                 ? file.relativePath
                 : file.name;
-              const targetInfo = stateStore.getTargetedFile
-                ? stateStore.getTargetedFile(fileKey)
+              const normalizedKey = stateStore.normalizeTargetedKey
+                ? stateStore.normalizeTargetedKey(fileKey)
+                : fileKey;
+              const targetInfo = (normalizedKey && stateStore.getTargetedFile)
+                ? stateStore.getTargetedFile(normalizedKey)
                 : null;
               if (!targetInfo) return true;
               if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;

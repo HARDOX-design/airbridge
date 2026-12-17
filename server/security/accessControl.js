@@ -125,7 +125,9 @@ function isClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGra
     return { permitted: true };
   }
 
-  const resolvedKey = normalizeTargetedFileKey(fileKey);
+  const resolvedKey = (stateStore && typeof stateStore.normalizeTargetedKey === 'function')
+    ? stateStore.normalizeTargetedKey(fileKey)
+    : normalizeTargetedFileKey(fileKey, { caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive) });
   const targetInfo = (resolvedKey && stateStore && stateStore.getTargetedFile)
     ? stateStore.getTargetedFile(resolvedKey)
     : null;

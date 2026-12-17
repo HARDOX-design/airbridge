@@ -10,6 +10,8 @@ process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { app, stateStore } = require('../index');
+const { StateStore } = require('../lib/stateStore');
+const { isClientPermittedForFile } = require('../middleware/auth');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -237,6 +239,74 @@ describe('Targeted File Vault-Relative Path Isolation', () => {
       assert.equal((await fetch(`${baseUrl}/api/files/report.txt`, { headers: peerHeaders('dev_peer_b') })).status, 403);
     } finally {
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('denies case-variant targeted file and folder requests in case-insensitive mode', async () => {
+    const appDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-ci-auth-'));
+    try {
+      const store = new StateStore({
+        appDataDir,
+        caseInsensitive: true,
+        compactDebounceMs: 60000,
+      });
+      store.setTargetedFile('CanaryFile.txt', {
+        recipientIds: ['dev_recipient_a'],
+        maxDownloads: 1,
+        downloadCount: 0,
+        expiresAt: Date.now() - 60000,
+      });
+      store.setTargetedFile('SecretFolder/CanaryFile.txt', {
+        recipientIds: ['dev_recipient_a'],
+        maxDownloads: 1,
+        downloadCount: 0,
+        expiresAt: Date.now() + 60000,
+      });
+
+      const makeReq = (deviceId) => ({
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': deviceId,
+        },
+        socket: { remoteAddress: '127.0.0.1' },
+      });
+
+      const unauthorizedReq = makeReq('dev_unauthorized');
+      const authorizedReq = makeReq('dev_recipient_a');
+
+      // Unauthorized peer must be denied across all case variants
+      assert.equal(isClientPermittedForFile(unauthorizedReq, store, 'canaryfile.txt').permitted, false);
+      assert.equal(isClientPermittedForFile(unauthorizedReq, store, 'CANARYFILE.TXT').permitted, false);
+      assert.equal(isClientPermittedForFile(unauthorizedReq, store, 'secretfolder/CanaryFile.txt').permitted, false);
+      assert.equal(isClientPermittedForFile(unauthorizedReq, store, 'SECRETFOLDER/canaryfile.txt').permitted, false);
+
+      // Expired file is denied even for the authorized recipient on case-variant paths
+      const expiredCheck = isClientPermittedForFile(authorizedReq, store, 'canaryfile.txt');
+      assert.equal(expiredCheck.permitted, false);
+      assert.match(expiredCheck.reason, /expired/i);
+
+      // Authorized recipient is permitted for active nested file and receives canonical targetKey
+      const allowedCheck = isClientPermittedForFile(authorizedReq, store, 'secretfolder/CanaryFile.txt');
+      assert.equal(allowedCheck.permitted, true);
+      assert.equal(allowedCheck.targetKey, 'secretfolder/canaryfile.txt');
+
+      // Download quota enforcement and active grant lookup use the same canonical key across case variants
+      await store.recordTargetedDownload('SECRETFOLDER/CANARYFILE.TXT');
+      const seenGrantKeys = [];
+      const mockHasGrant = (_req, targetKey) => {
+        seenGrantKeys.push(targetKey);
+        return targetKey === 'secretfolder/canaryfile.txt';
+      };
+
+      const deniedWithoutGrant = isClientPermittedForFile(authorizedReq, store, 'SecretFolder/canaryfile.txt');
+      assert.equal(deniedWithoutGrant.permitted, false);
+      assert.match(deniedWithoutGrant.reason, /limit/i);
+
+      const allowedWithGrant = isClientPermittedForFile(authorizedReq, store, 'SECRETFOLDER/CanaryFile.TXT', mockHasGrant);
+      assert.equal(allowedWithGrant.permitted, true);
+      assert.deepEqual(seenGrantKeys, ['secretfolder/canaryfile.txt']);
+    } finally {
+      fs.rmSync(appDataDir, { recursive: true, force: true });
     }
   });
 });

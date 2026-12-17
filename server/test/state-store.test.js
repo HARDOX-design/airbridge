@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { StateStore, normalizeTargetedFileKey } = require('../lib/stateStore');
+const { StateStore, detectCaseInsensitiveFilesystem, normalizeTargetedFileKey } = require('../lib/stateStore');
 
 describe('State Persistence & Atomic Concurrency', () => {
   it('serializes concurrent state writes without corruption', async () => {
@@ -393,6 +393,189 @@ describe('State Persistence & Atomic Concurrency', () => {
       assert.equal(reloaded.getTargetedFile('sub/deep/item.txt'), null);
       assert.deepEqual(reloaded.getTargetedFile('marker.txt')?.recipientIds, ['dev_a']);
       assert.deepEqual(reloaded.getTargetedFile('sub2/marker.txt')?.recipientIds, ['dev_c']);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('normalizes targeted file keys case-insensitively with Unicode NFC folding when enabled', () => {
+    // Default (case-sensitive) preserves casing
+    assert.equal(normalizeTargetedFileKey('CanaryFile.txt'), 'CanaryFile.txt');
+    assert.equal(normalizeTargetedFileKey('SecretFolder/CanaryFile.txt', { caseInsensitive: false }), 'SecretFolder/CanaryFile.txt');
+
+    // Case-insensitive mode folds ASCII and Unicode NFD/NFC forms consistently
+    assert.equal(normalizeTargetedFileKey('CanaryFile.txt', { caseInsensitive: true }), 'canaryfile.txt');
+    assert.equal(normalizeTargetedFileKey('/SecretFolder\\CanaryFile.txt', { caseInsensitive: true }), 'secretfolder/canaryfile.txt');
+    const nfdName = 'Cafe\u0301/Report.TXT';
+    const nfcName = 'caf\u00e9/report.txt';
+    assert.equal(
+      normalizeTargetedFileKey(nfdName, { caseInsensitive: true }),
+      normalizeTargetedFileKey(nfcName, { caseInsensitive: true })
+    );
+
+    // Path traversal rejection still holds when caseInsensitive is true
+    assert.equal(normalizeTargetedFileKey('../Secret.txt', { caseInsensitive: true }), '');
+    assert.equal(normalizeTargetedFileKey('..', { caseInsensitive: true }), '');
+  });
+
+  it('detects filesystem case sensitivity on a directory and falls back cleanly on missing paths', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-fs-probe-'));
+    try {
+      const detected = detectCaseInsensitiveFilesystem(tempDir);
+      assert.equal(typeof detected, 'boolean');
+      // Probe file must be cleaned up
+      assert.deepEqual(fs.readdirSync(tempDir), []);
+
+      // Missing directory falls back to platform heuristic
+      const missingDir = path.join(tempDir, 'does-not-exist');
+      const expectedFallback = process.platform === 'darwin' || process.platform === 'win32';
+      assert.equal(detectCaseInsensitiveFilesystem(missingDir), expectedFallback);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches case-variant keys across get, remove, and recordTargetedDownload when caseInsensitive is true', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-ci-store-'));
+    try {
+      const store = new StateStore({
+        appDataDir: tempDir,
+        caseInsensitive: true,
+        compactDebounceMs: 60000,
+        compactMaxWalEntries: 1000,
+      });
+
+      store.setTargetedFile('CanaryFile.txt', {
+        recipientIds: ['dev_recipient_a'],
+        maxDownloads: 2,
+        downloadCount: 0,
+        expiresAt: Date.now() + 60000,
+      });
+      store.setTargetedFile('SecretFolder/CanaryFile.txt', {
+        recipientIds: ['dev_recipient_a'],
+        maxDownloads: 1,
+        downloadCount: 0,
+        expiresAt: Date.now() + 60000,
+      });
+      store.setTargetedFile('OtherFolder/Keep.txt', {
+        recipientIds: ['dev_recipient_b'],
+        maxDownloads: 1,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+
+      // Case-variant lookups hit the same canonical entry
+      assert.deepEqual(store.getTargetedFile('canaryfile.txt')?.recipientIds, ['dev_recipient_a']);
+      assert.deepEqual(store.getTargetedFile('CANARYFILE.TXT')?.recipientIds, ['dev_recipient_a']);
+      assert.deepEqual(store.getTargetedFile('secretfolder/CanaryFile.txt')?.recipientIds, ['dev_recipient_a']);
+      assert.deepEqual(store.getTargetedFile('SECRETFOLDER/CANARYFILE.TXT')?.recipientIds, ['dev_recipient_a']);
+
+      // recordTargetedDownload with altered casing increments the canonical entry
+      await store.recordTargetedDownload('canaryfile.txt');
+      assert.equal(store.getTargetedFile('CanaryFile.txt')?.downloadCount, 1);
+      await store.recordTargetedDownload('CANARYFILE.TXT');
+      assert.equal(store.getTargetedFile('CanaryFile.txt')?.downloadCount, 2);
+
+      // removeTargetedFile('secretfolder') removes SecretFolder/CanaryFile.txt without touching other entries
+      assert.equal(store.removeTargetedFile('secretfolder'), true);
+      assert.equal(store.getTargetedFile('SecretFolder/CanaryFile.txt'), null);
+      assert.equal(store.getTargetedFile('secretfolder/canaryfile.txt'), null);
+      assert.deepEqual(store.getTargetedFile('CanaryFile.txt')?.recipientIds, ['dev_recipient_a']);
+      assert.deepEqual(store.getTargetedFile('otherfolder/keep.txt')?.recipientIds, ['dev_recipient_b']);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves case-sensitive isolation when caseInsensitive is false', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cs-store-'));
+    try {
+      const store = new StateStore({ appDataDir: tempDir, caseInsensitive: false });
+      store.setTargetedFile('CanaryFile.txt', { recipientIds: ['dev_a'] });
+      assert.deepEqual(store.getTargetedFile('CanaryFile.txt')?.recipientIds, ['dev_a']);
+      assert.equal(store.getTargetedFile('canaryfile.txt'), null);
+      assert.equal(store.removeTargetedFile('canaryfile.txt'), false);
+      assert.deepEqual(store.getTargetedFile('CanaryFile.txt')?.recipientIds, ['dev_a']);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('migrates legacy mixed-case snapshot and WAL keys on init without losing metadata', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-ci-migrate-'));
+    try {
+      const futureExpiryA = Date.now() + 120000;
+      const futureExpiryB = Date.now() + 60000;
+      const snapshot = {
+        walSeq: 1,
+        chatHistory: [],
+        clipboardHistory: [],
+        knownDevices: [],
+        approvedDevices: [],
+        targetedFiles: [
+          [
+            'CanaryFile.txt',
+            {
+              recipientIds: ['dev_a'],
+              maxDownloads: 3,
+              downloadCount: 1,
+              expiresAt: futureExpiryA,
+            },
+          ],
+          [
+            'SecretFolder/Report.PDF',
+            {
+              recipientIds: ['dev_a'],
+              maxDownloads: 5,
+              downloadCount: 0,
+              expiresAt: futureExpiryA,
+            },
+          ],
+          [
+            'secretfolder/report.pdf',
+            {
+              recipientIds: ['dev_b'],
+              maxDownloads: 2,
+              downloadCount: 1,
+              expiresAt: futureExpiryB,
+            },
+          ],
+        ],
+      };
+      fs.writeFileSync(path.join(tempDir, '.airbridge_state.json'), JSON.stringify(snapshot), 'utf8');
+
+      // Write a mixed-case WAL entry targeting CanaryFile.txt
+      const walLine =
+        JSON.stringify({
+          seq: 2,
+          op: 'targeted_download',
+          payload: { key: 'CANARYFILE.TXT' },
+          ts: Date.now(),
+        }) + '\n';
+      fs.writeFileSync(path.join(tempDir, '.airbridge_state.wal'), walLine, 'utf8');
+
+      const migrated = new StateStore({
+        appDataDir: tempDir,
+        caseInsensitive: true,
+        compactDebounceMs: 60000,
+      });
+
+      // Mixed-case snapshot key + mixed-case WAL entry should fold together cleanly
+      const canary = migrated.getTargetedFile('canaryfile.txt');
+      assert.ok(canary);
+      assert.deepEqual(canary.recipientIds, ['dev_a']);
+      assert.equal(canary.maxDownloads, 3);
+      assert.equal(canary.downloadCount, 2);
+      assert.equal(canary.expiresAt, futureExpiryA);
+
+      // Colliding case-variant snapshot entries should merge without losing recipients, expiry, or counts
+      const merged = migrated.getTargetedFile('SecretFolder/Report.PDF');
+      assert.ok(merged);
+      assert.deepEqual(merged.recipientIds.sort(), ['dev_a', 'dev_b']);
+      assert.equal(merged.maxDownloads, 2);
+      assert.equal(merged.downloadCount, 1);
+      assert.equal(merged.expiresAt, futureExpiryB);
+      assert.equal(migrated.targetedFiles.size, 2);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

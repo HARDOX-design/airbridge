@@ -6,6 +6,7 @@ const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
+const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { isSafeVaultPath, isSafeVaultPathAsync } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
 const {
@@ -207,14 +208,24 @@ function createFilesRouter(options) {
     };
   }
 
+  function normalizeGrantTargetKey(targetKey) {
+    if (!targetKey) return '';
+    if (stateStore && typeof stateStore.normalizeTargetedKey === 'function') {
+      return stateStore.normalizeTargetedKey(targetKey);
+    }
+    return normalizeTargetedFileKey(targetKey, { caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive) });
+  }
+
   function getDownloadGrantKey(req, targetKey) {
     const devId = getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
-    return `${devId}|${targetKey}`;
+    const canonicalKey = normalizeGrantTargetKey(targetKey);
+    return `${devId}|${canonicalKey}`;
   }
 
   function hasActiveDownloadGrant(req, targetKey) {
-    if (!targetKey) return false;
-    const key = getDownloadGrantKey(req, targetKey);
+    const canonicalKey = normalizeGrantTargetKey(targetKey);
+    if (!canonicalKey) return false;
+    const key = getDownloadGrantKey(req, canonicalKey);
     const grant = activeDownloadGrants.get(key);
     return Boolean(grant && grant.expiresAt > Date.now());
   }
