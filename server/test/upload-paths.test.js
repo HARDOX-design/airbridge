@@ -56,6 +56,26 @@ describe('resolveUploadTarget', () => {
     assert.equal(t.isNested, false);
   });
 
+  it('sanitizes hidden dotfiles and control characters while staying inside the vault', () => {
+    const tEnv = resolveUploadTarget(VAULT, '.env');
+    assert.equal(tEnv.fileName, '_.env');
+    assert.equal(tEnv.cleanRel, '_.env');
+
+    const tGit = resolveUploadTarget(VAULT, '.git/hooks/post-checkout');
+    assert.equal(tGit.cleanRel, '_.git/hooks/post-checkout');
+    assert.equal(tGit.targetDir, path.join(VAULT, '_.git', 'hooks'));
+
+    const tCtrl = resolveUploadTarget(VAULT, 'bad\x00file.txt');
+    assert.equal(tCtrl.fileName, 'bad_file.txt');
+
+    const tWinReserved = resolveUploadTarget(VAULT, 'CON/nul.txt');
+    assert.equal(tWinReserved.cleanRel, '_CON/_nul.txt');
+    assert.equal(tWinReserved.fileName, '_nul.txt');
+
+    const tTrailingDotSpace = resolveUploadTarget(VAULT, 'report.txt. ');
+    assert.equal(tTrailingDotSpace.fileName, 'report.txt');
+  });
+
   it('falls back to a safe name for empty or dot-only input', () => {
     for (const raw of ['', '.', '..', 'a/..']) {
       const t = resolveUploadTarget(VAULT, raw);

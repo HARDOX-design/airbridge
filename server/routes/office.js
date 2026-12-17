@@ -1,4 +1,5 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const {
   isHostRequest,
   recordFailedPinAttempt,
@@ -7,6 +8,9 @@ const {
   generateRoomPin,
   verifyPinTimingSafe,
   issueSession,
+  issueDownloadToken,
+  issueJoinTicket,
+  consumeJoinTicket,
   getNormalizedRemoteAddress,
   getClientDeviceId,
   extractVerifiedSession,
@@ -15,11 +19,120 @@ const {
   isSessionApproved,
   setSessionApproval,
   rotateSessions,
+  isAuthorizedRequest,
+  recordSecurityEvent,
+  getSecurityEvents,
 } = require('../middleware/auth');
+const { getLocalCertInfo } = require('../security');
 
 function createOfficeRouter(options) {
   const router = express.Router();
-  const { stateStore, broadcast, isRoomFullForDevice, kickDeviceById } = options;
+  const { stateStore, broadcast, isRoomFullForDevice, kickDeviceById, getCertInfo } = options;
+
+  const redeemTicketLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    skip: (req) => isHostRequest(req),
+  });
+
+  function resolveDeviceJoinContext(req) {
+    const ip = getNormalizedRemoteAddress(req);
+    const rawRequestedDeviceId =
+      (req.body && req.body.deviceId ? String(req.body.deviceId).trim() : null) ||
+      (req.headers && req.headers['x-airbridge-device-id'] ? String(req.headers['x-airbridge-device-id']).trim() : null) ||
+      (req.query && req.query.deviceId ? String(req.query.deviceId).trim() : null);
+    const verifiedDeviceId = getClientDeviceId(req);
+    const deviceName = (req.body && req.body.deviceName ? String(req.body.deviceName).trim() : null) || 'Colleague Device';
+    const isSimulatedPeer = Boolean(req.headers['x-airbridge-simulated-peer'] || (req.query && req.query.simulatePeer === '1'));
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    return { ip, rawRequestedDeviceId, verifiedDeviceId, deviceName, isHost };
+  }
+
+  async function completeRoomJoin(req, res, state, { deviceId, deviceName, isHost, ip, viaTicket = false }) {
+    if (!state.officeSecurity?.enabled) {
+      const token = issueSession(ip, deviceId);
+      const downloadToken = issueDownloadToken(ip, deviceId, true);
+      res.cookie('airbridge_session', token, {
+        httpOnly: true,
+        sameSite: 'strict',
+        maxAge: 24 * 60 * 60 * 1000,
+      });
+      return res.json({ success: true, enabled: false, approved: true, token, downloadToken, deviceId });
+    }
+
+    resetPinAttempts(ip);
+
+    if (state.officeSecurity.requireApproval && !isHost) {
+      const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
+      const currentSession = extractVerifiedSession(req);
+      const approvedSessionDeviceId = isCurrentSession(currentSession) ? currentSession.deviceId : null;
+      if (approvedSessionDeviceId && approvedList.includes(approvedSessionDeviceId) && isSessionApproved(currentSession, state)) {
+        const downloadToken = issueDownloadToken(ip, approvedSessionDeviceId, true);
+        return res.json({ success: true, enabled: true, approved: true, downloadToken, deviceId: approvedSessionDeviceId });
+      }
+
+      const token = issueSession(ip, deviceId);
+      const pendingSession = verifySessionToken(token);
+      if (deviceId) {
+        const sessionId = pendingSession.sessionId;
+        res.cookie('airbridge_session', token, { httpOnly: true, sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000 });
+        if (!Array.isArray(state.pendingApprovalRequests)) {
+          state.pendingApprovalRequests = [];
+        }
+        const existing = state.pendingApprovalRequests.find(r => r.id === deviceId);
+        if (!existing) {
+          state.pendingApprovalRequests.push({
+            id: deviceId,
+            name: deviceName,
+            ip,
+            requestedAt: Date.now(),
+            sessionId,
+          });
+        } else {
+          existing.name = deviceName;
+          existing.ip = ip;
+          existing.requestedAt = Date.now();
+          existing.sessionId = sessionId;
+        }
+        await stateStore.save();
+        broadcast({
+          type: 'device_approval_requested',
+          device: {
+            id: deviceId,
+            name: deviceName,
+            ip,
+            requestedAt: Date.now(),
+          },
+        });
+      }
+
+      if (viaTicket) {
+        recordSecurityEvent('ticket_redeemed_pending', { ip, detail: `${deviceName} pending approval via QR ticket` });
+      }
+      return res.json({
+        success: true,
+        enabled: true,
+        pendingApproval: true,
+        deviceId,
+        message: viaTicket ? 'QR join ticket verified. Waiting for host approval.' : 'PIN verified. Waiting for host approval.',
+      });
+    }
+
+    const token = issueSession(ip, deviceId);
+    const downloadToken = issueDownloadToken(ip, deviceId, true);
+    res.cookie('airbridge_session', token, {
+      httpOnly: true,
+      sameSite: 'strict',
+      maxAge: 24 * 60 * 60 * 1000,
+    });
+    if (viaTicket) {
+      recordSecurityEvent('ticket_redeemed', { ip, detail: `${deviceName} paired with single-use QR ticket` });
+    }
+    return res.json({ success: true, enabled: true, approved: true, token, downloadToken, deviceId });
+  }
 
   // Check approval status (polled by waiting peer devices)
   router.get('/approval-status', (req, res) => {
@@ -58,15 +171,7 @@ function createOfficeRouter(options) {
 
     const state = stateStore.getState();
     const rawPin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
-    const rawRequestedDeviceId =
-      (req.body && req.body.deviceId ? String(req.body.deviceId).trim() : null) ||
-      (req.headers && req.headers['x-airbridge-device-id'] ? String(req.headers['x-airbridge-device-id']).trim() : null) ||
-      (req.query && req.query.deviceId ? String(req.query.deviceId).trim() : null);
-    const verifiedDeviceId = getClientDeviceId(req);
-    const deviceName = (req.body && req.body.deviceName ? String(req.body.deviceName).trim() : null) || 'Colleague Device';
-    // For approval gating, if explicit isSimulatedPeer flag is provided in testing or remote header
-    const isSimulatedPeer = Boolean(req.headers['x-airbridge-simulated-peer'] || (req.query && req.query.simulatePeer === '1'));
-    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    const { rawRequestedDeviceId, verifiedDeviceId, deviceName, isHost } = resolveDeviceJoinContext(req);
     if (!isHost && rawRequestedDeviceId && !verifiedDeviceId) {
       return res.status(403).json({ error: 'Device ID is bound to another IP address' });
     }
@@ -84,85 +189,8 @@ function createOfficeRouter(options) {
       }
     }
 
-    if (!state.officeSecurity?.enabled) {
-      const token = issueSession(ip, deviceId);
-      res.cookie('airbridge_session', token, {
-        httpOnly: true,
-        sameSite: 'strict',
-        maxAge: 24 * 60 * 60 * 1000,
-      });
-      return res.json({ success: true, enabled: false, token, deviceId });
-    }
-
-    if (verifyPinTimingSafe(rawPin, state.officeSecurity.pin)) {
-      resetPinAttempts(ip);
-
-      // If host has enabled "Require Approval" for non-host peers:
-      if (state.officeSecurity.requireApproval && !isHost) {
-        const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
-        const currentSession = extractVerifiedSession(req);
-        const approvedSessionDeviceId = isCurrentSession(currentSession) ? currentSession.deviceId : null;
-        if (approvedSessionDeviceId && approvedList.includes(approvedSessionDeviceId) && isSessionApproved(currentSession, state)) {
-          // The signed session is already current and approved. Keep it rather
-          // than minting a replacement from values in the incoming request.
-          return res.json({ success: true, enabled: true, approved: true, deviceId: approvedSessionDeviceId });
-        }
-
-        // Register pending approval request and notify host via WebSocket
-        // A pending token is not an authorization grant: office middleware
-        // still requires an approved session before allowing protected access.
-        const token = issueSession(ip, deviceId);
-        const pendingSession = verifySessionToken(token);
-        if (deviceId) {
-          const sessionId = pendingSession.sessionId;
-          res.cookie('airbridge_session', token, { httpOnly: true, sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000 });
-          if (!Array.isArray(state.pendingApprovalRequests)) {
-            state.pendingApprovalRequests = [];
-          }
-          const existing = state.pendingApprovalRequests.find(r => r.id === deviceId);
-          if (!existing) {
-            state.pendingApprovalRequests.push({
-              id: deviceId,
-              name: deviceName,
-              ip,
-              requestedAt: Date.now(),
-              sessionId,
-            });
-          } else {
-            existing.name = deviceName;
-            existing.ip = ip;
-            existing.requestedAt = Date.now();
-            existing.sessionId = sessionId;
-          }
-          await stateStore.save();
-          broadcast({
-            type: 'device_approval_requested',
-            device: {
-              id: deviceId,
-              name: deviceName,
-              ip,
-              requestedAt: Date.now(),
-            },
-          });
-        }
-
-        return res.json({
-          success: true,
-          enabled: true,
-          pendingApproval: true,
-          deviceId,
-          message: 'PIN verified. Waiting for host approval.',
-        });
-      }
-
-      // Standard PIN success
-      const token = issueSession(ip, deviceId);
-      res.cookie('airbridge_session', token, {
-        httpOnly: true,
-        sameSite: 'strict',
-        maxAge: 24 * 60 * 60 * 1000,
-      });
-      return res.json({ success: true, enabled: true, approved: true, token, deviceId });
+    if (!state.officeSecurity?.enabled || verifyPinTimingSafe(rawPin, state.officeSecurity.pin)) {
+      return completeRoomJoin(req, res, state, { deviceId, deviceName, isHost, ip, viaTicket: false });
     }
 
     const updatedLockout = recordFailedPinAttempt(ip);
@@ -179,6 +207,100 @@ function createOfficeRouter(options) {
       success: false,
       remainingAttempts: Math.max(0, 5 - updatedLockout.failedAttempts),
     });
+  });
+
+  // Mint a single-use QR join ticket (Host-only, valid 5 minutes)
+  router.post('/join-ticket', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({ error: 'Only the host machine can generate QR join tickets' });
+    }
+    const ttlMs = 5 * 60 * 1000;
+    const ticket = issueJoinTicket(ttlMs);
+    return res.json({ success: true, ticket, expiresInMs: ttlMs });
+  });
+
+  // Exchange a single-use QR join ticket for an authenticated session cookie/token
+  router.post('/redeem-ticket', redeemTicketLimiter, async (req, res) => {
+    const ip = getNormalizedRemoteAddress(req);
+    const lockout = getPinLockoutInfo(ip);
+    if (lockout.locked) {
+      return res.status(429).json({
+        error: `Too many verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
+        locked: true,
+        waitSeconds: lockout.waitSeconds,
+      });
+    }
+
+    const rawTicket = req.body && typeof req.body.ticket === 'string' ? req.body.ticket.trim() : '';
+    const state = stateStore.getState();
+    const { rawRequestedDeviceId, verifiedDeviceId, deviceName, isHost } = resolveDeviceJoinContext(req);
+
+    if (!isHost && rawRequestedDeviceId && !verifiedDeviceId) {
+      return res.status(403).json({ error: 'Device ID is bound to another IP address' });
+    }
+    const deviceId = verifiedDeviceId;
+
+    if (typeof isRoomFullForDevice === 'function') {
+      const capacity = isRoomFullForDevice(deviceId, isHost);
+      if (capacity && capacity.full) {
+        return res.status(403).json({
+          error: `Room is full (${capacity.currentCount}/${capacity.maxParticipants} people joined)`,
+          roomFull: true,
+          maxParticipants: capacity.maxParticipants,
+          currentCount: capacity.currentCount,
+        });
+      }
+    }
+
+    const ticketPayload = consumeJoinTicket(rawTicket);
+    if (!ticketPayload) {
+      recordSecurityEvent('ticket_rejected', {
+        ip,
+        detail: 'Invalid, expired, or already-used QR join ticket',
+      });
+      return res.status(401).json({ error: 'QR join ticket is invalid, expired, or already used' });
+    }
+
+    return completeRoomJoin(req, res, state, { deviceId, deviceName, isHost, ip, viaTicket: true });
+  });
+
+  // Host Endpoint: Live ring-buffered security audit log (IPs, rate limits, failed PINs, symlink blocks)
+  router.get('/security-audit', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({ error: 'Only the host machine can view security audit logs' });
+    }
+    const limit = Number(req.query?.limit) || 50;
+    return res.json({ events: getSecurityEvents(limit) });
+  });
+
+  // Public certificate endpoint for peer manual pinning/inspection (never returns key.pem)
+  router.get('/tls-cert', (_req, res) => {
+    const certInfo = typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo();
+    if (!certInfo || !certInfo.certPem) {
+      return res.status(404).json({ error: 'Local HTTPS certificate is not initialized' });
+    }
+    if (certInfo.fingerprint256) {
+      res.setHeader('X-Certificate-SHA256', certInfo.fingerprint256);
+    }
+    res.setHeader('Content-Type', 'application/x-pem-file; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="airbridge-local-cert.pem"');
+    return res.send(certInfo.certPem);
+  });
+
+  // Mint a short-lived scoped download/media grant token so Room PINs are never embedded in file URLs
+  router.post('/download-token', (req, res) => {
+    const state = stateStore.getState();
+    if (!isAuthorizedRequest(req, state)) {
+      return res.status(401).json({ error: 'Office Space authorization required' });
+    }
+    const isSimulatedPeer = Boolean(req.headers['x-airbridge-simulated-peer'] || (req.query && req.query.simulatePeer === '1'));
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    const ip = getNormalizedRemoteAddress(req);
+    const devId = getClientDeviceId(req);
+    const approved = !state.officeSecurity?.requireApproval || isHost || Boolean(devId && (state.approvedDevices || []).includes(devId));
+    const ttlMs = 2 * 60 * 1000;
+    const token = issueDownloadToken(ip, devId, approved, ttlMs);
+    return res.json({ success: true, token, expiresInMs: ttlMs });
   });
 
   // Host Endpoint: Approve or Deny a connecting colleague device
@@ -210,6 +332,10 @@ function createOfficeRouter(options) {
     }
 
     await stateStore.save();
+    recordSecurityEvent(approved ? 'device_approved' : 'device_denied', {
+      ip: pending?.ip || getNormalizedRemoteAddress(req),
+      detail: `${approved ? 'Approved' : 'Denied'} device ${deviceId.slice(0, 24)}`,
+    });
 
     broadcast({
       type: 'device_approval_resolved',
@@ -255,6 +381,12 @@ function createOfficeRouter(options) {
     const securityChanged = previousSecurity !== JSON.stringify(state.officeSecurity);
     if (securityChanged) rotateSessions();
     await stateStore.save();
+    if (securityChanged) {
+      recordSecurityEvent('office_security_updated', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `Office security ${state.officeSecurity.enabled ? 'enabled' : 'disabled'}${state.officeSecurity.requireApproval ? ' (approval required)' : ''}`,
+      });
+    }
 
     broadcast({
       type: 'office_security_updated',
@@ -339,6 +471,9 @@ function createOfficeRouter(options) {
     setSessionApproval(deviceId, null, false);
     state.pendingApprovalRequests = (state.pendingApprovalRequests || []).filter(r => r.id !== deviceId);
     await stateStore.save();
+    recordSecurityEvent('device_kicked', {
+      detail: `Host removed device ${deviceId.slice(0, 24)}`,
+    });
 
     if (typeof kickDeviceById === 'function') {
       kickDeviceById(deviceId);

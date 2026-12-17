@@ -7,7 +7,7 @@ const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { isSafeVaultPath, isSafeVaultPathAsync } = require('../lib/uploadPaths');
-const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile } = require('../middleware/auth');
+const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -657,6 +657,7 @@ function createFilesRouter(options) {
 
         const targetDir = path.dirname(resolvedFinalPath);
         if (!isSafeVaultPath(ROOT, resolvedFinalPath)) {
+          recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload chunk final path blocked: ${cleanRel.slice(0, 80)}` });
           cleanupTempChunk();
           return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
         }
@@ -680,6 +681,7 @@ function createFilesRouter(options) {
 
         const partPath = path.resolve(targetDir, `.${baseName}.${safeFileId}.part`);
         if (!isSafeVaultPath(ROOT, partPath)) {
+          recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload temp part path blocked: ${baseName.slice(0, 80)}` });
           cleanupTempChunk();
           return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
         }
@@ -1035,7 +1037,10 @@ function createFilesRouter(options) {
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !filePath.startsWith(ROOT + path.sep)) {
         return res.status(403).json({ error: 'Forbidden' });
       }
-      if (!isSafeVaultPath(ROOT, filePath)) return res.status(403).json({ error: 'Forbidden' });
+      if (!isSafeVaultPath(ROOT, filePath)) {
+        recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Download path blocked: ${cleanPath.slice(0, 80)}` });
+        return res.status(403).json({ error: 'Forbidden' });
+      }
 
       let stat;
       try {
@@ -1332,7 +1337,10 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
       return res.status(403).json({ error: 'Access denied: Invalid folder path' });
     }
-    if (!isSafeVaultPath(ROOT, folderPath)) return res.status(403).json({ error: 'Forbidden' });
+    if (!isSafeVaultPath(ROOT, folderPath)) {
+      recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Folder download blocked: ${cleanRel.slice(0, 80)}` });
+      return res.status(403).json({ error: 'Forbidden' });
+    }
 
     if (!fs.existsSync(folderPath)) {
       return res.status(404).json({ error: 'Folder not found' });
@@ -1408,7 +1416,10 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
       return res.status(403).json({ error: 'Access denied: Invalid folder path' });
     }
-    if (!isSafeVaultPath(ROOT, folderPath)) return res.status(403).json({ error: 'Forbidden' });
+    if (!isSafeVaultPath(ROOT, folderPath)) {
+      recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Folder manifest blocked: ${cleanRel.slice(0, 80)}` });
+      return res.status(403).json({ error: 'Forbidden' });
+    }
     if (!fs.existsSync(folderPath)) return res.status(404).json({ error: 'Folder not found' });
     if (!fs.statSync(folderPath).isDirectory()) return res.status(400).json({ error: 'Not a directory' });
 
@@ -1440,6 +1451,7 @@ function createFilesRouter(options) {
       throw new Error('Access denied: cannot delete outside root uploads folder');
     }
     if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
+      recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
       throw new Error('Access denied: symbolic links are not allowed');
     }
 
@@ -1653,7 +1665,10 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
       return res.status(403).json({ error: 'Access denied: Invalid path' });
     }
-    if (!isSafeVaultPath(ROOT, targetPath)) return res.status(403).json({ error: 'Forbidden' });
+    if (!isSafeVaultPath(ROOT, targetPath)) {
+      recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Reveal path blocked: ${cleanFilename.slice(0, 80)}` });
+      return res.status(403).json({ error: 'Forbidden' });
+    }
 
     if (!fs.existsSync(targetPath)) {
       return res.status(404).json({ error: 'Target path does not exist' });

@@ -1,0 +1,119 @@
+const cors = require('cors');
+const rateLimit = require('express-rate-limit');
+const {
+  AIRBRIDGE_EXTENSION_ORIGIN,
+  getNormalizedRemoteAddress,
+  isLoopbackAddress,
+  isAllowedBrowserOrigin,
+  isHostRequest,
+} = require('./networkOrigin');
+const { recordSecurityEvent } = require('./auditLog');
+
+const APP_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; " +
+  "worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; " +
+  "form-action 'self'; frame-ancestors 'self'";
+
+function createCorsMiddleware(getActiveOriginPorts) {
+  return cors((req, callback) => {
+    if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req))) {
+      recordSecurityEvent('origin_rejected', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `Blocked origin: ${String(req.headers?.origin || 'unknown').slice(0, 120)}`,
+      });
+      return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
+    }
+    callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range'] });
+  });
+}
+
+/**
+ * Blocks browser cross-site API requests signaled via Sec-Fetch-Site while
+ * still permitting requests from the authorized Chrome extension on loopback.
+ */
+function enforceSameSiteFetch(req, res, next) {
+  const secFetchSite = typeof req.headers?.['sec-fetch-site'] === 'string'
+    ? req.headers['sec-fetch-site'].trim().toLowerCase()
+    : '';
+  if (secFetchSite === 'cross-site') {
+    const origin = req.headers?.origin;
+    const isExtensionLoopback =
+      origin === AIRBRIDGE_EXTENSION_ORIGIN &&
+      isLoopbackAddress(getNormalizedRemoteAddress(req));
+    if (!isExtensionLoopback) {
+      recordSecurityEvent('sec_fetch_blocked', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `Blocked cross-site ${req.method || 'GET'} ${String(req.originalUrl || req.url || '').slice(0, 100)}`,
+      });
+      return res.status(403).json({ error: 'Cross-site API requests are forbidden' });
+    }
+  }
+  return next();
+}
+
+function applySecurityHeaders(_req, res, next) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=(), usb=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  res.setHeader('Content-Security-Policy', APP_CSP);
+  next();
+}
+
+function applyNoStoreHeaders(_req, res, next) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+}
+
+function createApiRateLimiter() {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 50000,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    skip: (req) => {
+      const url = req.originalUrl || req.url || '';
+      if (url.includes('/upload') || url.includes('/files') || url.includes('/download')) return true;
+      if (isHostRequest(req)) return true;
+      return false;
+    },
+  });
+}
+
+/**
+ * Token-bucket per-socket message limiter preventing WebSocket flooding/DoS.
+ */
+function createSocketRateLimiter({ maxMessages = 60, windowMs = 10000 } = {}) {
+  const states = new WeakMap();
+  return function allowSocketMessage(ws) {
+    const now = Date.now();
+    let entry = states.get(ws);
+    if (!entry || now >= entry.resetAt) {
+      entry = { count: 1, resetAt: now + windowMs };
+      states.set(ws, entry);
+      return true;
+    }
+    entry.count += 1;
+    if (entry.count === maxMessages + 1) {
+      recordSecurityEvent('ws_rate_limited', {
+        detail: `WebSocket rate limit exceeded (${maxMessages}/${Math.round(windowMs / 1000)}s)`,
+      });
+    }
+    return entry.count <= maxMessages;
+  };
+}
+
+module.exports = {
+  APP_CSP,
+  createCorsMiddleware,
+  enforceSameSiteFetch,
+  applySecurityHeaders,
+  applyNoStoreHeaders,
+  createApiRateLimiter,
+  createSocketRateLimiter,
+};

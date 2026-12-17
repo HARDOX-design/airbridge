@@ -1,11 +1,20 @@
-import { serverOrigin } from '../utils/serverUrl';
-import React, { useState, useEffect, useId } from 'react';
+import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
+import React, { useState, useEffect, useCallback, useId } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
+import { getAuthHeaders } from '../utils/device';
 import type { RoomSettings } from '../hooks/useWebSocket';
 import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
+
+interface SecurityAuditEvent {
+  id: string;
+  timestamp: string;
+  type: string;
+  ip: string;
+  detail: string;
+}
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
@@ -41,6 +50,35 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [isGeneratingPin, setIsGeneratingPin] = useState(false);
   const [customPin, setCustomPin] = useState(officePin || '');
   const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
+  const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+
+  const isHost = Boolean(serverInfo?.isHost);
+
+  const fetchAuditEvents = useCallback(async () => {
+    if (!isHost) return;
+    setLoadingAudit(true);
+    try {
+      const res = await fetch(buildServerUrl('/api/office/security-audit?limit=15'), {
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data?.events)) {
+        setAuditEvents(data.events);
+      }
+    } catch {
+      // Ignore transient poll failure
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, [isHost]);
+
+  useEffect(() => {
+    if (isOpen && isHost) {
+      void fetchAuditEvents();
+    }
+  }, [isOpen, isHost, fetchAuditEvents]);
 
   useEffect(() => {
     setCustomLimit(String(roomSettings?.maxParticipants || 0));
@@ -68,10 +106,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   }, [officePin]);
 
-  const quickJoinUrl = serverUrl 
-    ? `${serverUrl}/?pin=${encodeURIComponent(officePin || customPin)}`
+  const baseJoinUrl = serverUrl
+    ? serverUrl
     : typeof window !== 'undefined'
-    ? `${serverOrigin()}/?pin=${encodeURIComponent(officePin || customPin)}`
+    ? serverOrigin()
     : '';
 
   const handleToggle = async () => {
@@ -108,7 +146,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (isGeneratingPin) return;
     setIsGeneratingPin(true);
     try {
-      const randomPin = Math.floor(1000 + Math.random() * 9000).toString();
+      let n = 0;
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        const arr = new Uint32Array(1);
+        crypto.getRandomValues(arr);
+        n = 1000 + (arr[0] % 9000);
+      } else {
+        n = Math.floor(1000 + Math.random() * 9000);
+      }
+      const randomPin = n.toString();
       setCustomPin(randomPin);
       await onConfigureSecurity(true, randomPin, localRequireApproval);
     } finally {
@@ -128,11 +174,30 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const handleCopyLink = async () => {
-    if (!quickJoinUrl) return;
-    const ok = await copyToClipboard(quickJoinUrl);
+    if (!baseJoinUrl) return;
+    let urlToCopy = baseJoinUrl;
+    if (isHost && localEnabled) {
+      try {
+        const res = await fetch(buildServerUrl('/api/office/join-ticket'), {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        });
+        const data = res.ok ? await res.json().catch(() => null) : null;
+        if (data?.ticket) {
+          urlToCopy = `${baseJoinUrl}/?ticket=${encodeURIComponent(data.ticket)}`;
+        }
+      } catch {
+        // Fallback to clean base URL if ticket call fails
+      }
+    }
+    const ok = await copyToClipboard(urlToCopy);
     if (ok) {
       setCopiedLink(true);
-      showToast('Copied Quick Join Link (includes PIN)');
+      showToast(
+        urlToCopy.includes('?ticket=')
+          ? 'Copied single-use QR join link (expires in 5m)'
+          : 'Copied room link'
+      );
       setTimeout(() => setCopiedLink(false), 2000);
     }
   };
@@ -419,13 +484,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     </p>
                   </div>
 
-                  {/* Quick Join Link Button */}
+                  {/* Single-Use Join Link Button */}
                   <button
                     onClick={handleCopyLink}
                     className="bento-btn-secondary w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
                   >
                     {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
-                    <span>{copiedLink ? 'Link Copied to Clipboard' : 'Copy Quick Join Link (Auto-PIN)'}</span>
+                    <span>{copiedLink ? 'Single-Use Link Copied' : 'Copy Single-Use Join Link (5m)'}</span>
                   </button>
                 </motion.div>
               ) : (
@@ -447,6 +512,59 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 </motion.div>
               )}
             </AnimatePresence>
+
+            {/* TLS Fingerprint & Live Security Audit Log (Host-only) */}
+            {isHost && (
+              <div className="mt-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2.5">
+                {serverInfo?.tlsFingerprint && (
+                  <div className="p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] text-[11px]">
+                    <span className="font-semibold text-[#0F1115] dark:text-white block">Local HTTPS SHA-256 Fingerprint</span>
+                    <span className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] break-all">
+                      {serverInfo.tlsFingerprint}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8] flex items-center gap-1.5">
+                    <Activity className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span>Security Audit Log</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchAuditEvents()}
+                    disabled={loadingAudit}
+                    className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingAudit ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {auditEvents.length === 0 ? (
+                  <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04]">
+                    No security blocks or alerts recorded in this session.
+                  </p>
+                ) : (
+                  <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                    {auditEvents.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] text-[10px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-[#0F1115] dark:text-white">{ev.type}</span>
+                          <span className="font-mono text-[#64748B] dark:text-[#94A3B8]">
+                            {ev.ip ? `${ev.ip} · ` : ''}{new Date(ev.timestamp).toLocaleTimeString()}
+                          </span>
+                        </div>
+                        <p className="text-[#475569] dark:text-[#CBD5E1] truncate mt-0.5">{ev.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Explanatory footer */}
             <div className="mt-5 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">

@@ -2,7 +2,19 @@ import { isLoopbackServer, serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import type { ToastInfo } from '../components/DynamicIsland';
-import { getDeviceId, getDeviceName, getHostToken, getAuthHeaders } from '../utils/device';
+import {
+  getDeviceId,
+  getDeviceName,
+  getHostToken,
+  setHostToken,
+  getOfficePin,
+  setOfficePinSession,
+  getSessionAuthToken,
+  setSessionAuthToken,
+  setDownloadToken,
+  ensureDownloadToken,
+  getAuthHeaders,
+} from '../utils/device';
 import {
   CHAT_HISTORY_LIMIT,
   CLIPBOARD_HISTORY_LIMIT,
@@ -43,6 +55,7 @@ export interface ServerInfo {
   allIps: Array<{ interface: string; address: string; isWifi: boolean; isEthernet?: boolean; isHotspot?: boolean; isVirtual?: boolean }>;
   port: number;
   httpsPort?: number | null;
+  tlsFingerprint?: string;
   url: string;
   httpsUrl?: string;
   hostname: string;
@@ -126,19 +139,30 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   onToastRef.current = options?.onToast;
   const [isConnected, setIsConnected] = useState(false);
 
-  // Office Room PIN & Security states
+  // Office Room PIN & Security states (never persisted in permanent localStorage)
+  const initialQueryPinRef = useRef(false);
+  const initialQueryTicketRef = useRef<string>('');
   const [officePin, setOfficePin] = useState<string>(() => {
     try {
       const urlParams = new URLSearchParams(window.location.search);
+      const urlTicket = urlParams.get('ticket');
       const urlPin = urlParams.get('pin');
-      if (urlPin) {
-        localStorage.setItem('airbridge_office_pin', urlPin.trim());
+      if (urlTicket) {
+        initialQueryTicketRef.current = urlTicket.trim();
         const cleanUrl = window.location.pathname + (window.location.hash || '');
         window.history.replaceState({}, document.title, cleanUrl);
-        return urlPin.trim();
+        return getOfficePin();
       }
-      return localStorage.getItem('airbridge_office_pin') || '';
-    } catch (e) {
+      if (urlPin) {
+        const cleanPin = urlPin.trim();
+        initialQueryPinRef.current = true;
+        setOfficePinSession(cleanPin);
+        const cleanUrl = window.location.pathname + (window.location.hash || '');
+        window.history.replaceState({}, document.title, cleanUrl);
+        return cleanPin;
+      }
+      return getOfficePin();
+    } catch {
       return '';
     }
   });
@@ -330,7 +354,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (info.isHost) {
           setIsOfficeLocked(false);
           if (info.hostToken) {
-            try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+            setHostToken(info.hostToken);
           }
         }
         if (info.officeSecurity) {
@@ -342,12 +366,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           } else {
             setIsOfficeLocked(false);
             setIsAuthenticated(true);
+            if (isSec) {
+              void ensureDownloadToken();
+            }
           }
           if (info.officeSecurity.pin) {
             setOfficePin(info.officeSecurity.pin);
-            try {
-              localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
-            } catch (e) {}
+            setOfficePinSession(info.officeSecurity.pin);
           }
         } else {
           setIsOfficeLocked(false);
@@ -376,14 +401,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     const endpoint = new URL(serverUrl('/ws'));
     endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
-    const pinPart = officePinRef.current ? `&pin=${encodeURIComponent(officePinRef.current)}` : '';
+    const sessionToken = getSessionAuthToken();
     const hostToken = getHostToken();
+    // Never place the reusable Room PIN in WebSocket URLs once a signed session or host token exists
+    const pinPart = (!sessionToken && !hostToken && officePinRef.current)
+      ? `&pin=${encodeURIComponent(officePinRef.current)}`
+      : '';
     const hostTokenPart = hostToken ? `&hostToken=${encodeURIComponent(hostToken)}` : '';
     const wsUrl = `${endpoint}?id=${encodeURIComponent(myDeviceIdRef.current)}&name=${encodeURIComponent(deviceNameRef.current)}${pinPart}${hostTokenPart}`;
 
     try {
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
+      let attemptedSessionAuthOnSocket = false;
 
       ws.onopen = async () => {
         setIsConnected(true);
@@ -442,6 +472,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             case 'auth_required': {
               const secEnabled = Boolean(data.officeSecurity);
               if (secEnabled) {
+                const activeSessionToken = getSessionAuthToken();
+                if (activeSessionToken && !attemptedSessionAuthOnSocket && ws.readyState === WebSocket.OPEN) {
+                  attemptedSessionAuthOnSocket = true;
+                  ws.send(JSON.stringify({
+                    type: 'authenticate',
+                    token: activeSessionToken,
+                    deviceId: myDeviceIdRef.current,
+                  }));
+                  break;
+                }
                 setIsOfficeLocked(true);
                 setIsAuthenticated(false);
                 setOfficeSecurityEnabled(true);
@@ -455,6 +495,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             case 'auth_failed': {
               setIsOfficeLocked(true);
               setIsAuthenticated(false);
+              setDownloadToken('');
+              setSessionAuthToken('');
               showToast('Incorrect Office Room PIN');
               break;
             }
@@ -462,14 +504,21 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             case 'office_security_updated': {
               const isEnabled = Boolean(data.officeSecurity?.enabled);
               setOfficeSecurityEnabled(isEnabled);
+              setDownloadToken('');
+              if (data.reauthenticate) {
+                setSessionAuthToken('');
+              }
               if (data.officeSecurity?.pin) {
                 setOfficePin(data.officeSecurity.pin);
-                try {
-                  localStorage.setItem('airbridge_office_pin', data.officeSecurity.pin);
-                } catch (e) {}
+                setOfficePinSession(data.officeSecurity.pin);
+              } else if (!isEnabled) {
+                setOfficePin('');
+                setOfficePinSession('');
               }
               if (!isEnabled) {
                 setIsOfficeLocked(false);
+              } else {
+                void ensureDownloadToken();
               }
               setServerInfo((prev) => prev ? {
                 ...prev,
@@ -525,14 +574,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               }
               setIsAuthenticated(true);
               if (data.isHost && data.hostToken) {
-                try { localStorage.setItem('airbridge_host_token', data.hostToken); } catch (_) {}
+                setHostToken(data.hostToken);
               }
               if (data.officeSecurity) {
                 if (data.officeSecurity.pin) {
                   setOfficePin(data.officeSecurity.pin);
-                  try {
-                    localStorage.setItem('airbridge_office_pin', data.officeSecurity.pin);
-                  } catch (e) {}
+                  setOfficePinSession(data.officeSecurity.pin);
+                }
+                if (data.officeSecurity.enabled) {
+                  void ensureDownloadToken();
                 }
               }
               if (data.devices && Array.isArray(data.devices)) {
@@ -713,10 +763,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   if (data.approved) {
                     setIsOfficeLocked(false);
                     setIsAuthenticated(true);
+                    void ensureDownloadToken();
                     showToast('Host Approved Access! Workspace Unlocked');
                   } else {
                     setIsOfficeLocked(true);
                     setIsAuthenticated(false);
+                    setDownloadToken('');
                     showToast('Host Denied Access to this Workspace');
                   }
                 }
@@ -810,8 +862,62 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [isAndroid, isMac, showToast, refreshInfo, applyServerInfo]);
 
   useEffect(() => {
-    connect();
-    void refreshInfo();
+    const startRealtime = () => {
+      connect();
+      void refreshInfo();
+    };
+
+    if (initialQueryTicketRef.current) {
+      const ticketToRedeem = initialQueryTicketRef.current;
+      initialQueryTicketRef.current = '';
+      const devId = myDeviceIdRef.current || getDeviceId();
+      const devName = deviceNameRef.current || getDeviceName();
+      void fetch(serverUrl('/api/office/redeem-ticket'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-device-id': devId,
+        },
+        body: JSON.stringify({ ticket: ticketToRedeem, deviceId: devId, deviceName: devName }),
+      })
+        .then(async (res) => {
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.success) {
+            if (data.token) setSessionAuthToken(data.token);
+            if (data.downloadToken) setDownloadToken(data.downloadToken, 120000);
+            if (data.pendingApproval) {
+              setIsOfficeLocked(true);
+              showToast('Ticket verified. Waiting for host approval...');
+            }
+          } else {
+            showToast(data?.error || 'QR join ticket expired or already used. Enter Room PIN.');
+          }
+        })
+        .catch(() => {
+          showToast('Could not verify QR join ticket.');
+        })
+        .finally(startRealtime);
+    } else if (initialQueryPinRef.current && officePinRef.current) {
+      const devId = myDeviceIdRef.current || getDeviceId();
+      const devName = deviceNameRef.current || getDeviceName();
+      void fetch(serverUrl('/api/office/verify-pin'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-device-id': devId,
+        },
+        body: JSON.stringify({ pin: officePinRef.current, deviceId: devId, deviceName: devName }),
+      })
+        .then((res) => (res.ok ? res.json().catch(() => null) : null))
+        .then((data) => {
+          if (data?.token) setSessionAuthToken(data.token);
+          if (data?.downloadToken) setDownloadToken(data.downloadToken, 120000);
+        })
+        .catch(() => {})
+        .finally(startRealtime);
+    } else {
+      startRealtime();
+    }
 
     const isWsOpen = () => wsRef.current?.readyState === WebSocket.OPEN;
 
@@ -866,9 +972,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       if (res.ok && data.success) {
         setOfficePin(cleanPin);
         officePinRef.current = cleanPin;
-        try {
-          localStorage.setItem('airbridge_office_pin', cleanPin);
-        } catch (e) {}
+        setOfficePinSession(cleanPin);
+        if (data.token) {
+          setSessionAuthToken(data.token);
+        }
+        if (data.downloadToken) {
+          setDownloadToken(data.downloadToken, 120000);
+        }
 
         if (data.pendingApproval) {
           setIsOfficeLocked(true);
@@ -879,7 +989,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         setIsOfficeLocked(false);
         setIsAuthenticated(true);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'authenticate', pin: cleanPin, deviceId: devId }));
+          wsRef.current.send(JSON.stringify({
+            type: 'authenticate',
+            token: data.token,
+            pin: cleanPin,
+            deviceId: devId,
+          }));
         } else {
           connect();
         }
@@ -911,9 +1026,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (data.officeSecurity.pin) {
           setOfficePin(data.officeSecurity.pin);
           officePinRef.current = data.officeSecurity.pin;
-          try {
-            localStorage.setItem('airbridge_office_pin', data.officeSecurity.pin);
-          } catch (e) {}
+          setOfficePinSession(data.officeSecurity.pin);
+        }
+        setDownloadToken('');
+        if (data.officeSecurity.enabled) {
+          void ensureDownloadToken();
         }
         setServerInfo((prev) => {
           if (!prev) return null;
@@ -946,7 +1063,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const handleApproveDevice = useCallback(async (deviceId: string, approved: boolean): Promise<boolean> => {
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const hostToken = localStorage.getItem('airbridge_host_token');
+      const hostToken = getHostToken();
       if (hostToken) headers['x-airbridge-host-token'] = hostToken;
 
       const res = await fetch(serverUrl('/api/office/approve-device'), {

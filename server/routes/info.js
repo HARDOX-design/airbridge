@@ -10,6 +10,7 @@ const {
   BOOT_HOST_SECRET,
   getHostAddresses,
 } = require('../middleware/auth');
+const { getLocalCertInfo } = require('../security');
 
 function createInfoRouter(options) {
   const router = express.Router();
@@ -17,6 +18,7 @@ function createInfoRouter(options) {
     getNetworkIps,
     PORT,
     getHttpsPort,
+    getCertInfo,
     getSanitizedHostname,
     isWindows,
     isMac,
@@ -59,6 +61,7 @@ function createInfoRouter(options) {
     }
 
     const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const certInfo = httpsPort ? (typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo()) : null;
     const isEncrypted = Boolean(req.socket && req.socket.encrypted);
     const localPort = req.socket && req.socket.localPort ? req.socket.localPort : null;
     const activeHttpPort = (!isEncrypted && localPort) ? localPort : PORT;
@@ -72,6 +75,7 @@ function createInfoRouter(options) {
       allIps: net.allIps,
       port: PORT,
       httpsPort,
+      tlsFingerprint: certInfo?.fingerprint256 || undefined,
       url: `http://${net.primaryIp}:${PORT}`,
       httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
       hostname: getSanitizedHostname(),

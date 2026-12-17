@@ -1,0 +1,273 @@
+const crypto = require('crypto');
+
+// Per-boot cryptographically secure random secrets for host-only routes and signed sessions
+const BOOT_HOST_SECRET = crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+// Approval belongs to the signed browser session that requested it, not a public device ID.
+const approvedSessions = new Map();
+// Tracks consumed single-use QR join tickets by jti -> expiration timestamp.
+const consumedTickets = new Map();
+let authVersion = 0;
+
+function rotateSessions() {
+  authVersion++;
+  approvedSessions.clear();
+  consumedTickets.clear();
+}
+
+/**
+ * Generates a cryptographically secure 4-digit Room PIN (1000-9999).
+ */
+function generateRoomPin() {
+  return String(crypto.randomInt(1000, 10000));
+}
+
+/**
+ * Constant-time PIN comparator preventing timing side-channels.
+ */
+function verifyPinTimingSafe(candidatePin, expectedPin) {
+  if (typeof expectedPin !== 'string' || expectedPin.length === 0) return false;
+  if (typeof candidatePin !== 'string') return false;
+  const cleanCandidate = candidatePin.trim();
+  const cleanExpected = expectedPin.trim();
+  if (!cleanCandidate || !cleanExpected || cleanCandidate.length !== cleanExpected.length) {
+    return false;
+  }
+  const candidate = Buffer.from(cleanCandidate, 'utf8');
+  const expected = Buffer.from(cleanExpected, 'utf8');
+  return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+}
+
+/**
+ * Parses cookies from header string into a safe Map (immune to property injection).
+ */
+function parseCookies(header) {
+  const map = new Map();
+  if (!header || typeof header !== 'string') return map;
+  header.split(';').forEach((cookie) => {
+    const parts = cookie.split('=');
+    const name = parts[0]?.trim();
+    if (name) {
+      const val = parts.slice(1).join('=').trim();
+      try {
+        map.set(name, decodeURIComponent(val));
+      } catch {
+        map.set(name, val);
+      }
+    }
+  });
+  return map;
+}
+
+/**
+ * Extracts a single cookie by name without object allocation or property access.
+ */
+function getCookie(header, targetName) {
+  if (typeof header !== 'string' || !targetName) return null;
+  const pairs = header.split(';');
+  for (let i = 0; i < pairs.length; i++) {
+    const pair = pairs[i].trim();
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx !== -1) {
+      const name = pair.slice(0, eqIdx).trim();
+      if (name === targetName) {
+        const val = pair.slice(eqIdx + 1).trim();
+        try {
+          return decodeURIComponent(val);
+        } catch {
+          return val;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Generates HMAC signature for session token.
+ */
+function signSessionToken(payload) {
+  const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(raw).digest('base64url');
+  return `${raw}.${sig}`;
+}
+
+/**
+ * Verifies signed session token.
+ */
+function verifySessionToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [raw, sig] = parts;
+    if (!raw || !sig) return null;
+
+    const expected = crypto.createHmac('sha256', SESSION_SECRET).update(raw).digest('base64url');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+
+    const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (!payload || typeof payload !== 'object') return null;
+    if (typeof payload.exp === 'number' && Date.now() > payload.exp) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Issues a signed session token (valid for 24 hours).
+ */
+function issueSession(ip, deviceId = null) {
+  const payload = {
+    sub: 'office_user',
+    ip,
+    deviceId: deviceId || null,
+    sessionId: crypto.randomBytes(32).toString('hex'),
+    authVersion,
+    iat: Date.now(),
+    exp: Date.now() + 24 * 60 * 60 * 1000,
+  };
+  return signSessionToken(payload);
+}
+
+function normalizeTokenIp(ip) {
+  if (!ip) return '';
+  return String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+}
+
+/**
+ * Issues a short-lived IP-bound download/media grant token (default 2 minutes)
+ * so Room PINs never appear in download or preview URLs.
+ */
+function issueDownloadToken(ip, deviceId = null, approved = false, ttlMs = 2 * 60 * 1000) {
+  const payload = {
+    sub: 'download_grant',
+    ip: normalizeTokenIp(ip) || null,
+    deviceId: deviceId || null,
+    approved: Boolean(approved),
+    authVersion,
+    iat: Date.now(),
+    exp: Date.now() + ttlMs,
+  };
+  return signSessionToken(payload);
+}
+
+/**
+ * Verifies a short-lived download grant token and ensures IP and authVersion match.
+ */
+function verifyDownloadToken(token, clientIp = null) {
+  const payload = verifySessionToken(token);
+  if (!payload || payload.sub !== 'download_grant') return null;
+  if (!isCurrentSession(payload)) return null;
+  if (payload.ip && clientIp && normalizeTokenIp(payload.ip) !== normalizeTokenIp(clientIp)) {
+    return null;
+  }
+  return payload;
+}
+
+/**
+ * Issues a single-use short-lived QR join ticket (default 5 minutes)
+ * so scanning a QR code does not expose the reusable Room PIN in URL history.
+ */
+function issueJoinTicket(ttlMs = 5 * 60 * 1000) {
+  const safeTtl = Math.max(1000, Math.min(30 * 60 * 1000, Number(ttlMs) || 5 * 60 * 1000));
+  const payload = {
+    sub: 'qr_join_ticket',
+    jti: crypto.randomBytes(12).toString('hex'),
+    authVersion,
+    iat: Date.now(),
+    exp: Date.now() + safeTtl,
+  };
+  return signSessionToken(payload);
+}
+
+/**
+ * Atomically verifies and consumes a single-use QR join ticket.
+ */
+function consumeJoinTicket(ticket) {
+  const payload = verifySessionToken(ticket);
+  if (!payload || payload.sub !== 'qr_join_ticket' || typeof payload.jti !== 'string') {
+    return null;
+  }
+  if (!isCurrentSession(payload)) return null;
+
+  const now = Date.now();
+  for (const [jti, exp] of consumedTickets.entries()) {
+    if (exp <= now) consumedTickets.delete(jti);
+  }
+  if (consumedTickets.has(payload.jti)) {
+    return null;
+  }
+  if (consumedTickets.size >= 2000) {
+    const oldest = consumedTickets.keys().next().value;
+    if (oldest) consumedTickets.delete(oldest);
+  }
+  consumedTickets.set(payload.jti, payload.exp || now + 5 * 60 * 1000);
+  return payload;
+}
+
+function setSessionApproval(deviceId, sessionId, approved) {
+  if (!approved || !sessionId) approvedSessions.delete(deviceId);
+  else approvedSessions.set(deviceId, sessionId);
+}
+
+function isSessionApproved(session, state) {
+  return Boolean(
+    session?.deviceId &&
+    session.sessionId &&
+    approvedSessions.get(session.deviceId) === session.sessionId &&
+    Array.isArray(state.approvedDevices) &&
+    state.approvedDevices.includes(session.deviceId)
+  );
+}
+
+function isCurrentSession(session) {
+  return Boolean(session && session.authVersion === authVersion);
+}
+
+/**
+ * Extracts and cryptographically verifies an office user session token from cookie or authorization header.
+ */
+function extractVerifiedSession(req) {
+  if (!req || !req.headers) return null;
+
+  const cookieSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
+  if (cookieSession && cookieSession.sub === 'office_user') return cookieSession;
+
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const bearerSession = verifySessionToken(token);
+  if (bearerSession && bearerSession.sub === 'office_user') return bearerSession;
+
+  return null;
+}
+
+module.exports = {
+  BOOT_HOST_SECRET,
+  SESSION_SECRET,
+  rotateSessions,
+  generateRoomPin,
+  verifyPinTimingSafe,
+  parseCookies,
+  getCookie,
+  signSessionToken,
+  verifySessionToken,
+  issueSession,
+  issueDownloadToken,
+  verifyDownloadToken,
+  issueJoinTicket,
+  consumeJoinTicket,
+  setSessionApproval,
+  isSessionApproved,
+  isCurrentSession,
+  extractVerifiedSession,
+};

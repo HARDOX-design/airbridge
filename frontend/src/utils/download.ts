@@ -1,14 +1,6 @@
 import { isLoopbackServer, serverUrl } from './serverUrl';
-import { getDeviceId, getAuthHeaders } from './device';
+import { getDeviceId, getAuthHeaders, getDownloadToken, ensureDownloadToken } from './device';
 import { withTransferGuard } from './transferGuard';
-
-function getStoredOfficePin(): string {
-  try {
-    return localStorage.getItem('airbridge_office_pin') || '';
-  } catch (e) {
-    return '';
-  }
-}
 
 export interface DownloadProgressInfo {
   percent: number;
@@ -542,11 +534,11 @@ export async function downloadFileSafely(
   };
 
   const url = serverUrl(path);
-  const pin = getStoredOfficePin();
+  const dlToken = getDownloadToken();
   const devId = getDeviceId();
   let authedUrl = url;
-  if (pin && !authedUrl.includes('pin=')) {
-    authedUrl += (authedUrl.includes('?') ? '&' : '?') + `pin=${encodeURIComponent(pin)}`;
+  if (dlToken && !authedUrl.includes('dlToken=')) {
+    authedUrl += (authedUrl.includes('?') ? '&' : '?') + `dlToken=${encodeURIComponent(dlToken)}`;
   }
   if (devId && !authedUrl.includes('deviceId=')) {
     authedUrl += (authedUrl.includes('?') ? '&' : '?') + `deviceId=${encodeURIComponent(devId)}`;
@@ -577,6 +569,14 @@ export async function downloadFileSafely(
     const ok = triggerNativeDownload(authedUrl, filename);
     if (ok) reportDone('native', { saveHint: getMobileSaveHint() });
     return ok;
+  }
+
+  // Refresh short-lived scoped dlToken for non-synchronous fallback paths if needed
+  if (!dlToken) {
+    const freshDlToken = await ensureDownloadToken();
+    if (freshDlToken && !authedUrl.includes('dlToken=')) {
+      authedUrl += (authedUrl.includes('?') ? '&' : '?') + `dlToken=${encodeURIComponent(freshDlToken)}`;
+    }
   }
 
   // Desktop LocalSend-style fast path for folders: write files directly to a chosen directory with zero ZIP overhead

@@ -1,8 +1,9 @@
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FolderUp, Upload, Clock } from 'lucide-react';
+import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import type { UploadProgressInfo } from '../utils/chunkedUpload';
+import { isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 import {
   M3PhotosIcon,
@@ -45,6 +46,10 @@ interface AirDropRadarProps {
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
   uploadsDisabled?: boolean;
+  encryptEnabled?: boolean;
+  encryptPassphrase?: string;
+  onToggleEncrypt?: () => void;
+  onChangeEncryptPassphrase?: (value: string) => void;
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
@@ -63,9 +68,15 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onOpenCameraSnap,
   compactStage = false,
   uploadsDisabled = false,
+  encryptEnabled = false,
+  encryptPassphrase = '',
+  onToggleEncrypt,
+  onChangeEncryptPassphrase,
 }) => {
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+  const [showPassphrase, setShowPassphrase] = useState(false);
+  const webCryptoReady = isWebCryptoAvailable();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -254,29 +265,79 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </p>
 
           {!uploadsDisabled && (
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 mt-5 sm:mt-6 w-full max-w-xs sm:max-w-none sm:w-auto">
-              <button type="button" onClick={() => fileInputRef.current?.click()} className="ab-btn ab-btn-primary text-xs h-9 px-4">
-                <Upload className="w-3.5 h-3.5 shrink-0" />
-                <span>Files</span>
-              </button>
-              <button type="button" onClick={handlePickFolder} className="ab-btn ab-btn-ghost text-xs h-9 px-4" title="Send folder">
-                <FolderUp className="w-3.5 h-3.5 shrink-0" style={{ color: '#D97706' }} />
-                <span>Folder</span>
-              </button>
-              <button type="button" onClick={() => mediaInputRef.current?.click()} className="ab-btn ab-btn-ghost text-xs h-9 px-4">
-                <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
-                <span>Photos</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenCameraSnap ? onOpenCameraSnap() : cameraInputRef.current?.click();
-                }}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-4"
-              >
-                <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                <span>Camera</span>
-              </button>
+            <div className="flex flex-col items-center w-full">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 mt-5 sm:mt-6 w-full max-w-xs sm:max-w-none sm:w-auto">
+                <button type="button" onClick={() => fileInputRef.current?.click()} className="ab-btn ab-btn-primary text-xs h-9 px-4">
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>Files</span>
+                </button>
+                <button type="button" onClick={handlePickFolder} className="ab-btn ab-btn-ghost text-xs h-9 px-4" title="Send folder">
+                  <FolderUp className="w-3.5 h-3.5 shrink-0" style={{ color: '#D97706' }} />
+                  <span>Folder</span>
+                </button>
+                <button type="button" onClick={() => mediaInputRef.current?.click()} className="ab-btn ab-btn-ghost text-xs h-9 px-4">
+                  <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
+                  <span>Photos</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenCameraSnap ? onOpenCameraSnap() : cameraInputRef.current?.click();
+                  }}
+                  className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                >
+                  <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                  <span>Camera</span>
+                </button>
+              </div>
+
+              {onToggleEncrypt && (
+                <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-xs sm:max-w-sm">
+                  <button
+                    type="button"
+                    onClick={onToggleEncrypt}
+                    aria-pressed={encryptEnabled}
+                    className="apple-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors"
+                    style={{
+                      background: encryptEnabled ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                      borderColor: encryptEnabled ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
+                      color: encryptEnabled ? 'var(--success)' : 'var(--text-secondary)',
+                    }}
+                    title="Encrypt files locally in your browser (AES-256-GCM) before upload"
+                  >
+                    {encryptEnabled ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                    <span>{encryptEnabled ? 'Zero-Knowledge E2EE ON' : 'Encrypt Before Upload (E2EE)'}</span>
+                  </button>
+
+                  {encryptEnabled && (
+                    <div className="w-full space-y-1.5">
+                      <div className="relative flex items-center">
+                        <input
+                          type={showPassphrase ? 'text' : 'password'}
+                          value={encryptPassphrase}
+                          onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
+                          placeholder="Passphrase for AES-256-GCM encryption"
+                          aria-label="Encryption passphrase"
+                          className="ab-input h-8 text-xs pr-8 w-full"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassphrase((p) => !p)}
+                          className="absolute right-2 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                          aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+                        >
+                          {showPassphrase ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-center" style={{ color: 'var(--text-tertiary)' }}>
+                        {webCryptoReady
+                          ? 'Encrypted in-browser before leaving your device; the host never sees plaintext.'
+                          : 'Browser Web Crypto requires HTTPS or localhost. Switch QR URL to HTTPS (PWA) to use E2EE.'}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

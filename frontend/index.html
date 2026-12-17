@@ -25,30 +25,8 @@
     <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-
-  <script>
-    // Initialize theme early to avoid flash of wrong background
-    try {
-      const savedTheme = localStorage.getItem('airbridge_theme');
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (savedTheme === 'light' || (!savedTheme && !prefersDark)) {
-        document.documentElement.classList.remove('dark');
-        document.documentElement.classList.add('light');
-      } else {
-        document.documentElement.classList.remove('light');
-        document.documentElement.classList.add('dark');
-      }
-    } catch (e) { }
-
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js').catch((err) => {
-          console.log('SW registration note:', err);
-        });
-      });
-    }
-  </script>
-</head>
+    <script src="/boot.js"></script>
+  </head>
 
 <body
   class="bg-white text-[#111827] dark:bg-[#111113] dark:text-[#FAFAFA] selection:bg-[#3B82F6] selection:text-white min-h-screen">

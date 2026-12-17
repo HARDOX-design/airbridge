@@ -38,6 +38,7 @@ import { useAnnouncer } from './components/LiveAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
+import { encryptFileAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from './utils/e2ee';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import {
   consumeStagedShares,
@@ -193,6 +194,8 @@ export const App: React.FC = () => {
   const [quickPasteDraft, setQuickPasteDraft] = useState('');
   const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
   const [sharedChatDraft, setSharedChatDraft] = useState('');
+  const [encryptEnabled, setEncryptEnabled] = useState(false);
+  const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
   const isConsumingShareRef = useRef(false);
   const executeUploadRef = useRef<((files: TraversedFile[], explicitTargetIds?: string[]) => Promise<void>) | null>(null);
@@ -408,14 +411,45 @@ export const App: React.FC = () => {
   const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
     if (!files || files.length === 0) return;
 
+    let uploadBatch = files;
+    if (encryptEnabled) {
+      if (!isWebCryptoAvailable()) {
+        showToast('AES-256-GCM encryption requires HTTPS or localhost. Switch QR/URL to HTTPS first.', 'error');
+        return;
+      }
+      if (!encryptPassphrase) {
+        showToast('Enter an encryption passphrase before uploading with E2EE ON.', 'error');
+        return;
+      }
+      try {
+        showToast(`Encrypting ${files.length} item${files.length === 1 ? '' : 's'} with AES-256-GCM...`, 'info');
+        uploadBatch = await Promise.all(
+          files.map(async (item) => {
+            if (isEncryptedPayloadFilename(item.file.name)) return item;
+            const encryptedFile = await encryptFileAesGcm(item.file, encryptPassphrase);
+            const nextRel = item.relativePath
+              ? (isEncryptedPayloadFilename(item.relativePath) ? item.relativePath : `${item.relativePath}.abenc`)
+              : encryptedFile.name;
+            return {
+              file: encryptedFile,
+              relativePath: nextRel,
+            };
+          })
+        );
+      } catch (encErr: any) {
+        showToast(encErr?.message || 'Client-side encryption failed', 'error');
+        return;
+      }
+    }
+
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
-    const hasFolder = files.some((item) => item.relativePath.includes('/'));
-    const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
+    const hasFolder = uploadBatch.some((item) => item.relativePath.includes('/'));
+    const rootFolder = hasFolder ? uploadBatch[0].relativePath.split('/')[0] : '';
     const label = hasFolder
-      ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
-      : files.length === 1
-      ? files[0].file.name
-      : `${files.length} files`;
+      ? `${rootFolder || 'folder'} (${uploadBatch.length.toLocaleString()} files)`
+      : uploadBatch.length === 1
+      ? uploadBatch[0].file.name
+      : `${uploadBatch.length} files`;
 
     const progressTracker = createProgressTracker('upload', label);
     progressTracker.start();
@@ -424,14 +458,14 @@ export const App: React.FC = () => {
     setUploadProgress(5);
     setUploadProgressInfo({
       percent: 5,
-      currentFileName: files[0].file.name,
+      currentFileName: uploadBatch[0].file.name,
       fileIndex: 1,
-      totalFiles: files.length,
+      totalFiles: uploadBatch.length,
     });
 
     try {
       const result = await uploadFilesSmartly(
-        files,
+        uploadBatch,
         deviceName,
         (progressInfo) => {
           setUploadProgress(progressInfo.percent);
@@ -460,7 +494,7 @@ export const App: React.FC = () => {
           totalBytes: result.totalBytes,
           durationMs: result.durationMs,
           avgSpeedMBs: result.avgSpeedMBs,
-          fileCount: files.length,
+          fileCount: uploadBatch.length,
         });
         const timingRec: TransferTimingRecord = {
           kind: 'upload',
@@ -471,8 +505,8 @@ export const App: React.FC = () => {
           const next = { ...prev };
           if (hasFolder && rootFolder) {
             next[rootFolder] = timingRec;
-          } else if (files.length <= 25) {
-            for (const f of files) next[f.file.name] = timingRec;
+          } else if (uploadBatch.length <= 25) {
+            for (const f of uploadBatch) next[f.file.name] = timingRec;
           }
           return next;
         });
@@ -898,6 +932,10 @@ export const App: React.FC = () => {
               onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
               compactStage={uiPrefs.compactStage}
               uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
+              encryptEnabled={encryptEnabled}
+              encryptPassphrase={encryptPassphrase}
+              onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
+              onChangeEncryptPassphrase={setEncryptPassphrase}
             />
 
             {/* Live Bidirectional Clipboard Strip */}

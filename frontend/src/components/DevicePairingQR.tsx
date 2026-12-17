@@ -1,5 +1,5 @@
-import { serverOrigin } from '../utils/serverUrl';
-import React, { useState, useId } from 'react';
+import { serverOrigin, serverUrl } from '../utils/serverUrl';
+import React, { useState, useEffect, useCallback, useId } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { 
   X, 
@@ -7,7 +7,9 @@ import {
   BatteryCharging, 
   Wifi, 
   ShieldCheck,
-  Lock
+  Lock,
+  RefreshCw,
+  Download,
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { 
@@ -17,6 +19,7 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
+import { getAuthHeaders } from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
 
 interface DevicePairingQRProps {
@@ -42,6 +45,42 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [protocol, setProtocol] = useState<'https' | 'http'>('http');
+  const [joinTicket, setJoinTicket] = useState<string>('');
+  const [loadingTicket, setLoadingTicket] = useState(false);
+
+  const isHost = Boolean(serverInfo?.isHost);
+
+  const refreshJoinTicket = useCallback(async () => {
+    if (!officeSecurityEnabled || !isHost) {
+      setJoinTicket('');
+      return;
+    }
+    setLoadingTicket(true);
+    try {
+      const res = await fetch(serverUrl('/api/office/join-ticket'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      });
+      if (!res.ok) {
+        setJoinTicket('');
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      setJoinTicket(typeof data?.ticket === 'string' ? data.ticket : '');
+    } catch {
+      setJoinTicket('');
+    } finally {
+      setLoadingTicket(false);
+    }
+  }, [officeSecurityEnabled, isHost]);
+
+  useEffect(() => {
+    if (!isOpen || !officeSecurityEnabled || !isHost) {
+      setJoinTicket('');
+      return;
+    }
+    void refreshJoinTicket();
+  }, [isOpen, officeSecurityEnabled, isHost, officePin, refreshJoinTicket]);
 
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && protocol === 'https';
@@ -57,8 +96,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
       : `http://${activeIp}:${serverInfo.port}`
     : typeof window !== 'undefined' ? serverOrigin() : '';
 
-  const currentUrl = officeSecurityEnabled && officePin
-    ? `${baseUrl}/?pin=${encodeURIComponent(officePin)}`
+  const currentUrl = officeSecurityEnabled && isHost && joinTicket
+    ? `${baseUrl}/?ticket=${encodeURIComponent(joinTicket)}`
     : baseUrl;
 
   const qrLabel = currentUrl
@@ -107,8 +146,22 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 Connect on Wi-Fi, Phone Hotspot, or USB Tethering. Zero internet or mobile data needed.
               </p>
               {officeSecurityEnabled && officePin && (
-                <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#10B981]/10 text-[#059669] dark:text-[#34D399] border border-[#10B981]/25 text-xs font-mono font-semibold">
-                  <span>ROOM PIN: {officePin}</span>
+                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#10B981]/10 text-[#059669] dark:text-[#34D399] border border-[#10B981]/25 text-xs font-mono font-semibold">
+                    <span>ROOM PIN: {officePin}</span>
+                  </div>
+                  {isHost && (
+                    <button
+                      type="button"
+                      onClick={() => void refreshJoinTicket()}
+                      disabled={loadingTicket}
+                      className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] border border-[#2563EB]/25 text-[11px] font-medium"
+                      title="Generate a fresh single-use 5-minute QR ticket (never embeds Room PIN)"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingTicket ? 'animate-spin' : ''}`} />
+                      <span>{joinTicket ? 'Single-use QR (5m)' : 'New Ticket'}</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -171,7 +224,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             <div className="mt-4 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2">
               <div className="overflow-hidden">
                 <span className="bento-kicker block">
-                  Direct Browser Link
+                  {officeSecurityEnabled && isHost && joinTicket ? 'Single-Use Join Link (Expires in 5m)' : 'Direct Browser Link'}
                 </span>
                 <span className="text-xs font-mono text-[#2563EB] dark:text-[#60A5FA] font-medium truncate block tabular-nums mt-0.5">
                   {currentUrl}
@@ -194,6 +247,25 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 )}
               </button>
             </div>
+
+            {useHttps && serverInfo?.tlsFingerprint && (
+              <div className="mt-2.5 p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2 text-[11px]">
+                <div className="min-w-0">
+                  <span className="font-semibold text-[#0F172A] dark:text-[#E2E8F0] block">TLS SHA-256 Fingerprint</span>
+                  <span className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] truncate block">
+                    {serverInfo.tlsFingerprint}
+                  </span>
+                </div>
+                <a
+                  href={serverUrl('/api/office/tls-cert')}
+                  download="airbridge-local-cert.pem"
+                  className="bento-btn-secondary px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Cert</span>
+                </a>
+              </div>
+            )}
 
             {/* Wi-Fi IP Dropdown if multiple */}
             {serverInfo && serverInfo.allIps.length > 1 && (

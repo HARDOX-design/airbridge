@@ -1,5 +1,5 @@
-import { serverOrigin } from '../utils/serverUrl';
-import React, { useState, useEffect } from 'react';
+import { serverOrigin, serverUrl } from '../utils/serverUrl';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -40,6 +40,7 @@ import {
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
+import { getAuthHeaders } from '../utils/device';
 import { formatSecondsCompact } from '../utils/formatDuration';
 
 export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
@@ -144,9 +145,39 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
+  const [islandTicket, setIslandTicket] = useState('');
 
   const isDark = theme === 'dark';
   const isHost = Boolean(serverInfo?.isHost);
+
+  const refreshIslandTicket = useCallback(async () => {
+    if (!officeSecurityEnabled || !isHost) {
+      setIslandTicket('');
+      return;
+    }
+    try {
+      const res = await fetch(serverUrl('/api/office/join-ticket'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      });
+      if (!res.ok) {
+        setIslandTicket('');
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      setIslandTicket(typeof data?.ticket === 'string' ? data.ticket : '');
+    } catch {
+      setIslandTicket('');
+    }
+  }, [officeSecurityEnabled, isHost]);
+
+  useEffect(() => {
+    if (!showIslandQr || !officeSecurityEnabled || !isHost) {
+      setIslandTicket('');
+      return;
+    }
+    void refreshIslandTicket();
+  }, [showIslandQr, officeSecurityEnabled, isHost, officePin, refreshIslandTicket]);
   const hostLabel = getHostLabel(serverInfo);
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
   const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
@@ -169,8 +200,8 @@ export const Header: React.FC<HeaderProps> = ({
     : '';
 
   const pairingUrl =
-    officeSecurityEnabled && officePin
-      ? `${rawPairingUrl}/?pin=${encodeURIComponent(officePin)}`
+    officeSecurityEnabled && isHost && islandTicket
+      ? `${rawPairingUrl}/?ticket=${encodeURIComponent(islandTicket)}`
       : rawPairingUrl;
 
   const quickQrLabel = pairingUrl

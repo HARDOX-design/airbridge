@@ -8,20 +8,18 @@ const https = require('https');
 const { WebSocketServer, WebSocket } = require('ws');
 const path = require('path');
 const fs = require('fs');
-const { execFile, execFileSync, spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const crypto = require('crypto');
 const multer = require('multer');
-const cors = require('cors');
 let compression = null;
 try {
   compression = require('compression');
 } catch (e) {}
-const rateLimit = require('express-rate-limit');
 const qrcodeTerminal = require('qrcode-terminal');
 
-const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths } = require('./lib/uploadPaths');
 const { StateStore } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
+const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths } = require('./lib/uploadPaths');
 const {
   BOOT_HOST_SECRET,
   isHostRequest,
@@ -42,6 +40,16 @@ const {
   isSessionApproved,
   isClientPermittedForFile,
 } = require('./middleware/auth');
+const {
+  ensureSelfSignedCert,
+  getLocalCertInfo,
+  createCorsMiddleware,
+  enforceSameSiteFetch,
+  applySecurityHeaders,
+  applyNoStoreHeaders,
+  createApiRateLimiter,
+  createSocketRateLimiter,
+} = require('./security');
 
 const { createInfoRouter } = require('./routes/info');
 const { createOfficeRouter } = require('./routes/office');
@@ -242,20 +250,10 @@ if (process.env.AIRBRIDGE_TRUST_PROXY === '1') {
   app.set('trust proxy', 1);
 }
 
-app.use(cors((req, callback) => {
-  if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req))) {
-    return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
-  }
-  callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range'] });
-}));
+app.use(createCorsMiddleware(getActiveOriginPorts));
 
 // Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
-app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  next();
-});
+app.use(applySecurityHeaders);
 
 // Performance: Selective compression skipping binary transfer and files endpoints
 if (compression) {
@@ -270,26 +268,12 @@ if (compression) {
   }));
 }
 
-// Cache-Control: no-cache for all API responses
-app.use('/api', (req, res, next) => {
-  res.setHeader('Cache-Control', 'no-cache');
-  next();
-});
+// Strict no-store cache headers on API endpoints so PINs, tokens, and clipboard items are never disk-cached
+app.use('/api', applyNoStoreHeaders);
+app.use('/api', enforceSameSiteFetch);
 
 // Generous rate limiter for general API endpoints (never throttles file transfers or local LAN traffic)
-const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 50000,
-  standardHeaders: true,
-  legacyHeaders: false,
-  validate: { trustProxy: false },
-  skip: (req) => {
-    const url = req.originalUrl || req.url || '';
-    if (url.includes('/upload') || url.includes('/files') || url.includes('/download')) return true;
-    if (isHostRequest(req)) return true;
-    return false;
-  },
-});
+const apiLimiter = createApiRateLimiter();
 
 app.use('/api', apiLimiter);
 
@@ -392,8 +376,9 @@ server.keepAliveTimeout = 300000;
 server.maxRequestsPerSocket = 0;
 server.timeout = 0;
 
-// WebSocket Server (noServer: true so upgrade requests can be authenticated strictly)
-const wss = new WebSocketServer({ noServer: true });
+// WebSocket Server (noServer: true so upgrade requests can be authenticated strictly; 512KB frame cap)
+const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+const allowSocketMessage = createSocketRateLimiter({ maxMessages: 60, windowMs: 10000 });
 wss.on('error', (err) => {
   if (err && err.code !== 'EADDRINUSE') {
     console.error('[WebSocket Error]', err);
@@ -696,7 +681,8 @@ function handleUpgradeRequest(req, socket, head) {
 
     if (!isAuthed) {
       const sessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
-      if (sessionCookie && isCurrentSession(verifySessionToken(sessionCookie))) {
+      const upgradeSession = verifySessionToken(sessionCookie);
+      if (upgradeSession && upgradeSession.sub === 'office_user' && isCurrentSession(upgradeSession)) {
         isAuthed = true;
       }
     }
@@ -784,7 +770,7 @@ wss.on('connection', (ws, req) => {
   const isHostClient = !isSimulatedPeer && (verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
   const state = stateStore.getState();
   const wsSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
-  ws.session = isCurrentSession(wsSession) ? wsSession : null;
+  ws.session = (wsSession && wsSession.sub === 'office_user' && isCurrentSession(wsSession)) ? wsSession : null;
 
   if (!isHostClient && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, ip)) {
     try {
@@ -915,6 +901,7 @@ wss.on('connection', (ws, req) => {
   ws.on('message', async (raw, isBinary) => {
     try {
       if (isBinary) return;
+      if (!allowSocketMessage(ws)) return;
       const msg = JSON.parse(raw.toString());
       const s = stateStore.getState();
 
@@ -933,7 +920,20 @@ wss.on('connection', (ws, req) => {
 
         const clientPin = (msg.pin || '').toString().trim();
         const msgDeviceId = msg.deviceId || queryId || clientId;
-        if (!s.officeSecurity?.enabled || ws.isHost || verifyPinTimingSafe(clientPin, s.officeSecurity?.pin)) {
+        const msgTokenSession = typeof msg.token === 'string' ? verifySessionToken(msg.token.trim()) : null;
+        const activeSession =
+          (ws.session && ws.session.sub === 'office_user' && isCurrentSession(ws.session))
+            ? ws.session
+            : (msgTokenSession && msgTokenSession.sub === 'office_user' && isCurrentSession(msgTokenSession))
+              ? msgTokenSession
+              : null;
+        const hasValidSessionToken = Boolean(
+          activeSession && (!activeSession.deviceId || !msgDeviceId || activeSession.deviceId === msgDeviceId)
+        );
+        if (activeSession && !ws.session) {
+          ws.session = activeSession;
+        }
+        if (!s.officeSecurity?.enabled || ws.isHost || hasValidSessionToken || verifyPinTimingSafe(clientPin, s.officeSecurity?.pin)) {
           if (!ws.isHost) resetPinAttempts(ip);
           ws.hasPinAuth = true;
 
@@ -1242,6 +1242,7 @@ app.use('/api', createInfoRouter({
   getNetworkIps,
   PORT,
   getHttpsPort: () => activeHttpsPort,
+  getCertInfo: getLocalCertInfo,
   getSanitizedHostname,
   isWindows,
   isMac,
@@ -1257,6 +1258,7 @@ app.use('/api/office', createOfficeRouter({
   broadcast,
   isRoomFullForDevice,
   kickDeviceById,
+  getCertInfo: getLocalCertInfo,
 }));
 
 app.use('/api/chat', requireOfficeAuth, createChatRouter({
@@ -1408,62 +1410,6 @@ server.on('listening', () => {
 });
 
 server.on('error', failToStart);
-
-function ensureSelfSignedCert(ips) {
-  try {
-    const sslDir = path.join(os.homedir(), '.airbridge_ssl');
-    fs.mkdirSync(sslDir, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32') {
-      try { fs.chmodSync(sslDir, 0o700); } catch (_) {}
-    }
-    const keyPath = path.join(sslDir, 'key.pem');
-    const certPath = path.join(sslDir, 'cert.pem');
-    const metaPath = path.join(sslDir, 'ips.txt');
-    const sanList = ['IP:127.0.0.1', 'DNS:localhost', ...ips.map((i) => `IP:${i}`)];
-    const sanStr = Array.from(new Set(sanList)).join(',');
-    let prevSan = '';
-    try {
-      prevSan = fs.readFileSync(metaPath, 'utf8').trim();
-    } catch (_) {}
-    let keyBuf = null;
-    let certBuf = null;
-    if (prevSan === sanStr) {
-      try {
-        if (process.platform !== 'win32') {
-          try { fs.chmodSync(keyPath, 0o600); } catch (_) {}
-        }
-        keyBuf = fs.readFileSync(keyPath);
-        certBuf = fs.readFileSync(certPath);
-      } catch (_) {
-        keyBuf = null;
-        certBuf = null;
-      }
-    }
-    if (!keyBuf || !certBuf) {
-      execFileSync('openssl', [
-        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-        '-keyout', keyPath, '-out', certPath,
-        '-days', '825', '-sha256',
-        '-subj', '/CN=AirBridge Local',
-        '-addext', `subjectAltName=${sanStr}`,
-      ], { stdio: 'ignore', timeout: 10000 });
-      if (process.platform !== 'win32') {
-        try { fs.chmodSync(keyPath, 0o600); } catch (_) {}
-      }
-      const tmpMeta = path.join(sslDir, `.ips.${process.pid}.tmp`);
-      fs.writeFileSync(tmpMeta, sanStr, { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmpMeta, metaPath);
-      keyBuf = fs.readFileSync(keyPath);
-      certBuf = fs.readFileSync(certPath);
-    }
-    return {
-      key: keyBuf,
-      cert: certBuf,
-    };
-  } catch (err) {
-    return null;
-  }
-}
 
 // Start Server if invoked directly
 if (require.main === module) {

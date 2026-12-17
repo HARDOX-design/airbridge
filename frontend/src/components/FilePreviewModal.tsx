@@ -19,7 +19,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
-import { getDeviceId, getAuthHeaders } from '../utils/device';
+import { getDeviceId, getAuthHeaders, getDownloadToken } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 
@@ -71,10 +71,10 @@ function getPreviewKind(name: string): 'image' | 'video' | 'audio' | 'code' | 'p
 function buildRawMediaUrl(filePath: string): string {
   const rawPath = serverUrl(filePath.replace('/api/files/', '/api/files-raw/'));
   try {
-    const pin = localStorage.getItem('airbridge_office_pin') || '';
+    const dlToken = getDownloadToken();
     const devId = getDeviceId();
     const params = new URLSearchParams();
-    if (pin) params.set('pin', pin);
+    if (dlToken) params.set('dlToken', dlToken);
     if (devId) params.set('deviceId', devId);
     const qs = params.toString();
     return qs ? `${rawPath}?${qs}` : rawPath;

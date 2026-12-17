@@ -11,10 +11,16 @@ const {
   getPinLockoutInfo,
   generateRoomPin,
   issueSession,
+  issueJoinTicket,
+  consumeJoinTicket,
+  extractVerifiedSession,
   verifySessionToken,
   BOOT_HOST_SECRET,
   isAuthorizedRequest,
   rotateSessions,
+  recordSecurityEvent,
+  getSecurityEvents,
+  clearSecurityEvents,
 } = require('../middleware/auth');
 const { createOfficeRouter } = require('../routes/office');
 
@@ -244,6 +250,346 @@ describe('Security & Auth Unit Tests', () => {
         Math.random = originalRandom;
         await new Promise((resolve) => server.close(resolve));
       }
+    });
+  });
+
+  describe('Security Layer Exports & Headers', () => {
+    it('re-exports identical security primitives from middleware/auth and lib/uploadPaths', () => {
+      const securityLayer = require('../security');
+      const authFacade = require('../middleware/auth');
+      const uploadPathsFacade = require('../lib/uploadPaths');
+
+      for (const [key, val] of Object.entries(authFacade)) {
+        assert.strictEqual(securityLayer[key], val, `Expected security/${key} to match middleware/auth`);
+      }
+      for (const [key, val] of Object.entries(uploadPathsFacade)) {
+        assert.strictEqual(securityLayer[key], val, `Expected security/${key} to match lib/uploadPaths`);
+      }
+    });
+
+    it('applies expected response hardening headers via applySecurityHeaders', () => {
+      const { applySecurityHeaders, applyNoStoreHeaders } = require('../security');
+      const headers = {};
+      let nextCalled = false;
+      applySecurityHeaders(
+        {},
+        { setHeader: (k, v) => { headers[k] = v; } },
+        () => { nextCalled = true; }
+      );
+      assert.equal(nextCalled, true);
+      assert.equal(headers['X-Content-Type-Options'], 'nosniff');
+      assert.equal(headers['X-Frame-Options'], 'SAMEORIGIN');
+      assert.equal(headers['Referrer-Policy'], 'no-referrer');
+      assert.equal(headers['Cross-Origin-Opener-Policy'], 'same-origin');
+      assert.equal(headers['X-Permitted-Cross-Domain-Policies'], 'none');
+      assert.match(headers['Permissions-Policy'], /camera=\(self\)/);
+      assert.match(headers['Content-Security-Policy'], /script-src 'self'/);
+      assert.equal(/script-src[^;]*'unsafe-inline'/.test(headers['Content-Security-Policy']), false);
+      assert.match(headers['Content-Security-Policy'], /object-src 'none'/);
+
+      const noStoreHeaders = {};
+      let noStoreNext = false;
+      applyNoStoreHeaders(
+        {},
+        { setHeader: (k, v) => { noStoreHeaders[k] = v; } },
+        () => { noStoreNext = true; }
+      );
+      assert.equal(noStoreNext, true);
+      assert.match(noStoreHeaders['Cache-Control'], /no-store/);
+    });
+
+    it('issues and validates IP-bound scoped download tokens while blocking non-read methods and wrong IPs', () => {
+      const {
+        issueDownloadToken,
+        verifyDownloadToken,
+        isAuthorizedRequest,
+        rotateSessions,
+      } = require('../security');
+
+      const token = issueDownloadToken('10.0.0.55', 'dev_dl_1', true, 60000);
+      assert.ok(token);
+      assert.equal(verifyDownloadToken(token, '10.0.0.55').deviceId, 'dev_dl_1');
+      assert.equal(verifyDownloadToken(token, '10.0.0.99'), null);
+      assert.equal(verifyDownloadToken(token.slice(0, -3) + 'xyz', '10.0.0.55'), null);
+
+      const state = {
+        officeSecurity: { enabled: true, pin: '5555', requireApproval: true },
+        approvedDevices: ['dev_dl_1'],
+      };
+      const getReq = {
+        method: 'GET',
+        socket: { remoteAddress: '10.0.0.55' },
+        headers: {},
+        query: { dlToken: token },
+      };
+      assert.equal(isAuthorizedRequest(getReq, state), true);
+
+      const postReq = {
+        method: 'POST',
+        socket: { remoteAddress: '10.0.0.55' },
+        headers: {},
+        query: { dlToken: token },
+      };
+      assert.equal(isAuthorizedRequest(postReq, state), false);
+
+      const wrongIpReq = {
+        method: 'GET',
+        socket: { remoteAddress: '10.0.0.77' },
+        headers: {},
+        query: { dlToken: token },
+      };
+      assert.equal(isAuthorizedRequest(wrongIpReq, state), false);
+
+      rotateSessions();
+      assert.equal(verifyDownloadToken(token, '10.0.0.55'), null);
+      assert.equal(isAuthorizedRequest(getReq, state), false);
+    });
+
+    it('protects POST /api/office/download-token with office authentication', async () => {
+      const state = {
+        officeSecurity: { enabled: true, pin: '6789', requireApproval: false },
+        approvedDevices: [],
+        pendingApprovalRequests: [],
+      };
+      const mockStateStore = { getState: () => state, save: async () => {} };
+      const app = express();
+      app.use(express.json());
+      app.use('/api/office', createOfficeRouter({ stateStore: mockStateStore, broadcast: () => {} }));
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const port = server.address().port;
+        const unauth = await fetch(`http://127.0.0.1:${port}/api/office/download-token`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        assert.equal(unauth.status, 401);
+
+        const authed = await fetch(`http://127.0.0.1:${port}/api/office/download-token`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': '1', 'x-airbridge-pin': '6789' },
+        });
+        assert.equal(authed.status, 200);
+        const body = await authed.json();
+        assert.equal(body.success, true);
+        assert.ok(body.token);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it('enforces per-socket WebSocket rate limiting via createSocketRateLimiter', () => {
+      const { createSocketRateLimiter } = require('../security');
+      const allow = createSocketRateLimiter({ maxMessages: 3, windowMs: 10000 });
+      const ws1 = {};
+      const ws2 = {};
+      assert.equal(allow(ws1), true);
+      assert.equal(allow(ws1), true);
+      assert.equal(allow(ws1), true);
+      assert.equal(allow(ws1), false);
+      assert.equal(allow(ws2), true);
+    });
+
+    it('issues single-use QR join tickets, rejects replay/cross-token misuse, and invalidates on rotation', () => {
+      const ticket = issueJoinTicket(60_000);
+      assert.ok(ticket);
+
+      // A join ticket must never be accepted as a session Bearer token
+      assert.equal(
+        extractVerifiedSession({ headers: { authorization: `Bearer ${ticket}` } }),
+        null
+      );
+
+      const first = consumeJoinTicket(ticket);
+      assert.ok(first);
+      assert.equal(first.sub, 'qr_join_ticket');
+
+      // Second use of the exact same ticket must fail (single-use enforcement)
+      assert.equal(consumeJoinTicket(ticket), null);
+
+      // Rotation invalidates any unconsumed ticket immediately
+      const ticketBeforeRotation = issueJoinTicket(60_000);
+      rotateSessions();
+      assert.equal(consumeJoinTicket(ticketBeforeRotation), null);
+    });
+
+    it('blocks Sec-Fetch-Site: cross-site on /api while allowing loopback extension origin and logging audit events', async () => {
+      clearSecurityEvents();
+      const { enforceSameSiteFetch, applySecurityHeaders } = require('../security');
+      const app = express();
+      app.use(express.json());
+      app.use(applySecurityHeaders);
+      app.use('/api', enforceSameSiteFetch);
+      app.get('/api/ping', (_req, res) => res.json({ ok: true }));
+
+      const state = {
+        officeSecurity: { enabled: true, pin: '7341', requireApproval: false },
+        approvedDevices: [],
+        pendingApprovalRequests: [],
+      };
+      const mockStateStore = { getState: () => state, save: async () => {} };
+      app.use('/api/office', createOfficeRouter({
+        stateStore: mockStateStore,
+        broadcast: () => {},
+        getCertInfo: () => ({
+          fingerprint256: '11:22:33:44',
+          validTo: '2029-01-01',
+          certPem: '-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n',
+        }),
+      }));
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const port = server.address().port;
+
+        // Cross-site request from an untrusted webpage is blocked with 403
+        const blocked = await fetch(`http://127.0.0.1:${port}/api/ping`, {
+          headers: { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' },
+        });
+        assert.equal(blocked.status, 403);
+
+        // Authorized extension on loopback is exempt from cross-site block
+        const extAllowed = await fetch(`http://127.0.0.1:${port}/api/ping`, {
+          headers: { 'Sec-Fetch-Site': 'cross-site', Origin: AIRBRIDGE_EXTENSION_ORIGIN },
+        });
+        assert.equal(extAllowed.status, 200);
+
+        // Non-host peer cannot mint QR join tickets or read audit log
+        const peerMint = await fetch(`http://127.0.0.1:${port}/api/office/join-ticket`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        assert.equal(peerMint.status, 403);
+
+        const peerAudit = await fetch(`http://127.0.0.1:${port}/api/office/security-audit`, {
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        assert.equal(peerAudit.status, 403);
+
+        // Host can mint single-use join ticket and peer can redeem it exactly once
+        const hostMint = await fetch(`http://127.0.0.1:${port}/api/office/join-ticket`, {
+          method: 'POST',
+          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        });
+        assert.equal(hostMint.status, 200);
+        const { ticket } = await hostMint.json();
+        assert.ok(ticket);
+
+        const redeem1 = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-id': 'dev_ticket_peer',
+          },
+          body: JSON.stringify({ ticket, deviceId: 'dev_ticket_peer', deviceName: 'Phone' }),
+        });
+        assert.equal(redeem1.status, 200);
+        const redeem1Data = await redeem1.json();
+        assert.equal(redeem1Data.success, true);
+        assert.ok(redeem1Data.token);
+
+        const redeem2 = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-id': 'dev_ticket_peer_2',
+          },
+          body: JSON.stringify({ ticket, deviceId: 'dev_ticket_peer_2', deviceName: 'Attacker' }),
+        });
+        assert.equal(redeem2.status, 401);
+
+        // Host can inspect live security audit log
+        const auditRes = await fetch(`http://127.0.0.1:${port}/api/office/security-audit`, {
+          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        });
+        assert.equal(auditRes.status, 200);
+        const auditBody = await auditRes.json();
+        assert.ok(Array.isArray(auditBody.events));
+        assert.ok(auditBody.events.some((e) => e.type === 'sec_fetch_blocked'));
+        assert.ok(auditBody.events.some((e) => e.type === 'ticket_redeemed'));
+        assert.ok(auditBody.events.some((e) => e.type === 'ticket_rejected'));
+
+        // Public TLS certificate endpoint exposes cert.pem + fingerprint, never private key
+        const certRes = await fetch(`http://127.0.0.1:${port}/api/office/tls-cert`);
+        assert.equal(certRes.status, 200);
+        assert.equal(certRes.headers.get('x-certificate-sha256'), '11:22:33:44');
+        const certText = await certRes.text();
+        assert.ok(certText.includes('BEGIN CERTIFICATE'));
+        assert.equal(certText.includes('PRIVATE KEY'), false);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it('bounds security audit log entries cleanly without retaining secret values', () => {
+      clearSecurityEvents();
+      for (let i = 0; i < 120; i++) {
+        recordSecurityEvent('pin_failed', { ip: `10.0.0.${i % 50}`, detail: `Attempt ${i}` });
+      }
+      const events = getSecurityEvents(100);
+      assert.equal(events.length, 100);
+      assert.equal(events[0].detail, 'Attempt 119');
+    });
+
+    it('verifies ABENC1 PBKDF2 + AES-256-GCM E2EE wire format roundtrip and tamper rejection', async () => {
+      const { webcrypto } = require('crypto');
+      const subtle = webcrypto.subtle;
+      const magic = new Uint8Array([0x41, 0x42, 0x45, 0x4e, 0x43, 0x31]);
+      const salt = webcrypto.getRandomValues(new Uint8Array(16));
+      const iv = webcrypto.getRandomValues(new Uint8Array(12));
+      const header = new Uint8Array(34);
+      header.set(magic, 0);
+      header.set(salt, 6);
+      header.set(iv, 22);
+
+      const meta = Buffer.from(JSON.stringify({ name: 'secret.txt', mimeType: 'text/plain' }));
+      const payload = Buffer.from('zero-knowledge-airbridge-payload', 'utf8');
+      const frame = new Uint8Array(4 + meta.length + payload.length);
+      new DataView(frame.buffer).setUint32(0, meta.length, false);
+      frame.set(meta, 4);
+      frame.set(payload, 4 + meta.length);
+
+      const baseKey = await subtle.importKey('raw', Buffer.from('correct-passphrase'), 'PBKDF2', false, ['deriveKey']);
+      const aesKey = await subtle.deriveKey(
+        { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+
+      const cipherBuf = await subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: header, tagLength: 128 },
+        aesKey,
+        frame
+      );
+      const plainBuf = await subtle.decrypt(
+        { name: 'AES-GCM', iv, additionalData: header, tagLength: 128 },
+        aesKey,
+        cipherBuf
+      );
+      const decoded = new Uint8Array(plainBuf);
+      const decodedMetaLen = new DataView(decoded.buffer).getUint32(0, false);
+      const decodedMeta = JSON.parse(Buffer.from(decoded.slice(4, 4 + decodedMetaLen)).toString('utf8'));
+      const decodedText = Buffer.from(decoded.slice(4 + decodedMetaLen)).toString('utf8');
+      assert.equal(decodedMeta.name, 'secret.txt');
+      assert.equal(decodedText, 'zero-knowledge-airbridge-payload');
+
+      const wrongBase = await subtle.importKey('raw', Buffer.from('wrong-passphrase'), 'PBKDF2', false, ['deriveKey']);
+      const wrongKey = await subtle.deriveKey(
+        { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
+        wrongBase,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt']
+      );
+      await assert.rejects(
+        () => subtle.decrypt({ name: 'AES-GCM', iv, additionalData: header, tagLength: 128 }, wrongKey, cipherBuf)
+      );
     });
   });
 });

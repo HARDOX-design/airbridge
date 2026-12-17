@@ -23,15 +23,19 @@ import {
   Zap,
   CheckCircle2,
   X,
+  Lock,
+  EyeOff,
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
+import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
 import { InteractiveSurface } from './InteractiveSurface';
 import { useAnnouncer } from './LiveAnnouncer';
-import { getAuthHeaders } from '../utils/device';
+import { getAuthHeaders, ensureDownloadToken } from '../utils/device';
+import { decryptBufferAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from '../utils/e2ee';
 import {
   downloadFileSafely,
   getMobileSaveHint,
@@ -123,6 +127,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     files: VaultFileItem[];
   } | null>(null);
   const [loadingFolderName, setLoadingFolderName] = useState<string | null>(null);
+  const [decryptTarget, setDecryptTarget] = useState<{ path: string; name: string; size?: number } | null>(null);
+  const [decryptPassphrase, setDecryptPassphrase] = useState('');
+  const [showDecryptPass, setShowDecryptPass] = useState(false);
+  const [isDecrypting, setIsDecrypting] = useState(false);
+  const [decryptError, setDecryptError] = useState('');
 
   const executeDelete = async (filename: string) => {
     try {
@@ -365,6 +374,65 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     } finally {
       setDownloadingName(null);
       setDownloadProgress(null);
+    }
+  };
+
+  const handleDecryptAndSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!decryptTarget) return;
+    if (!isWebCryptoAvailable()) {
+      setDecryptError('Browser Web Crypto requires HTTPS or localhost. Open via HTTPS (PWA) to decrypt.');
+      return;
+    }
+    if (!decryptPassphrase) {
+      setDecryptError('Enter the passphrase used to encrypt this file.');
+      return;
+    }
+
+    setIsDecrypting(true);
+    setDecryptError('');
+    try {
+      const startedAt = performance.now();
+      const dlToken = await ensureDownloadToken().catch(() => '');
+      const separator = decryptTarget.path.includes('?') ? '&' : '?';
+      const fetchPath = dlToken
+        ? `${decryptTarget.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
+        : decryptTarget.path;
+      const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders() });
+      if (!res.ok) {
+        throw new Error(`Failed to fetch encrypted payload (${res.status})`);
+      }
+      const cipherBuf = await res.arrayBuffer();
+      const decrypted = await decryptBufferAesGcm(cipherBuf, decryptPassphrase, decryptTarget.name);
+      const blob = new Blob([new Uint8Array(decrypted.bytes).buffer], { type: decrypted.mimeType });
+      const blobUrl = URL.createObjectURL(blob);
+
+      const anchor = document.createElement('a');
+      anchor.href = blobUrl;
+      anchor.download = decrypted.name;
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+
+      const durationMs = Math.max(1, Math.round(performance.now() - startedAt));
+      setLastDownload({
+        filename: decrypted.name,
+        path: decryptTarget.path,
+        size: decrypted.bytes.byteLength,
+        mode: 'parallel',
+        durationMs,
+        blobUrl,
+        mimeType: decrypted.mimeType,
+        saveHint: isMobile ? mobileSaveHint : 'Browser Downloads folder',
+      });
+      showToast(`Decrypted & saved ${decrypted.name}`);
+      setDecryptTarget(null);
+      setDecryptPassphrase('');
+    } catch (err: any) {
+      setDecryptError(err?.message || 'Decryption failed');
+    } finally {
+      setIsDecrypting(false);
     }
   };
 
@@ -899,6 +967,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           <Eye className="w-4 h-4" />
                         </button>
                       )}
+                      {isEncryptedPayloadFilename(leafName) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDecryptError('');
+                            setDecryptTarget({ path: entry.path, name: leafName, size: entry.size });
+                          }}
+                          className="ab-btn h-8 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                          title="Decrypt encrypted file locally in browser"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Decrypt</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleSafeDownload(entry.path, leafName, entry.size)}
@@ -1039,6 +1121,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       title="Preview"
                     >
                       <Eye className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  {!isDirectory && isEncryptedPayloadFilename(file.name) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDecryptError('');
+                        setDecryptTarget({ path: file.path, name: file.name, size: file.size });
+                      }}
+                      className="ab-btn h-8 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                      title="Decrypt encrypted file locally in browser"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Decrypt</span>
                     </button>
                   )}
 
@@ -1211,6 +1308,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1">
+                    {!isDirectory && isEncryptedPayloadFilename(file.name) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDecryptError('');
+                          setDecryptTarget({ path: file.path, name: file.name, size: file.size });
+                        }}
+                        className="ab-btn h-8 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                        title="Decrypt encrypted file locally"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Decrypt</span>
+                      </button>
+                    )}
                     {isPreviewableFile(file.name, isDirectory) && (
                       <button
                         onClick={() => setPreviewFile(file)}
@@ -1272,6 +1383,93 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}
       />
+
+      <AccessibleModal
+        isOpen={!!decryptTarget}
+        onClose={() => {
+          if (!isDecrypting) {
+            setDecryptTarget(null);
+            setDecryptError('');
+          }
+        }}
+        role="dialog"
+        ariaLabelledBy="decrypt-modal-title"
+        wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4"
+        className="max-w-sm p-6"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 id="decrypt-modal-title" className="font-display text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+              <Lock className="w-4 h-4 text-emerald-500" />
+              <span>Decrypt File (AES-256-GCM)</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                if (!isDecrypting) {
+                  setDecryptTarget(null);
+                  setDecryptError('');
+                }
+              }}
+              className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="text-xs truncate font-mono" style={{ color: 'var(--text-secondary)' }}>
+            {decryptTarget?.name}
+          </p>
+
+          <form onSubmit={handleDecryptAndSave} className="space-y-3">
+            <div className="relative flex items-center">
+              <input
+                type={showDecryptPass ? 'text' : 'password'}
+                value={decryptPassphrase}
+                onChange={(e) => setDecryptPassphrase(e.target.value)}
+                placeholder="Enter sender passphrase"
+                autoFocus
+                className="ab-input h-9 text-xs pr-9 w-full"
+              />
+              <button
+                type="button"
+                onClick={() => setShowDecryptPass((p) => !p)}
+                className="absolute right-2.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                aria-label={showDecryptPass ? 'Hide passphrase' : 'Show passphrase'}
+              >
+                {showDecryptPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+
+            {decryptError && (
+              <p className="text-xs text-rose-500 font-medium">{decryptError}</p>
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDecryptTarget(null);
+                  setDecryptError('');
+                }}
+                disabled={isDecrypting}
+                className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isDecrypting || !decryptPassphrase}
+                className="ab-btn h-9 px-4 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                {isDecrypting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                <span>{isDecrypting ? 'Decrypting...' : 'Decrypt & Save'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </AccessibleModal>
     </div>
   );
 };
