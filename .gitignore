@@ -43,3 +43,10 @@ scratch/
 .idea/
 *.swp
 *.swo
+
+# Local packaging and standalone subprojects
+frontend/standalone/
+store/*
+!store/chrome-web-store/
+store/chrome-web-store/*
+!store/chrome-web-store/PRIVACY.md

@@ -523,9 +523,10 @@ async function computeEntryCrcAsync(item) {
 
   const inflight = INFLIGHT_ENTRY_CRCS.get(cacheKey);
   if (inflight) {
-    return inflight;
+    return inflight.promise;
   }
 
+  const inflightToken = Symbol('inflight');
   const promise = (async () => {
     let crc = 0;
     const rs = fs.createReadStream(item.fullPath, {
@@ -546,11 +547,12 @@ async function computeEntryCrcAsync(item) {
     return finalCrc;
   })();
 
-  INFLIGHT_ENTRY_CRCS.set(cacheKey, promise);
+  INFLIGHT_ENTRY_CRCS.set(cacheKey, { promise, token: inflightToken });
   try {
     return await promise;
   } finally {
-    if (INFLIGHT_ENTRY_CRCS.get(cacheKey) === promise) {
+    const active = INFLIGHT_ENTRY_CRCS.get(cacheKey);
+    if (active && active.token === inflightToken) {
       INFLIGHT_ENTRY_CRCS.delete(cacheKey);
     }
   }

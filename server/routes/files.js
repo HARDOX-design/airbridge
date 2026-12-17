@@ -37,12 +37,6 @@ const STORED_ZIP_PLAN_CACHE_MAX = 32;
 const STORED_ZIP_PLAN_CACHE_TTL_MS = 60 * 1000;
 const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 
-function compareArchiveName(a, b) {
-  if (a.archiveName < b.archiveName) return -1;
-  if (a.archiveName > b.archiveName) return 1;
-  return 0;
-}
-
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate = value !== undefined ? Number(value) : Number(process.env[envVar]);
   return Number.isInteger(candidate) && candidate > 0 ? candidate : fallback;

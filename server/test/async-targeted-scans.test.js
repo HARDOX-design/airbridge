@@ -34,17 +34,18 @@ function peerHeaders(deviceId = 'probe-peer') {
 }
 
 async function measureProbeLatencyDuringLoad(baseUrl, targetPath, concurrency) {
-  let probing = true;
+  const probeController = new AbortController();
+  const { signal } = probeController;
   const probeLatencies = [];
 
   const probeLoop = (async () => {
-    while (probing) {
+    while (!signal.aborted) {
       const start = performance.now();
       const res = await fetch(`${baseUrl}/api/info`);
       assert.equal(res.status, 200);
       await res.json();
       probeLatencies.push(performance.now() - start);
-      if (probing) {
+      if (!signal.aborted) {
         await new Promise((r) => setTimeout(r, 15));
       }
     }
@@ -57,7 +58,7 @@ async function measureProbeLatencyDuringLoad(baseUrl, targetPath, concurrency) {
   );
   const bodies = await Promise.all(responses.map(async (r) => ({ status: r.status, json: await r.json() })));
 
-  probing = false;
+  probeController.abort();
   await probeLoop;
 
   const maxLatencyMs = probeLatencies.length > 0 ? Math.max(...probeLatencies) : 0;

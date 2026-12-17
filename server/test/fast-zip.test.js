@@ -441,16 +441,19 @@ describe('Fast Stored ZIP Streamer', () => {
         const zipBuf = Buffer.concat(parts);
         assert.equal(zipBuf.length, totalLen);
 
-        const outZip = path.join(tmpDir, `${prefix}.zip`);
-        fs.writeFileSync(outZip, zipBuf);
-        const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
-        assert.match(unzipOut, /No errors detected/);
-
         const amplification = bytesReadFromDisk / rawTotalBytes;
+        rsMock.mock.restore();
+        rfMock.mock.restore();
         assert.ok(
           amplification <= 1.05,
           `Expected disk read amplification <= 1.05x for ${prefix}, got ${amplification.toFixed(3)}x (${bytesReadFromDisk}/${rawTotalBytes})`
         );
+
+        const outZip = path.join(tmpDir, `${prefix}.zip`);
+        await writeZipToFile(streamStoredZipResponse, sharedPlan, outZip);
+        assert.equal(zipBuf.equals(fs.readFileSync(outZip)), true);
+        const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
+        assert.match(unzipOut, /No errors detected/);
         return { amplification, readFileCalls };
       } finally {
         rsMock.mock.restore();

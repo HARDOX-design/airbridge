@@ -5,6 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { EventEmitter } = require('events');
+const { collectArchiveEntriesAsync, streamStoredZipResponse } = require('../lib/fastZip');
 
 const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cache-sf-test-'));
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
@@ -448,14 +450,15 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
 
       let readdirCount = 0;
       let lstatCount = 0;
+      let skipInstrumentation = false;
       fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
-        if (path.resolve(String(targetPath)) === resolvedZipFolder) {
+        if (!skipInstrumentation && path.resolve(String(targetPath)) === resolvedZipFolder) {
           readdirCount++;
         }
         return originalReaddir.call(this, targetPath, ...args);
       };
       fs.promises.lstat = async function instrumentedLstat(targetPath, ...args) {
-        if (path.resolve(String(targetPath)).startsWith(resolvedZipFolder + path.sep)) {
+        if (!skipInstrumentation && path.resolve(String(targetPath)).startsWith(resolvedZipFolder + path.sep)) {
           lstatCount++;
         }
         return originalLstat.call(this, targetPath, ...args);
@@ -486,14 +489,29 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
 
       const zipBuf = Buffer.concat(parts);
       assert.equal(zipBuf.length, totalLen);
-      const outZip = path.join(TEST_ROOT_DIR, 'zip_cached_folder.zip');
-      fs.writeFileSync(outZip, zipBuf);
-      const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
-      assert.match(unzipOut, /No errors detected/);
 
       // Directory must have been walked only ONCE across HEAD + 6 GET ranges
       assert.equal(readdirCount, 1, `Expected 1 readdir call across HEAD + 6 ranges, got ${readdirCount}`);
       assert.equal(lstatCount, 24, `Expected 24 lstat calls (1x file count), got ${lstatCount}`);
+
+      const outZip = path.join(TEST_ROOT_DIR, 'zip_cached_folder.zip');
+      skipInstrumentation = true;
+      const localEntries = await collectArchiveEntriesAsync(zipFolder, 'zip_cached_folder');
+      skipInstrumentation = false;
+      const localReq = new EventEmitter();
+      localReq.method = 'GET';
+      const outStream = fs.createWriteStream(outZip);
+      outStream.headersSent = false;
+      outStream.setHeader = () => {};
+      const outFinished = new Promise((resolve, reject) => {
+        outStream.once('finish', resolve);
+        outStream.once('error', reject);
+      });
+      await streamStoredZipResponse(localEntries, localReq, outStream);
+      await outFinished;
+      assert.equal(zipBuf.equals(fs.readFileSync(outZip)), true);
+      const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
+      assert.match(unzipOut, /No errors detected/);
 
       // 2. Upload a new file into the folder -> must invalidate cached stored ZIP plan
       const form = new FormData();
