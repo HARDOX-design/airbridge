@@ -400,7 +400,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                     <button
                       type="button"
                       onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
-                      className="ab-btn h-8 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                      className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
                       title="Decrypt encrypted file locally in browser"
                     >
                       <Lock className="w-3.5 h-3.5" />

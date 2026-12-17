@@ -50,12 +50,12 @@ export function getOsBadgeTheme(os?: string): { pill: string; label: NormalizedO
     case 'Linux':
       return {
         label: 'Linux',
-        pill: 'bg-[#F59E0B]/10 text-[#D97706] dark:text-[#FBBF24] border border-[#F59E0B]/20',
+        pill: 'ab-badge-warning',
       };
     case 'Android':
       return {
         label: 'Android',
-        pill: 'bg-[#10B981]/10 text-[#059669] dark:text-[#34D399] border border-[#10B981]/20',
+        pill: 'ab-badge-success',
       };
     default:
       return {

@@ -8,6 +8,30 @@ export default {
   theme: {
     extend: {
       colors: {
+        ab: {
+          surface: 'var(--surface)',
+          surfaceHover: 'var(--surface-hover)',
+          surfaceAlt: 'var(--surface-alt)',
+          border: 'var(--border)',
+          borderHover: 'var(--border-hover)',
+          textPrimary: 'var(--text-primary)',
+          textSecondary: 'var(--text-secondary)',
+          textTertiary: 'var(--text-tertiary)',
+          accent: 'var(--accent)',
+          accentSoft: 'var(--accent-soft)',
+          success: 'var(--success)',
+          danger: 'var(--danger)',
+          statusSuccess: 'var(--status-success-text)',
+          statusWarning: 'var(--status-warning-text)',
+          statusDanger: 'var(--status-danger-text)',
+          statusInfo: 'var(--status-info-text)',
+          accentPurple: 'var(--accent-purple-text)',
+          iconMuted: 'var(--icon-muted)',
+          btnSuccess: 'var(--btn-success-bg)',
+          btnDanger: 'var(--btn-danger-bg)',
+          btnAccent: 'var(--btn-accent-bg)',
+          btnOnSolid: 'var(--btn-on-solid)',
+        },
         bento: {
           darkBg: '#0B0D13',
           darkCard: '#131620',

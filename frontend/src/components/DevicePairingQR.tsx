@@ -128,7 +128,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
+        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors"
         aria-label="Close"
       >
         <X className="w-4 h-4" />
@@ -142,12 +142,12 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
         <h2 id={titleId} className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
           AirBridge Pairing
         </h2>
-              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-xs mx-auto">
+              <p className="text-xs text-ab-textSecondary mt-1 max-w-xs mx-auto">
                 Connect on Wi-Fi, Phone Hotspot, or USB Tethering. Zero internet or mobile data needed.
               </p>
               {officeSecurityEnabled && officePin && (
                 <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#10B981]/10 text-[#059669] dark:text-[#34D399] border border-[#10B981]/25 text-xs font-mono font-semibold">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg ab-badge-success text-xs font-mono font-semibold">
                     <span>ROOM PIN: {officePin}</span>
                   </div>
                   {isHost && (
@@ -155,7 +155,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       type="button"
                       onClick={() => void refreshJoinTicket()}
                       disabled={loadingTicket}
-                      className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] border border-[#2563EB]/25 text-[11px] font-medium"
+                      className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2563EB]/10 text-ab-accent border border-[#2563EB]/25 text-[11px] font-medium"
                       title="Generate a fresh single-use 5-minute QR ticket (never embeds Room PIN)"
                     >
                       <RefreshCw className={`w-3 h-3 ${loadingTicket ? 'animate-spin' : ''}`} />
@@ -181,7 +181,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                     className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                       useHttps
                         ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
-                        : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white'
+                        : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                     }`}
                   >
                     <Lock className="w-3 h-3" />
@@ -194,13 +194,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                     className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                       !useHttps
                         ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
-                        : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white'
+                        : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                     }`}
                   >
                     HTTP
                   </button>
                 </div>
-                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] text-center max-w-xs leading-snug">
+                <p className="text-[11px] text-ab-textSecondary text-center max-w-xs leading-snug">
                   {useHttps
                     ? 'Required for PWA install & OS Share (slower over TLS; accept certificate prompt).'
                     : 'Fastest local speed & native phone Downloads. Use HTTPS only for PWA install.'}
@@ -226,7 +226,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <span className="bento-kicker block">
                   {officeSecurityEnabled && isHost && joinTicket ? 'Single-Use Join Link (Expires in 5m)' : 'Direct Browser Link'}
                 </span>
-                <span className="text-xs font-mono text-[#2563EB] dark:text-[#60A5FA] font-medium truncate block tabular-nums mt-0.5">
+                <span className="text-xs font-mono text-ab-accent font-medium truncate block tabular-nums mt-0.5">
                   {currentUrl}
                 </span>
               </div>
@@ -236,8 +236,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               >
                 {copied ? (
                   <>
-                    <M3CheckIcon className="w-3.5 h-3.5 text-[#10B981]" />
-                    <span className="text-[#10B981] font-semibold">Copied</span>
+                    <M3CheckIcon className="w-3.5 h-3.5 text-ab-statusSuccess" />
+                    <span className="text-ab-statusSuccess font-semibold">Copied</span>
                   </>
                 ) : (
                   <>
@@ -292,7 +292,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <span className="font-display font-bold text-[#0F1115] dark:text-[#F3F4F6]">
                   Active Devices ({devices.length})
                 </span>
-                <span className="flex items-center gap-1 text-[11px] text-[#10B981] font-semibold">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full ab-badge-success text-[11px] font-semibold">
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Local Peer-to-Peer</span>
                 </span>
@@ -313,7 +313,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                         <div className="min-w-0 flex items-center gap-1.5">
                           <span className="font-medium text-[#0F1115] dark:text-[#F3F4F6] truncate">{device.name}</span>
                           {isMe && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.1] text-[#64748B] dark:text-[#94A3B8] font-mono shrink-0">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.1] text-ab-textSecondary font-mono shrink-0">
                               You
                             </span>
                           )}
@@ -321,9 +321,9 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       </div>
 
                       {device.battery && (
-                        <div className="flex items-center gap-1 text-[#64748B] dark:text-[#94A3B8] text-[11px] font-mono tabular-nums shrink-0">
+                        <div className="flex items-center gap-1 text-ab-textSecondary text-[11px] font-mono tabular-nums shrink-0">
                           {device.battery.charging ? (
-                            <BatteryCharging className="w-3.5 h-3.5 text-[#10B981]" />
+                            <BatteryCharging className="w-3.5 h-3.5 text-ab-statusSuccess" />
                           ) : (
                             <Battery className="w-3.5 h-3.5" />
                           )}

@@ -21,6 +21,16 @@
   --status-success-text: #047857;
   --status-warning-text: #92400E;
   --status-danger-text: #BE123C;
+  --status-info-text: #0369A1;
+  --accent-purple-text: #6D28D9;
+  --icon-muted: #59606D;
+  --btn-success-bg: #047857;
+  --btn-success-hover: #065F46;
+  --btn-danger-bg: #B91C1C;
+  --btn-danger-hover: #991B1B;
+  --btn-accent-bg: #1D4ED8;
+  --btn-accent-hover: #1E40AF;
+  --btn-on-solid: #FFFFFF;
 }
 
 .dark {
@@ -41,6 +51,16 @@
   --status-success-text: #34D399;
   --status-warning-text: #FBBF24;
   --status-danger-text: #FB7185;
+  --status-info-text: #38BDF8;
+  --accent-purple-text: #A78BFA;
+  --icon-muted: #8E8E98;
+  --btn-success-bg: #047857;
+  --btn-success-hover: #059669;
+  --btn-danger-bg: #DC2626;
+  --btn-danger-hover: #B91C1C;
+  --btn-accent-bg: #2563EB;
+  --btn-accent-hover: #1D4ED8;
+  --btn-on-solid: #FFFFFF;
 }
 
 @layer base {
@@ -167,6 +187,50 @@ button, [role="button"], a {
     background: var(--surface-alt);
     color: var(--text-primary);
     border-color: var(--border-hover);
+  }
+
+  .ab-btn-success {
+    background: var(--btn-success-bg);
+    color: var(--btn-on-solid);
+  }
+  .ab-btn-success:hover {
+    background: var(--btn-success-hover);
+  }
+
+  .ab-btn-danger {
+    background: var(--btn-danger-bg);
+    color: var(--btn-on-solid);
+  }
+  .ab-btn-danger:hover {
+    background: var(--btn-danger-hover);
+  }
+
+  .ab-btn-accent {
+    background: var(--btn-accent-bg);
+    color: var(--btn-on-solid);
+  }
+  .ab-btn-accent:hover {
+    background: var(--btn-accent-hover);
+  }
+
+  .ab-icon-btn-muted {
+    color: var(--icon-muted);
+  }
+  .ab-icon-btn-muted:hover {
+    color: var(--danger);
+  }
+
+  /* ── Semantic Status Badges ── */
+  .ab-badge-success {
+    background: rgba(16, 185, 129, 0.1);
+    color: var(--status-success-text);
+    border: 1px solid rgba(16, 185, 129, 0.25);
+  }
+
+  .ab-badge-warning {
+    background: rgba(245, 158, 11, 0.1);
+    color: var(--status-warning-text);
+    border: 1px solid rgba(245, 158, 11, 0.2);
   }
 
   /* ── Inputs (inside @layer components so Tailwind pl-9/pl-10/px-* utilities override cleanly) ── */

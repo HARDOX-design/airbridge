@@ -35,7 +35,7 @@ export const RingingModal: React.FC<RingingModalProps> = ({
       <motion.div
         animate={{ scale: [1, 1.08, 1] }}
         transition={{ repeat: Infinity, duration: 1.2, ease: 'easeInOut' }}
-        className="w-20 h-20 mx-auto rounded-3xl bg-red-500/15 text-red-500 flex items-center justify-center mb-4 shadow-sm"
+        className="w-20 h-20 mx-auto rounded-3xl bg-red-500/15 text-ab-danger flex items-center justify-center mb-4 shadow-sm"
       >
         <Volume2 className="w-10 h-10" />
       </motion.div>
@@ -43,14 +43,14 @@ export const RingingModal: React.FC<RingingModalProps> = ({
       <h3 id={titleId} className="font-display text-2xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
         Device Alert!
       </h3>
-      <p id={descriptionId} className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1.5">
-        Triggered by <span className="font-semibold text-red-500">{ringSource || 'Remote Device'}</span>
+      <p id={descriptionId} className="text-xs text-ab-textSecondary mt-1.5">
+        Triggered by <span className="font-semibold text-ab-danger">{ringSource || 'Remote Device'}</span>
       </p>
 
       <button
         type="button"
         onClick={onDismiss}
-        className="apple-press mt-6 w-full py-3 px-6 rounded-2xl font-bold text-sm bg-red-500 hover:bg-red-600 text-white shadow-lg transition-colors flex items-center justify-center gap-2"
+        className="apple-press mt-6 w-full py-3 px-6 rounded-2xl font-bold text-sm ab-btn-danger shadow-lg transition-colors flex items-center justify-center gap-2"
       >
         <CheckCircle className="w-4 h-4" />
         <span>I Found It! (Dismiss Alert)</span>

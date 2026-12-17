@@ -865,7 +865,7 @@ const RoomDashboardApp: React.FC = () => {
                         setIsApprovingReq(false);
                       }
                     }}
-                    className="ab-btn flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 px-3.5"
+                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
                   >
                     {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
                     <span>Approve</span>
@@ -882,7 +882,7 @@ const RoomDashboardApp: React.FC = () => {
                         setIsApprovingReq(false);
                       }
                     }}
-                    className="ab-btn bg-rose-600 hover:bg-rose-700 text-white text-xs h-8 px-3"
+                    className="ab-btn ab-btn-danger text-xs h-8 px-3"
                   >
                     <UserX className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Deny</span>
@@ -905,7 +905,7 @@ const RoomDashboardApp: React.FC = () => {
                 <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>Add to Home Screen</p>
               </div>
             </div>
-            <button onClick={handleInstallPwa} className="ab-btn bg-emerald-600 text-white text-xs h-8 px-3 shrink-0">
+            <button onClick={handleInstallPwa} className="ab-btn ab-btn-success text-xs h-8 px-3 shrink-0">
               Install
             </button>
           </div>

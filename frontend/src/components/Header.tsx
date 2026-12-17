@@ -877,7 +877,7 @@ export const Header: React.FC<HeaderProps> = ({
                                       </div>
                                     )}
                                   </div>
-                                  <p className="text-[11px] font-mono text-sky-500 truncate">{pairingUrl}</p>
+                                  <p className="text-[11px] font-mono text-ab-statusInfo truncate">{pairingUrl}</p>
                                   {hasHttps && (
                                     <p className={`text-[10px] leading-snug ${islandMuted}`}>
                                       {useHttps
@@ -890,7 +890,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     onClick={handleCopyPairingUrl}
                                     className={`ab-focus-inset apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] ${islandSoftBg} ${islandHoverBg}`}
                                   >
-                                    {copiedUrl ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                                    {copiedUrl ? <Check className="w-3 h-3 text-ab-statusSuccess" /> : <Copy className="w-3 h-3" />}
                                     <span>{copiedUrl ? 'Copied' : 'Copy URL'}</span>
                                   </button>
                                 </div>

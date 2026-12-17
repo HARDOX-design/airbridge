@@ -160,7 +160,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           {canClearClipboard && items.length > 0 && onClearClipboard && (
             <button
               onClick={() => setIsConfirmOpen(true)}
-              className="apple-press p-1.5 rounded-lg text-[#9CA3AF] hover:text-rose-500 transition-colors"
+              className="apple-press p-1.5 rounded-lg ab-icon-btn-muted transition-colors"
               title="Clear history for everyone in the room"
             >
               <Trash2 className="w-4 h-4" />

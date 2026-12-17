@@ -1,0 +1,478 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+import { chromium } from 'playwright';
+import AxeBuilder from '@axe-core/playwright';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendRoot = path.resolve(__dirname, '..');
+
+const HARNESS_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AirBridge Contrast Audit Harness</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/@contrast-harness"></script>
+  </body>
+</html>`;
+
+const HARNESS_ENTRY = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import '/src/index.css';
+import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
+import { getOsBadgeTheme } from '/src/components/DeviceOsIcon.tsx';
+
+function ContrastHarness() {
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get('mode') || 'install';
+  const linuxBadge = getOsBadgeTheme('Linux');
+  const androidBadge = getOsBadgeTheme('Android');
+
+  if (mode === 'pills') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(
+        'div',
+        { className: 'flex items-center gap-2' },
+        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ' + linuxBadge.pill }, linuxBadge.label),
+        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ' + androidBadge.pill }, androidBadge.label)
+      )
+    );
+  }
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement(OnTheGoModal, {
+      isOpen: true,
+      onClose: () => {},
+      deferredPrompt: mode === 'install' ? {} : null,
+      onInstallPwa: () => {},
+      isAndroid: false,
+      isMac: true,
+    })
+  );
+}
+
+createRoot(document.getElementById('root')).render(React.createElement(ContrastHarness));
+`;
+
+function resolveChromiumExecutable() {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  }
+  const bundled = chromium.executablePath();
+  if (bundled && fs.existsSync(bundled)) {
+    return undefined;
+  }
+  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  for (const candidate of fallbacks) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function createMockServerInfo({ isHost = true, officeEnabled = true } = {}) {
+  return {
+    primaryIp: '192.168.1.42',
+    port: 5050,
+    httpsPort: 5443,
+    os: 'macOS',
+    isMac: true,
+    isWindows: false,
+    isHost,
+    tlsFingerprint: 'AA:BB:CC:DD:EE:FF:11:22:33:44:55:66',
+    allIps: [
+      { address: '192.168.1.42', interface: 'en0', isWifi: true },
+    ],
+    officeSecurity: {
+      enabled: officeEnabled,
+      pin: isHost ? '1234' : undefined,
+      authenticated: isHost,
+      requiresAuth: officeEnabled && !isHost,
+      isPendingApproval: false,
+    },
+    approvedDevices: [],
+    pendingApprovalRequests: [],
+  };
+}
+
+async function runContrastCheck(page, label, failures) {
+  await page.waitForTimeout(260);
+  const result = await new AxeBuilder({ page })
+    .withRules(['color-contrast'])
+    .analyze();
+
+  if (result.violations.length > 0) {
+    for (const violation of result.violations) {
+      for (const node of violation.nodes) {
+        failures.push({
+          label,
+          target: node.target.join(' > '),
+          summary: node.failureSummary || violation.help,
+          html: node.html,
+        });
+      }
+    }
+    console.error(`  [FAIL] ${label}: ${result.violations.reduce((sum, v) => sum + v.nodes.length, 0)} contrast node(s) failed`);
+  } else {
+    console.log(`  [PASS] ${label}`);
+  }
+}
+
+async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devices = [], sendRingRef = null } = {}) {
+  const serverInfo = createMockServerInfo({ isHost, officeEnabled });
+  const now = Date.now();
+
+  await page.route('**/api/info', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(serverInfo),
+    })
+  );
+
+  await page.route('**/api/files', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        files: [
+          {
+            name: 'quarterly-report.pdf',
+            size: 245760,
+            path: '/uploads/quarterly-report.pdf',
+            modified: now,
+            isDirectory: false,
+          },
+          {
+            name: 'design-assets',
+            size: 1048576,
+            path: '/uploads/design-assets',
+            modified: now,
+            isDirectory: true,
+            fileCount: 4,
+          },
+        ],
+      }),
+    })
+  );
+
+  await page.route('**/api/office/join-ticket', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ticket: 'sample-ticket-5m' }),
+    })
+  );
+
+  await page.route('**/api/office/download-token', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ token: 'sample-download-token' }),
+    })
+  );
+
+  await page.route('**/api/office/verify-pin', (route) =>
+    route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: false, error: 'Invalid PIN. Check the code on the host screen.' }),
+    })
+  );
+
+  await page.route('**/api/room-settings', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        roomName: 'AirBridge Room',
+        maxParticipants: 0,
+        allowUploads: true,
+        allowChat: true,
+        allowClipboard: true,
+      }),
+    })
+  );
+
+  await page.routeWebSocket(/\/ws/, (ws) => {
+    const initPayload = {
+      type: 'init',
+      isHost,
+      hostToken: isHost ? 'mock-host-token' : undefined,
+      officeSecurity: serverInfo.officeSecurity,
+      devices,
+      chatHistory: [
+        {
+          id: 'chat-1',
+          from: 'Pixel 9 Pro',
+          fromId: 'dev-android',
+          text: 'Open docs at https://airbridge.local/guide',
+          timestamp: now,
+        },
+      ],
+      clipboardHistory: [
+        {
+          id: 'clip-1',
+          from: 'Pixel 9 Pro',
+          text: 'https://airbridge.local/shared-link',
+          isUrl: true,
+          timestamp: now,
+        },
+      ],
+      serverInfo,
+    };
+
+    ws.onMessage(() => {
+      if (officeEnabled && !isHost) {
+        ws.send(JSON.stringify({ type: 'auth_required', officeSecurity: true }));
+        return;
+      }
+      // Respond to registration with initial room snapshot
+      ws.send(JSON.stringify(initPayload));
+    });
+
+    if (sendRingRef) {
+      sendRingRef.trigger = () => {
+        ws.send(JSON.stringify({
+          type: 'ring_device',
+          target: 'all',
+          from: 'Pixel 9 Pro',
+        }));
+      };
+    }
+
+    setTimeout(() => {
+      try {
+        if (officeEnabled && !isHost) {
+          ws.send(JSON.stringify({ type: 'auth_required', officeSecurity: true }));
+        } else {
+          ws.send(JSON.stringify(initPayload));
+        }
+      } catch {
+        // Ignore if socket already closed
+      }
+    }, 80);
+  });
+}
+
+async function auditTheme(browser, baseUrl, theme, failures) {
+  console.log(`\nAuditing theme: ${theme}`);
+
+  const createThemedContext = async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      serviceWorkers: 'block',
+      reducedMotion: 'reduce',
+    });
+    await context.addInitScript((selectedTheme) => {
+      localStorage.setItem('airbridge_theme', selectedTheme);
+      localStorage.setItem('airbridge_active_tab', 'files');
+      document.documentElement.classList.toggle('dark', selectedTheme === 'dark');
+    }, theme);
+    return context;
+  };
+
+  // Pass 1: Main tabs, DevicePairingQR, CommandPaletteModal, RingingModal
+  const mainContext = await createThemedContext();
+  try {
+    const page = await mainContext.newPage();
+    const sendRingRef = { trigger: null };
+    const peerDevices = [
+      { id: 'dev-linux', name: 'Ubuntu Workstation', os: 'Linux', connectedAt: Date.now() },
+      { id: 'dev-android', name: 'Pixel 9 Pro', os: 'Android', connectedAt: Date.now(), battery: { level: 88, charging: true } },
+    ];
+    await setupAppRoutes(page, { isHost: true, officeEnabled: true, devices: peerDevices, sendRingRef });
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=quarterly-report.pdf', { timeout: 10000 });
+    await runContrastCheck(page, `${theme}: Files tab (list view)`, failures);
+
+    // Switch to Clipboard tab
+    await page.getByRole('button', { name: 'Clipboard' }).first().click();
+    await page.waitForSelector('text=Universal Clipboard', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: Clipboard tab`, failures);
+
+    // Switch to Chat tab
+    await page.getByRole('button', { name: 'Chat' }).first().click();
+    await page.waitForSelector('text=airbridge.local/guide', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: Chat tab`, failures);
+
+    // Switch to Tools tab
+    await page.getByRole('button', { name: 'Tools' }).first().click();
+    await page.waitForTimeout(200);
+    await runContrastCheck(page, `${theme}: Tools tab`, failures);
+
+    // Open DevicePairingQR modal
+    await page.locator('button[title="Pair Device via QR"]').first().click();
+    await page.waitForSelector('text=AirBridge Pairing', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: DevicePairingQR modal`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `pairing-${theme}.png`) });
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+
+    // Open CommandPaletteModal
+    await page.keyboard.press('Control+k');
+    await page.waitForSelector('input[placeholder*="Jump to files"]', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: CommandPaletteModal`, failures);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+
+    // Trigger RingingModal via WebSocket
+    if (sendRingRef.trigger) {
+      sendRingRef.trigger();
+      await page.waitForSelector('text=Device Alert!', { timeout: 5000 });
+      await runContrastCheck(page, `${theme}: RingingModal`, failures);
+      await page.getByRole('button', { name: /I Found It/i }).click();
+      await page.waitForTimeout(200);
+    }
+  } finally {
+    await mainContext.close();
+  }
+
+  // Pass 2: Dynamic Island Quick QR (rendered when no other peers are connected)
+  const quickQrContext = await createThemedContext();
+  try {
+    const page = await quickQrContext.newPage();
+    await setupAppRoutes(page, { isHost: true, officeEnabled: false, devices: [] });
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.locator('button[title="Expand Dynamic Island"]').first().click();
+    await page.getByRole('button', { name: 'Quick QR' }).click();
+    await page.waitForSelector('text=Scan to join room', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: Dynamic Island Quick QR`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `quickqr-${theme}.png`) });
+    }
+  } finally {
+    await quickQrContext.close();
+  }
+
+  // Pass 3: OfficeLockModal (locked non-host peer + invalid PIN error)
+  const lockContext = await createThemedContext();
+  try {
+    const page = await lockContext.newPage();
+    await setupAppRoutes(page, { isHost: false, officeEnabled: true, devices: [] });
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Office Room Protected', { timeout: 10000 });
+    await page.fill('input[aria-label="4-digit Office Room PIN"]', '9999');
+    await page.getByRole('button', { name: 'Unlock Workspace' }).click();
+    await page.waitForSelector('#office-pin-error', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OfficeLockModal (PIN error)`, failures);
+  } finally {
+    await lockContext.close();
+  }
+
+  // Pass 4: OnTheGoModal (all 3 sub-tabs + Install CTA + Ready badge) & DeviceOsIcon pills
+  const harnessContext = await createThemedContext();
+  try {
+    const page = await harnessContext.newPage();
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=pills`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Linux', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: DeviceOsIcon pills (Linux & Android)`, failures);
+
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=install`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Install CTA)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-${theme}.png`) });
+    }
+
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=ready`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Ready badge)`, failures);
+
+    await page.getByRole('button', { name: 'Hotspot Mode' }).click();
+    await page.waitForSelector('text=Android Personal Hotspot', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Hotspot Mode)`, failures);
+
+    await page.getByRole('button', { name: 'USB Cable' }).click();
+    await page.waitForSelector('text=Zero Wi-Fi USB-C Cable Mode', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (USB Cable)`, failures);
+  } finally {
+    await harnessContext.close();
+  }
+}
+
+async function main() {
+  const server = await createServer({
+    root: frontendRoot,
+    logLevel: 'error',
+    server: {
+      host: '127.0.0.1',
+      port: 0,
+      strictPort: false,
+    },
+    plugins: [
+      {
+        name: 'airbridge-contrast-harness',
+        configureServer(devServer) {
+          devServer.middlewares.use(async (req, res, next) => {
+            if (req.url && req.url.split('?')[0] === '/contrast-harness.html') {
+              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+              res.setHeader('Content-Type', 'text/html');
+              res.end(transformed);
+              return;
+            }
+            next();
+          });
+        },
+        resolveId(id) {
+          if (id === '/@contrast-harness') return '\0contrast-harness';
+          return null;
+        },
+        load(id) {
+          if (id === '\0contrast-harness') return HARNESS_ENTRY;
+          return null;
+        },
+      },
+    ],
+  });
+
+  await server.listen();
+  const address = server.httpServer?.address();
+  const port = typeof address === 'object' && address ? address.port : 5173;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const executablePath = resolveChromiumExecutable();
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath,
+    args: ['--no-sandbox', '--disable-gpu'],
+  });
+
+  const failures = [];
+  try {
+    await auditTheme(browser, baseUrl, 'light', failures);
+    await auditTheme(browser, baseUrl, 'dark', failures);
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+
+  if (failures.length > 0) {
+    console.error(`\nContrast audit failed with ${failures.length} violation(s):`);
+    for (const f of failures) {
+      console.error(`\n- [${f.label}] ${f.target}\n  ${f.summary}\n  HTML: ${f.html}`);
+    }
+    process.exit(1);
+  }
+
+  console.log('\nAll light and dark contrast checks passed with zero color-contrast violations.');
+}
+
+main().catch((err) => {
+  console.error('Contrast audit encountered an unexpected error:', err);
+  process.exit(1);
+});

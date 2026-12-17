@@ -211,14 +211,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 placeholder="Jump to files, security, clipboard, or tools..."
                 className="flex-1 bg-transparent rounded-md px-1.5 py-0.5 text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8]"
               />
-              <span className="font-mono text-[10px] px-2 py-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] text-[#64748B] dark:text-[#94A3B8]">
+              <span className="font-mono text-[10px] px-2 py-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] text-ab-textSecondary">
                 ESC
               </span>
             </div>
 
             <div className="max-h-80 overflow-y-auto p-2 space-y-1">
               {items.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
+                <div className="py-10 text-center text-xs text-ab-textSecondary">
                   No commands or Vault files match &ldquo;{query}&rdquo;
                 </div>
               ) : (
@@ -250,7 +250,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           <p className="text-xs font-semibold truncate">{item.label}</p>
                           <p
                             className={`text-[10px] truncate ${
-                              isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-[#64748B] dark:text-[#94A3B8]'
+                              isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-ab-textSecondary'
                             }`}
                           >
                             {item.category} • {item.subtitle}

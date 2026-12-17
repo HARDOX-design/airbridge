@@ -145,10 +145,10 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
 
                 <div className="w-full p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] text-left">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-[#64748B] dark:text-[#94A3B8]">Your Device:</span>
+                    <span className="text-ab-textSecondary">Your Device:</span>
                     <span className="font-semibold text-[#0F172A] dark:text-white">{getDeviceName()}</span>
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-[#64748B] dark:text-[#94A3B8] mt-1">
+                  <div className="flex items-center justify-between text-[10px] text-ab-textSecondary mt-1">
                     <span>Device ID:</span>
                     <span className="font-mono">{getDeviceId()}</span>
                   </div>
@@ -208,7 +208,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                     </div>
 
                     {errorMsg && (
-                      <p id={pinErrorId} className="text-[11px] font-semibold text-[#EF4444] text-center mt-2">
+                      <p id={pinErrorId} className="text-[11px] font-semibold text-ab-danger text-center mt-2">
                         {errorMsg}
                       </p>
                     )}
