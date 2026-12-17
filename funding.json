@@ -1,0 +1,58 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.json",
+  "version": "v1.1.1",
+  "entity": {
+    "type": "individual",
+    "role": "maintainer",
+    "name": "Ishant Sharma",
+    "email": "contact@pennion.com",
+    "description": "I build and maintain AirBridge, an open-source tool for sharing files between nearby devices.",
+    "webpageUrl": {
+      "url": "https://github.com/ursishant"
+    }
+  },
+  "projects": [
+    {
+      "guid": "airbridge",
+      "name": "AirBridge",
+      "description": "AirBridge transfers files, folders and clipboard text between devices over a local network without a cloud upload. The host runs on Windows, macOS or Linux. Android and iPhone users can join from a web browser by scanning a QR code, without installing a receiving app or creating an account.",
+      "webpageUrl": {
+        "url": "https://github.com/ursishant/airbridge"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/ursishant/airbridge"
+      },
+      "licenses": [
+        "spdx:Apache-2.0"
+      ],
+      "tags": [
+        "file-sharing",
+        "local-first",
+        "networking"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "grant-disbursement",
+        "type": "other",
+        "description": "Arrange grant disbursement with the maintainer after approval. No bank details are published."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "airbridge-reliability-grant",
+        "status": "active",
+        "name": "AirBridge setup and transfer reliability",
+        "description": "A three-month project to make AirBridge easier to set up and more reliable across devices. Budget: INR 75,000 for maintainer time and INR 15,000 for device testing and release costs. Month 1: simplify first-run setup and publish quick-start instructions for macOS, Windows and Linux. Month 2: create repeatable Android and iPhone browser tests covering QR joins, file and folder transfers and interrupted connections. Month 3: publish a release with fixes, test results and known limitations. All code and documentation produced by the grant will be public.",
+        "amount": 90000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "grant-disbursement"
+        ]
+      }
+    ]
+  }
+}
