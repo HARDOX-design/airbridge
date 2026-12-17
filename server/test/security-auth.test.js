@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
 const {
+  getNormalizedRemoteAddress,
   isHostRequest,
   AIRBRIDGE_EXTENSION_ORIGIN,
   isAllowedBrowserOrigin,
@@ -25,6 +26,25 @@ const {
 const { createOfficeRouter } = require('../routes/office');
 
 describe('Security & Auth Unit Tests', () => {
+  describe('getNormalizedRemoteAddress', () => {
+    it('normalizes IPv4, IPv6, and IPv4-mapped IPv6 addresses from req.socket', () => {
+      assert.equal(getNormalizedRemoteAddress({ socket: { remoteAddress: '127.0.0.1' } }), '127.0.0.1');
+      assert.equal(getNormalizedRemoteAddress({ socket: { remoteAddress: '::1' } }), '::1');
+      assert.equal(getNormalizedRemoteAddress({ socket: { remoteAddress: '::ffff:192.168.1.42' } }), '192.168.1.42');
+    });
+
+    it('returns an empty string when req.socket or req.socket.remoteAddress is absent', () => {
+      assert.equal(getNormalizedRemoteAddress({}), '');
+      assert.equal(getNormalizedRemoteAddress({ socket: {} }), '');
+      assert.equal(getNormalizedRemoteAddress({ socket: null }), '');
+    });
+
+    it('does not fall back to deprecated req.connection.remoteAddress', () => {
+      assert.equal(getNormalizedRemoteAddress({ connection: { remoteAddress: '127.0.0.1' } }), '');
+      assert.equal(getNormalizedRemoteAddress({ socket: {}, connection: { remoteAddress: '192.168.1.10' } }), '');
+    });
+  });
+
   describe('isHostRequest', () => {
     it('accepts genuine loopback IPv4 and IPv6 addresses', () => {
       assert.equal(isHostRequest({ socket: { remoteAddress: '127.0.0.1' }, headers: {} }), true);

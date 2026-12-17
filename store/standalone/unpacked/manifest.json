@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "AirBridge",
+  "version": "2.0.0",
+  "minimum_chrome_version": "116",
+  "description": "Send files, folders and text directly between nearby devices over Wi-Fi. No account, desktop app or local server needed.",
+  "icons": {
+    "16": "icons/airbridge-16.png",
+    "32": "icons/airbridge-32.png",
+    "48": "icons/airbridge-48.png",
+    "128": "icons/airbridge-128.png"
+  },
+  "action": { "default_title": "Open AirBridge" },
+  "background": { "service_worker": "action.js" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'none'; base-uri 'none'"
+  }
+}

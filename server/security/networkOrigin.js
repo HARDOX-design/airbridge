@@ -14,8 +14,6 @@ function getNormalizedRemoteAddress(req) {
   let remote = '';
   if (req.socket && req.socket.remoteAddress) {
     remote = req.socket.remoteAddress;
-  } else if (req.connection && req.connection.remoteAddress) {
-    remote = req.connection.remoteAddress;
   }
   return normalizeIpAddress(remote);
 }

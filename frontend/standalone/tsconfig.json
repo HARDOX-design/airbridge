@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "../node_modules/.tmp/tsconfig.airbridge-standalone.tsbuildinfo",
+    "strict": true,
+    "allowJs": true
+  },
+  "include": ["src"]
+}
