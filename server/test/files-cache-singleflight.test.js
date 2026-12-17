@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cache-sf-test-'));
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
@@ -430,6 +431,141 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
       assert.equal(readdirCalls.filter((p) => p === path.resolve(bulkFolderB)).length, 0);
     } finally {
       fs.promises.readdir = originalReaddir;
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('caches stored ZIP plans across HEAD and 6 parallel range GETs with 1x directory walk and invalidates on upload/delete', async () => {
+    const { testServer, baseUrl } = await createServer();
+    const originalReaddir = fs.promises.readdir;
+    const originalLstat = fs.promises.lstat;
+
+    try {
+      const zipFolder = populateFolder('zip_cached_folder', 24, 'zip-payload');
+      const resolvedZipFolder = path.resolve(zipFolder);
+
+      let readdirCount = 0;
+      let lstatCount = 0;
+      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+        if (path.resolve(String(targetPath)) === resolvedZipFolder) {
+          readdirCount++;
+        }
+        return originalReaddir.call(this, targetPath, ...args);
+      };
+      fs.promises.lstat = async function instrumentedLstat(targetPath, ...args) {
+        if (path.resolve(String(targetPath)).startsWith(resolvedZipFolder + path.sep)) {
+          lstatCount++;
+        }
+        return originalLstat.call(this, targetPath, ...args);
+      };
+
+      // 1. HEAD probe followed by 6 parallel byte-range GETs
+      const headRes = await fetch(`${baseUrl}/api/download-folder/zip_cached_folder?compress=0`, {
+        method: 'HEAD',
+      });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+      const totalLen = Number(headRes.headers.get('content-length'));
+      assert.ok(totalLen > 0);
+
+      const sliceSize = Math.ceil(totalLen / 6);
+      const parts = await Promise.all(
+        Array.from({ length: 6 }, (_, i) => {
+          const start = i * sliceSize;
+          const end = Math.min(totalLen - 1, start + sliceSize - 1);
+          return fetch(`${baseUrl}/api/download-folder/zip_cached_folder?compress=0`, {
+            headers: { Range: `bytes=${start}-${end}` },
+          }).then(async (r) => {
+            assert.equal(r.status, 206);
+            return Buffer.from(await r.arrayBuffer());
+          });
+        })
+      );
+
+      const zipBuf = Buffer.concat(parts);
+      assert.equal(zipBuf.length, totalLen);
+      const outZip = path.join(TEST_ROOT_DIR, 'zip_cached_folder.zip');
+      fs.writeFileSync(outZip, zipBuf);
+      const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
+      assert.match(unzipOut, /No errors detected/);
+
+      // Directory must have been walked only ONCE across HEAD + 6 GET ranges
+      assert.equal(readdirCount, 1, `Expected 1 readdir call across HEAD + 6 ranges, got ${readdirCount}`);
+      assert.equal(lstatCount, 24, `Expected 24 lstat calls (1x file count), got ${lstatCount}`);
+
+      // 2. Upload a new file into the folder -> must invalidate cached stored ZIP plan
+      const form = new FormData();
+      form.append('paths', JSON.stringify(['zip_cached_folder/added_file.txt']));
+      form.append('files', new Blob(['brand-new-content-for-zip'], { type: 'text/plain' }), 'added_file.txt');
+      const upRes = await fetch(`${baseUrl}/api/upload`, { method: 'POST', body: form });
+      assert.equal(upRes.status, 200);
+
+      const headAfterUpload = await fetch(`${baseUrl}/api/download-folder/zip_cached_folder?compress=0`, {
+        method: 'HEAD',
+      });
+      assert.equal(headAfterUpload.status, 200);
+      const lenAfterUpload = Number(headAfterUpload.headers.get('content-length'));
+      assert.ok(lenAfterUpload > totalLen, `Expected larger ZIP after upload (${lenAfterUpload} vs ${totalLen})`);
+      assert.equal(readdirCount, 2, 'Expected fresh walk after upload invalidation');
+
+      // 3. Delete the added file -> must invalidate cached stored ZIP plan again
+      const delRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: 'zip_cached_folder/added_file.txt' }),
+      });
+      assert.equal(delRes.status, 200);
+
+      const headAfterDelete = await fetch(`${baseUrl}/api/download-folder/zip_cached_folder?compress=0`, {
+        method: 'HEAD',
+      });
+      assert.equal(headAfterDelete.status, 200);
+      const lenAfterDelete = Number(headAfterDelete.headers.get('content-length'));
+      assert.equal(lenAfterDelete, totalLen, 'Expected original Content-Length after deleting added file');
+      assert.equal(readdirCount, 3, 'Expected fresh walk after delete invalidation');
+    } finally {
+      fs.promises.readdir = originalReaddir;
+      fs.promises.lstat = originalLstat;
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('isolates cached stored ZIP plans across recipient permission sets when targeted files are active', async () => {
+    const { testServer, baseUrl } = await createServer();
+    try {
+      const folderPath = path.join(UPLOADS_DIR, 'targeted_zip_iso');
+      fs.mkdirSync(folderPath, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'public.txt'), 'public-data');
+      fs.writeFileSync(path.join(folderPath, 'alice_only.txt'), 'top-secret-alice-payload');
+
+      stateStore.setTargetedFile('targeted_zip_iso/alice_only.txt', { recipientIds: ['peer_alice'] });
+
+      // Host warms the 'all' plan first
+      const hostHead = await fetch(`${baseUrl}/api/download-folder/targeted_zip_iso?compress=0`, {
+        method: 'HEAD',
+      });
+      assert.equal(hostHead.status, 200);
+      const hostLen = Number(hostHead.headers.get('content-length'));
+
+      // Alice (permitted) gets both files
+      const aliceRes = await fetch(`${baseUrl}/api/download-folder/targeted_zip_iso?compress=0`, {
+        headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_alice' },
+      });
+      assert.equal(aliceRes.status, 200);
+      const aliceZipBuf = Buffer.from(await aliceRes.arrayBuffer());
+      assert.equal(aliceZipBuf.length, hostLen);
+
+      // Bob (not permitted for alice_only.txt) must NOT get Alice's or Host's cached plan
+      const bobRes = await fetch(`${baseUrl}/api/download-folder/targeted_zip_iso?compress=0`, {
+        headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_bob' },
+      });
+      assert.equal(bobRes.status, 200);
+      const bobZipBuf = Buffer.from(await bobRes.arrayBuffer());
+      assert.ok(bobZipBuf.length < hostLen, 'Bob ZIP must exclude targeted alice_only.txt');
+      assert.equal(bobZipBuf.includes(Buffer.from('top-secret-alice-payload')), false);
+      assert.equal(bobZipBuf.includes(Buffer.from('public-data')), true);
+    } finally {
+      stateStore.removeTargetedFile('targeted_zip_iso/alice_only.txt');
       await new Promise((resolve) => testServer.close(resolve));
     }
   });

@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
@@ -13,6 +14,7 @@ const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
   collectArchiveEntriesAsync,
+  buildStoredZipPlan,
   streamStoredZipResponse,
   streamCompressedZipResponse,
 } = require('../lib/fastZip');
@@ -27,6 +29,14 @@ const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 60;
+const STORED_ZIP_PLAN_CACHE_MAX = 32;
+const STORED_ZIP_PLAN_CACHE_TTL_MS = 60 * 1000;
+
+function compareArchiveName(a, b) {
+  if (a.archiveName < b.archiveName) return -1;
+  if (a.archiveName > b.archiveName) return 1;
+  return 0;
+}
 
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate = value !== undefined ? Number(value) : Number(process.env[envVar]);
@@ -55,12 +65,48 @@ function createFilesRouter(options) {
 
   // Short-lived download leases so parallel byte-range downloads count as 1 logical download
   const activeDownloadGrants = new Map();
+  const storedZipPlanCache = new Map();
+  const inflightStoredZipPlans = new Map();
+
+  function pruneExpiredStoredZipPlans(now = Date.now()) {
+    for (const [k, entry] of storedZipPlanCache.entries()) {
+      if (now - entry.lastAccessedAt >= STORED_ZIP_PLAN_CACHE_TTL_MS) {
+        storedZipPlanCache.delete(k);
+      }
+    }
+  }
+
+  function clearStoredZipPlans(affectedDirKeys = null) {
+    if (!affectedDirKeys) {
+      storedZipPlanCache.clear();
+      inflightStoredZipPlans.clear();
+      return;
+    }
+    const rootDir = path.resolve(UPLOADS_DIR);
+    const shouldEvict = (entry) => {
+      if (entry.generation !== cacheGeneration) return true;
+      if (entry.dirPath === rootDir) return true;
+      for (const dirKey of affectedDirKeys) {
+        if (entry.dirPath === dirKey || entry.dirPath.startsWith(dirKey + path.sep)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (const [k, entry] of storedZipPlanCache.entries()) {
+      if (shouldEvict(entry)) storedZipPlanCache.delete(k);
+    }
+    for (const [k, entry] of inflightStoredZipPlans.entries()) {
+      if (shouldEvict(entry)) inflightStoredZipPlans.delete(k);
+    }
+  }
 
   setInterval(() => {
     const now = Date.now();
     for (const [k, grant] of activeDownloadGrants.entries()) {
       if (grant.expiresAt <= now) activeDownloadGrants.delete(k);
     }
+    pruneExpiredStoredZipPlans(now);
   }, 60000).unref?.();
 
   const dirStatsCache = new Map();
@@ -88,6 +134,7 @@ function createFilesRouter(options) {
     if (affectedFolders === undefined || affectedFolders === null) {
       dirStatsCache.clear();
       inflightDirStats.clear();
+      clearStoredZipPlans(null);
       return;
     }
 
@@ -95,14 +142,17 @@ function createFilesRouter(options) {
       ? affectedFolders
       : [affectedFolders];
     const rootDir = path.resolve(UPLOADS_DIR);
+    const affectedDirKeys = [];
     for (const folder of targets) {
       if (typeof folder !== 'string' || !folder.trim()) continue;
       const topFolder = folder.replace(/\\/g, '/').replace(/^\/+/, '').split('/')[0];
       if (!topFolder || topFolder === '.' || topFolder === '..') continue;
       const dirKey = path.resolve(rootDir, topFolder);
+      affectedDirKeys.push(dirKey);
       dirStatsCache.delete(dirKey);
       inflightDirStats.delete(dirKey);
     }
+    clearStoredZipPlans(affectedDirKeys);
   }
 
   // Live watch UPLOADS_DIR so files dropped directly in Finder/Explorer appear immediately on all LAN devices
@@ -128,7 +178,12 @@ function createFilesRouter(options) {
               const dirKey = path.resolve(UPLOADS_DIR, topFolder);
               dirStatsCache.delete(dirKey);
               inflightDirStats.delete(dirKey);
+              clearStoredZipPlans([dirKey]);
+            } else {
+              clearStoredZipPlans([]);
             }
+          } else {
+            clearStoredZipPlans(null);
           }
           if (typeof broadcast === 'function') {
             broadcast({ type: 'vault_changed' });
@@ -330,6 +385,69 @@ function createFilesRouter(options) {
     }
 
     return { permitted, excludedCount };
+  }
+
+  async function getOrBuildStoredZipPlan({ dirPath, prefixDir = '', permissionScope = 'all', entries = null }) {
+    const resolvedDir = path.resolve(dirPath);
+    const generation = cacheGeneration;
+    const cacheKey = `${resolvedDir}\0${prefixDir}\0${generation}\0${permissionScope}`;
+    const now = Date.now();
+
+    const cached = storedZipPlanCache.get(cacheKey);
+    if (cached) {
+      if (now - cached.lastAccessedAt < STORED_ZIP_PLAN_CACHE_TTL_MS) {
+        cached.lastAccessedAt = now;
+        storedZipPlanCache.delete(cacheKey);
+        storedZipPlanCache.set(cacheKey, cached);
+        return cached;
+      }
+      storedZipPlanCache.delete(cacheKey);
+    }
+
+    const existing = inflightStoredZipPlans.get(cacheKey);
+    if (existing) {
+      return existing.promise;
+    }
+
+    const inflightEntry = { dirPath: resolvedDir, generation, promise: null };
+    inflightEntry.promise = (async () => {
+      try {
+        const resolvedEntries = entries !== null
+          ? entries
+          : await collectArchiveEntriesAsync(dirPath, prefixDir);
+        let totalRawBytes = 0;
+        for (let i = 0; i < resolvedEntries.length; i++) {
+          totalRawBytes += Number(resolvedEntries[i].size) || 0;
+        }
+        const zipPlan = buildStoredZipPlan(resolvedEntries);
+        const nowDone = Date.now();
+        const record = {
+          zipPlan,
+          totalRawBytes,
+          dirPath: resolvedDir,
+          generation,
+          cachedAt: nowDone,
+          lastAccessedAt: nowDone,
+        };
+        if (generation === cacheGeneration && inflightStoredZipPlans.get(cacheKey) === inflightEntry) {
+          pruneExpiredStoredZipPlans(nowDone);
+          while (storedZipPlanCache.size >= STORED_ZIP_PLAN_CACHE_MAX) {
+            const oldestKey = storedZipPlanCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            storedZipPlanCache.delete(oldestKey);
+          }
+          storedZipPlanCache.set(cacheKey, record);
+        }
+        return record;
+      } finally {
+        if (inflightStoredZipPlans.get(cacheKey) === inflightEntry) {
+          inflightStoredZipPlans.delete(cacheKey);
+        }
+      }
+    })();
+
+    inflightStoredZipPlans.set(cacheKey, inflightEntry);
+    return inflightEntry.promise;
   }
 
   /**
@@ -1214,10 +1332,19 @@ function createFilesRouter(options) {
     // Small folders (<=64MB) on remote LAN/Mobile default to selective lossless DEFLATE unless compress=0.
     if (HAS_NATIVE_CRC32) {
       try {
-        let zipEntries;
+        const prefixDir = enforceNonEmpty ? downloadFilename : '';
+        const LARGE_FOLDER_STORED_THRESHOLD = 64 * 1024 * 1024;
+        const remoteIp = getNormalizedRemoteAddress(req);
+        const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+        const compressParam = req.query && req.query.compress;
+        const hasRange = Boolean(rangeInfo || (typeof rawRangeHeader === 'string' && rawRangeHeader.length > 0));
+
         if (permitted !== null) {
-          zipEntries = [];
+          const zipEntries = [];
+          let totalRawBytes = 0;
           for (const entry of permitted) {
+            const sizeNum = Number(entry.size) || 0;
+            totalRawBytes += sizeNum;
             zipEntries.push({
               fullPath: entry.fullPath,
               archiveName: enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName,
@@ -1225,25 +1352,56 @@ function createFilesRouter(options) {
               mtimeMs: entry.mtimeMs,
             });
           }
-        } else {
-          zipEntries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
-        }
-
-        const totalRawBytes = zipEntries.reduce((sum, entry) => sum + (Number(entry.size) || 0), 0);
-        const LARGE_FOLDER_STORED_THRESHOLD = 64 * 1024 * 1024;
-        const remoteIp = getNormalizedRemoteAddress(req);
-        const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-        const compressParam = req.query && req.query.compress;
-        const hasRange = Boolean(rangeInfo || (typeof rawRangeHeader === 'string' && rawRangeHeader.length > 0));
-        const useCompression = !hasRange && (
-          compressParam === '1' ||
-          (compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD')
-        );
-
-        if (useCompression) {
+          const useCompression = !hasRange && (
+            compressParam === '1' ||
+            (compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD')
+          );
+          if (useCompression) {
+            await streamCompressedZipResponse(zipEntries, req, res);
+          } else {
+            const clientId = getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
+            const permHash = crypto.createHash('sha256');
+            permHash.update(clientId);
+            for (const e of zipEntries) {
+              permHash.update('\0');
+              permHash.update(e.archiveName);
+              permHash.update(':');
+              permHash.update(String(e.size));
+              permHash.update(':');
+              permHash.update(String(e.mtimeMs || 0));
+            }
+            const permissionScope = `peer:${permHash.digest('hex')}`;
+            const { zipPlan } = await getOrBuildStoredZipPlan({
+              dirPath,
+              prefixDir,
+              permissionScope,
+              entries: zipEntries,
+            });
+            await streamStoredZipResponse(zipPlan, req, res);
+          }
+        } else if (!hasRange && compressParam === '1') {
+          const zipEntries = await collectArchiveEntriesAsync(dirPath, prefixDir);
           await streamCompressedZipResponse(zipEntries, req, res);
         } else {
-          await streamStoredZipResponse(zipEntries, req, res);
+          const { zipPlan, totalRawBytes } = await getOrBuildStoredZipPlan({
+            dirPath,
+            prefixDir,
+            permissionScope: 'all',
+          });
+          const useCompression = !hasRange && (
+            compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD'
+          );
+          if (useCompression) {
+            const zipEntries = zipPlan.plan.map((item) => ({
+              fullPath: item.fullPath,
+              archiveName: item.nameBuf.toString('utf8'),
+              size: item.sizeNum,
+              mtimeMs: item.mtimeMs,
+            }));
+            await streamCompressedZipResponse(zipEntries, req, res);
+          } else {
+            await streamStoredZipResponse(zipPlan, req, res);
+          }
         }
       } catch (err) {
         if (!res.headersSent) {

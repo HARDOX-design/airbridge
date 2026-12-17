@@ -52,6 +52,12 @@ function toDosTimeDate(mtimeMs) {
   return { time, date };
 }
 
+function compareArchiveName(a, b) {
+  if (a.archiveName < b.archiveName) return -1;
+  if (a.archiveName > b.archiveName) return 1;
+  return 0;
+}
+
 /**
  * Non-blocking async parallel archive entry collector for huge folders.
  */
@@ -108,6 +114,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
       })
     );
   }
+  entries.sort(compareArchiveName);
   return entries;
 }
 
@@ -160,6 +167,8 @@ function buildStoredZipPlan(entries) {
       cdExtraLen,
       dos: toDosTimeDate(e.mtimeMs),
       crc: 0,
+      crcComputed: sizeNum === 0,
+      crcSlices: null,
     });
 
     offset = endOffset;
@@ -171,7 +180,7 @@ function buildStoredZipPlan(entries) {
     plan.length >= 0xffff || cdSize >= 0xffffffffn || cdOffset >= 0xffffffffn;
   const totalBytes = cdOffset + cdSize + (needZip64Eocd ? 56n + 20n : 0n) + 22n;
 
-  return { plan, cdOffset, cdSize, needZip64Eocd, totalBytes };
+  return { plan, cdOffset, cdSize, needZip64Eocd, totalBytes, activeRanges: new Set() };
 }
 
 function writeWithBackpressure(res, buf, signal) {
@@ -382,11 +391,129 @@ function buildCentralDirectoryBuffer(plan) {
 }
 
 const ENTRY_CRC_CACHE = new Map();
+const INFLIGHT_ENTRY_CRCS = new Map();
 const MAX_ENTRY_CRC_CACHE = 4096;
+const MAX_ITEM_CRC_SLICES = 32;
+
+function getEntryCrcCacheKey(item) {
+  return `${item.fullPath}:${item.sizeNum}:${item.mtimeMs || 0}`;
+}
+
+function setEntryCrcCache(cacheKey, crc) {
+  if (ENTRY_CRC_CACHE.has(cacheKey)) {
+    ENTRY_CRC_CACHE.delete(cacheKey);
+  } else if (ENTRY_CRC_CACHE.size >= MAX_ENTRY_CRC_CACHE) {
+    const oldest = ENTRY_CRC_CACHE.keys().next().value;
+    if (oldest !== undefined) ENTRY_CRC_CACHE.delete(oldest);
+  }
+  ENTRY_CRC_CACHE.set(cacheKey, crc >>> 0);
+}
+
+function recordEntryCrc(item, crc) {
+  const finalCrc = crc >>> 0;
+  item.crc = finalCrc;
+  item.crcComputed = true;
+  item.crcSlices = null;
+  if (item.sizeNum > 0) {
+    setEntryCrcCache(getEntryCrcCacheKey(item), finalCrc);
+  }
+}
+
+function gf2MatrixTimes(mat, vec) {
+  let sum = 0;
+  let idx = 0;
+  let v = vec >>> 0;
+  while (v !== 0) {
+    if (v & 1) sum ^= mat[idx];
+    v >>>= 1;
+    idx++;
+  }
+  return sum >>> 0;
+}
+
+function gf2MatrixSquare(square, mat) {
+  for (let n = 0; n < 32; n++) {
+    square[n] = gf2MatrixTimes(mat, mat[n]);
+  }
+}
+
+/**
+ * Combines two IEEE 802.3 CRC-32 values for contiguous byte sequences A and B
+ * where len2 is the byte length of B (equivalent to zlib crc32_combine).
+ */
+function crc32Combine(crc1, crc2, len2) {
+  let remaining = typeof len2 === 'bigint' ? len2 : BigInt(len2);
+  if (remaining <= 0n) return crc1 >>> 0;
+
+  const odd = new Uint32Array(32);
+  const even = new Uint32Array(32);
+
+  odd[0] = 0xedb88320;
+  let row = 1;
+  for (let n = 1; n < 32; n++) {
+    odd[n] = row;
+    row <<= 1;
+  }
+
+  gf2MatrixSquare(even, odd);
+  gf2MatrixSquare(odd, even);
+
+  let c1 = crc1 >>> 0;
+  while (remaining > 0n) {
+    gf2MatrixSquare(even, odd);
+    if ((remaining & 1n) === 1n) {
+      c1 = gf2MatrixTimes(even, c1);
+    }
+    remaining >>= 1n;
+    if (remaining === 0n) break;
+
+    gf2MatrixSquare(odd, even);
+    if ((remaining & 1n) === 1n) {
+      c1 = gf2MatrixTimes(odd, c1);
+    }
+    remaining >>= 1n;
+  }
+
+  return (c1 ^ (crc2 >>> 0)) >>> 0;
+}
+
+function recordEntryCrcSlice(item, start, end, crc) {
+  if (item.crcComputed || item.sizeNum <= 0) return true;
+  if (start === 0 && end === item.sizeNum - 1) {
+    recordEntryCrc(item, crc);
+    return true;
+  }
+  if (!item.crcSlices) {
+    item.crcSlices = [];
+  }
+  if (item.crcSlices.length >= MAX_ITEM_CRC_SLICES) return false;
+  if (!item.crcSlices.some((s) => s.start === start && s.end === end)) {
+    item.crcSlices.push({ start, end, crc: crc >>> 0 });
+  }
+  if (item.crcSlices.length < 2) return false;
+
+  const sorted = item.crcSlices.slice().sort((a, b) => a.start - b.start || b.end - a.end);
+  let cursor = 0;
+  let combined = 0;
+  for (const s of sorted) {
+    if (s.start < cursor) continue;
+    if (s.start > cursor) return false;
+    combined = cursor === 0 ? s.crc : crc32Combine(combined, s.crc, s.end - s.start + 1);
+    cursor = s.end + 1;
+    if (cursor >= item.sizeNum) break;
+  }
+  if (cursor === item.sizeNum) {
+    recordEntryCrc(item, combined);
+    return true;
+  }
+  return false;
+}
 
 async function computeEntryCrcAsync(item) {
   if (item.sizeNum === 0) return 0;
-  const cacheKey = `${item.fullPath}:${item.sizeNum}:${item.mtimeMs || 0}`;
+  if (item.crcComputed) return item.crc >>> 0;
+
+  const cacheKey = getEntryCrcCacheKey(item);
   const cached = ENTRY_CRC_CACHE.get(cacheKey);
   if (cached !== undefined) {
     ENTRY_CRC_CACHE.delete(cacheKey);
@@ -394,40 +521,98 @@ async function computeEntryCrcAsync(item) {
     return cached;
   }
 
-  let crc = 0;
-  const rs = fs.createReadStream(item.fullPath, {
-    start: 0,
-    end: item.sizeNum - 1,
-    highWaterMark: ZIP_STREAM_HWM,
-  });
-  let readBytes = 0;
-  for await (const chunk of rs) {
-    crc = zlib.crc32(chunk, crc);
-    readBytes += chunk.length;
+  const inflight = INFLIGHT_ENTRY_CRCS.get(cacheKey);
+  if (inflight) {
+    return inflight;
   }
-  if (readBytes !== item.sizeNum) {
-    throw new Error(`Entry size changed during ZIP stream: ${item.fullPath}`);
+
+  const promise = (async () => {
+    let crc = 0;
+    const rs = fs.createReadStream(item.fullPath, {
+      start: 0,
+      end: item.sizeNum - 1,
+      highWaterMark: ZIP_STREAM_HWM,
+    });
+    let readBytes = 0;
+    for await (const chunk of rs) {
+      crc = zlib.crc32(chunk, crc);
+      readBytes += chunk.length;
+    }
+    if (readBytes !== item.sizeNum) {
+      throw new Error(`Entry size changed during ZIP stream: ${item.fullPath}`);
+    }
+    const finalCrc = crc >>> 0;
+    setEntryCrcCache(cacheKey, finalCrc);
+    return finalCrc;
+  })();
+
+  INFLIGHT_ENTRY_CRCS.set(cacheKey, promise);
+  try {
+    return await promise;
+  } finally {
+    if (INFLIGHT_ENTRY_CRCS.get(cacheKey) === promise) {
+      INFLIGHT_ENTRY_CRCS.delete(cacheKey);
+    }
   }
-  const finalCrc = crc >>> 0;
-  if (ENTRY_CRC_CACHE.size >= MAX_ENTRY_CRC_CACHE) {
-    const oldest = ENTRY_CRC_CACHE.keys().next().value;
-    if (oldest !== undefined) ENTRY_CRC_CACHE.delete(oldest);
-  }
-  ENTRY_CRC_CACHE.set(cacheKey, finalCrc);
-  return finalCrc;
 }
 
 async function populatePlanCrcs(items, signal, concurrency = 8) {
-  const pending = items.filter((it) => it.sizeNum > 0 && it.crc === 0);
+  const pending = items.filter((it) => it.sizeNum > 0 && !it.crcComputed);
   if (pending.length === 0) return;
   let cursor = 0;
   const workers = Array.from({ length: Math.min(concurrency, pending.length) }, async () => {
     while (cursor < pending.length && !signal.aborted) {
       const item = pending[cursor++];
-      item.crc = await computeEntryCrcAsync(item);
+      if (item.crcComputed) continue;
+      const crc = await computeEntryCrcAsync(item);
+      recordEntryCrc(item, crc);
     }
   });
   await Promise.all(workers);
+}
+
+function isStoredZipPlan(value) {
+  return Boolean(
+    value &&
+    !Array.isArray(value) &&
+    Array.isArray(value.plan) &&
+    typeof value.cdOffset === 'bigint' &&
+    typeof value.totalBytes === 'bigint'
+  );
+}
+
+function findFirstOverlappingIndex(plan, rStart) {
+  let lo = 0;
+  let hi = plan.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (plan[mid].endOffset <= rStart) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+async function waitForSiblingRanges(siblings, res, signal) {
+  if (siblings.length === 0 || signal.aborted) return;
+  const allDone = Promise.all(siblings);
+  await new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      res.off('close', done);
+      resolve();
+    };
+    res.on('close', done);
+    allDone.then(done, done);
+  });
 }
 
 function parseSingleByteRange(rangeHeader, totalBytes) {
@@ -467,12 +652,18 @@ function sliceForRange(buf, bufStart, rangeStart, rangeEnd) {
  * Streams an uncompressed STORED ZIP with exact Content-Length, Accept-Ranges: bytes,
  * hardware-accelerated CRC-32, coalesced small-file writes, and 206 byte-range support.
  */
-async function streamStoredZipResponse(entries, req, res) {
+async function streamStoredZipResponse(entriesOrPlan, req, res) {
   if (!HAS_NATIVE_CRC32) {
     throw new Error('zlib.crc32 unavailable on this Node runtime');
   }
 
-  const { plan, cdOffset, totalBytes } = buildStoredZipPlan(entries);
+  const zipPlan = isStoredZipPlan(entriesOrPlan)
+    ? entriesOrPlan
+    : buildStoredZipPlan(entriesOrPlan);
+  if (!zipPlan.activeRanges) {
+    zipPlan.activeRanges = new Set();
+  }
+  const { plan, cdOffset, totalBytes } = zipPlan;
   const rangeSpec = req && req.headers ? parseSingleByteRange(req.headers.range, totalBytes) : null;
 
   if (rangeSpec && rangeSpec.invalid) {
@@ -519,65 +710,174 @@ async function streamStoredZipResponse(entries, req, res) {
   try {
     if (rangeSpec) {
       const { start: rStart, end: rEnd } = rangeSpec;
-      for (const item of plan) {
-        if (signal.aborted) break;
-        if (item.endOffset <= rStart) continue;
-        if (item.offset > rEnd) break;
+      let resolveRangeToken = null;
+      const rangeToken = {
+        rStart,
+        rEnd,
+        promise: new Promise((resolve) => {
+          resolveRangeToken = resolve;
+        }),
+      };
+      let rangeTokenActive = true;
+      const finishRangeToken = () => {
+        if (!rangeTokenActive) return;
+        rangeTokenActive = false;
+        zipPlan.activeRanges.delete(rangeToken);
+        if (resolveRangeToken) resolveRangeToken();
+      };
+      zipPlan.activeRanges.add(rangeToken);
 
-        if (rStart < item.dataStart && rEnd >= item.offset) {
-          const lfh = buildLocalFileHeader(item);
-          const part = sliceForRange(lfh, item.offset, rStart, rEnd);
-          await writeCoalesced(part);
-        }
-
-        if (item.sizeNum > 0 && rStart < item.dataEnd && rEnd >= item.dataStart) {
-          const fStart = rStart > item.dataStart ? Number(rStart - item.dataStart) : 0;
-          const fEnd = rEnd < item.dataEnd - 1n ? Number(rEnd - item.dataStart) : item.sizeNum - 1;
-          await flushCoalesced();
-          const rs = fs.createReadStream(item.fullPath, {
-            start: fStart,
-            end: fEnd,
-            highWaterMark: ZIP_STREAM_HWM,
-          });
-          activeReadStream = rs;
-          let streamedBytes = 0;
-          const expected = fEnd - fStart + 1;
-          for await (const chunk of rs) {
-            if (signal.aborted) break;
-            streamedBytes += chunk.length;
-            await writeWithBackpressure(res, chunk, signal);
+      try {
+        const firstIdx = findFirstOverlappingIndex(plan, rStart);
+        const rangePrefetch = new Map();
+        let nextPrefetchIdx = firstIdx;
+        const pumpRangePrefetch = () => {
+          while (
+            rangePrefetch.size < STORED_PREFETCH_CONCURRENCY &&
+            nextPrefetchIdx < plan.length &&
+            !signal.aborted
+          ) {
+            const idx = nextPrefetchIdx++;
+            const candidate = plan[idx];
+            if (candidate.offset > rEnd) break;
+            if (
+              candidate.sizeNum > 0 &&
+              candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES &&
+              rStart <= candidate.dataStart &&
+              rEnd >= candidate.dataEnd - 1n
+            ) {
+              const p = fs.promises.readFile(candidate.fullPath).then((buf) => {
+                if (buf.length !== candidate.sizeNum) {
+                  throw new Error(`Entry size changed during ZIP range stream: ${candidate.fullPath}`);
+                }
+                const crc = zlib.crc32(buf) >>> 0;
+                return { buf, crc };
+              });
+              p.catch(() => {});
+              rangePrefetch.set(idx, p);
+            }
           }
-          activeReadStream = null;
+        };
+
+        pumpRangePrefetch();
+
+        for (let idx = firstIdx; idx < plan.length; idx++) {
           if (signal.aborted) break;
-          if (streamedBytes !== expected) {
-            throw new Error(`Entry size changed during ZIP range stream: ${item.fullPath}`);
+          const item = plan[idx];
+          if (item.offset > rEnd) break;
+
+          if (rStart < item.dataStart && rEnd >= item.offset) {
+            const lfh = buildLocalFileHeader(item);
+            const part = sliceForRange(lfh, item.offset, rStart, rEnd);
+            await writeCoalesced(part);
+          }
+
+          if (item.sizeNum > 0 && rStart < item.dataEnd && rEnd >= item.dataStart) {
+            const fStart = rStart > item.dataStart ? Number(rStart - item.dataStart) : 0;
+            const fEnd = rEnd < item.dataEnd - 1n ? Number(rEnd - item.dataStart) : item.sizeNum - 1;
+            const isFullEntry = fStart === 0 && fEnd === item.sizeNum - 1;
+
+            if (rangePrefetch.has(idx)) {
+              const prefetched = await rangePrefetch.get(idx);
+              rangePrefetch.delete(idx);
+              pumpRangePrefetch();
+              if (signal.aborted) break;
+              recordEntryCrc(item, prefetched.crc);
+              await writeCoalesced(prefetched.buf);
+            } else {
+              pumpRangePrefetch();
+              const expected = fEnd - fStart + 1;
+              if (expected >= COALESCE_WRITE_BYTES) {
+                await flushCoalesced();
+              }
+              const rs = fs.createReadStream(item.fullPath, {
+                start: fStart,
+                end: fEnd,
+                highWaterMark: ZIP_STREAM_HWM,
+              });
+              activeReadStream = rs;
+              let streamedBytes = 0;
+              let sliceCrc = 0;
+              for await (const chunk of rs) {
+                if (signal.aborted) break;
+                sliceCrc = zlib.crc32(chunk, sliceCrc);
+                streamedBytes += chunk.length;
+                await writeCoalesced(chunk);
+              }
+              activeReadStream = null;
+              if (signal.aborted) break;
+              if (streamedBytes !== expected) {
+                throw new Error(`Entry size changed during ZIP range stream: ${item.fullPath}`);
+              }
+              if (isFullEntry) {
+                recordEntryCrc(item, sliceCrc >>> 0);
+              } else {
+                recordEntryCrcSlice(item, fStart, fEnd, sliceCrc >>> 0);
+              }
+            }
+          } else {
+            pumpRangePrefetch();
+          }
+
+          if (rStart < item.endOffset && rEnd >= item.dataEnd) {
+            if (item.sizeNum > 0 && !item.crcComputed) {
+              // Wait for any strictly earlier active sibling ranges covering this split entry
+              // so their inline CRC slices can be combined without re-reading the file from disk.
+              const earlierSiblings = [];
+              for (const active of zipPlan.activeRanges) {
+                if (
+                  active !== rangeToken &&
+                  active.rStart < rStart &&
+                  active.rEnd >= item.dataStart
+                ) {
+                  earlierSiblings.push(active.promise);
+                }
+              }
+              if (earlierSiblings.length > 0) {
+                await waitForSiblingRanges(earlierSiblings, res, signal);
+              }
+              if (signal.aborted) break;
+              if (!item.crcComputed) {
+                const crc = await computeEntryCrcAsync(item);
+                recordEntryCrc(item, crc);
+              }
+            }
+            const dd = buildDataDescriptor(item);
+            const part = sliceForRange(dd, item.dataEnd, rStart, rEnd);
+            await writeCoalesced(part);
           }
         }
 
-        if (rStart < item.endOffset && rEnd >= item.dataEnd) {
-          if (item.sizeNum > 0 && item.crc === 0) {
-            item.crc = await computeEntryCrcAsync(item);
-          }
-          const dd = buildDataDescriptor(item);
-          const part = sliceForRange(dd, item.dataEnd, rStart, rEnd);
-          await writeCoalesced(part);
-        }
-      }
+        // Mark this range's data streaming finished BEFORE waiting on sibling ranges at cdOffset
+        // so concurrent ranges can never deadlock.
+        finishRangeToken();
 
-      if (!signal.aborted && rEnd >= cdOffset) {
-        await populatePlanCrcs(plan, signal);
+        if (!signal.aborted && rEnd >= cdOffset) {
+          if (zipPlan.activeRanges.size > 0) {
+            const siblings = [];
+            for (const active of zipPlan.activeRanges) {
+              siblings.push(active.promise);
+            }
+            await waitForSiblingRanges(siblings, res, signal);
+          }
+          if (!signal.aborted) {
+            await populatePlanCrcs(plan, signal);
+          }
+          if (!signal.aborted) {
+            const footer = buildCentralDirectoryBuffer(plan);
+            const part = sliceForRange(footer, cdOffset, rStart, rEnd);
+            await writeCoalesced(part);
+          }
+        }
+
         if (!signal.aborted) {
-          const footer = buildCentralDirectoryBuffer(plan);
-          const part = sliceForRange(footer, cdOffset, rStart, rEnd);
-          await writeCoalesced(part);
+          await flushCoalesced();
+          res.end();
         }
+        return;
+      } finally {
+        finishRangeToken();
       }
-
-      if (!signal.aborted) {
-        await flushCoalesced();
-        res.end();
-      }
-      return;
     }
 
     // Sliding-window parallel prefetch for <=2MB files eliminates thousands of sequential open/read stalls
@@ -643,13 +943,7 @@ async function streamStoredZipResponse(entries, req, res) {
           }
         }
       }
-      item.crc = crc >>> 0;
-      if (item.sizeNum > 0) {
-        const cacheKey = `${item.fullPath}:${item.sizeNum}:${item.mtimeMs || 0}`;
-        if (ENTRY_CRC_CACHE.size < MAX_ENTRY_CRC_CACHE) {
-          ENTRY_CRC_CACHE.set(cacheKey, item.crc);
-        }
-      }
+      recordEntryCrc(item, crc >>> 0);
       const dd = buildDataDescriptor(item);
       await writeCoalesced(dd);
     }
@@ -901,6 +1195,8 @@ module.exports = {
   isCompressiblePath,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
+  crc32Combine,
+  computeEntryCrcAsync,
   streamStoredZipResponse,
   streamCompressedZipResponse,
 };

@@ -5,12 +5,15 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
 const {
   HAS_NATIVE_CRC32,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
+  crc32Combine,
+  computeEntryCrcAsync,
   streamStoredZipResponse,
   streamCompressedZipResponse,
 } = require('../lib/fastZip');
@@ -287,6 +290,195 @@ describe('Fast Stored ZIP Streamer', () => {
       assert.equal(badRangeRes.status, 416);
     } finally {
       await new Promise((r) => srv.close(r));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns identical deterministic archiveName order across 10 concurrent collectArchiveEntriesAsync runs on 5,000 files in 10 subdirectories', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-detzip-test-'));
+    const srcDir = path.join(tmpDir, 'many');
+    try {
+      for (let d = 0; d < 10; d++) {
+        const sub = path.join(srcDir, `dir_${String(d).padStart(2, '0')}`);
+        fs.mkdirSync(sub, { recursive: true });
+        for (let f = 0; f < 500; f++) {
+          fs.writeFileSync(path.join(sub, `file_${String(f).padStart(4, '0')}.txt`), `x${d}-${f}`);
+        }
+      }
+
+      const runs = await Promise.all(
+        Array.from({ length: 10 }, () => collectArchiveEntriesAsync(srcDir, 'many'))
+      );
+
+      assert.equal(runs[0].length, 5000);
+      const baselineNames = runs[0].map((e) => e.archiveName);
+      for (let i = 1; i < runs.length; i++) {
+        assert.deepEqual(
+          runs[i].map((e) => e.archiveName),
+          baselineNames,
+          `Run ${i} returned a different archiveName order`
+        );
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('combines CRC-32 values across arbitrary multi-part splits identically to zlib.crc32', () => {
+    const payload = crypto.randomBytes(131072 + 137);
+    const fullCrc = zlib.crc32(payload) >>> 0;
+
+    // 2-way split
+    const mid = 51329;
+    const c1 = zlib.crc32(payload.subarray(0, mid)) >>> 0;
+    const c2 = zlib.crc32(payload.subarray(mid)) >>> 0;
+    assert.equal(crc32Combine(c1, c2, payload.length - mid), fullCrc);
+
+    // 6-way split
+    const step = Math.ceil(payload.length / 6);
+    let acc = 0;
+    for (let i = 0; i < 6; i++) {
+      const start = i * step;
+      const end = Math.min(payload.length, start + step);
+      const slice = payload.subarray(start, end);
+      const sliceCrc = zlib.crc32(slice) >>> 0;
+      acc = i === 0 ? sliceCrc : crc32Combine(acc, sliceCrc, slice.length);
+    }
+    assert.equal(acc, fullCrc);
+
+    // Zero-length second part
+    assert.equal(crc32Combine(fullCrc, 0, 0), fullCrc);
+  });
+
+  it('deduplicates concurrent computeEntryCrcAsync calls with single-flight in-flight sharing', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-crcsf-test-'));
+    const filePath = path.join(tmpDir, 'shared.bin');
+    const content = crypto.randomBytes(512 * 1024);
+    fs.writeFileSync(filePath, content);
+    const st = fs.lstatSync(filePath);
+    const expectedCrc = zlib.crc32(content) >>> 0;
+
+    let openStreams = 0;
+    const origCreateReadStream = fs.createReadStream;
+    const mock = t.mock.method(fs, 'createReadStream', (...args) => {
+      openStreams++;
+      return origCreateReadStream.apply(fs, args);
+    });
+
+    try {
+      const items = Array.from({ length: 6 }, () => ({
+        fullPath: filePath,
+        sizeNum: st.size,
+        mtimeMs: st.mtimeMs,
+        crc: 0,
+        crcComputed: false,
+      }));
+      const results = await Promise.all(items.map((it) => computeEntryCrcAsync(it)));
+      for (const crc of results) {
+        assert.equal(crc, expectedCrc);
+      }
+      assert.equal(openStreams, 1, `Expected 1 ReadStream via single-flight deduplication, got ${openStreams}`);
+    } finally {
+      mock.mock.restore();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('streams 6-channel parallel ranges with inline CRC-32 and small-file prefetch at <=1.05x disk read amplification for >4,096 files and large split files', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-parzip-test-'));
+
+    async function runSixChannelCheck(srcDir, prefix) {
+      const entries = await collectArchiveEntriesAsync(srcDir, prefix);
+      const rawTotalBytes = entries.reduce((sum, e) => sum + e.size, 0);
+      const sharedPlan = buildStoredZipPlan(entries);
+      const totalLen = Number(sharedPlan.totalBytes);
+
+      let bytesReadFromDisk = 0;
+      let readFileCalls = 0;
+      const origCreateReadStream = fs.createReadStream;
+      const origReadFile = fs.promises.readFile;
+
+      const rsMock = t.mock.method(fs, 'createReadStream', (p, opts) => {
+        const rs = origCreateReadStream.call(fs, p, opts);
+        rs.on('data', (chunk) => {
+          bytesReadFromDisk += chunk.length;
+        });
+        return rs;
+      });
+      const rfMock = t.mock.method(fs.promises, 'readFile', async (p, ...rest) => {
+        readFileCalls++;
+        const buf = await origReadFile.call(fs.promises, p, ...rest);
+        bytesReadFromDisk += buf.length;
+        return buf;
+      });
+
+      const srv = http.createServer(async (req, res) => {
+        res.setHeader('Content-Type', 'application/zip');
+        await streamStoredZipResponse(sharedPlan, req, res);
+      });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      const port = srv.address().port;
+
+      try {
+        const sliceSize = Math.ceil(totalLen / 6);
+        const ranges = Array.from({ length: 6 }, (_, i) => {
+          const start = i * sliceSize;
+          const end = Math.min(totalLen - 1, start + sliceSize - 1);
+          return { start, end };
+        });
+
+        const parts = await Promise.all(
+          ranges.map(async ({ start, end }) => {
+            const r = await fetch(`http://127.0.0.1:${port}/`, {
+              headers: { Range: `bytes=${start}-${end}` },
+            });
+            assert.equal(r.status, 206);
+            assert.equal(r.headers.get('content-range'), `bytes ${start}-${end}/${totalLen}`);
+            return Buffer.from(await r.arrayBuffer());
+          })
+        );
+
+        const zipBuf = Buffer.concat(parts);
+        assert.equal(zipBuf.length, totalLen);
+
+        const outZip = path.join(tmpDir, `${prefix}.zip`);
+        fs.writeFileSync(outZip, zipBuf);
+        const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
+        assert.match(unzipOut, /No errors detected/);
+
+        const amplification = bytesReadFromDisk / rawTotalBytes;
+        assert.ok(
+          amplification <= 1.05,
+          `Expected disk read amplification <= 1.05x for ${prefix}, got ${amplification.toFixed(3)}x (${bytesReadFromDisk}/${rawTotalBytes})`
+        );
+        return { amplification, readFileCalls };
+      } finally {
+        rsMock.mock.restore();
+        rfMock.mock.restore();
+        await new Promise((r) => srv.close(r));
+      }
+    }
+
+    try {
+      // 1. >4,096 small files (exceeds MAX_ENTRY_CRC_CACHE)
+      const smallDir = path.join(tmpDir, 'small4500');
+      fs.mkdirSync(smallDir, { recursive: true });
+      const samplePayload = Buffer.alloc(1024, 0x61);
+      for (let i = 0; i < 4500; i++) {
+        samplePayload.writeUInt32LE(i, 0);
+        fs.writeFileSync(path.join(smallDir, `f_${String(i).padStart(4, '0')}.bin`), samplePayload);
+      }
+      const smallRes = await runSixChannelCheck(smallDir, 'small4500');
+      assert.ok(smallRes.readFileCalls >= 4400, `Expected small-file readFile prefetch in range mode, got ${smallRes.readFileCalls} calls`);
+
+      // 2. Large files that get split across the 6 parallel ranges
+      const largeDir = path.join(tmpDir, 'largefiles');
+      fs.mkdirSync(largeDir, { recursive: true });
+      for (let i = 0; i < 3; i++) {
+        fs.writeFileSync(path.join(largeDir, `chunk_${i}.bin`), crypto.randomBytes(4 * 1024 * 1024));
+      }
+      await runSixChannelCheck(largeDir, 'largefiles');
+    } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
