@@ -45,6 +45,43 @@ const CODE_EXTS = new Set([
   'yml', 'yaml', 'csv', 'log', 'sh', 'sql', 'env', 'ini', 'toml', 'rs', 'go', 'java', 'cpp', 'c', 'h',
 ]);
 const PDF_EXTS = new Set(['pdf']);
+const PREVIEW_MAX_BYTES = 262144;
+const PREVIEW_MAX_CHARS = 250000;
+const PREVIEW_TRUNCATED_SUFFIX = '\n\n... [Preview truncated at 250 KB]';
+
+function isEmptyFileRangeResponse(status: number, contentRange: string | null): boolean {
+  return status === 416 && /^bytes\s+\*\/0$/i.test((contentRange || '').trim());
+}
+
+function decodeBoundedTextPreview(
+  buffer: ArrayBuffer,
+  status: number,
+  contentRange: string | null,
+  expectedFileSize?: number
+): string {
+  const bytes = new Uint8Array(buffer);
+  let isPartialRange = false;
+
+  if (status === 206) {
+    const match = (contentRange || '').trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+    if (match && match[3] !== '*') {
+      const rangeEnd = Number(match[2]);
+      const totalSize = Number(match[3]);
+      isPartialRange = rangeEnd + 1 < totalSize;
+    } else if (typeof expectedFileSize === 'number' && expectedFileSize > bytes.byteLength) {
+      isPartialRange = true;
+    }
+  }
+
+  const decoder = new TextDecoder('utf-8');
+  const decoded = isPartialRange
+    ? decoder.decode(bytes, { stream: true })
+    : decoder.decode(bytes);
+
+  const wasTruncated = isPartialRange || decoded.length > PREVIEW_MAX_CHARS;
+  const clipped = decoded.length > PREVIEW_MAX_CHARS ? decoded.slice(0, PREVIEW_MAX_CHARS) : decoded;
+  return wasTruncated ? clipped + PREVIEW_TRUNCATED_SUFFIX : clipped;
+}
 
 export function isPreviewableFile(name: string, isDirectory?: boolean): boolean {
   if (isDirectory) return false;
@@ -104,18 +141,30 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     if (!file || kind !== 'code') return;
 
     let cancelled = false;
+    const controller = new AbortController();
     setTextLoading(true);
     const rawUrl = file.path.replace('/api/files/', '/api/files-raw/');
-    fetch(serverUrl(rawUrl), { headers: getAuthHeaders() })
+    const headers: Record<string, string> = { ...getAuthHeaders() };
+    if (file.size > 0) {
+      headers.Range = `bytes=0-${PREVIEW_MAX_BYTES - 1}`;
+    }
+
+    fetch(serverUrl(rawUrl), { headers, signal: controller.signal })
       .then(async (res) => {
+        const contentRange = res.headers.get('content-range');
+        if (isEmptyFileRangeResponse(res.status, contentRange)) {
+          if (!cancelled) setTextContent('');
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const text = await res.text();
+        const buffer = await res.arrayBuffer();
         if (!cancelled) {
-          setTextContent(text.length > 250000 ? text.slice(0, 250000) + '\n\n... [Preview truncated at 250 KB]' : text);
+          setTextContent(decodeBoundedTextPreview(buffer, res.status, contentRange, file.size));
         }
       })
       .catch((err) => {
-        if (!cancelled) setTextError(err?.message || 'Unable to load preview');
+        if (cancelled || err?.name === 'AbortError') return;
+        setTextError(err?.message || 'Unable to load preview');
       })
       .finally(() => {
         if (!cancelled) setTextLoading(false);
@@ -123,8 +172,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [file?.name, kind]);
+  }, [file?.name, file?.path, file?.size, kind]);
 
   useEffect(() => {
     if (!file) return;

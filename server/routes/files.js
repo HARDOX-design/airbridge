@@ -1017,9 +1017,14 @@ function createFilesRouter(options) {
           res.setHeader('Content-Range', `bytes */${fileSize}`);
           return res.status(416).json({ error: 'Invalid Range header' });
         }
+        if (fileSize === 0) {
+          res.setHeader('Content-Range', 'bytes */0');
+          return res.status(416).json({ error: 'Range Not Satisfiable' });
+        }
         rangeStart = parseInt(match[1], 10);
-        rangeEnd = match[2] ? parseInt(match[2], 10) : fileSize - 1;
-        if (rangeStart >= fileSize || rangeEnd >= fileSize || rangeStart > rangeEnd) {
+        const parsedEnd = match[2] ? parseInt(match[2], 10) : fileSize - 1;
+        rangeEnd = Math.min(parsedEnd, fileSize - 1);
+        if (rangeStart >= fileSize || rangeStart > rangeEnd) {
           res.setHeader('Content-Range', `bytes */${fileSize}`);
           return res.status(416).json({ error: 'Range Not Satisfiable' });
         }
