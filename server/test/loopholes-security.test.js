@@ -965,6 +965,7 @@ describe('Security Loophole Regression Tests', () => {
         { path: '/api/chat/clear', body: {} },
         { path: '/api/clipboard/clear', body: {} },
         { path: '/api/open-in-finder', body: { filename: 'nonexistent_host_token_check.txt' } },
+        { path: '/api/open-url', body: { url: 'invalid-url-for-token-check' } },
       ];
 
       // 1. Omitted or invalid X-AirBridge-Host-Token must return 403 for every route
@@ -1002,7 +1003,12 @@ describe('Security Loophole Regression Tests', () => {
           },
           body: JSON.stringify(route.body),
         });
-        const expectedStatus = route.path === '/api/open-in-finder' ? 404 : 200;
+        const expectedStatus =
+          route.path === '/api/open-in-finder'
+            ? 404
+            : route.path === '/api/open-url'
+              ? 400
+              : 200;
         assert.equal(validRes.status, expectedStatus, `Expected ${expectedStatus} with valid token on ${route.path}`);
       }
 

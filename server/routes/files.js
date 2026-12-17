@@ -2300,7 +2300,7 @@ function createFilesRouter(options) {
 
   // Open URL on host browser (host-only)
   router.post('/open-url', (req, res) => {
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can open URLs in the host browser' });
     }
 
