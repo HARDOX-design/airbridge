@@ -20,6 +20,7 @@ const qrcodeTerminal = require('qrcode-terminal');
 const { StateStore } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths } = require('./lib/uploadPaths');
+const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   BOOT_HOST_SECRET,
   isHostRequest,
@@ -1168,29 +1169,19 @@ function writeOsClipboard(text) {
   } catch (_) {}
 }
 
+let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
-  readOsClipboard().then((t) => {
-    if (t) lastSyncedOsClip = t;
+  osClipboardPoller = createOsClipboardPoller({
+    readOsClipboard,
+    stateStore,
+    connectedClients,
+    broadcast,
+    getLastSyncedOsClip: () => lastSyncedOsClip,
+    setLastSyncedOsClip: (text) => {
+      lastSyncedOsClip = text;
+    },
   });
-  const osClipInterval = setInterval(async () => {
-    if (connectedClients.size === 0) return;
-    const text = await readOsClipboard();
-    if (!text || !text.trim() || text === lastSyncedOsClip) return;
-    lastSyncedOsClip = text;
-    const s = stateStore.getState();
-    if (s.roomSettings && s.roomSettings.allowClipboard === false) return;
-    const clipItem = {
-      id: 'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      text,
-      from: os.hostname().split('.')[0] || 'Host',
-      timestamp: Date.now(),
-      isUrl: /^https?:\/\//i.test(text.trim()),
-      isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
-    };
-    await stateStore.recordClipboardItem(clipItem);
-    broadcast({ type: 'clipboard_sync', payload: clipItem });
-  }, 900);
-  if (typeof osClipInterval.unref === 'function') osClipInterval.unref();
+  osClipboardPoller.start();
 }
 
 // Periodic heartbeat
@@ -1215,6 +1206,9 @@ if (heartbeatInterval.unref) {
 
 wss.on('close', () => {
   clearInterval(heartbeatInterval);
+  if (osClipboardPoller) {
+    osClipboardPoller.stop();
+  }
 });
 
 // Middleware for routes requiring Office PIN authorization
@@ -1473,4 +1467,5 @@ module.exports = {
   BOOT_HOST_SECRET,
   UPLOADS_DIR,
   ensureSelfSignedCert,
+  createOsClipboardPoller,
 };
