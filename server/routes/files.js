@@ -10,7 +10,7 @@ const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { isSafeVaultPath, isSafeVaultPathAsync, hasHiddenPathSegment } = require('../lib/uploadPaths');
-const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
+const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -629,6 +629,43 @@ function createFilesRouter(options) {
     newTransferTimestampsByIp.set(clientIp, recent);
   }
 
+  function getTransferOwner(req) {
+    const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
+    const isHost = isHostRequest(req);
+    const ownerIp = (isHost && isLoopbackAddress(clientIp)) ? 'loopback' : clientIp;
+    const deviceId = getClientDeviceId(req) || null;
+    const verifiedSession = extractVerifiedSession(req);
+    const sessionId = (verifiedSession && isCurrentSession(verifiedSession) && typeof verifiedSession.sessionId === 'string')
+      ? verifiedSession.sessionId
+      : null;
+    return {
+      clientIp,
+      ownerIp,
+      isHost,
+      deviceId,
+      sessionId,
+    };
+  }
+
+  function isTransferOwner(record, req) {
+    if (!record) return false;
+    const caller = getTransferOwner(req);
+    if (Boolean(record.isHost) !== caller.isHost) {
+      return false;
+    }
+    const recordOwnerIp = record.ownerIp || ((record.isHost && isLoopbackAddress(record.clientIp)) ? 'loopback' : record.clientIp);
+    if (recordOwnerIp !== caller.ownerIp) {
+      return false;
+    }
+    if ((record.deviceId || null) !== caller.deviceId) {
+      return false;
+    }
+    if ((record.sessionId || null) !== caller.sessionId) {
+      return false;
+    }
+    return true;
+  }
+
   setInterval(() => {
     const now = Date.now();
     for (const [id, t] of completedTransfers.entries()) {
@@ -752,6 +789,9 @@ function createFilesRouter(options) {
 
     let transfer = activeTransfers.get(safeFileId);
     if (transfer) {
+      if (!isTransferOwner(transfer, req)) {
+        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
+      }
       validateTransferMatch(transfer, meta);
       if (!transfer.targetedMeta) {
         transfer.targetedMeta = parseTargetedOptions(req.body);
@@ -765,6 +805,9 @@ function createFilesRouter(options) {
     const pendingInit = inflightTransferInits.get(safeFileId);
     if (pendingInit) {
       transfer = await pendingInit.promise;
+      if (!isTransferOwner(transfer, req)) {
+        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
+      }
       validateTransferMatch(transfer, meta);
       if (!transfer.targetedMeta) {
         transfer.targetedMeta = parseTargetedOptions(req.body);
@@ -777,6 +820,9 @@ function createFilesRouter(options) {
 
     const completed = completedTransfers.get(safeFileId);
     if (completed) {
+      if (!isTransferOwner(completed, req)) {
+        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
+      }
       if (
         completed.filename !== filename ||
         completed.totalChunks !== tChunks ||
@@ -789,7 +835,8 @@ function createFilesRouter(options) {
       return { transfer: null, completed };
     }
 
-    const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
+    const owner = getTransferOwner(req);
+    const clientIp = owner.clientIp;
     const now = Date.now();
     if (getActiveTransferCountForIp(clientIp) >= maxActiveTransfersPerIp) {
       throw createHttpError(429, 'Too many concurrent parallel uploads from this device. Please wait for active uploads to finish.');
@@ -871,6 +918,10 @@ function createFilesRouter(options) {
 
       const created = {
         clientIp,
+        ownerIp: owner.ownerIp,
+        isHost: owner.isHost,
+        deviceId: owner.deviceId,
+        sessionId: owner.sessionId,
         targetDir,
         baseName,
         partPath,
@@ -1395,6 +1446,11 @@ function createFilesRouter(options) {
         broadcastFilesUploaded([fileInfo], transfer.sender);
 
         completedTransfers.set(safeFileId, {
+          clientIp: transfer.clientIp,
+          ownerIp: transfer.ownerIp,
+          isHost: transfer.isHost,
+          deviceId: transfer.deviceId,
+          sessionId: transfer.sessionId,
           filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,
           relativePath: transfer.requestedRelativePath, fileSize: transfer.fileSize, file: fileInfo, completedAt: Date.now(),
         });
@@ -1421,7 +1477,7 @@ function createFilesRouter(options) {
       }
       const failedId = String(req.body?.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
       const failedTransfer = activeTransfers.get(failedId);
-      if (failedTransfer?.finalizing) {
+      if (failedTransfer?.finalizing && isTransferOwner(failedTransfer, req)) {
         activeTransfers.delete(failedId);
         await fs.promises.unlink(failedTransfer.partPath).catch(() => {});
       }
