@@ -650,81 +650,6 @@ function handleUpgradeRequest(req, socket, head) {
     return;
   }
 
-  let upgradeQueryId = null;
-  let upgradeQueryPin = null;
-  let upgradeQueryHostToken = null;
-  let upgradeQuerySimulatePeer = null;
-  try {
-    const urlObj = new URL(req.url, 'http://localhost');
-    upgradeQueryId = urlObj.searchParams.get('id');
-    upgradeQueryPin = urlObj.searchParams.get('pin');
-    upgradeQueryHostToken = urlObj.searchParams.get('hostToken');
-    upgradeQuerySimulatePeer = urlObj.searchParams.get('simulatePeer');
-  } catch (_) {}
-
-  const cleanUpgradeQueryId = upgradeQueryId ? String(upgradeQueryId).trim() : null;
-  const isSimulatedUpgradePeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || upgradeQuerySimulatePeer === '1';
-  const isHost = !isSimulatedUpgradePeer && (verifyPinTimingSafe(upgradeQueryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
-
-  const state = stateStore.getState();
-  if (state.officeSecurity?.enabled) {
-    let isAuthed = isHost;
-
-    if (!isHost) {
-      const lockout = getPinLockoutInfo(remoteIp);
-      if (lockout.locked) {
-        socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-    }
-
-    if (!isAuthed) {
-      const sessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
-      const upgradeSession = verifySessionToken(sessionCookie);
-      if (upgradeSession && upgradeSession.sub === 'office_user' && isCurrentSession(upgradeSession)) {
-        isAuthed = true;
-      }
-    }
-
-    if (!isAuthed) {
-      if (upgradeQueryPin !== null && upgradeQueryPin !== '') {
-        if (verifyPinTimingSafe(upgradeQueryPin, state.officeSecurity.pin)) {
-          resetPinAttempts(remoteIp);
-          isAuthed = true;
-        } else {
-          recordFailedPinAttempt(remoteIp);
-        }
-      }
-    }
-
-    if (!isAuthed) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-  }
-
-  if (!isHost && cleanUpgradeQueryId && isDeviceIdBoundToOtherIp(cleanUpgradeQueryId, remoteIp)) {
-    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-    socket.destroy();
-    return;
-  }
-
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, req);
-  });
-}
-
-server.on('upgrade', handleUpgradeRequest);
-
-// WebSocket connection handling
-wss.on('connection', (ws, req) => {
-  ws.isAlive = true;
-  ws.on('pong', () => {
-    ws.isAlive = true;
-  });
-
   let queryId = null;
   let queryName = null;
   let queryPin = null;
@@ -737,7 +662,94 @@ wss.on('connection', (ws, req) => {
     queryPin = urlObj.searchParams.get('pin');
     queryHostToken = urlObj.searchParams.get('hostToken');
     querySimulatePeer = urlObj.searchParams.get('simulatePeer');
-  } catch (e) {}
+  } catch (_) {}
+
+  const cleanQueryId = queryId ? String(queryId).trim() : null;
+  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || querySimulatePeer === '1';
+  const isHost = !isSimulatedPeer && (verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
+
+  const state = stateStore.getState();
+  if (state.officeSecurity?.enabled && !isHost) {
+    const lockout = getPinLockoutInfo(remoteIp);
+    if (lockout.locked) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+  }
+
+  const verifiedSession = verifySessionToken(getCookie(req.headers?.cookie, 'airbridge_session'));
+  const wsSession = (verifiedSession && verifiedSession.sub === 'office_user' && isCurrentSession(verifiedSession))
+    ? verifiedSession
+    : null;
+
+  let hasPinAuth = isHost || !state.officeSecurity?.enabled;
+  if (state.officeSecurity?.enabled) {
+    if (!hasPinAuth && wsSession) {
+      hasPinAuth = true;
+    }
+
+    if (!hasPinAuth) {
+      if (queryPin !== null && queryPin !== '') {
+        if (verifyPinTimingSafe(queryPin, state.officeSecurity.pin)) {
+          resetPinAttempts(remoteIp);
+          hasPinAuth = true;
+        } else {
+          recordFailedPinAttempt(remoteIp);
+        }
+      }
+    }
+
+    if (!hasPinAuth) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+  }
+
+  if (!isHost && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, remoteIp)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  const wsAuthContext = {
+    remoteIp,
+    cleanQueryId,
+    queryName,
+    isSimulatedPeer,
+    isHost,
+    wsSession,
+    hasPinAuth,
+  };
+
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.emit('connection', ws, req, wsAuthContext);
+  });
+}
+
+server.on('upgrade', handleUpgradeRequest);
+
+// WebSocket connection handling
+wss.on('connection', (ws, req, wsAuthContext) => {
+  if (!wsAuthContext || typeof wsAuthContext !== 'object') {
+    ws.close(1008, 'Missing authentication context');
+    return;
+  }
+
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
+  const {
+    remoteIp: ip,
+    cleanQueryId,
+    queryName,
+    isHost: isHostClient,
+    wsSession,
+    hasPinAuth,
+  } = wsAuthContext;
 
   const userAgent = req.headers['user-agent'] || '';
   const isAndroid = /android/i.test(userAgent);
@@ -760,28 +772,12 @@ wss.on('connection', (ws, req) => {
   else if (isIos) defaultClientName = /ipad/i.test(userAgent) ? 'iPad' : 'iPhone';
   else if (isLinuxClient) defaultClientName = 'Linux PC';
 
-  const cleanQueryId = queryId ? String(queryId).trim() : null;
   const clientId = cleanQueryId || ('dev_' + Math.random().toString(36).substring(2, 9));
   const clientName = queryName || defaultClientName;
-  const ip = getNormalizedRemoteAddress(req) || 'local';
   ws.remoteIp = ip;
 
-  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || querySimulatePeer === '1';
-  const isHostClient = !isSimulatedPeer && (verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
   const state = stateStore.getState();
-  const wsSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
-  ws.session = (wsSession && wsSession.sub === 'office_user' && isCurrentSession(wsSession)) ? wsSession : null;
-
-  if (!isHostClient && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, ip)) {
-    try {
-      ws.send(JSON.stringify({
-        type: 'device_id_conflict',
-        error: 'Device ID is bound to another IP address',
-      }));
-    } catch (_) {}
-    ws.close(4008, 'Device ID conflict');
-    return;
-  }
+  ws.session = wsSession;
 
   // Room Member Limit Enforcement (Host is never locked out; existing peers reconnecting are allowed)
   const capacityCheck = isRoomFullForDevice(clientId, isHostClient);
@@ -797,21 +793,8 @@ wss.on('connection', (ws, req) => {
     ws.close(4003, 'Room is full');
     return;
   }
-  let hasPinAuth = isHostClient || !state.officeSecurity?.enabled;
+
   let isAuthenticated = hasPinAuth;
-
-  if (!hasPinAuth) {
-    const sessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
-    if (sessionCookie && isCurrentSession(ws.session)) {
-      hasPinAuth = true;
-      isAuthenticated = true;
-    }
-  }
-
-  if (!hasPinAuth && queryPin && verifyPinTimingSafe(queryPin, state.officeSecurity?.pin)) {
-    hasPinAuth = true;
-    isAuthenticated = true;
-  }
 
   // If host requires explicit device approval:
   if (state.officeSecurity?.enabled && isAuthenticated && !isHostClient && state.officeSecurity?.requireApproval) {
@@ -919,7 +902,7 @@ wss.on('connection', (ws, req) => {
         }
 
         const clientPin = (msg.pin || '').toString().trim();
-        const msgDeviceId = msg.deviceId || queryId || clientId;
+        const msgDeviceId = msg.deviceId || cleanQueryId || clientId;
         const msgTokenSession = typeof msg.token === 'string' ? verifySessionToken(msg.token.trim()) : null;
         const activeSession =
           (ws.session && ws.session.sub === 'office_user' && isCurrentSession(ws.session))
