@@ -98,6 +98,8 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       'UPLOADS_DIR',
       'app',
       'broadcast',
+      'broadcastFilesUploaded',
+      'createOsClipboardPoller',
       'ensureSelfSignedCert',
       'server',
       'stateStore',

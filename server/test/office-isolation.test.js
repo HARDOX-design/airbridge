@@ -24,13 +24,48 @@ const {
   PENDING_APPROVAL_TTL_MS,
 } = require('../routes/office');
 
+const net = require('net');
+let loopbackAliasSupported = null;
+function supportsLoopbackAliases() {
+  if (loopbackAliasSupported !== null) return Promise.resolve(loopbackAliasSupported);
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', () => {
+      loopbackAliasSupported = false;
+      resolve(false);
+    });
+    probe.listen(0, '127.0.0.2', () => {
+      loopbackAliasSupported = true;
+      probe.close(() => resolve(true));
+    });
+  });
+}
+
+function createLoopbackAwareServer(handler) {
+  return http.createServer((req, res) => {
+    const aliasIp = req.headers['x-test-local-ip'];
+    if (typeof aliasIp === 'string' && aliasIp) {
+      delete req.headers['x-test-local-ip'];
+      Object.defineProperty(req.socket, 'remoteAddress', {
+        value: aliasIp,
+        configurable: true,
+      });
+    }
+    handler(req, res);
+  });
+}
+
 function requestJsonFromIp(port, { method = 'GET', path: reqPath, localAddress, headers = {}, body }) {
-  return new Promise((resolve, reject) => {
+  return supportsLoopbackAliases().then((canBindAlias) => new Promise((resolve, reject) => {
     const payload = body !== undefined ? JSON.stringify(body) : null;
     const reqHeaders = { ...headers };
     if (payload !== null) {
       reqHeaders['Content-Type'] = 'application/json';
       reqHeaders['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const useNativeLocal = !localAddress || localAddress === '127.0.0.1' || canBindAlias;
+    if (!useNativeLocal) {
+      reqHeaders['x-test-local-ip'] = localAddress;
     }
     const req = http.request(
       {
@@ -38,7 +73,8 @@ function requestJsonFromIp(port, { method = 'GET', path: reqPath, localAddress, 
         port,
         path: reqPath,
         method,
-        localAddress,
+        localAddress: useNativeLocal ? localAddress : undefined,
+        agent: useNativeLocal ? undefined : false,
         headers: reqHeaders,
       },
       (res) => {
@@ -59,7 +95,7 @@ function requestJsonFromIp(port, { method = 'GET', path: reqPath, localAddress, 
     req.on('error', reject);
     if (payload !== null) req.write(payload);
     req.end();
-  });
+  }));
 }
 
 describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
@@ -220,7 +256,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
   });
 
   it('enforces deviceId and deviceName length bounds on /api/office/verify-pin', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 
@@ -278,7 +314,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
   });
 
   it('enforces per-IP cap, in-place refresh, TTL pruning, and global queue cap', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 
@@ -369,7 +405,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
   });
 
   it('bounds pendingApprovalRequests in host /api/info under a 200-request flood from 127.0.0.2', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 
@@ -439,7 +475,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       })
     );
 
-    const server = http.createServer(isolatedApp);
+    const server = createLoopbackAwareServer(isolatedApp);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 

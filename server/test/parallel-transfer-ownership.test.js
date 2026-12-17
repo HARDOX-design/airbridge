@@ -1,6 +1,7 @@
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
+const net = require('net');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -42,15 +43,51 @@ function buildMultipartBody(fields, chunk, filename) {
   };
 }
 
+let loopbackAliasSupported = null;
+function supportsLoopbackAliases() {
+  if (loopbackAliasSupported !== null) return Promise.resolve(loopbackAliasSupported);
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', () => {
+      loopbackAliasSupported = false;
+      resolve(false);
+    });
+    probe.listen(0, '127.0.0.2', () => {
+      loopbackAliasSupported = true;
+      probe.close(() => resolve(true));
+    });
+  });
+}
+
+function createLoopbackAwareServer(handler) {
+  return http.createServer((req, res) => {
+    const aliasIp = req.headers['x-test-local-ip'];
+    if (typeof aliasIp === 'string' && aliasIp) {
+      delete req.headers['x-test-local-ip'];
+      Object.defineProperty(req.socket, 'remoteAddress', {
+        value: aliasIp,
+        configurable: true,
+      });
+    }
+    handler(req, res);
+  });
+}
+
 function sendHttpRequest({ host = '127.0.0.1', port, method = 'GET', path: reqPath, localAddress, headers = {}, body = null }) {
-  return new Promise((resolve, reject) => {
+  return supportsLoopbackAliases().then((canBindAlias) => new Promise((resolve, reject) => {
+    const reqHeaders = { ...headers };
+    const useNativeLocal = !localAddress || localAddress === '127.0.0.1' || canBindAlias;
+    if (!useNativeLocal) {
+      reqHeaders['x-test-local-ip'] = localAddress;
+    }
     const req = http.request({
       host,
       port,
       method,
       path: reqPath,
-      localAddress,
-      headers,
+      localAddress: useNativeLocal ? localAddress : undefined,
+      agent: useNativeLocal ? undefined : false,
+      headers: reqHeaders,
     }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
@@ -64,7 +101,7 @@ function sendHttpRequest({ host = '127.0.0.1', port, method = 'GET', path: reqPa
     req.on('error', reject);
     if (body) req.write(body);
     req.end();
-  });
+  }));
 }
 
 function postParallelChunk({
@@ -123,7 +160,7 @@ function peerHeaders(deviceId, extra = {}) {
 
 describe('Parallel Chunk Transfer Ownership', () => {
   it('blocks a different peer (different IP and deviceId) from injecting chunks or recipients and lets owner complete', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address();
 
@@ -245,7 +282,7 @@ describe('Parallel Chunk Transfer Ownership', () => {
   });
 
   it('rejects same-IP different deviceId and different-IP spoofed deviceId', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address();
 
@@ -336,7 +373,7 @@ describe('Parallel Chunk Transfer Ownership', () => {
   });
 
   it('enforces Office Mode verified session ownership on active and completed transfers', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address();
 
@@ -438,7 +475,7 @@ describe('Parallel Chunk Transfer Ownership', () => {
   });
 
   it('supports legacy clients without deviceId while blocking other IPs and simulated peers hijacking host transfers', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address();
 
@@ -560,7 +597,7 @@ describe('Parallel Chunk Transfer Ownership', () => {
   });
 
   it('allows host-originated dual-stack loopback (127.0.0.1 -> ::1) to complete', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     try {
       await new Promise((resolve, reject) => {
         server.once('error', reject);
