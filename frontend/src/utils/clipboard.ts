@@ -42,11 +42,6 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export interface CopyImageResult {
-  ok: boolean;
-  message?: string;
-}
-
 const MIME_EXTENSION_MAP: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -186,50 +181,4 @@ export function isEditableElement(target: EventTarget | null): boolean {
   return Boolean(
     target.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"]')
   );
-}
-
-/**
- * Copies an image Blob or URL to the system clipboard on secure origins (HTTPS/localhost).
- * Returns a clear fallback message on plain HTTP LAN origins where navigator.clipboard.write is unavailable.
- */
-export async function copyImageToClipboard(
-  source: Blob | string
-): Promise<CopyImageResult> {
-  if (
-    typeof window === 'undefined' ||
-    !window.isSecureContext ||
-    !navigator.clipboard ||
-    typeof navigator.clipboard.write !== 'function' ||
-    typeof ClipboardItem === 'undefined'
-  ) {
-    return {
-      ok: false,
-      message:
-        'Image copy requires HTTPS or localhost. On HTTP LAN origins, save or copy the image from the browser menu.',
-    };
-  }
-
-  try {
-    let blob: Blob;
-    if (typeof source === 'string') {
-      const response = await fetch(source);
-      if (!response.ok) {
-        return { ok: false, message: 'Failed to load image for clipboard copy.' };
-      }
-      blob = await response.blob();
-    } else {
-      blob = source;
-    }
-
-    const mimeType = blob.type || 'image/png';
-    await navigator.clipboard.write([new ClipboardItem({ [mimeType]: blob })]);
-    return { ok: true };
-  } catch (err) {
-    console.error('Image copy failed:', err);
-    return {
-      ok: false,
-      message:
-        'Browser blocked image copy. Try downloading the image or copying it via right-click.',
-    };
-  }
 }
