@@ -14,6 +14,7 @@ const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
 const { clearShareLinks, getShareLinkById, normalizeCanonicalRelPath } = require('../security/shareLinks');
 const { resetPinAttempts } = require('../security/deviceRegistry');
 const { issueDownloadToken } = require('../security/session');
+const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -450,5 +451,82 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     assert.equal(normalizeCanonicalRelPath(`///${longSlashes}///`), longSlashes);
     const elapsedMs = performance.now() - start;
     assert.ok(elapsedMs < 100, `Expected linear-time normalization, took ${elapsedMs.toFixed(2)}ms`);
+  });
+
+  it('prevents non-host peers from bypassing targeted folder, quota, and hidden-file rules via share links', async () => {
+    await withServer(async (url) => {
+      const mixedDir = path.join(UPLOADS_DIR, 'MixedTeamDir');
+      fs.mkdirSync(mixedDir, { recursive: true });
+      fs.writeFileSync(path.join(mixedDir, 'public.txt'), 'open-note');
+      fs.writeFileSync(path.join(mixedDir, 'bobs-secret.txt'), 'bob-only-secret');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'one-shot.txt'), 'one-download-only');
+      fs.writeFileSync(path.join(UPLOADS_DIR, '.hidden-secret'), 'dotfile-secret');
+
+      stateStore.setTargetedFile('MixedTeamDir/bobs-secret.txt', {
+        recipientIds: ['dev_bob'],
+        maxDownloads: null,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+      stateStore.setTargetedFile('one-shot.txt', {
+        recipientIds: ['dev_alice'],
+        maxDownloads: 1,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+      stateStore.save();
+
+      const aliceHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_alice'),
+      };
+
+      const folderBypass = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: aliceHeaders,
+        body: JSON.stringify({ path: 'MixedTeamDir' }),
+      });
+      assert.equal(folderBypass.status, 403);
+
+      const quotaBypass = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: aliceHeaders,
+        body: JSON.stringify({ path: 'one-shot.txt', singleUse: false }),
+      });
+      assert.equal(quotaBypass.status, 403);
+
+      const hiddenBypass = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ path: '.hidden-secret' }),
+      });
+      assert.equal(hiddenBypass.status, 403);
+
+      const bobAllowedFolder = path.join(UPLOADS_DIR, 'BobOwnedDir');
+      fs.mkdirSync(bobAllowedFolder, { recursive: true });
+      fs.writeFileSync(path.join(bobAllowedFolder, 'shareable.txt'), 'ok-to-share');
+      stateStore.setTargetedFile('BobOwnedDir/shareable.txt', {
+        recipientIds: ['dev_bob'],
+        maxDownloads: null,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+      stateStore.save();
+
+      const bobHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_bob'),
+      };
+      const bobFolderShare = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: bobHeaders,
+        body: JSON.stringify({ path: 'BobOwnedDir' }),
+      });
+      assert.equal(bobFolderShare.status, 201);
+    });
   });
 });

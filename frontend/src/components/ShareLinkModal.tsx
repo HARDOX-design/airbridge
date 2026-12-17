@@ -299,7 +299,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-colors ${
                 !useHttps
                   ? 'bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
-                  : 'text-[#64748B] dark:text-zinc-400 hover:text-[#0F172A] dark:hover:text-zinc-200'
+                  : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
               }`}
             >
               HTTP
@@ -311,7 +311,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               className={`inline-flex items-center gap-1 px-3 py-1 rounded-md text-[11px] font-semibold transition-colors ${
                 useHttps
                   ? 'bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
-                  : 'text-[#64748B] dark:text-zinc-400 hover:text-[#0F172A] dark:hover:text-zinc-200'
+                  : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
               }`}
             >
               <Lock className="w-3 h-3" />
@@ -375,7 +375,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         {error && (
           <div
             role="alert"
-            className="w-full px-3 py-2 rounded-lg text-xs bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400"
+            className="w-full px-3 py-2 rounded-lg text-xs bg-rose-500/10 border border-rose-500/25 text-ab-statusDanger"
           >
             {error}
           </div>
@@ -406,7 +406,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     className={`px-2.5 py-1 rounded-md text-[11px] transition-colors ${
                       active
                         ? 'font-semibold bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
-                        : 'font-medium text-[#64748B] dark:text-zinc-400 hover:text-[#0F172A] dark:hover:text-zinc-200'
+                        : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
                     }`}
                   >
                     {opt.label}
@@ -457,7 +457,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     type="button"
                     disabled={isUpdating}
                     onClick={() => void applySettings({ expiresIn, requirePin: true, singleUse })}
-                    className="text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors disabled:opacity-50"
+                    className="text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
                     title="Regenerate PIN"
                     aria-label="Regenerate PIN"
                   >
@@ -503,7 +503,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           type="button"
           disabled={!link || isLoading || isRevoking}
           onClick={() => void handleRevoke()}
-          className="apple-press px-3.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 text-xs font-medium transition-colors disabled:opacity-40"
+          className="apple-press px-3.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-ab-statusDanger hover:bg-rose-500/20 text-xs font-medium transition-colors disabled:opacity-40"
         >
           {isRevoking ? 'Revoking…' : 'Revoke Link'}
         </button>

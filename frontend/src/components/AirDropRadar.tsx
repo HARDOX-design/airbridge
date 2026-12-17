@@ -282,7 +282,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onOpenCameraSnap ? onOpenCameraSnap() : cameraInputRef.current?.click();
+                    if (onOpenCameraSnap) {
+                      onOpenCameraSnap();
+                    } else {
+                      cameraInputRef.current?.click();
+                    }
                   }}
                   className="ab-btn ab-btn-ghost text-xs h-9 px-4"
                 >

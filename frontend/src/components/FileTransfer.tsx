@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -29,11 +29,14 @@ import {
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
-import { FolderBrowser, type OpenedFolderState } from './FolderBrowser';
+import { type OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
-import { ShareLinkModal, type ShareLinkTarget } from './ShareLinkModal';
+import { type ShareLinkTarget } from './ShareLinkModal';
+
+const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
+const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
 import { InteractiveSurface } from './InteractiveSurface';
 import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders, ensureDownloadToken } from '../utils/device';
@@ -876,22 +879,24 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Folder Browser (extracted self-contained component) */}
       {openedFolder ? (
-        <FolderBrowser
-          key={openedFolder.name}
-          folder={openedFolder}
-          downloadingName={downloadingName}
-          downloadProgress={downloadProgress}
-          localDownloadTimings={localDownloadTimings}
-          onBack={() => setOpenedFolder(null)}
-          onUpdateFolder={setOpenedFolder}
-          onDownload={handleSafeDownload}
-          onPreviewFile={setPreviewFile}
-          onDecryptFile={(target) => {
-            setDecryptError('');
-            setDecryptTarget(target);
-          }}
-          onShareFile={(target) => setShareTarget(target)}
-        />
+        <Suspense fallback={null}>
+          <FolderBrowser
+            key={openedFolder.name}
+            folder={openedFolder}
+            downloadingName={downloadingName}
+            downloadProgress={downloadProgress}
+            localDownloadTimings={localDownloadTimings}
+            onBack={() => setOpenedFolder(null)}
+            onUpdateFolder={setOpenedFolder}
+            onDownload={handleSafeDownload}
+            onPreviewFile={setPreviewFile}
+            onDecryptFile={(target) => {
+              setDecryptError('');
+              setDecryptTarget(target);
+            }}
+            onShareFile={(target) => setShareTarget(target)}
+          />
+        </Suspense>
       ) : filteredFiles.length === 0 ? (
         <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -1285,12 +1290,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast={showToast}
       />
 
-      <ShareLinkModal
-        target={shareTarget}
-        onClose={() => setShareTarget(null)}
-        serverInfo={serverInfo}
-        showToast={showToast}
-      />
+      {shareTarget && (
+        <Suspense fallback={null}>
+          <ShareLinkModal
+            target={shareTarget}
+            onClose={() => setShareTarget(null)}
+            serverInfo={serverInfo}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         isOpen={!!deleteTarget}

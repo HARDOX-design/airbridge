@@ -345,6 +345,22 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       assert.ok(elapsedMs < 2000, `Expected linear-time filename sanitization, took ${elapsedMs.toFixed(1)}ms`);
       const disposition = redosRes.headers.get('content-disposition') || '';
       assert.ok(disposition.includes(`filename="a${'_'.repeat(119)}.zip"`), `Unexpected Content-Disposition: ${disposition}`);
+
+      // 7. Reject dot-prefixed hidden files and .part staging paths inside vault -> 403
+      fs.writeFileSync(path.join(UPLOADS_DIR, '.hidden-secret'), 'secret');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'album', '.partial.part'), 'chunk');
+      const hiddenRootRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
+        method: 'POST',
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ paths: ['.hidden-secret'] }),
+      });
+      assert.equal(hiddenRootRes.status, 403);
+      const hiddenNestedRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
+        method: 'POST',
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ paths: ['album/.partial.part'] }),
+      });
+      assert.equal(hiddenNestedRes.status, 403);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

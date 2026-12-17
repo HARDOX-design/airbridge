@@ -21,5 +21,16 @@ export default defineConfig({
   build: {
     outDir: '../server/public',
     emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-motion', test: /node_modules\/framer-motion/ },
+            { name: 'vendor-icons', test: /node_modules\/lucide-react/ },
+            { name: 'vendor-qr', test: /node_modules\/(qrcode|qrcode\.react)/ },
+          ],
+        },
+      },
+    },
   },
 })

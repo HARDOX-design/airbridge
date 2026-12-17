@@ -2,7 +2,9 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const rateLimit = require('express-rate-limit');
-const { isSafeVaultPath } = require('../security/vaultPaths');
+const { isSafeVaultPathAsync } = require('../security/vaultPaths');
+const { hasHiddenPathSegment } = require('../lib/uploadPaths');
+const { collectArchiveEntriesAsync } = require('../lib/fastZip');
 const {
   isHostRequest,
   getNormalizedRemoteAddress,
@@ -45,7 +47,7 @@ async function computeDirectoryStats(dirPath, rootDir) {
         continue;
       }
       const fullPath = path.join(current, entry.name);
-      if (!isSafeVaultPath(rootDir, fullPath)) continue;
+      if (!(await isSafeVaultPathAsync(rootDir, fullPath))) continue;
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         stack.push(fullPath);
@@ -64,7 +66,7 @@ async function computeDirectoryStats(dirPath, rootDir) {
   return { totalSize, fileCount };
 }
 
-function resolveVaultTarget(uploadsDir, rawRelPath) {
+async function resolveVaultTarget(uploadsDir, rawRelPath) {
   const ROOT = path.resolve(uploadsDir);
   if (typeof rawRelPath !== 'string' || !rawRelPath.trim()) {
     return { ok: false, status: 400, error: 'Target path is required' };
@@ -73,16 +75,22 @@ function resolveVaultTarget(uploadsDir, rawRelPath) {
   if (normalizedInput.includes('\0') || normalizedInput.startsWith('/') || /(^|\/)\.\.(\/|$)/.test(normalizedInput)) {
     return { ok: false, status: 403, error: 'Invalid path' };
   }
+  if (hasHiddenPathSegment(normalizedInput)) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
   const cleanRel = normalizeCanonicalRelPath(path.posix.normalize(normalizedInput));
   if (!cleanRel || cleanRel === '.' || cleanRel.startsWith('..')) {
     return { ok: false, status: 403, error: 'Invalid path' };
+  }
+  if (hasHiddenPathSegment(cleanRel)) {
+    return { ok: false, status: 403, error: 'Forbidden' };
   }
   const fullPath = path.resolve(ROOT, cleanRel);
   const rel = path.relative(ROOT, fullPath);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || fullPath === ROOT || !fullPath.startsWith(ROOT + path.sep)) {
     return { ok: false, status: 403, error: 'Access denied: Invalid path' };
   }
-  if (!isSafeVaultPath(ROOT, fullPath)) {
+  if (!(await isSafeVaultPathAsync(ROOT, fullPath))) {
     return { ok: false, status: 403, error: 'Forbidden: symbolic links are not allowed', symlinkBlocked: true };
   }
   return {
@@ -112,7 +120,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
   router.post('/', async (req, res) => {
     const body = req.body || {};
     const rawPath = typeof body.path === 'string' ? body.path : '';
-    const resolved = resolveVaultTarget(UPLOADS_DIR, rawPath);
+    const resolved = await resolveVaultTarget(UPLOADS_DIR, rawPath);
     if (!resolved.ok) {
       if (resolved.symlinkBlocked) {
         recordSecurityEvent('symlink_blocked', {
@@ -140,10 +148,27 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
     const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
     const isHost = isHostRequest(req) && !isSimulatedPeer;
 
-    if (!isHost && !stat.isDirectory()) {
-      const access = isClientPermittedForFile(req, stateStore, resolved.relPath);
-      if (!access.permitted) {
-        return res.status(403).json({ error: access.reason || 'Forbidden' });
+    if (!isHost) {
+      if (stat.isDirectory()) {
+        const entries = await collectArchiveEntriesAsync(resolved.fullPath, '');
+        for (const entry of entries) {
+          const entryRel = path.relative(resolved.ROOT, entry.fullPath).replace(/\\/g, '/');
+          const entryAccess = isClientPermittedForFile(req, stateStore, entryRel);
+          if (!entryAccess.permitted) {
+            return res.status(403).json({ error: entryAccess.reason || 'Folder contains restricted targeted files' });
+          }
+          if (entryAccess.targetInfo && (entryAccess.targetInfo.maxDownloads || entryAccess.targetInfo.expiresAt)) {
+            return res.status(403).json({ error: 'Folder contains limited or expiring targeted files that cannot be shared via public link' });
+          }
+        }
+      } else {
+        const access = isClientPermittedForFile(req, stateStore, resolved.relPath);
+        if (!access.permitted) {
+          return res.status(403).json({ error: access.reason || 'Forbidden' });
+        }
+        if (access.targetInfo && (access.targetInfo.maxDownloads || access.targetInfo.expiresAt)) {
+          return res.status(403).json({ error: 'Limited or expiring targeted files cannot be re-shared via public link' });
+        }
       }
     }
 
@@ -224,7 +249,7 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
 
   const verifyPinLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 20,
+    limit: 20,
     standardHeaders: true,
     legacyHeaders: false,
     validate: { trustProxy: false },
@@ -232,7 +257,7 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
   });
 
   async function validateLiveTarget(link, req) {
-    const resolved = resolveVaultTarget(UPLOADS_DIR, link.relPath);
+    const resolved = await resolveVaultTarget(UPLOADS_DIR, link.relPath);
     if (!resolved.ok) {
       if (resolved.symlinkBlocked) {
         recordSecurityEvent('symlink_blocked', {

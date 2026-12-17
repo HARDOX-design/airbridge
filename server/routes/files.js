@@ -9,7 +9,7 @@ const multer = require('multer');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
-const { isSafeVaultPath, isSafeVaultPathAsync, hasHiddenPathSegment } = require('../lib/uploadPaths');
+const { isSafeVaultPathAsync, hasHiddenPathSegment } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
 const { invalidateShareLinksForPath } = require('../security/shareLinks');
 const {
@@ -541,14 +541,14 @@ function createFilesRouter(options) {
 
     if (!(await hasSufficientDiskSpace())) {
       const safeUploadsDir = path.resolve(UPLOADS_DIR);
-      req.files.forEach((f) => {
+      await Promise.all(req.files.map(async (f) => {
         if (!f || !f.path) return;
         const resolvedPath = path.resolve(f.path);
         const rel = path.relative(safeUploadsDir, resolvedPath);
         if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && resolvedPath.startsWith(safeUploadsDir + path.sep)) {
-          try { if (fs.existsSync(resolvedPath)) fs.unlinkSync(resolvedPath); } catch (_) {}
+          await fs.promises.unlink(resolvedPath).catch(() => {});
         }
-      });
+      }));
       return res.status(507).json({ error: 'Insufficient disk space on host storage' });
     }
 
@@ -567,6 +567,7 @@ function createFilesRouter(options) {
           expiresAt: targetedMeta.expiresAt,
         };
         stateStore.setTargetedFile(relFromUploads, clonedMeta);
+        invalidateShareLinksForPath(relFromUploads);
       }
 
       return {
@@ -1464,6 +1465,7 @@ function createFilesRouter(options) {
 
         if (transfer.targetedMeta && stateStore.setTargetedFile) {
           stateStore.setTargetedFile(relFromUploads, transfer.targetedMeta);
+          invalidateShareLinksForPath(relFromUploads);
           stateStore.save();
         }
 
@@ -1535,8 +1537,8 @@ function createFilesRouter(options) {
         const snapFileName = path.basename(req.file ? (req.file.path || req.file.filename || '') : '');
         const safeSnapPath = path.resolve(safeUploadsDir, snapFileName);
         const isSnapValid = snapFileName.length > 0 && safeSnapPath.startsWith(safeUploadsDir + path.sep);
-        if (isSnapValid && fs.existsSync(safeSnapPath)) {
-          try { fs.unlinkSync(safeSnapPath); } catch (_) {}
+        if (isSnapValid) {
+          await fs.promises.unlink(safeSnapPath).catch(() => {});
         }
         return res.status(507).json({ error: 'Insufficient disk space on host storage' });
       }
@@ -1545,6 +1547,7 @@ function createFilesRouter(options) {
       const targetedMeta = parseTargetedOptions(req.body);
       if (targetedMeta && stateStore.setTargetedFile) {
         stateStore.setTargetedFile(relFromUploads, targetedMeta);
+        invalidateShareLinksForPath(relFromUploads);
         stateStore.save();
       }
 
@@ -1693,46 +1696,89 @@ function createFilesRouter(options) {
     }
   });
 
+  async function resolveSafeVaultEntry(req, rawInputPath, {
+    alreadyDecoded = false,
+    invalidPathMessage = 'Forbidden',
+    notFoundMessage = 'File not found',
+    expectedType = null,
+    wrongTypeMessage = 'Invalid target type',
+    symlinkDetailPrefix = 'Vault path blocked',
+  } = {}) {
+    let reqPath;
+    if (alreadyDecoded) {
+      reqPath = String(rawInputPath || '');
+    } else {
+      try {
+        reqPath = decodeURIComponent(rawInputPath || '');
+      } catch {
+        return { ok: false, status: 400, error: 'Invalid path encoding' };
+      }
+    }
+
+    const ROOT = path.resolve(UPLOADS_DIR);
+    const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+    const fullPath = path.resolve(ROOT, cleanPath);
+    const rel = path.relative(ROOT, fullPath);
+
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fullPath.startsWith(ROOT + path.sep)) {
+      return { ok: false, status: 403, error: invalidPathMessage };
+    }
+    if (hasHiddenPathSegment(rel)) {
+      return { ok: false, status: 403, error: 'Forbidden' };
+    }
+    if (!(await isSafeVaultPathAsync(ROOT, fullPath))) {
+      recordSecurityEvent('symlink_blocked', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `${symlinkDetailPrefix}: ${cleanPath.slice(0, 80)}`,
+      });
+      return { ok: false, status: 403, error: 'Forbidden' };
+    }
+
+    let stat;
+    try {
+      stat = await fs.promises.stat(fullPath);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        return { ok: false, status: 404, error: notFoundMessage };
+      }
+      throw err;
+    }
+
+    if (expectedType === 'directory' && !stat.isDirectory()) {
+      return { ok: false, status: 400, error: wrongTypeMessage };
+    }
+    if (expectedType === 'file' && !stat.isFile()) {
+      return { ok: false, status: 400, error: wrongTypeMessage };
+    }
+
+    return {
+      ok: true,
+      ROOT,
+      fullPath,
+      rel,
+      relFromUploads: rel.replace(/\\/g, '/'),
+      stat,
+    };
+  }
+
   async function handleServeFile(req, res, { inlineSafe = false, targetRelPath = null, skipTargetedCheck = false, cacheControl = null, onConsumeDownload = null } = {}) {
     try {
-      let reqPath;
-      if (typeof targetRelPath === 'string') {
-        reqPath = targetRelPath;
-      } else {
-        try {
-          reqPath = decodeURIComponent(req.params[0] || '');
-        } catch {
-          return res.status(400).json({ error: 'Invalid path encoding' });
+      const resolved = await resolveSafeVaultEntry(
+        req,
+        typeof targetRelPath === 'string' ? targetRelPath : req.params[0],
+        {
+          alreadyDecoded: typeof targetRelPath === 'string',
+          invalidPathMessage: 'Forbidden',
+          notFoundMessage: 'File not found',
+          symlinkDetailPrefix: 'Download path blocked',
         }
-      }
-      const ROOT = path.resolve(UPLOADS_DIR);
-      const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-      const filePath = path.resolve(ROOT, cleanPath);
-      const rel = path.relative(ROOT, filePath);
-
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !filePath.startsWith(ROOT + path.sep)) {
-        return res.status(403).json({ error: 'Forbidden' });
-      }
-      if (hasHiddenPathSegment(rel)) {
-        return res.status(403).json({ error: 'Forbidden' });
-      }
-      if (!isSafeVaultPath(ROOT, filePath)) {
-        recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Download path blocked: ${cleanPath.slice(0, 80)}` });
-        return res.status(403).json({ error: 'Forbidden' });
+      );
+      if (!resolved.ok) {
+        return res.status(resolved.status).json({ error: resolved.error });
       }
 
-      let stat;
-      try {
-        stat = await fs.promises.stat(filePath);
-      } catch (err) {
-        if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-          return res.status(404).json({ error: 'File not found' });
-        }
-        throw err;
-      }
-
+      const { fullPath: filePath, relFromUploads, stat } = resolved;
       const filename = path.basename(filePath);
-      const relFromUploads = rel.replace(/\\/g, '/');
       const access = skipTargetedCheck ? { permitted: true } : isClientPermittedForFile(req, relFromUploads);
       if (!access.permitted) {
         return res.status(403).json({ error: access.reason || 'Forbidden' });
@@ -2118,8 +2164,11 @@ function createFilesRouter(options) {
         if (!relFromVault || relFromVault.startsWith('..') || path.isAbsolute(relFromVault) || !resolvedPath.startsWith(ROOT + path.sep)) {
           return res.status(403).json({ error: 'Access denied: Path traversal detected' });
         }
+        if (hasHiddenPathSegment(relFromVault)) {
+          return res.status(403).json({ error: 'Forbidden' });
+        }
 
-        if (!isSafeVaultPath(ROOT, resolvedPath)) {
+        if (!(await isSafeVaultPathAsync(ROOT, resolvedPath))) {
           recordSecurityEvent('symlink_blocked', {
             ip: getNormalizedRemoteAddress(req),
             detail: `Batch ZIP path blocked: ${relFromVault.slice(0, 80)}`,
@@ -2197,46 +2246,26 @@ function createFilesRouter(options) {
   });
 
   // Download folder as ZIP (filters targeted files per recipient)
-  router.get(/^\/download-folder\/(.*)/, (req, res) => {
-    let folderRelPath;
+  router.get(/^\/download-folder\/(.*)/, async (req, res) => {
     try {
-      folderRelPath = decodeURIComponent(req.params[0] || '');
-    } catch {
-      return res.status(400).json({ error: 'Invalid path encoding' });
+      const resolved = await resolveSafeVaultEntry(req, req.params[0], {
+        invalidPathMessage: 'Access denied: Invalid folder path',
+        notFoundMessage: 'Folder not found',
+        expectedType: 'directory',
+        wrongTypeMessage: 'Not a directory',
+        symlinkDetailPrefix: 'Folder download blocked',
+      });
+      if (!resolved.ok) {
+        return res.status(resolved.status).json({ error: resolved.error });
+      }
+      const folderPath = resolved.fullPath;
+      const folderName = path.basename(folderPath);
+      return streamZipFiltered(req, res, folderPath, folderName, true);
+    } catch (err) {
+      if (!res.headersSent) {
+        return res.status(500).json({ error: err?.message || 'Failed to stream archive' });
+      }
     }
-    const ROOT = path.resolve(UPLOADS_DIR);
-    const cleanRel = path.normalize(folderRelPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-    const folderPath = path.resolve(ROOT, cleanRel);
-    const rel = path.relative(ROOT, folderPath);
-
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
-      return res.status(403).json({ error: 'Access denied: Invalid folder path' });
-    }
-    if (hasHiddenPathSegment(rel)) {
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-    if (!isSafeVaultPath(ROOT, folderPath)) {
-      recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Folder download blocked: ${cleanRel.slice(0, 80)}` });
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-
-    if (!fs.existsSync(folderPath)) {
-      return res.status(404).json({ error: 'Folder not found' });
-    }
-
-    const stat = fs.statSync(folderPath);
-    if (!stat.isDirectory()) {
-      return res.status(400).json({ error: 'Not a directory' });
-    }
-
-    const folderName = path.basename(folderPath);
-    return streamZipFiltered(
-      req,
-      res,
-      folderPath,
-      folderName,
-      true
-    );
   });
 
   // Download all files as ZIP (filters targeted files per recipient)
@@ -2284,32 +2313,22 @@ function createFilesRouter(options) {
     }
   }
 
-  router.get(/^\/folder-manifest\/(.*)/, (req, res) => {
-    let folderRelPath;
+  router.get(/^\/folder-manifest\/(.*)/, async (req, res) => {
     try {
-      folderRelPath = decodeURIComponent(req.params[0] || '');
-    } catch {
-      return res.status(400).json({ error: 'Invalid path encoding' });
+      const resolved = await resolveSafeVaultEntry(req, req.params[0], {
+        invalidPathMessage: 'Access denied: Invalid folder path',
+        notFoundMessage: 'Folder not found',
+        expectedType: 'directory',
+        wrongTypeMessage: 'Not a directory',
+        symlinkDetailPrefix: 'Folder manifest blocked',
+      });
+      if (!resolved.ok) {
+        return res.status(resolved.status).json({ error: resolved.error });
+      }
+      return handleFolderManifest(req, res, resolved.fullPath, path.basename(resolved.fullPath), true);
+    } catch (err) {
+      return res.status(500).json({ error: err?.message || 'Failed to build folder manifest' });
     }
-    const ROOT = path.resolve(UPLOADS_DIR);
-    const cleanRel = path.normalize(folderRelPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-    const folderPath = path.resolve(ROOT, cleanRel);
-    const rel = path.relative(ROOT, folderPath);
-
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
-      return res.status(403).json({ error: 'Access denied: Invalid folder path' });
-    }
-    if (hasHiddenPathSegment(rel)) {
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-    if (!isSafeVaultPath(ROOT, folderPath)) {
-      recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Folder manifest blocked: ${cleanRel.slice(0, 80)}` });
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-    if (!fs.existsSync(folderPath)) return res.status(404).json({ error: 'Folder not found' });
-    if (!fs.statSync(folderPath).isDirectory()) return res.status(400).json({ error: 'Not a directory' });
-
-    return handleFolderManifest(req, res, folderPath, path.basename(folderPath), true);
   });
 
   router.get('/folder-manifest', (req, res) => {
@@ -2557,7 +2576,7 @@ function createFilesRouter(options) {
     }
   }
 
-  const handleRevealInFileManager = (req, res) => {
+  const handleRevealInFileManager = async (req, res) => {
     if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can reveal files in local file manager' });
     }
@@ -2573,27 +2592,20 @@ function createFilesRouter(options) {
       return res.status(403).json({ error: 'Access denied: Invalid path' });
     }
 
-    const cleanFilename = path.normalize(rawFilename).replace(/\\/g, '/').replace(/^\/+/, '');
-    const targetPath = path.resolve(ROOT, cleanFilename);
-    const rel = path.relative(ROOT, targetPath);
-
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
-      return res.status(403).json({ error: 'Access denied: Invalid path' });
+    try {
+      const resolved = await resolveSafeVaultEntry(req, rawFilename, {
+        alreadyDecoded: true,
+        invalidPathMessage: 'Access denied: Invalid path',
+        notFoundMessage: 'Target path does not exist',
+        symlinkDetailPrefix: 'Reveal path blocked',
+      });
+      if (!resolved.ok) {
+        return res.status(resolved.status).json({ error: resolved.error });
+      }
+      return openPathInSystemFileManager(resolved.fullPath, resolved.stat.isDirectory(), res);
+    } catch (err) {
+      return res.status(500).json({ error: err?.message || 'Failed to inspect target path' });
     }
-    if (hasHiddenPathSegment(rel)) {
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-    if (!isSafeVaultPath(ROOT, targetPath)) {
-      recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Reveal path blocked: ${cleanFilename.slice(0, 80)}` });
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-
-    if (!fs.existsSync(targetPath)) {
-      return res.status(404).json({ error: 'Target path does not exist' });
-    }
-
-    const isDirectory = fs.statSync(targetPath).isDirectory();
-    return openPathInSystemFileManager(targetPath, isDirectory, res);
   };
 
   router.post('/open-in-finder', handleRevealInFileManager);

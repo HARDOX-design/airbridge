@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
@@ -6,11 +6,7 @@ import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header'
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
-import { DevicePairingQR } from './components/DevicePairingQR';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
-import { UniversalClipboard } from './components/UniversalClipboard';
-import { DeviceRemoteTools } from './components/DeviceRemoteTools';
-import { PeerChat } from './components/PeerChat';
 import {
   M3AirDropIcon,
   M3ClipboardIcon,
@@ -23,15 +19,20 @@ import {
   extractFilesFromClipboardData,
   isEditableElement,
 } from './utils/clipboard';
-import { CameraRapidSnap } from './components/CameraRapidSnap';
-import { RingingModal } from './components/RingingModal';
 import { SoundEffects } from './components/SoundEffects';
-import { OnTheGoModal } from './components/OnTheGoModal';
 import { OfficeLockModal } from './components/OfficeLockModal';
-import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
-import { FolderBeamModal } from './components/FolderBeamModal';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { ShareDownloadPage } from './components/ShareDownloadPage';
+
+const DevicePairingQR = lazy(() => import('./components/DevicePairingQR').then((m) => ({ default: m.DevicePairingQR })));
+const UniversalClipboard = lazy(() => import('./components/UniversalClipboard').then((m) => ({ default: m.UniversalClipboard })));
+const DeviceRemoteTools = lazy(() => import('./components/DeviceRemoteTools').then((m) => ({ default: m.DeviceRemoteTools })));
+const PeerChat = lazy(() => import('./components/PeerChat').then((m) => ({ default: m.PeerChat })));
+const CameraRapidSnap = lazy(() => import('./components/CameraRapidSnap').then((m) => ({ default: m.CameraRapidSnap })));
+const RingingModal = lazy(() => import('./components/RingingModal').then((m) => ({ default: m.RingingModal })));
+const OnTheGoModal = lazy(() => import('./components/OnTheGoModal').then((m) => ({ default: m.OnTheGoModal })));
+const OfficeSecuritySettingsModal = lazy(() => import('./components/OfficeSecuritySettingsModal').then((m) => ({ default: m.OfficeSecuritySettingsModal })));
+const FolderBeamModal = lazy(() => import('./components/FolderBeamModal').then((m) => ({ default: m.FolderBeamModal })));
+const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
+const ShareDownloadPage = lazy(() => import('./components/ShareDownloadPage').then((m) => ({ default: m.ShareDownloadPage })));
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
@@ -1081,20 +1082,22 @@ const RoomDashboardApp: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <UniversalClipboard
-              items={clipboardItems}
-              onSendClipboard={sendClipboard}
-              onPasteFiles={handleClipboardFilePaste}
-              onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
-              isAndroid={isAndroid}
-              isMac={isMac}
-              isWindows={isWindows}
-              hostLabel={getHostLabel(serverInfo)}
-              isHost={Boolean(serverInfo?.isHost)}
-              showToast={showToast}
-              initialDraft={sharedClipboardDraft}
-              onConsumeDraft={() => setSharedClipboardDraft('')}
-            />
+            <Suspense fallback={null}>
+              <UniversalClipboard
+                items={clipboardItems}
+                onSendClipboard={sendClipboard}
+                onPasteFiles={handleClipboardFilePaste}
+                onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
+                isAndroid={isAndroid}
+                isMac={isMac}
+                isWindows={isWindows}
+                hostLabel={getHostLabel(serverInfo)}
+                isHost={Boolean(serverInfo?.isHost)}
+                showToast={showToast}
+                initialDraft={sharedClipboardDraft}
+                onConsumeDraft={() => setSharedClipboardDraft('')}
+              />
+            </Suspense>
           </motion.div>
         )}
 
@@ -1105,24 +1108,26 @@ const RoomDashboardApp: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <PeerChat
-              devices={cleanDevices}
-              myDeviceId={myDeviceId}
-              deviceName={deviceName}
-              chatMessages={chatMessages}
-              onSendMessage={sendChatMessage}
-              onPasteFiles={handleClipboardFilePaste}
-              onRingDevice={ringDevice}
-              onClearChat={serverInfo?.isHost ? clearChat : undefined}
-              isHost={Boolean(serverInfo?.isHost)}
-              showToast={showToast}
-              isMac={isMac}
-              isAndroid={isAndroid}
-              isWindows={isWindows}
-              serverInfo={serverInfo}
-              initialDraft={sharedChatDraft}
-              onConsumeDraft={() => setSharedChatDraft('')}
-            />
+            <Suspense fallback={null}>
+              <PeerChat
+                devices={cleanDevices}
+                myDeviceId={myDeviceId}
+                deviceName={deviceName}
+                chatMessages={chatMessages}
+                onSendMessage={sendChatMessage}
+                onPasteFiles={handleClipboardFilePaste}
+                onRingDevice={ringDevice}
+                onClearChat={serverInfo?.isHost ? clearChat : undefined}
+                isHost={Boolean(serverInfo?.isHost)}
+                showToast={showToast}
+                isMac={isMac}
+                isAndroid={isAndroid}
+                isWindows={isWindows}
+                serverInfo={serverInfo}
+                initialDraft={sharedChatDraft}
+                onConsumeDraft={() => setSharedChatDraft('')}
+              />
+            </Suspense>
           </motion.div>
         )}
 
@@ -1133,16 +1138,18 @@ const RoomDashboardApp: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <DeviceRemoteTools
-              devices={cleanDevices}
-              chatMessages={chatMessages}
-              serverInfo={serverInfo}
-              onRingPhone={() => ringDevice('android')}
-              onPingMac={pingMac}
-              onSendMessage={sendChatMessage}
-              onOpenChat={() => handleTabChange('chat')}
-              showToast={showToast}
-            />
+            <Suspense fallback={null}>
+              <DeviceRemoteTools
+                devices={cleanDevices}
+                chatMessages={chatMessages}
+                serverInfo={serverInfo}
+                onRingPhone={() => ringDevice('android')}
+                onPingMac={pingMac}
+                onSendMessage={sendChatMessage}
+                onOpenChat={() => handleTabChange('chat')}
+                showToast={showToast}
+              />
+            </Suspense>
           </motion.div>
         )}
       </main>
@@ -1206,86 +1213,102 @@ const RoomDashboardApp: React.FC = () => {
       </nav>
 
       {/* Modals */}
-      <DevicePairingQR
-        isOpen={isQrOpen}
-        onClose={() => setIsQrOpen(false)}
-        serverInfo={serverInfo}
-        devices={cleanDevices}
-        myDeviceId={myDeviceId}
-        officeSecurityEnabled={officeSecurityEnabled}
-        officePin={officePin}
-      />
+      <Suspense fallback={null}>
+        {isQrOpen && (
+          <DevicePairingQR
+            isOpen={isQrOpen}
+            onClose={() => setIsQrOpen(false)}
+            serverInfo={serverInfo}
+            devices={cleanDevices}
+            myDeviceId={myDeviceId}
+            officeSecurityEnabled={officeSecurityEnabled}
+            officePin={officePin}
+          />
+        )}
 
-      <OfficeLockModal
-        isOpen={isOfficeLocked}
-        isConnected={isConnected}
-        onVerifyPin={verifyAndSetOfficePin}
-        showToast={showToast}
-        serverInfo={serverInfo}
-      />
+        <OfficeLockModal
+          isOpen={isOfficeLocked}
+          isConnected={isConnected}
+          onVerifyPin={verifyAndSetOfficePin}
+          showToast={showToast}
+          serverInfo={serverInfo}
+        />
 
-      <OfficeSecuritySettingsModal
-        isOpen={isOfficeSecurityOpen}
-        onClose={() => setIsOfficeSecurityOpen(false)}
-        officeSecurityEnabled={officeSecurityEnabled}
-        officePin={officePin}
-        serverUrl={serverInfo?.url}
-        serverInfo={serverInfo}
-        roomSettings={roomSettings}
-        onUpdateRoomSettings={updateRoomSettings}
-        onConfigureSecurity={configureOfficeSecurity}
-        onApproveDevice={handleApproveDevice}
-        showToast={showToast}
-      />
+        {isOfficeSecurityOpen && (
+          <OfficeSecuritySettingsModal
+            isOpen={isOfficeSecurityOpen}
+            onClose={() => setIsOfficeSecurityOpen(false)}
+            officeSecurityEnabled={officeSecurityEnabled}
+            officePin={officePin}
+            serverUrl={serverInfo?.url}
+            serverInfo={serverInfo}
+            roomSettings={roomSettings}
+            onUpdateRoomSettings={updateRoomSettings}
+            onConfigureSecurity={configureOfficeSecurity}
+            onApproveDevice={handleApproveDevice}
+            showToast={showToast}
+          />
+        )}
 
-      <CameraRapidSnap
-        isOpen={isCameraSnapOpen}
-        onClose={() => setIsCameraSnapOpen(false)}
-        deviceName={deviceName}
-        showToast={showToast}
-        confettiEnabled={uiPrefs.confettiEnabled}
-      />
+        {isCameraSnapOpen && (
+          <CameraRapidSnap
+            isOpen={isCameraSnapOpen}
+            onClose={() => setIsCameraSnapOpen(false)}
+            deviceName={deviceName}
+            showToast={showToast}
+            confettiEnabled={uiPrefs.confettiEnabled}
+          />
+        )}
 
-      <OnTheGoModal
-        isOpen={isOnTheGoOpen}
-        onClose={() => setIsOnTheGoOpen(false)}
-        deferredPrompt={deferredPrompt}
-        onInstallPwa={handleInstallPwa}
-        isAndroid={isAndroid}
-        isMac={isMac}
-      />
+        {isOnTheGoOpen && (
+          <OnTheGoModal
+            isOpen={isOnTheGoOpen}
+            onClose={() => setIsOnTheGoOpen(false)}
+            deferredPrompt={deferredPrompt}
+            onInstallPwa={handleInstallPwa}
+            isAndroid={isAndroid}
+            isMac={isMac}
+          />
+        )}
 
-      <RingingModal
-        isOpen={isRinging}
-        ringSource={ringSource}
-        onDismiss={dismissRing}
-      />
+        {isRinging && (
+          <RingingModal
+            isOpen={isRinging}
+            ringSource={ringSource}
+            onDismiss={dismissRing}
+          />
+        )}
 
-      <FolderBeamModal
-        isOpen={!!pendingFolderUpload}
-        folderName={pendingFolderUpload?.folderName || ''}
-        files={pendingFolderUpload?.files || []}
-        onConfirm={(selectedFiles) => {
-          const explicitTargets = pendingFolderUpload?.targetIds;
-          setPendingFolderUpload(null);
-          executeUpload(selectedFiles, explicitTargets);
-        }}
-        onClose={() => setPendingFolderUpload(null)}
-      />
+        {!!pendingFolderUpload && (
+          <FolderBeamModal
+            isOpen={!!pendingFolderUpload}
+            folderName={pendingFolderUpload?.folderName || ''}
+            files={pendingFolderUpload?.files || []}
+            onConfirm={(selectedFiles) => {
+              const explicitTargets = pendingFolderUpload?.targetIds;
+              setPendingFolderUpload(null);
+              executeUpload(selectedFiles, explicitTargets);
+            }}
+            onClose={() => setPendingFolderUpload(null)}
+          />
+        )}
 
-      <CommandPaletteModal
-        isOpen={isCommandOpen}
-        onClose={() => setIsCommandOpen(false)}
-        theme={theme}
-        files={vaultFilesList}
-        onNavigate={handleTabChange}
-        onToggleTheme={toggleTheme}
-        onOpenQR={() => setIsQrOpen(true)}
-        onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
-        onRingPhone={() => ringDevice('android')}
-        onPingMac={pingMac}
-        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size, undefined, undefined, { mobileTurboParallel })}
-      />
+        {isCommandOpen && (
+          <CommandPaletteModal
+            isOpen={isCommandOpen}
+            onClose={() => setIsCommandOpen(false)}
+            theme={theme}
+            files={vaultFilesList}
+            onNavigate={handleTabChange}
+            onToggleTheme={toggleTheme}
+            onOpenQR={() => setIsQrOpen(true)}
+            onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
+            onRingPhone={() => ringDevice('android')}
+            onPingMac={pingMac}
+            onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size, undefined, undefined, { mobileTurboParallel })}
+          />
+        )}
+      </Suspense>
     </div>
     </MotionConfig>
   );
@@ -1305,7 +1328,11 @@ function getScopedShareTokenFromLocation(): string | null {
 export const App: React.FC = () => {
   const shareToken = getScopedShareTokenFromLocation();
   if (shareToken) {
-    return <ShareDownloadPage token={shareToken} />;
+    return (
+      <Suspense fallback={null}>
+        <ShareDownloadPage token={shareToken} />
+      </Suspense>
+    );
   }
   return <RoomDashboardApp />;
 };

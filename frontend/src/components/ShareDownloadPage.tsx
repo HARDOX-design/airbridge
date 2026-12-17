@@ -232,7 +232,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           </div>
         ) : errorState ? (
           <div className="px-6 py-10 flex flex-col items-center text-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-500 dark:text-rose-400 flex items-center justify-center">
+            <div
+              className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center"
+              style={{ color: 'var(--status-danger-text)' }}
+            >
               <ShieldAlert className="w-6 h-6" />
             </div>
             <h1 className="font-display text-lg font-semibold tracking-tight">
@@ -287,7 +290,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 </span>
 
                 {meta.singleUse && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-400">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium ab-badge-warning">
                     <Sparkles className="w-3 h-3" />
                     <span>Single-use</span>
                   </span>
@@ -338,7 +341,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   {pinError && (
                     <p
                       role="alert"
-                      className="text-xs text-rose-600 dark:text-rose-400 font-medium"
+                      className="text-xs font-medium"
+                      style={{ color: 'var(--status-danger-text)' }}
                     >
                       {pinError}
                     </p>
@@ -356,7 +360,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   </button>
 
                   {downloadStarted && (
-                    <div className="flex items-center justify-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                    <div
+                      className="flex items-center justify-center gap-1.5 text-xs font-medium"
+                      style={{ color: 'var(--status-success-text)' }}
+                    >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>
                         {meta.singleUse

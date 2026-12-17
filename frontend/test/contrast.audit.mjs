@@ -403,6 +403,34 @@ async function auditTheme(browser, baseUrl, theme, failures) {
   } finally {
     await harnessContext.close();
   }
+
+  // Pass 5: Guest ShareDownloadPage (single-use badge + PIN prompt)
+  const shareContext = await createThemedContext();
+  try {
+    const page = await shareContext.newPage();
+    await page.route('**/api/share/**/meta', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          name: 'quarterly-report.pdf',
+          isDirectory: false,
+          size: 245760,
+          fileCount: null,
+          expiresAt: Date.now() + 3600000,
+          requirePin: true,
+          singleUse: true,
+          downloadCount: 0,
+          verified: false,
+        }),
+      })
+    );
+    await page.goto(`${baseUrl}/s/sample-share-token`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Single-use', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: ShareDownloadPage (guest share)`, failures);
+  } finally {
+    await shareContext.close();
+  }
 }
 
 async function main() {
