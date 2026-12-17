@@ -15,6 +15,7 @@ after(async () => {
 });
 
 const { app, server, stateStore, UPLOADS_DIR } = require('../index');
+const { MAX_BULK_DELETE_FILES } = require('../routes/files');
 
 describe('Bulk Delete Integration Tests', () => {
   it('validates request format, protects against traversal, and deletes files/folders in batch', async () => {
@@ -302,6 +303,92 @@ describe('Bulk Delete Integration Tests', () => {
       assert.equal(fs.existsSync(path.join(UPLOADS_DIR, concurrentFile)), false);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('rejects oversized bulk-delete batches on POST and DELETE without processing them', async () => {
+    const protectedFile = 'oversized_batch_untouched.txt';
+    const protectedFilePath = path.join(UPLOADS_DIR, protectedFile);
+    fs.writeFileSync(protectedFilePath, 'must remain untouched');
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    try {
+      const overLimit = [
+        protectedFile,
+        ...Array.from({ length: MAX_BULK_DELETE_FILES }, (_, i) => `nonexistent_${i}`),
+      ];
+      assert.equal(overLimit.length, MAX_BULK_DELETE_FILES + 1);
+
+      for (const method of ['POST', 'DELETE']) {
+        const res = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Simulated-Peer': '1',
+          },
+          body: JSON.stringify({ filenames: overLimit }),
+        });
+        assert.equal(res.status, 400);
+        const data = await res.json();
+        assert.match(data.error, new RegExp(String(MAX_BULK_DELETE_FILES)));
+      }
+
+      // Padded arrays with empty strings / non-strings still count toward the cap
+      const paddedOverLimit = [
+        protectedFile,
+        ...Array.from({ length: MAX_BULK_DELETE_FILES }, (_, i) => (i % 2 === 0 ? '   ' : null)),
+      ];
+      const paddedRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Simulated-Peer': '1',
+        },
+        body: JSON.stringify({ filenames: paddedOverLimit }),
+      });
+      assert.equal(paddedRes.status, 400);
+
+      // Verify the real file in the rejected batches was never deleted
+      assert.equal(fs.existsSync(protectedFilePath), true);
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+      try { fs.unlinkSync(protectedFilePath); } catch (_) {}
+    }
+  });
+
+  it('deduplicates repeated trimmed filenames and accepts batches at the exact limit', async () => {
+    const dupFile = 'bulk_dedup_target.txt';
+    const dupFilePath = path.join(UPLOADS_DIR, dupFile);
+    fs.writeFileSync(dupFilePath, 'delete once');
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    try {
+      // Exact-limit batch of repeated/trimmed entries should succeed and only process once
+      const exactLimitBatch = Array.from(
+        { length: MAX_BULK_DELETE_FILES },
+        (_, i) => (i % 2 === 0 ? dupFile : `  ${dupFile}  `)
+      );
+      const res = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames: exactLimitBatch }),
+      });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.success, true);
+      assert.equal(data.deletedCount, 1);
+      assert.deepEqual(data.deleted, [dupFile]);
+      assert.deepEqual(data.errors, []);
+      assert.equal(fs.existsSync(dupFilePath), false);
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+      try { fs.unlinkSync(dupFilePath); } catch (_) {}
     }
   });
 });

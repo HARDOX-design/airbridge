@@ -68,6 +68,8 @@ interface FileTransferProps {
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
 
+const MAX_BULK_DELETE_FILES = 500;
+
 export const FileTransfer: React.FC<FileTransferProps> = ({
   isMac,
   isWindows = false,
@@ -183,24 +185,64 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     if (selectedFiles.size === 0) return;
     setIsBulkDeleting(true);
     const toDelete = Array.from(selectedFiles);
+    let totalDeleted = 0;
+    const deletedNames: string[] = [];
+    let failedError: string | null = null;
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/files/bulk-delete'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ filenames: toDelete }),
-      });
+      for (let i = 0; i < toDelete.length; i += MAX_BULK_DELETE_FILES) {
+        const chunk = toDelete.slice(i, i + MAX_BULK_DELETE_FILES);
+        const res = await fetch(serverUrl('/api/files/bulk-delete'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ filenames: chunk }),
+        });
 
-      if (res.ok) {
-        const data = await res.json();
-        showToast(`Deleted ${data.deletedCount || toDelete.length} item(s)`);
-        onOptimisticRemove(toDelete);
-        setSelectedFiles(new Set());
+        if (res.ok) {
+          const data = await res.json();
+          const chunkDeleted = Array.isArray(data.deleted) ? data.deleted : chunk;
+          deletedNames.push(...chunkDeleted);
+          totalDeleted += typeof data.deletedCount === 'number' ? data.deletedCount : chunkDeleted.length;
+        } else {
+          const data = await res.json().catch(() => ({}));
+          failedError = data.error || 'Failed to bulk delete items';
+          break;
+        }
+      }
+
+      if (deletedNames.length > 0) {
+        onOptimisticRemove(deletedNames);
+        setSelectedFiles((prev) => {
+          const next = new Set(prev);
+          for (const name of deletedNames) next.delete(name);
+          return next;
+        });
+      }
+
+      if (!failedError || deletedNames.length > 0) {
         onRefreshFiles();
+      }
+
+      if (failedError) {
+        showToast(
+          totalDeleted > 0
+            ? `Deleted ${totalDeleted} item(s), then failed: ${failedError}`
+            : failedError
+        );
       } else {
-        showToast('Failed to bulk delete items');
+        showToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
+        setSelectedFiles(new Set());
       }
     } catch {
+      if (deletedNames.length > 0) {
+        onOptimisticRemove(deletedNames);
+        setSelectedFiles((prev) => {
+          const next = new Set(prev);
+          for (const name of deletedNames) next.delete(name);
+          return next;
+        });
+        onRefreshFiles();
+      }
       showToast('Error during bulk deletion');
     } finally {
       setIsBulkDeleting(false);
