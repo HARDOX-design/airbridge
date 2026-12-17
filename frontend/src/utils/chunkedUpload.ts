@@ -51,7 +51,7 @@ class UploadHttpError extends Error {
 
 function uploadError(xhr: XMLHttpRequest, fallback: string): UploadHttpError {
   let detail = '';
-  try { detail = JSON.parse(xhr.responseText)?.error || ''; } catch (_) {}
+  try { detail = JSON.parse(xhr.responseText)?.error || ''; } catch {}
   return new UploadHttpError(xhr.status, detail || `${fallback} (HTTP ${xhr.status})`);
 }
 

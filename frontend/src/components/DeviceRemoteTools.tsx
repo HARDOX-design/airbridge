@@ -56,7 +56,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       } else {
         showToast('Failed to open URL');
       }
-    } catch (e) {
+    } catch {
       showToast('Error sending URL');
     }
   };

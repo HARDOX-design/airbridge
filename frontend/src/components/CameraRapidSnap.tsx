@@ -72,7 +72,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       } else {
         showToast('Failed to send photo');
       }
-    } catch (e) {
+    } catch {
       showToast('Error sending photo');
     } finally {
       setIsSending(false);

@@ -42,7 +42,7 @@ function pruneExpiredShares(db) {
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
-    } catch (_) {
+    } catch {
       resolve();
     }
   });
@@ -100,7 +100,7 @@ async function handleShareTarget(request) {
 
     const redirectUrl = new URL(`/?share_target=${kind}`, self.location.origin).toString();
     return Response.redirect(redirectUrl, 303);
-  } catch (err) {
+  } catch {
     const errorUrl = new URL('/?share_error=storage_failed', self.location.origin).toString();
     return Response.redirect(errorUrl, 303);
   }

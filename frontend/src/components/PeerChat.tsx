@@ -114,7 +114,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       } else {
         showToast(`Failed to open on ${hostLabel}`);
       }
-    } catch (e) {
+    } catch {
       showToast('Network error');
     }
   };

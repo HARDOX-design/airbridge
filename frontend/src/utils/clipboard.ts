@@ -11,7 +11,7 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text);
       return true;
-    } catch (e) {
+    } catch {
       // Modern API rejected (common on HTTP non-secure origins on mobile), proceed to fallback
     }
   }

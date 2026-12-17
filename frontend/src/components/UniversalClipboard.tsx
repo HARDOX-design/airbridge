@@ -91,7 +91,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       } else {
         showToast(`Failed to open on ${resolvedHostLabel}`);
       }
-    } catch (e) {
+    } catch {
       showToast('Failed to trigger browser');
     }
   };

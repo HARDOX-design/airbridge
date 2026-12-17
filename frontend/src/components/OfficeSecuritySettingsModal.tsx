@@ -121,7 +121,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       if (!ok) {
         setLocalEnabled(!next);
       }
-    } catch (err) {
+    } catch {
       setLocalEnabled(!next);
       showToast('Failed to toggle office security');
     }
@@ -136,7 +136,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       if (!ok) {
         setLocalRequireApproval(!next);
       }
-    } catch (_) {
+    } catch {
       setLocalRequireApproval(!next);
       showToast('Failed to update approval mode');
     }

@@ -37,7 +37,7 @@ export function useTheme() {
 
     try {
       localStorage.setItem('airbridge_theme', targetTheme);
-    } catch (e) {}
+    } catch {}
   }, []);
 
   useEffect(() => {

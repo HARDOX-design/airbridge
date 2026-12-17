@@ -157,7 +157,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         const data = await res.json().catch(() => ({}));
         showToast(data.error || 'Failed to delete file');
       }
-    } catch (e) {
+    } catch {
       showToast('Failed to delete file');
     }
   };
@@ -200,7 +200,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       } else {
         showToast('Failed to bulk delete items');
       }
-    } catch (e) {
+    } catch {
       showToast('Error during bulk deletion');
     } finally {
       setIsBulkDeleting(false);
@@ -220,7 +220,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
         showToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
       }
-    } catch (e) {
+    } catch {
       showToast('Failed to open file manager');
     }
   };

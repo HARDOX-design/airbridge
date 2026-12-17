@@ -107,7 +107,7 @@ export const App: React.FC = () => {
       if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
         return saved;
       }
-    } catch (e) { }
+    } catch { }
     return 'files';
   };
 
@@ -132,7 +132,7 @@ export const App: React.FC = () => {
           compactStage: Boolean(parsed.compactStage),
         };
       }
-    } catch (_) {}
+    } catch {}
     return {
       accentColor: 'blue',
       confettiEnabled: true,
@@ -146,7 +146,7 @@ export const App: React.FC = () => {
       const next = { ...prev, ...patch };
       try {
         localStorage.setItem('airbridge_ui_prefs', JSON.stringify(next));
-      } catch (_) {}
+      } catch {}
       return next;
     });
   };
@@ -187,7 +187,7 @@ export const App: React.FC = () => {
   const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
     try {
       return localStorage.getItem('airbridge_auto_clip') !== 'false';
-    } catch (_) {
+    } catch {
       return true;
     }
   });
@@ -207,7 +207,7 @@ export const App: React.FC = () => {
       const next = !prev;
       try {
         localStorage.setItem('airbridge_auto_clip', next ? 'true' : 'false');
-      } catch (_) {}
+      } catch {}
       showToast(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
       return next;
     });
@@ -230,7 +230,7 @@ export const App: React.FC = () => {
         if (text && text.trim() && text !== lastSyncedClipRef.current) {
           if (sendClipboard(text)) lastSyncedClipRef.current = text;
         }
-      } catch (_) {}
+      } catch {}
     };
 
     const onFocusOrVisible = () => {
@@ -617,7 +617,7 @@ export const App: React.FC = () => {
     try {
       localStorage.setItem('airbridge_active_tab', tab);
       window.history.replaceState(null, '', `#${tab}`);
-    } catch (e) { }
+    } catch { }
   };
 
   useEffect(() => {
@@ -629,7 +629,7 @@ export const App: React.FC = () => {
         } else if (hash === 'airdrop') {
           setActiveTab('files');
         }
-      } catch (e) { }
+      } catch { }
     };
 
     window.addEventListener('hashchange', handleHashChange);
@@ -642,7 +642,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_active_tab', activeTab);
-    } catch (e) { }
+    } catch { }
   }, [activeTab]);
 
   // Handle share_error query parameter on initial load
