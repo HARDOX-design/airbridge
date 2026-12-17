@@ -1497,15 +1497,21 @@ function createFilesRouter(options) {
               ? { permitted: [], excludedCount: 0 }
               : await collectPermittedArchiveEntriesAsync(fullPath, req, dirStats.entries);
 
-            if (!isHost && excludedCount > 0 && permitted.length === 0) {
+            const isFiltered = !isHost && excludedCount > 0;
+            if (isFiltered && permitted.length === 0) {
               return;
             }
+
+            const fileCount = isFiltered ? permitted.length : dirStats.count;
+            const size = isFiltered
+              ? permitted.reduce((sum, entry) => sum + (Number(entry.size) || 0), 0)
+              : dirStats.totalBytes;
 
             files.push({
               name: item,
               isDirectory: true,
-              fileCount: !isHost && excludedCount > 0 ? permitted.length : dirStats.count,
-              size: dirStats.totalBytes,
+              fileCount,
+              size,
               modifiedAt: stats.mtimeMs,
               path: `/api/download-folder/${encodeURIComponent(item)}`,
             });

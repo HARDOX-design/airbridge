@@ -309,4 +309,92 @@ describe('Targeted File Vault-Relative Path Isolation', () => {
       fs.rmSync(appDataDir, { recursive: true, force: true });
     }
   });
+
+  it('computes filtered folder byte size from permitted entries only in GET /api/files', async () => {
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      // Upload public file (10 bytes) into mixed/
+      const publicForm = new FormData();
+      publicForm.append('paths', JSON.stringify(['mixed/public.txt']));
+      publicForm.append('files', new Blob(['0123456789']), 'public.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        body: publicForm,
+      })).status, 200);
+
+      // Upload targeted file (1000 bytes) into mixed/ targeted to dev_recipient_a
+      const privateForm = new FormData();
+      privateForm.append('paths', JSON.stringify(['mixed/private.txt']));
+      privateForm.append('recipients', JSON.stringify(['dev_recipient_a']));
+      privateForm.append('files', new Blob(['x'.repeat(1000)]), 'private.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        body: privateForm,
+      })).status, 200);
+
+      // Upload nested public + targeted files into mixed_nested/ and an all-excluded folder hidden_only/
+      const nestedPublicForm = new FormData();
+      nestedPublicForm.append('paths', JSON.stringify(['mixed_nested/sub/public.txt']));
+      nestedPublicForm.append('files', new Blob(['a'.repeat(25)]), 'public.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        body: nestedPublicForm,
+      })).status, 200);
+
+      const nestedPrivateForm = new FormData();
+      nestedPrivateForm.append('paths', JSON.stringify(['mixed_nested/sub/private.txt', 'hidden_only/secret.txt']));
+      nestedPrivateForm.append('recipients', JSON.stringify(['dev_recipient_a']));
+      nestedPrivateForm.append('files', new Blob(['b'.repeat(500)]), 'private.txt');
+      nestedPrivateForm.append('files', new Blob(['c'.repeat(100)]), 'secret.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        body: nestedPrivateForm,
+      })).status, 200);
+
+      // Host sees unfiltered counts and sizes
+      const hostRes = await fetch(`${baseUrl}/api/files`);
+      assert.equal(hostRes.status, 200);
+      const hostFiles = (await hostRes.json()).files;
+      const hostMixed = hostFiles.find((f) => f.name === 'mixed');
+      assert.equal(hostMixed?.fileCount, 2);
+      assert.equal(hostMixed?.size, 1010);
+      const hostNested = hostFiles.find((f) => f.name === 'mixed_nested');
+      assert.equal(hostNested?.fileCount, 2);
+      assert.equal(hostNested?.size, 525);
+      const hostHidden = hostFiles.find((f) => f.name === 'hidden_only');
+      assert.equal(hostHidden?.fileCount, 1);
+      assert.equal(hostHidden?.size, 100);
+
+      // Permitted recipient sees unfiltered counts and sizes
+      const recipientRes = await fetch(`${baseUrl}/api/files`, { headers: peerHeaders('dev_recipient_a') });
+      assert.equal(recipientRes.status, 200);
+      const recipientFiles = (await recipientRes.json()).files;
+      const recipientMixed = recipientFiles.find((f) => f.name === 'mixed');
+      assert.equal(recipientMixed?.fileCount, 2);
+      assert.equal(recipientMixed?.size, 1010);
+      const recipientNested = recipientFiles.find((f) => f.name === 'mixed_nested');
+      assert.equal(recipientNested?.fileCount, 2);
+      assert.equal(recipientNested?.size, 525);
+      const recipientHidden = recipientFiles.find((f) => f.name === 'hidden_only');
+      assert.equal(recipientHidden?.fileCount, 1);
+      assert.equal(recipientHidden?.size, 100);
+
+      // Unauthorized peer sees only permitted fileCount and summed permitted size, and does not see all-excluded folders
+      const otherRes = await fetch(`${baseUrl}/api/files`, { headers: peerHeaders('dev_other') });
+      assert.equal(otherRes.status, 200);
+      const otherFiles = (await otherRes.json()).files;
+      const otherMixed = otherFiles.find((f) => f.name === 'mixed');
+      assert.equal(otherMixed?.fileCount, 1);
+      assert.equal(otherMixed?.size, 10);
+      const otherNested = otherFiles.find((f) => f.name === 'mixed_nested');
+      assert.equal(otherNested?.fileCount, 1);
+      assert.equal(otherNested?.size, 25);
+      assert.equal(otherFiles.some((f) => f.name === 'hidden_only'), false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });
