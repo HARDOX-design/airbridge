@@ -531,7 +531,6 @@ function createFilesRouter(options) {
         size: file.size,
         mimetype: file.mimetype,
         path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-        fullPath: file.path,
         uploadedAt: Date.now(),
         targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
       };
@@ -1371,7 +1370,6 @@ function createFilesRouter(options) {
           size: stats.size,
           mimetype: req.file.mimetype || 'application/octet-stream',
           path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-          fullPath: finalDest,
           uploadedAt: Date.now(),
           targeted: Boolean(transfer.targetedMeta && transfer.targetedMeta.recipientIds.length > 0),
         };
@@ -1447,7 +1445,6 @@ function createFilesRouter(options) {
         size: req.file.size,
         mimetype: req.file.mimetype || 'image/jpeg',
         path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-        fullPath: req.file.path,
         uploadedAt: Date.now(),
         isSnap: true,
         note: req.body.note || '',

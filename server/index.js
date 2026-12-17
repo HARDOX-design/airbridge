@@ -482,7 +482,12 @@ let pendingUploadSender = '';
 let uploadBroadcastTimer = null;
 
 function broadcastFilesUploaded(files, sender) {
-  pendingUploadFiles.push(...files);
+  const sanitizedFiles = (Array.isArray(files) ? files : []).map((file) => {
+    if (!file || typeof file !== 'object') return file;
+    const { fullPath: _omittedFullPath, ...safeFile } = file;
+    return safeFile;
+  });
+  pendingUploadFiles.push(...sanitizedFiles);
   pendingUploadSender = sender || pendingUploadSender || 'Unknown Device';
   if (!uploadBroadcastTimer) {
     uploadBroadcastTimer = setTimeout(() => {
@@ -1445,6 +1450,7 @@ module.exports = {
   app,
   server,
   broadcast,
+  broadcastFilesUploaded,
   stateStore,
   BOOT_HOST_SECRET,
   UPLOADS_DIR,

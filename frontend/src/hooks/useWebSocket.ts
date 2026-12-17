@@ -94,7 +94,6 @@ export interface UploadedFileItem {
   modifiedAt?: number;
   uploadedAt?: number;
   path: string;
-  fullPath?: string;
   mimetype?: string;
   isSnap?: boolean;
   note?: string;
