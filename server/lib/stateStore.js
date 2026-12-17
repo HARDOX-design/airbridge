@@ -182,6 +182,7 @@ class StateStore {
     };
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
+    this._deviceIdentitySecret = null;
     this.mutationSeq = 0;
     this.walEntryCount = 0;
 
@@ -373,6 +374,7 @@ class StateStore {
     }
 
     let snapshotSeq = 0;
+    let loadedDeviceIdentitySecret = false;
 
     // Load state from snapshot file
     try {
@@ -381,6 +383,13 @@ class StateStore {
       if (Number.isInteger(parsed.walSeq) && parsed.walSeq >= 0) {
         snapshotSeq = parsed.walSeq;
         this.mutationSeq = snapshotSeq;
+      }
+      if (
+        typeof parsed.deviceIdentitySecret === 'string' &&
+        /^[0-9a-f]{64}$/i.test(parsed.deviceIdentitySecret)
+      ) {
+        this._deviceIdentitySecret = parsed.deviceIdentitySecret;
+        loadedDeviceIdentitySecret = true;
       }
       if (Array.isArray(parsed.chatHistory)) this.state.chatHistory = parsed.chatHistory;
       if (Array.isArray(parsed.clipboardHistory)) this.state.clipboardHistory = parsed.clipboardHistory;
@@ -443,6 +452,27 @@ class StateStore {
       }
     }
 
+    // Ensure a persistent 32-byte HMAC key exists for signed device identity tokens
+    if (!loadedDeviceIdentitySecret) {
+      this._deviceIdentitySecret = crypto.randomBytes(32).toString('hex');
+      try {
+        const tempFile = path.join(
+          this.appDataDir,
+          `.airbridge_state_init_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
+        );
+        fs.writeFileSync(tempFile, this._serializeState(snapshotSeq), { mode: 0o600 });
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(tempFile, 0o600); } catch (_) {}
+        }
+        fs.renameSync(tempFile, this.stateFilePath);
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(this.stateFilePath, 0o600); } catch (_) {}
+        }
+      } catch (err) {
+        console.warn('[StateStore] Failed to persist initial device identity secret:', err.message);
+      }
+    }
+
     // Replay any uncompacted WAL entries (compacting WAL first, then active WAL)
     const replayedCompacting = this._replayWalFile(this.walCompactingPath, snapshotSeq);
     const replayedActive = this._replayWalFile(this.walFilePath, snapshotSeq);
@@ -454,6 +484,10 @@ class StateStore {
 
   getState() {
     return this.state;
+  }
+
+  getDeviceIdentitySecret() {
+    return this._deviceIdentitySecret;
   }
 
   /**
@@ -588,6 +622,7 @@ class StateStore {
   _serializeState(walSeq) {
     return JSON.stringify({
       walSeq,
+      deviceIdentitySecret: this._deviceIdentitySecret,
       chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
       clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
       knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],

@@ -5,10 +5,10 @@ const { recordSecurityEvent } = require('./auditLog');
 const {
   normalizeIpAddress,
   getNormalizedRemoteAddress,
-  isHostRequest,
 } = require('./networkOrigin');
 const {
   extractVerifiedSession,
+  extractVerifiedDeviceToken,
   isCurrentSession,
   verifyDownloadToken,
 } = require('./session');
@@ -191,12 +191,19 @@ function getPinLockoutInfo(ip) {
 }
 
 /**
- * Extracts requesting client device ID from verified session, download grant token, or non-spoofed device headers.
+ * Extracts requesting client device ID solely from a verified signed session,
+ * verified signed device identity token, or verified IP-bound download grant token.
+ * Never trusts unsigned X-AirBridge-Device-Id headers, query, or body values.
  */
 function getClientDeviceId(req) {
   const session = extractVerifiedSession(req);
   if (isCurrentSession(session) && session.deviceId) {
     return String(session.deviceId).trim();
+  }
+
+  const deviceIdentity = extractVerifiedDeviceToken(req);
+  if (deviceIdentity && deviceIdentity.deviceId) {
+    return String(deviceIdentity.deviceId).trim();
   }
 
   if (req && req.query && typeof req.query.dlToken === 'string') {
@@ -206,33 +213,7 @@ function getClientDeviceId(req) {
     }
   }
 
-  let devId = null;
-  if (req.headers && req.headers['x-airbridge-device-id']) {
-    devId = req.headers['x-airbridge-device-id'];
-  } else if (req.query && req.query.deviceId) {
-    devId = req.query.deviceId;
-  } else if (req.body && req.body.deviceId) {
-    devId = req.body.deviceId;
-  }
-  if (!devId) return null;
-
-  const cleanId = String(devId).trim();
-  if (!cleanId) return null;
-
-  // Guard against device ID spoofing from another LAN IP when deviceId is actively held or previously bound elsewhere
-  if (!isHostRequest(req)) {
-    const remoteIp = getNormalizedRemoteAddress(req);
-    const boundIps = activeDeviceIps.get(cleanId);
-    if (boundIps && boundIps.size > 0 && remoteIp && !boundIps.has(remoteIp)) {
-      return null;
-    }
-    const knownIps = knownDeviceIps.get(cleanId);
-    if (knownIps && knownIps.size > 0 && remoteIp && !knownIps.has(remoteIp)) {
-      return null;
-    }
-  }
-
-  return cleanId;
+  return null;
 }
 
 module.exports = {

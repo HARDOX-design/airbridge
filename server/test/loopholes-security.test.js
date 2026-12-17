@@ -23,6 +23,7 @@ const {
   getClientDeviceId,
   resetPinAttempts,
   issueSession,
+  issueDeviceToken,
   verifySessionToken,
   setSessionApproval,
 } = require('../middleware/auth');
@@ -140,9 +141,19 @@ describe('Security Loophole Regression Tests', () => {
       };
       assert.equal(getClientDeviceId(spoofReq), null);
 
-      const legitReq = {
+      // Unsigned x-airbridge-device-id header is never trusted even from the same IP
+      const unsignedSameIpReq = {
         socket: { remoteAddress: '192.168.1.25' },
         headers: { 'x-airbridge-device-id': 'dev_alice_bound' },
+        query: {},
+      };
+      assert.equal(getClientDeviceId(unsignedSameIpReq), null);
+
+      // Verified signed device token resolves the bound deviceId
+      const aliceToken = issueDeviceToken('dev_alice_bound');
+      const legitReq = {
+        socket: { remoteAddress: '192.168.1.25' },
+        headers: { cookie: `airbridge_device=${encodeURIComponent(aliceToken)}` },
         query: {},
       };
       assert.equal(getClientDeviceId(legitReq), 'dev_alice_bound');
@@ -306,9 +317,10 @@ describe('Security Loophole Regression Tests', () => {
       assert.equal(zipBuf.includes(Buffer.from('private_contract_test.txt')), false);
 
       // Authorized recipient dev_alice can download multiple byte ranges under 1 credit lease
+      const aliceToken = issueDeviceToken('dev_alice');
       const aliceRange1 = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
         headers: {
-          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-device-token': aliceToken,
           'x-airbridge-simulated-peer': 'true',
           Range: 'bytes=0-3',
         },
@@ -318,7 +330,7 @@ describe('Security Loophole Regression Tests', () => {
 
       const aliceRange2 = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
         headers: {
-          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-device-token': aliceToken,
           'x-airbridge-simulated-peer': 'true',
           Range: 'bytes=4-7',
         },
@@ -331,7 +343,7 @@ describe('Security Loophole Regression Tests', () => {
 
       const repeatedRange = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
         headers: {
-          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-device-token': aliceToken,
           'x-airbridge-simulated-peer': 'true',
           Range: 'bytes=0-3',
         },
@@ -340,7 +352,7 @@ describe('Security Loophole Regression Tests', () => {
 
       const exhaustedZip = await fetch(`${baseUrl}/api/download-zip`, {
         headers: {
-          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-device-token': aliceToken,
           'x-airbridge-simulated-peer': 'true',
         },
       });
@@ -350,7 +362,7 @@ describe('Security Loophole Regression Tests', () => {
         recipientIds: ['dev_alice'], maxDownloads: 1, downloadCount: 0,
       });
       const firstZip = await fetch(`${baseUrl}/api/download-zip`, {
-        headers: { 'x-airbridge-device-id': 'dev_alice', 'x-airbridge-simulated-peer': 'true' },
+        headers: { 'x-airbridge-device-token': aliceToken, 'x-airbridge-simulated-peer': 'true' },
       });
       assert.equal(Buffer.from(await firstZip.arrayBuffer()).includes(Buffer.from('private_contract_test.txt')), true);
       assert.equal(stateStore.getTargetedFile('private_contract_test.txt').downloadCount, 1);
@@ -727,12 +739,14 @@ describe('Security Loophole Regression Tests', () => {
     let peerBWs = null;
 
     try {
-      // 1. Peer A (127.0.0.1) connects via WebSocket as dev_peer_a_iso
+      // 1. Peer A (127.0.0.1) connects via WebSocket as dev_peer_a_iso with its signed device token
       const peerAId = 'dev_peer_a_iso';
+      const peerAToken = issueDeviceToken(peerAId);
+      const peerACookie = `airbridge_device=${encodeURIComponent(peerAToken)}`;
       peerAWs1 = await new Promise((resolve, reject) => {
         const sock = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA`, {
           localAddress: '127.0.0.1',
-          headers: { 'x-airbridge-simulated-peer': '1' },
+          headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
         });
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
@@ -748,7 +762,7 @@ describe('Security Loophole Regression Tests', () => {
       peerAWs2 = await new Promise((resolve, reject) => {
         const sock = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA-Tab2`, {
           localAddress: '127.0.0.1',
-          headers: { 'x-airbridge-simulated-peer': '1' },
+          headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
         });
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
@@ -840,11 +854,11 @@ describe('Security Loophole Regression Tests', () => {
         }), null);
       }
 
-      // Peer A (127.0.0.1) can still download its targeted file
+      // Peer A (127.0.0.1) can still download its targeted file using its signed device cookie
       const peerAFileRes = await httpRequestFromIp('127.0.0.1', `/api/files/${markerName}`, {
         headers: {
           'x-airbridge-simulated-peer': '1',
-          'x-airbridge-device-id': peerAId,
+          cookie: peerACookie,
         },
       });
       assert.equal(peerAFileRes.status, 200);
@@ -1090,6 +1104,7 @@ describe('Security Loophole Regression Tests', () => {
           'Content-Type': 'application/json',
           'x-airbridge-simulated-peer': '1',
           'x-airbridge-device-id': kickedDeviceId,
+          'x-airbridge-device-token': issueDeviceToken(kickedDeviceId),
         },
         body: JSON.stringify({ pin: '4321', deviceId: kickedDeviceId, deviceName: 'Kicked Peer' }),
       });
@@ -1106,6 +1121,7 @@ describe('Security Loophole Regression Tests', () => {
           'Content-Type': 'application/json',
           'x-airbridge-simulated-peer': '1',
           'x-airbridge-device-id': otherDeviceId,
+          'x-airbridge-device-token': issueDeviceToken(otherDeviceId),
         },
         body: JSON.stringify({ pin: '4321', deviceId: otherDeviceId, deviceName: 'Remaining Peer' }),
       });

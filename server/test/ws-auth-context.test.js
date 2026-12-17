@@ -139,11 +139,16 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(counts.verifyPinTimingSafe, 1, 'verifyPinTimingSafe should be called once for hostToken');
       assert.equal(counts.isDeviceIdBoundToOtherIp, 0, 'host should bypass isDeviceIdBoundToOtherIp');
 
-      // 2. Peer connection via query PIN -> single verifySessionToken, single verifyPinTimingSafe, single IP binding check
+      // 2. Peer connection via query PIN -> single verifySessionToken, single verifyPinTimingSafe, verified device token
       resetCounts();
       const pinPeer = await connectAndWaitFirstMessage(
         `ws://127.0.0.1:${port}/ws?id=peer_pin_1&name=PinPeer&pin=7391`,
-        { headers: { 'x-airbridge-simulated-peer': '1' } }
+        {
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-token': auth.issueDeviceToken('peer_pin_1'),
+          },
+        }
       );
       sockets.push(pinPeer.ws);
 
@@ -155,7 +160,6 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(pinPeer.msg.officeSecurity.pin, '7391');
       assert.equal(counts.verifySessionToken, 1, 'verifySessionToken should be called once');
       assert.equal(counts.verifyPinTimingSafe, 1, 'verifyPinTimingSafe should be called once for query PIN');
-      assert.equal(counts.isDeviceIdBoundToOtherIp, 1, 'isDeviceIdBoundToOtherIp should be called once');
       assert.equal(counts.isHostRequest, 0, 'simulated peer should not call isHostRequest');
 
       // 3. Peer connection via signed airbridge_session cookie with requireApproval=true
@@ -182,14 +186,17 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(cookiePeer.msg.isHost, false);
       assert.equal(counts.verifySessionToken, 1, 'verifySessionToken should be called once for cookie auth');
       assert.equal(counts.verifyPinTimingSafe, 0, 'cookie-authenticated peer should not check query PIN');
-      assert.equal(counts.isDeviceIdBoundToOtherIp, 1, 'isDeviceIdBoundToOtherIp should be called once');
 
-      // 4. Pending-approval peer with valid PIN -> receives auth_required without PIN leak,
-      //    and sending authenticate without msg.deviceId uses cleanQueryId cleanly
+      // 4. Pending-approval peer with valid PIN and verified device token -> receives auth_required without PIN leak
       resetCounts();
       const pendingPeer = await connectAndWaitFirstMessage(
         `ws://127.0.0.1:${port}/ws?id=%20peer_pending_ctx%20&pin=7391`,
-        { headers: { 'x-airbridge-simulated-peer': '1' } }
+        {
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-token': auth.issueDeviceToken('peer_pending_ctx'),
+          },
+        }
       );
       sockets.push(pendingPeer.ws);
 
@@ -199,7 +206,6 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(pendingPeer.msg.officeSecurity, true);
       assert.equal(counts.verifySessionToken, 1);
       assert.equal(counts.verifyPinTimingSafe, 1);
-      assert.equal(counts.isDeviceIdBoundToOtherIp, 1);
 
       const pendingReply = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('Timed out waiting for pending_approval')), 3000);

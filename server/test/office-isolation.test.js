@@ -23,6 +23,7 @@ const {
   MAX_PENDING_APPROVAL_REQUESTS_PER_IP,
   PENDING_APPROVAL_TTL_MS,
 } = require('../routes/office');
+const { issueDeviceToken } = require('../middleware/auth');
 
 const net = require('net');
 let loopbackAliasSupported = null;
@@ -120,11 +121,13 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       state.targetedFiles = {};
 
       // 1. Unapproved colleague device with valid PIN gets pendingApproval response
+      const strangerDeviceToken = issueDeviceToken('dev_stranger_on_wifi');
       const unapprovedRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-token': strangerDeviceToken,
         },
         body: JSON.stringify({
           pin: '4545',
@@ -293,6 +296,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.3',
+        headers: { 'x-airbridge-device-token': issueDeviceToken(validId) },
         body: {
           pin: '1234',
           deviceId: validId,
@@ -336,6 +340,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
           method: 'POST',
           path: '/api/office/verify-pin',
           localAddress: '127.0.0.4',
+          headers: { 'x-airbridge-device-token': issueDeviceToken(`dev_ip4_${i}`) },
           body: { pin: '1234', deviceId: `dev_ip4_${i}`, deviceName: `Peer ${i}` },
         });
         assert.equal(res.status, 200);
@@ -348,6 +353,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_overflow') },
         body: { pin: '1234', deviceId: 'dev_ip4_overflow', deviceName: 'Overflow Peer' },
       });
       assert.equal(overPerIpRes.status, 429);
@@ -358,6 +364,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_0') },
         body: { pin: '1234', deviceId: 'dev_ip4_0', deviceName: 'Peer 0 Renamed' },
       });
       assert.equal(refreshRes.status, 200);
@@ -372,6 +379,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_after_ttl') },
         body: { pin: '1234', deviceId: 'dev_ip4_after_ttl', deviceName: 'Fresh Peer' },
       });
       assert.equal(afterPruneRes.status, 200);
@@ -392,6 +400,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.5',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_global_overflow') },
         body: { pin: '1234', deviceId: 'dev_global_overflow', deviceName: 'Global Overflow' },
       });
       assert.equal(overGlobalRes.status, 429);
@@ -484,6 +493,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.6',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_cooldown_1') },
         body: { pin: '7777', deviceId: 'dev_cooldown_1', deviceName: 'Cooldown Peer' },
       });
       assert.equal(firstRes.status, 200);
@@ -495,6 +505,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.6',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_cooldown_1') },
         body: { pin: '7777', deviceId: 'dev_cooldown_1', deviceName: 'Cooldown Peer Refreshed' },
       });
       assert.equal(secondRes.status, 200);

@@ -6,6 +6,10 @@ const {
   isAuthorizedRequest,
   getClientDeviceId,
   extractVerifiedSession,
+  extractVerifiedDeviceToken,
+  generateDeviceId,
+  issueDeviceToken,
+  setDeviceIdentityCookie,
   isCurrentSession,
   BOOT_HOST_SECRET,
   getHostAddresses,
@@ -37,6 +41,19 @@ function createInfoRouter(options) {
     const isAuthed = !isSecEnabled || isHost || isAuthorizedRequest(req, state);
     const devId = getClientDeviceId(req);
     const session = extractVerifiedSession(req);
+    const verifiedDevice = extractVerifiedDeviceToken(req);
+
+    // Ensure every connecting peer receives a server-assigned, signed device identity cookie
+    let assignedDeviceId = verifiedDevice?.deviceId || devId || null;
+    let deviceTokenToReturn = null;
+    if (!verifiedDevice) {
+      assignedDeviceId = assignedDeviceId || generateDeviceId();
+      const mintedToken = issueDeviceToken(assignedDeviceId);
+      setDeviceIdentityCookie(res, mintedToken);
+      deviceTokenToReturn = mintedToken;
+    } else {
+      deviceTokenToReturn = issueDeviceToken(verifiedDevice.deviceId);
+    }
 
     const isPendingApproval = Boolean(
       isSecEnabled &&
@@ -85,6 +102,8 @@ function createInfoRouter(options) {
       isMac,
       isLinux,
       isHost,
+      deviceId: assignedDeviceId,
+      deviceToken: isAllowedOrigin ? deviceTokenToReturn : undefined,
       hostToken: (isHost && isAllowedOrigin) ? BOOT_HOST_SECRET : undefined,
       downloadsDir: getSanitizedDownloadsDir(),
       connectedCount: getUniqueDevices().length,

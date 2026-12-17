@@ -4,6 +4,7 @@ import { SoundEffects } from '../components/SoundEffects';
 import type { ToastInfo } from '../components/DynamicIsland';
 import {
   getDeviceId,
+  setDeviceId,
   getDeviceName,
   getHostToken,
   setHostToken,
@@ -11,6 +12,7 @@ import {
   setOfficePinSession,
   getSessionAuthToken,
   setSessionAuthToken,
+  setDeviceAuthToken,
   setDownloadToken,
   ensureDownloadToken,
   getAuthHeaders,
@@ -187,8 +189,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const officePinRef = useRef(officePin);
   officePinRef.current = officePin;
   
-  // Persistent device ID - stable for the entire browser session
-  const [myDeviceId] = useState<string>(() => getDeviceId());
+  // Persistent device ID - synchronized with server-assigned signed device identity
+  const [myDeviceId, setMyDeviceId] = useState<string>(() => getDeviceId());
 
   // Cached devices hydrated asynchronously from IndexedDB
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
@@ -340,6 +342,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       .then((info) => {
         if (!info) return;
         hasLoadedInfoRef.current = true;
+        if (typeof info.deviceId === 'string' && info.deviceId.trim()) {
+          const assignedId = info.deviceId.trim();
+          setDeviceId(assignedId);
+          myDeviceIdRef.current = assignedId;
+          setMyDeviceId(assignedId);
+        }
+        if (typeof info.deviceToken === 'string' && info.deviceToken.trim()) {
+          setDeviceAuthToken(info.deviceToken);
+        }
         applyServerInfo(() => info);
         if (info.roomSettings && typeof info.roomSettings === 'object' && inFlightRoomSettingsRef.current === 0) {
           confirmedRoomSettingsRef.current = info.roomSettings;
@@ -562,6 +573,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'init': {
               setRoomFullInfo(null);
+              if (typeof data.clientId === 'string' && data.clientId.trim()) {
+                const assignedId = data.clientId.trim();
+                setDeviceId(assignedId);
+                myDeviceIdRef.current = assignedId;
+                setMyDeviceId(assignedId);
+              }
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 confirmedRoomSettingsRef.current = data.roomSettings;
                 setRoomSettings(data.roomSettings);
@@ -758,7 +775,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                       : (prev.approvedDevices || []).filter(id => id !== data.deviceId),
                   };
                 });
-                if (data.deviceId === myDeviceId) {
+                if (data.deviceId === myDeviceIdRef.current) {
                   if (data.approved) {
                     setIsOfficeLocked(false);
                     setIsAuthenticated(true);
@@ -784,7 +801,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     approvedDevices: (prev.approvedDevices || []).filter(id => id !== data.deviceId),
                   };
                 });
-                if (data.deviceId === myDeviceId) {
+                if (data.deviceId === myDeviceIdRef.current) {
                   setIsOfficeLocked(true);
                   setIsAuthenticated(false);
                   showToast('Access revoked by host');
@@ -862,8 +879,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   useEffect(() => {
     const startRealtime = () => {
-      connect();
-      void refreshInfo();
+      void refreshInfo().finally(() => {
+        connect();
+      });
     };
 
     if (initialQueryTicketRef.current) {
@@ -882,6 +900,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         .then(async (res) => {
           const data = await res.json().catch(() => null);
           if (res.ok && data?.success) {
+            if (typeof data.deviceId === 'string' && data.deviceId.trim()) {
+              const assignedId = data.deviceId.trim();
+              setDeviceId(assignedId);
+              myDeviceIdRef.current = assignedId;
+              setMyDeviceId(assignedId);
+            }
+            if (data.deviceToken) setDeviceAuthToken(data.deviceToken);
             if (data.token) setSessionAuthToken(data.token);
             if (data.downloadToken) setDownloadToken(data.downloadToken, 120000);
             if (data.pendingApproval) {
@@ -909,6 +934,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       })
         .then((res) => (res.ok ? res.json().catch(() => null) : null))
         .then((data) => {
+          if (typeof data?.deviceId === 'string' && data.deviceId.trim()) {
+            const assignedId = data.deviceId.trim();
+            setDeviceId(assignedId);
+            myDeviceIdRef.current = assignedId;
+            setMyDeviceId(assignedId);
+          }
+          if (data?.deviceToken) setDeviceAuthToken(data.deviceToken);
           if (data?.token) setSessionAuthToken(data.token);
           if (data?.downloadToken) setDownloadToken(data.downloadToken, 120000);
         })
@@ -972,6 +1004,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         setOfficePin(cleanPin);
         officePinRef.current = cleanPin;
         setOfficePinSession(cleanPin);
+        if (typeof data.deviceId === 'string' && data.deviceId.trim()) {
+          const assignedId = data.deviceId.trim();
+          setDeviceId(assignedId);
+          myDeviceIdRef.current = assignedId;
+          setMyDeviceId(assignedId);
+        }
+        if (data.deviceToken) {
+          setDeviceAuthToken(data.deviceToken);
+        }
         if (data.token) {
           setSessionAuthToken(data.token);
         }

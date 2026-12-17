@@ -16,6 +16,7 @@ after(async () => {
 });
 
 const { app, stateStore, UPLOADS_DIR } = require('../index');
+const { issueDeviceToken } = require('../middleware/auth');
 
 function createServer() {
   const testServer = http.createServer(app);
@@ -311,18 +312,19 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
       };
 
       // Fire 4 concurrent non-host requests (2 unauthorized peers, 2 authorized peer_alice)
+      const aliceToken = issueDeviceToken('peer_alice');
       const [bob1, bob2, alice1, alice2] = await Promise.all([
         fetch(`${baseUrl}/api/files`, {
-          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_bob' },
+          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-token': issueDeviceToken('peer_bob') },
         }),
         fetch(`${baseUrl}/api/files`, {
-          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_charlie' },
+          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-token': issueDeviceToken('peer_charlie') },
         }),
         fetch(`${baseUrl}/api/files`, {
-          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_alice' },
+          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-token': aliceToken },
         }),
         fetch(`${baseUrl}/api/files`, {
-          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_alice' },
+          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-token': aliceToken },
         }),
       ]);
 
@@ -549,7 +551,11 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
 
       // Alice (permitted) gets both files
       const aliceRes = await fetch(`${baseUrl}/api/download-folder/targeted_zip_iso?compress=0`, {
-        headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_alice' },
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-id': 'peer_alice',
+          'x-airbridge-device-token': issueDeviceToken('peer_alice'),
+        },
       });
       assert.equal(aliceRes.status, 200);
       const aliceZipBuf = Buffer.from(await aliceRes.arrayBuffer());
@@ -557,7 +563,11 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
 
       // Bob (not permitted for alice_only.txt) must NOT get Alice's or Host's cached plan
       const bobRes = await fetch(`${baseUrl}/api/download-folder/targeted_zip_iso?compress=0`, {
-        headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_bob' },
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-id': 'peer_bob',
+          'x-airbridge-device-token': issueDeviceToken('peer_bob'),
+        },
       });
       assert.equal(bobRes.status, 200);
       const bobZipBuf = Buffer.from(await bobRes.arrayBuffer());

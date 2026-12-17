@@ -22,6 +22,12 @@ const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths, hasHiddenPat
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   BOOT_HOST_SECRET,
+  DEVICE_TOKEN_COOKIE,
+  setDeviceIdentitySecret,
+  generateDeviceId,
+  issueDeviceToken,
+  extractVerifiedDeviceToken,
+  setDeviceIdentityCookie,
   isHostRequest,
   setAllowedOriginPorts,
   isAllowedBrowserOrigin,
@@ -103,6 +109,7 @@ const stateStore = new StateStore({
   legacyUploadsDir: UPLOADS_DIR,
   caseInsensitive: isUploadsCaseInsensitive,
 });
+setDeviceIdentitySecret(stateStore.getDeviceIdentitySecret());
 
 // Start startup + periodic 15-min chunk reaper (cleans abandoned chunks older than 2 hours)
 startChunkReaper(CHUNKS_TEMP_DIR);
@@ -368,6 +375,13 @@ server.timeout = 0;
 // WebSocket Server (noServer: true so upgrade requests can be authenticated strictly; 512KB frame cap)
 const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
 const allowSocketMessage = createSocketRateLimiter({ maxMessages: 60, windowMs: 10000 });
+wss.on('headers', (headers, req) => {
+  if (req && req._issuedDeviceToken) {
+    headers.push(
+      `Set-Cookie: ${DEVICE_TOKEN_COOKIE}=${encodeURIComponent(req._issuedDeviceToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`
+    );
+  }
+});
 wss.on('error', (err) => {
   if (err && err.code !== 'EADDRINUSE') {
     console.error('[WebSocket Error]', err);
@@ -665,6 +679,19 @@ function handleUpgradeRequest(req, socket, head) {
   const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || querySimulatePeer === '1';
   const isHost = !isSimulatedPeer && (verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
 
+  const upgradeSessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
+  const rawUpgradeSession = verifySessionToken(upgradeSessionCookie);
+  const validUpgradeSession = (rawUpgradeSession && rawUpgradeSession.sub === 'office_user' && isCurrentSession(rawUpgradeSession))
+    ? rawUpgradeSession
+    : null;
+  const upgradeDeviceIdentity = extractVerifiedDeviceToken(req);
+  const verifiedUpgradeDeviceId =
+    (validUpgradeSession && validUpgradeSession.deviceId)
+      ? String(validUpgradeSession.deviceId).trim()
+      : (upgradeDeviceIdentity && upgradeDeviceIdentity.deviceId)
+        ? String(upgradeDeviceIdentity.deviceId).trim()
+        : null;
+
   const state = stateStore.getState();
   if (state.officeSecurity?.enabled && !isHost) {
     const lockout = getPinLockoutInfo(remoteIp);
@@ -675,10 +702,8 @@ function handleUpgradeRequest(req, socket, head) {
     }
   }
 
-  const verifiedSession = verifySessionToken(getCookie(req.headers?.cookie, 'airbridge_session'));
-  const wsSession = (verifiedSession && verifiedSession.sub === 'office_user' && isCurrentSession(verifiedSession))
-    ? verifiedSession
-    : null;
+  const verifiedSession = validUpgradeSession;
+  const wsSession = verifiedSession;
 
   let hasPinAuth = isHost || !state.officeSecurity?.enabled;
   if (state.officeSecurity?.enabled) {
@@ -704,10 +729,16 @@ function handleUpgradeRequest(req, socket, head) {
     }
   }
 
-  if (!isHost && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, remoteIp)) {
+  if (!isHost && !verifiedUpgradeDeviceId && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, remoteIp)) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
+  }
+
+  if (!isHost && !verifiedUpgradeDeviceId) {
+    const freshDeviceId = generateDeviceId();
+    req._issuedDeviceId = freshDeviceId;
+    req._issuedDeviceToken = issueDeviceToken(freshDeviceId);
   }
 
   const wsAuthContext = {
@@ -718,6 +749,8 @@ function handleUpgradeRequest(req, socket, head) {
     isHost,
     wsSession,
     hasPinAuth,
+    verifiedUpgradeDeviceId,
+    issuedDeviceId: req._issuedDeviceId || null,
   };
 
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -746,6 +779,8 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     isHost: isHostClient,
     wsSession,
     hasPinAuth,
+    verifiedUpgradeDeviceId,
+    issuedDeviceId,
   } = wsAuthContext;
 
   const userAgent = req.headers['user-agent'] || '';
@@ -769,12 +804,29 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   else if (isIos) defaultClientName = /ipad/i.test(userAgent) ? 'iPad' : 'iPhone';
   else if (isLinuxClient) defaultClientName = 'Linux PC';
 
-  const clientId = cleanQueryId || ('dev_' + Math.random().toString(36).substring(2, 9));
+  const wsDeviceIdentity = verifiedUpgradeDeviceId ? null : extractVerifiedDeviceToken(req);
+  const resolvedVerifiedDeviceId =
+    verifiedUpgradeDeviceId ||
+    (wsDeviceIdentity && wsDeviceIdentity.deviceId ? String(wsDeviceIdentity.deviceId).trim() : null);
+  const clientId = isHostClient
+    ? (resolvedVerifiedDeviceId || cleanQueryId || generateDeviceId())
+    : (resolvedVerifiedDeviceId || issuedDeviceId || generateDeviceId());
   const clientName = queryName || defaultClientName;
   ws.remoteIp = ip;
 
   const state = stateStore.getState();
   ws.session = wsSession;
+
+  if (!isHostClient && !resolvedVerifiedDeviceId && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, ip)) {
+    try {
+      ws.send(JSON.stringify({
+        type: 'device_id_conflict',
+        error: 'Device ID is bound to another IP address',
+      }));
+    } catch (_) {}
+    ws.close(4008, 'Device ID conflict');
+    return;
+  }
 
   // Room Member Limit Enforcement (Host is never locked out; existing peers reconnecting are allowed)
   const capacityCheck = isRoomFullForDevice(clientId, isHostClient);
@@ -899,7 +951,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         }
 
         const clientPin = (msg.pin || '').toString().trim();
-        const msgDeviceId = msg.deviceId || cleanQueryId || clientId;
+        const msgDeviceId = ws.isHost ? (msg.deviceId || cleanQueryId || clientId) : clientId;
         const msgTokenSession = typeof msg.token === 'string' ? verifySessionToken(msg.token.trim()) : null;
         const activeSession =
           (ws.session && ws.session.sub === 'office_user' && isCurrentSession(ws.session))
@@ -1259,6 +1311,13 @@ app.use('/api', requireOfficeAuth, createFilesRouter({
 // Serve frontend in production (static build)
 const publicDir = path.join(__dirname, 'public');
 if (fs.existsSync(publicDir)) {
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && !req.path.startsWith('/api') && !extractVerifiedDeviceToken(req)) {
+      const assignedId = generateDeviceId();
+      setDeviceIdentityCookie(res, issueDeviceToken(assignedId));
+    }
+    next();
+  });
   app.use(express.static(publicDir));
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {

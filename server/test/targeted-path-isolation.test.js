@@ -11,7 +11,7 @@ process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { app, stateStore } = require('../index');
 const { StateStore } = require('../lib/stateStore');
-const { isClientPermittedForFile } = require('../middleware/auth');
+const { isClientPermittedForFile, issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -21,7 +21,7 @@ after(async () => {
 function peerHeaders(deviceId) {
   return {
     'X-AirBridge-Simulated-Peer': '1',
-    'X-AirBridge-Device-Id': deviceId,
+    'X-AirBridge-Device-Token': issueDeviceToken(deviceId),
   };
 }
 
@@ -267,6 +267,7 @@ describe('Targeted File Vault-Relative Path Isolation', () => {
         headers: {
           'x-airbridge-simulated-peer': '1',
           'x-airbridge-device-id': deviceId,
+          'x-airbridge-device-token': issueDeviceToken(deviceId),
         },
         socket: { remoteAddress: '127.0.0.1' },
       });

@@ -10,6 +10,7 @@ process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { app, stateStore, UPLOADS_DIR } = require('../index');
+const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -19,7 +20,7 @@ after(async () => {
 function peerHeaders(deviceId) {
   return {
     'X-AirBridge-Simulated-Peer': '1',
-    'X-AirBridge-Device-Id': deviceId,
+    'X-AirBridge-Device-Token': issueDeviceToken(deviceId),
   };
 }
 

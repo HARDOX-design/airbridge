@@ -48,8 +48,12 @@ function waitForMessage(ws, predicate, timeoutMs = 4000) {
 
 function connectSocket(port, deviceId) {
   return new Promise((resolve, reject) => {
+    const token = auth.issueDeviceToken(deviceId);
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`, {
-      headers: { 'x-airbridge-simulated-peer': 'true' },
+      headers: {
+        'x-airbridge-simulated-peer': 'true',
+        cookie: `airbridge_device=${encodeURIComponent(token)}`,
+      },
     });
     const onInit = (raw) => {
       try {

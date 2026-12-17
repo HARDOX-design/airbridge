@@ -3,6 +3,7 @@ import { serverUrl } from './serverUrl.ts';
 let memOfficePin = '';
 let memHostToken = '';
 let memSessionToken = '';
+let memDeviceToken = '';
 let memDownloadToken = '';
 let memDownloadTokenExp = 0;
 let dlTokenInFlight: Promise<string> | null = null;
@@ -54,6 +55,14 @@ export function getDeviceId(): string {
   } catch {
     return `dev_${generateCryptographicSuffix(10)}`;
   }
+}
+
+export function setDeviceId(id: string): void {
+  const clean = (id || '').trim();
+  if (!clean) return;
+  try {
+    localStorage.setItem('airbridge_device_id', clean);
+  } catch {}
 }
 
 export function getDeviceName(): string {
@@ -127,6 +136,24 @@ export function setSessionAuthToken(token: string): void {
   } catch {}
 }
 
+export function getDeviceAuthToken(): string {
+  if (memDeviceToken) return memDeviceToken;
+  try {
+    return sessionStorage.getItem('airbridge_device_token') || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setDeviceAuthToken(token: string): void {
+  const clean = (token || '').trim();
+  memDeviceToken = clean;
+  try {
+    if (clean) sessionStorage.setItem('airbridge_device_token', clean);
+    else sessionStorage.removeItem('airbridge_device_token');
+  } catch {}
+}
+
 export function getDownloadToken(): string {
   if (memDownloadToken && Date.now() < memDownloadTokenExp - 5000) {
     return memDownloadToken;
@@ -176,6 +203,10 @@ export function getAuthHeaders(extra?: Record<string, string>): Record<string, s
   const sessionToken = getSessionAuthToken();
   if (sessionToken) {
     headers.Authorization = `Bearer ${sessionToken}`;
+  }
+  const deviceToken = getDeviceAuthToken();
+  if (deviceToken) {
+    headers['x-airbridge-device-token'] = deviceToken;
   }
   const pin = getOfficePin();
   if (pin) {
