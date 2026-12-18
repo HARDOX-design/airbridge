@@ -1972,7 +1972,7 @@ function createFilesRouter(options) {
     const filtered = [];
     const targetedMap = stateStore && stateStore.targetedFiles instanceof Map ? stateStore.targetedFiles : null;
     for (let i = 0; i < records.length; i++) {
-      const { item, fullPath, dirStats } = records[i];
+      const { item, dirStats } = records[i];
       if (item.isDirectory) {
         if (!hasTargetedEntriesForRel(item.name)) {
           filtered.push(item);

@@ -5,7 +5,37 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+
+function verifyStoredZipBuffer(zipBuf, folderDir) {
+  assert.ok(zipBuf.length >= 22, 'ZIP buffer too small for EOCD');
+  const eocdOffset = zipBuf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert.ok(eocdOffset >= 0, 'Missing EOCD signature');
+  const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+  const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+  const names = [];
+  let cursor = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    assert.equal(zipBuf.readUInt32LE(cursor), 0x02014b50, 'Invalid central directory signature');
+    const compSize = zipBuf.readUInt32LE(cursor + 20);
+    const uncompSize = zipBuf.readUInt32LE(cursor + 24);
+    const nameLen = zipBuf.readUInt16LE(cursor + 28);
+    const extraLen = zipBuf.readUInt16LE(cursor + 30);
+    const commentLen = zipBuf.readUInt16LE(cursor + 32);
+    const localOffset = zipBuf.readUInt32LE(cursor + 42);
+    const name = zipBuf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    assert.equal(zipBuf.readUInt32LE(localOffset), 0x04034b50, 'Invalid local file header signature');
+    const lfhNameLen = zipBuf.readUInt16LE(localOffset + 26);
+    const lfhExtraLen = zipBuf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + lfhNameLen + lfhExtraLen;
+    const data = zipBuf.subarray(dataStart, dataStart + compSize);
+    assert.equal(compSize, uncompSize);
+    const expected = fs.readFileSync(path.join(folderDir, path.basename(name)));
+    assert.equal(data.equals(expected), true, `Expected ZIP payload for ${name} to match disk file`);
+    names.push(name);
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  return names;
+}
 
 const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-shared-catalog-'));
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
@@ -226,10 +256,9 @@ describe('Shared Async Vault Catalog & Per-Request Auth Memoization', () => {
       assert.equal(bobZip.includes(Buffer.from('classified-alice-payload')), false);
       assert.equal(folderReaddirs.length, 1, `Expected 1 folder readdir across HEAD + 6 targeted range channels, got ${folderReaddirs.length}`);
 
-      const outZip = path.join(TEST_ROOT_DIR, 'targeted_range_bob.zip');
-      fs.writeFileSync(outZip, bobZip);
-      const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
-      assert.match(unzipOut, /No errors detected/);
+      const zipNames = verifyStoredZipBuffer(bobZip, folderPath);
+      assert.equal(zipNames.length, 12);
+      assert.equal(zipNames.some((n) => n.includes('only_alice.txt')), false);
 
       // 2. Targeted peer GET /api/folder-manifest/targeted_range_zip reuses the warm folder catalog (0 extra walks!)
       const manifestRes = await fetch(`${baseUrl}/api/folder-manifest/targeted_range_zip`, {
