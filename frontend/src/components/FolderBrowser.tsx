@@ -399,13 +399,13 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             aria-label={`Search files in ${folder.name}`}
             value={folderSearchQuery}
             onChange={(e) => setFolderSearchQuery(e.target.value)}
-            className="ab-input pl-9 pr-8 h-9 text-xs w-full"
+            className="ab-input pl-9 pr-9 h-9 text-xs w-full"
           />
           {folderSearchQuery && (
             <button
               type="button"
               onClick={() => setFolderSearchQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center"
+              className="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 min-w-6 min-h-6 rounded-md flex items-center justify-center"
               style={{ color: 'var(--text-tertiary)' }}
               aria-label="Clear folder search"
             >
