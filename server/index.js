@@ -345,19 +345,19 @@ const storage = multer.diskStorage({
       const preflightToken = (req.headers && req.headers['x-airbridge-preflight-token'])
         ? String(req.headers['x-airbridge-preflight-token']).trim()
         : (req.body && typeof req.body.preflightToken === 'string' ? req.body.preflightToken.trim() : '');
-
-      if (preflightToken) {
-        const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-        const verified = uploadPreflightManager.verifyTransferToken(preflightToken, {
-          clientIp: getNormalizedRemoteAddress(req),
-          deviceId: getClientDeviceId(req),
-          isHost: isHostRequest(req) && !isSimulatedPeer,
-        });
-        if (!verified.ok) {
-          const err = new Error(verified.error || 'Invalid preflight transfer token');
-          err.status = verified.status || 403;
-          return cb(err);
-        }
+      const requireReceiveReview = Boolean(stateStore.getState()?.roomSettings?.requireReceiveReview);
+      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const verified = uploadPreflightManager.verifyTransferToken(preflightToken, {
+        clientIp: getNormalizedRemoteAddress(req),
+        deviceId: getClientDeviceId(req),
+        isHost: isHostRequest(req) && !isSimulatedPeer,
+      }, { required: requireReceiveReview });
+      if (!verified.ok) {
+        const err = new Error(verified.error || 'Invalid preflight transfer token');
+        err.status = verified.status || 403;
+        return cb(err);
+      }
+      if (verified.session) {
         const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
           verified.session,
           rawRel,

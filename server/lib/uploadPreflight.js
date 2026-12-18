@@ -26,6 +26,23 @@ function resolvePositiveTimeout(optionVal, envName, fallback) {
   return fallback;
 }
 
+function stripLeadingAndTrailingSlashes(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end && str.charCodeAt(start) === 47) start++;
+  while (end > start && str.charCodeAt(end - 1) === 47) end--;
+  return str.slice(start, end);
+}
+
+function resolveBoundedPollDelayMs(waitMs) {
+  const numeric = Number(waitMs);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  if (numeric <= 250) return 250;
+  if (numeric <= 1000) return 1000;
+  if (numeric <= 5000) return 5000;
+  return 15000;
+}
+
 function normalizeManifestRelativePath(rawPath) {
   if (typeof rawPath !== 'string') return '';
   const trimmed = rawPath.trim();
@@ -42,7 +59,7 @@ function normalizeManifestRelativePath(rawPath) {
   ) {
     return '';
   }
-  const stripped = normalized.replace(/^\/+/, '').replace(/\/+$/, '');
+  const stripped = stripLeadingAndTrailingSlashes(normalized);
   if (!stripped || hasHiddenPathSegment(stripped)) return '';
   return stripped;
 }
@@ -496,7 +513,7 @@ function createUploadPreflightManager(options = {}) {
     }
     refreshExpiry(session);
 
-    const boundedWait = Math.min(15000, Math.max(0, Number(waitMs) || 0));
+    const boundedWait = resolveBoundedPollDelayMs(waitMs);
     if (session.status === 'pending' && boundedWait > 0) {
       const remainingMs = Math.max(0, session.expiresAt - Date.now());
       const effectiveWait = Math.min(boundedWait, remainingMs + 50);
@@ -565,14 +582,21 @@ function createUploadPreflightManager(options = {}) {
     };
   }
 
-  function verifyTransferToken(token, requester) {
-    if (!token || typeof token !== 'string') {
-      return { ok: false, status: 403, error: 'Invalid preflight transfer token' };
-    }
-    const cleanToken = token.trim();
-    const session = sessionsByToken.get(cleanToken);
+  function verifyTransferToken(token, requester, options = {}) {
+    const required = Boolean(options && options.required);
+    const cleanToken = typeof token === 'string' ? token.trim() : '';
+    const session = cleanToken ? sessionsByToken.get(cleanToken) : null;
     if (!session) {
-      return { ok: false, status: 403, error: 'Preflight transfer token is invalid or expired' };
+      if (required || cleanToken) {
+        return {
+          ok: false,
+          status: 403,
+          error: cleanToken
+            ? 'Preflight transfer token is invalid or expired'
+            : 'Host receive review approval is required before uploading',
+        };
+      }
+      return { ok: true, session: null };
     }
     refreshExpiry(session);
     if (session.status !== 'approved') {

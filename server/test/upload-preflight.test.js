@@ -152,6 +152,20 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       assert.equal(pendingData.status, 'pending');
       assert.ok(pendingData.sessionId);
       assert.equal(pendingData.transferToken, undefined);
+
+      // Direct upload without a preflight token is rejected while requireReceiveReview is enabled
+      const bypassStandard = await uploadStandardFile(baseUrl, 'bypass_standard.txt', 'nope', {
+        headers: peerHeaders('dev_fast_1'),
+      });
+      assert.equal(bypassStandard.status, 403);
+
+      const bypassParallel = await uploadParallelChunk(baseUrl, {
+        fileId: 'preflight_bypass_parallel_1',
+        relativePath: 'bypass_parallel.txt',
+        payload: 'nope',
+        headers: peerHeaders('dev_fast_1'),
+      });
+      assert.equal(bypassParallel.status, 403);
     } finally {
       await fetch(`${baseUrl}/api/office/room-settings`, {
         method: 'POST',
@@ -224,6 +238,13 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
         body: JSON.stringify({ approved: true, destinationOverride: hiddenDir }),
       });
       assert.equal(hiddenDecision.status, 400);
+
+      const systemDirDecision = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ approved: true, destinationOverride: '/etc' }),
+      });
+      assert.equal(systemDirDecision.status, 400);
 
       // Host approves with valid overrideDir, rename for Q4_Roadmap.pdf, and per-file conflict actions
       const approveRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {

@@ -832,7 +832,16 @@ function createFilesRouter(options) {
         return res.status(400).json({ error: 'Missing sessionId' });
       }
       const requester = getPreflightRequester(req);
-      const waitMs = req.query && req.query.waitMs !== undefined ? Number(req.query.waitMs) : 0;
+      const rawWaitMs = req.query && req.query.waitMs !== undefined ? Number(req.query.waitMs) : 0;
+      const waitMs = !Number.isFinite(rawWaitMs) || rawWaitMs <= 0
+        ? 0
+        : rawWaitMs <= 250
+          ? 250
+          : rawWaitMs <= 1000
+            ? 1000
+            : rawWaitMs <= 5000
+              ? 5000
+              : 15000;
       const result = await uploadPreflightManager.getSessionStatus(sessionId, requester, waitMs);
       if (!result.ok) {
         return res.status(result.status || 404).json({ error: result.error });
@@ -1449,12 +1458,16 @@ function createFilesRouter(options) {
       let effectiveRelInput = requestedRelativePath;
       let preflightCollisionPolicy = null;
 
-      const preflightToken = extractPreflightToken(req);
-      if (preflightToken) {
-        const verified = uploadPreflightManager.verifyTransferToken(preflightToken, getPreflightRequester(req));
-        if (!verified.ok) {
-          throw createHttpError(verified.status || 403, verified.error || 'Invalid preflight transfer token');
-        }
+      const requireReceiveReview = Boolean(stateStore.getState()?.roomSettings?.requireReceiveReview);
+      const verified = uploadPreflightManager.verifyTransferToken(
+        extractPreflightToken(req),
+        getPreflightRequester(req),
+        { required: requireReceiveReview }
+      );
+      if (!verified.ok) {
+        throw createHttpError(verified.status || 403, verified.error || 'Invalid preflight transfer token');
+      }
+      if (verified.session) {
         const fallbackPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
         const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
           verified.session,
