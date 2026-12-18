@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
 import type { RoomSettings } from '../hooks/useWebSocket';
 import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
@@ -214,21 +215,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   const handleCopyLink = async () => {
     if (!baseJoinUrl) return;
-    let urlToCopy = baseJoinUrl;
-    if (isHost && localEnabled) {
-      try {
-        const res = await fetch(buildServerUrl('/api/office/join-ticket'), {
-          method: 'POST',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        });
-        const data = res.ok ? await res.json().catch(() => null) : null;
-        if (data?.ticket) {
-          urlToCopy = `${baseJoinUrl}/?ticket=${encodeURIComponent(data.ticket)}`;
-        }
-      } catch {
-        // Fallback to clean base URL if ticket call fails
-      }
-    }
+    const ticket = isHost && localEnabled ? await mintJoinTicket() : '';
+    const urlToCopy = appendJoinTicket(baseJoinUrl, ticket);
     const ok = await copyToClipboard(urlToCopy);
     if (ok) {
       setCopiedLink(true);

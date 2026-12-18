@@ -1,10 +1,16 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { ArrowRight, Check, Copy, RefreshCw, Wifi } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
+import { usePairingTicket } from '../hooks/usePairingTicket';
 import { copyToClipboard } from '../utils/clipboard';
-import { getAuthHeaders } from '../utils/device';
-import { serverOrigin, serverUrl } from '../utils/serverUrl';
+import {
+  appendJoinTicket,
+  buildPairingBaseUrl,
+  formatNetworkIpOptionLabel,
+  formatPairingQrLabel,
+  resolveActiveIp,
+} from '../utils/pairing';
 
 interface FirstRunPairingStageProps {
   serverInfo: ServerInfo | null;
@@ -23,83 +29,19 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
-  const [joinTicket, setJoinTicket] = useState<string>('');
-  const [loadingTicket, setLoadingTicket] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
+  const shouldFetchTicket = officeSecurityEnabled && isHost;
+  const { joinTicket, loadingTicket, refreshJoinTicket } = usePairingTicket({
+    enabled: shouldFetchTicket,
+    resetKey: officePin,
+  });
 
-  const refreshJoinTicket = useCallback(async () => {
-    if (!officeSecurityEnabled || !isHost) {
-      setJoinTicket('');
-      return;
-    }
-    setLoadingTicket(true);
-    try {
-      const res = await fetch(serverUrl('/api/office/join-ticket'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      });
-      if (!res.ok) {
-        setJoinTicket('');
-        return;
-      }
-      const data = await res.json().catch(() => null);
-      setJoinTicket(typeof data?.ticket === 'string' ? data.ticket : '');
-    } catch {
-      setJoinTicket('');
-    } finally {
-      setLoadingTicket(false);
-    }
-  }, [officeSecurityEnabled, isHost]);
-
-  useEffect(() => {
-    if (!officeSecurityEnabled || !isHost) {
-      return;
-    }
-    let cancelled = false;
-    void fetch(serverUrl('/api/office/join-ticket'), {
-      method: 'POST',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-    })
-      .then(async (res) => {
-        if (!res.ok) return '';
-        const data = await res.json().catch(() => null);
-        return typeof data?.ticket === 'string' ? data.ticket : '';
-      })
-      .then((ticket) => {
-        if (!cancelled) {
-          setJoinTicket(ticket);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setJoinTicket('');
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [officeSecurityEnabled, isHost, officePin]);
-
-  const activeIp =
-    selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
-      ? selectedIp
-      : serverInfo?.primaryIp;
-
-  const baseUrl = serverInfo && activeIp
-    ? `http://${activeIp}:${serverInfo.port}`
-    : typeof window !== 'undefined'
-      ? serverOrigin()
-      : '';
-
-  const activeJoinTicket = officeSecurityEnabled && isHost ? joinTicket : '';
-  const currentUrl = activeJoinTicket
-    ? `${baseUrl}/?ticket=${encodeURIComponent(activeJoinTicket)}`
-    : baseUrl;
-
-  const qrLabel = currentUrl
-    ? `QR code to connect to AirBridge at ${currentUrl}`
-    : 'QR code to connect to AirBridge';
+  const activeIp = resolveActiveIp(serverInfo, selectedIp);
+  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp });
+  const activeJoinTicket = shouldFetchTicket ? joinTicket : '';
+  const currentUrl = appendJoinTicket(baseUrl, activeJoinTicket);
+  const qrLabel = formatPairingQrLabel(currentUrl);
 
   const handleCopy = async () => {
     if (!currentUrl) return;
@@ -198,13 +140,13 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               </label>
               <select
                 id="first-run-ip-select"
-                value={selectedIp || serverInfo.primaryIp}
+                value={activeIp}
                 onChange={(e) => setSelectedIp(e.target.value)}
                 className="ab-input h-8 px-2.5 py-1 text-xs font-mono tabular-nums"
               >
                 {serverInfo.allIps.map((ip) => (
                   <option key={ip.address} value={ip.address}>
-                    {ip.address} ({ip.interface}){ip.isHotspot ? ' Hotspot' : ip.isWifi ? ' Wi-Fi' : ip.isEthernet ? ' USB/LAN' : ''}
+                    {formatNetworkIpOptionLabel(ip)}
                   </option>
                 ))}
               </select>

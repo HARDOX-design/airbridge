@@ -1,4 +1,3 @@
-import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useId } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
@@ -47,7 +46,12 @@ import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import { copyToClipboard } from '../utils/clipboard';
-import { getAuthHeaders } from '../utils/device';
+import { usePairingTicket } from '../hooks/usePairingTicket';
+import {
+  appendJoinTicket,
+  buildPairingBaseUrl,
+  formatPairingQrLabel,
+} from '../utils/pairing';
 import { formatSecondsCompact } from '../utils/formatDuration';
 
 interface HeaderProps {
@@ -144,7 +148,6 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
-  const [islandTicket, setIslandTicket] = useState('');
   const idPrefix = useId();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
@@ -170,37 +173,10 @@ export const Header: React.FC<HeaderProps> = ({
   const isHost = Boolean(serverInfo?.isHost);
 
   const shouldFetchIslandTicket = showIslandQr && officeSecurityEnabled && isHost;
-  const [prevShouldFetchIslandTicket, setPrevShouldFetchIslandTicket] = useState(false);
-  if (shouldFetchIslandTicket !== prevShouldFetchIslandTicket) {
-    setPrevShouldFetchIslandTicket(shouldFetchIslandTicket);
-    if (!shouldFetchIslandTicket) {
-      setIslandTicket('');
-    }
-  }
-
-  useEffect(() => {
-    if (!shouldFetchIslandTicket) return;
-    let cancelled = false;
-    const controller = new AbortController();
-    fetch(serverUrl('/api/office/join-ticket'), {
-      method: 'POST',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json().catch(() => null) : null))
-      .then((data) => {
-        if (!cancelled) {
-          setIslandTicket(typeof data?.ticket === 'string' ? data.ticket : '');
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setIslandTicket('');
-      });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [shouldFetchIslandTicket, officePin]);
+  const { joinTicket: islandTicket } = usePairingTicket({
+    enabled: shouldFetchIslandTicket,
+    resetKey: officePin,
+  });
   const hostLabel = getHostLabel(serverInfo);
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
   const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
@@ -218,22 +194,9 @@ export const Header: React.FC<HeaderProps> = ({
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && pairingProtocol === 'https';
 
-  const rawPairingUrl = serverInfo
-    ? useHttps
-      ? `https://${serverInfo.primaryIp}:${serverInfo.httpsPort}`
-      : `http://${serverInfo.primaryIp}:${serverInfo.port}`
-    : typeof window !== 'undefined'
-    ? serverOrigin()
-    : '';
-
-  const pairingUrl =
-    officeSecurityEnabled && isHost && islandTicket
-      ? `${rawPairingUrl}/?ticket=${encodeURIComponent(islandTicket)}`
-      : rawPairingUrl;
-
-  const quickQrLabel = pairingUrl
-    ? `QR code to connect to AirBridge at ${pairingUrl}`
-    : 'QR code to connect to AirBridge';
+  const rawPairingUrl = buildPairingBaseUrl(serverInfo, { protocol: pairingProtocol });
+  const pairingUrl = appendJoinTicket(rawPairingUrl, shouldFetchIslandTicket ? islandTicket : '');
+  const quickQrLabel = formatPairingQrLabel(pairingUrl);
 
   useEffect(() => {
     if (!isExpanded) return;
