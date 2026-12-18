@@ -1,0 +1,396 @@
+const { describe, it, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('http');
+const net = require('net');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { Readable, Writable } = require('stream');
+const { WebSocket } = require('ws');
+
+const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-test-'));
+process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
+process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
+
+const { parseArgs } = require('../../bin/lib/args');
+const { collectUploadItems } = require('../../bin/lib/upload');
+const { installContextMenu, uninstallContextMenu } = require('../../bin/lib/contextMenu');
+const { ensureServerRunning, isLoopbackHost } = require('../../bin/lib/serverControl');
+const { runCli } = require('../../bin/airbridge');
+const { server, stateStore } = require('../index');
+
+after(async () => {
+  try { await stateStore?.writeQueue; } catch (_) {}
+  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+});
+
+function createCaptureStream() {
+  const chunks = [];
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      chunks.push(Buffer.from(chunk));
+      callback();
+    },
+  });
+  stream.getText = () => Buffer.concat(chunks).toString('utf8');
+  return stream;
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Timed out waiting for WebSocket message'));
+    }, timeoutMs);
+
+    const onMessage = (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString('utf8'));
+        if (predicate(msg)) {
+          cleanup();
+          resolve(msg);
+        }
+      } catch (_) {}
+    };
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      ws.off('message', onMessage);
+    };
+
+    ws.on('message', onMessage);
+  });
+}
+
+describe('CLI argument parser', () => {
+  it('parses shorthand file/folder sends, flags, and recipients', () => {
+    const parsed = parseArgs([
+      'report.pdf',
+      './slides',
+      '--to', 'dev_a,dev_b',
+      '--device', 'dev_c',
+      '--host', '192.168.1.42',
+      '-p', '6060',
+      '--notify',
+      '--no-autostart',
+    ], {});
+
+    assert.equal(parsed.command, 'send');
+    assert.deepEqual(parsed.paths, ['report.pdf', './slides']);
+    assert.deepEqual(parsed.recipients, ['dev_a', 'dev_b', 'dev_c']);
+    assert.equal(parsed.host, '192.168.1.42');
+    assert.equal(parsed.port, 6060);
+    assert.equal(parsed.baseUrl, 'http://192.168.1.42:6060');
+    assert.equal(parsed.notify, true);
+    assert.equal(parsed.autoStart, false);
+  });
+
+  it('parses inline clipboard text and stdin clipboard mode', () => {
+    const inline = parseArgs(['-t', 'https://example.com'], {});
+    assert.equal(inline.command, 'clipboard');
+    assert.equal(inline.text, 'https://example.com');
+    assert.equal(inline.readStdin, false);
+
+    const fromStdin = parseArgs(['-t', '-'], {});
+    assert.equal(fromStdin.command, 'clipboard');
+    assert.equal(fromStdin.text, null);
+    assert.equal(fromStdin.readStdin, true);
+  });
+
+  it('parses context-menu subcommands and rejects invalid flags or ports', () => {
+    const install = parseArgs(['install-context-menu', '--platform', 'darwin'], {});
+    assert.equal(install.command, 'install-context-menu');
+    assert.equal(install.platform, 'darwin');
+
+    const uninstall = parseArgs(['uninstall-context-menu', '--platform=linux'], {});
+    assert.equal(uninstall.command, 'uninstall-context-menu');
+    assert.equal(uninstall.platform, 'linux');
+
+    assert.throws(() => parseArgs(['--port', 'not-a-port'], {}), /Invalid port/);
+    assert.throws(() => parseArgs(['--unknown-flag'], {}), /Unknown option/);
+  });
+});
+
+describe('CLI file/folder collector', () => {
+  it('collects files and recursive directories while skipping hidden dot-prefixed entries inside folders', async () => {
+    const sampleDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'sample-'));
+    const singleFile = path.join(sampleDir, 'notes.txt');
+    const folder = path.join(sampleDir, 'slides');
+    const nested = path.join(folder, 'assets');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(singleFile, 'hello notes');
+    fs.writeFileSync(path.join(folder, 'deck.txt'), 'deck content');
+    fs.writeFileSync(path.join(folder, '.DS_Store'), 'ignored');
+    fs.writeFileSync(path.join(nested, 'diagram.txt'), 'diagram content');
+
+    const { items, skippedHidden } = await collectUploadItems([singleFile, folder], sampleDir);
+    assert.deepEqual(
+      items.map((item) => item.relativePath),
+      ['notes.txt', 'slides/assets/diagram.txt', 'slides/deck.txt']
+    );
+    assert.deepEqual(skippedHidden, ['slides/.DS_Store']);
+
+    await assert.rejects(
+      () => collectUploadItems([path.join(sampleDir, 'missing.txt')], sampleDir),
+      /Path not found/
+    );
+  });
+});
+
+describe('Per-user OS context-menu installers', () => {
+  it('installs and removes macOS Finder Quick Action cleanly', async () => {
+    const fakeHome = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'mac-home-'));
+    const installed = await installContextMenu({
+      platform: 'darwin',
+      homeDir: fakeHome,
+      nodePath: '/opt/homebrew/bin/node',
+      cliPath: '/Users/demo/airbridge/bin/airbridge.js',
+    });
+
+    assert.equal(installed.installed, true);
+    assert.equal(
+      installed.path,
+      path.join(fakeHome, 'Library', 'Services', 'Send with AirBridge.workflow')
+    );
+
+    const plist = fs.readFileSync(path.join(installed.path, 'Contents', 'Info.plist'), 'utf8');
+    const wflow = fs.readFileSync(path.join(installed.path, 'Contents', 'document.wflow'), 'utf8');
+    assert.ok(plist.includes('Send with AirBridge'));
+    assert.ok(plist.includes('public.item'));
+    assert.ok(wflow.includes('send --notify -- &quot;$@&quot;'));
+    assert.ok(wflow.includes('/Users/demo/airbridge/bin/airbridge.js'));
+
+    const removed = await uninstallContextMenu({ platform: 'darwin', homeDir: fakeHome });
+    assert.equal(removed.removed, true);
+    assert.equal(fs.existsSync(installed.path), false);
+  });
+
+  it('installs and removes Windows SendTo launcher cleanly', async () => {
+    const fakeAppData = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'win-appdata-'));
+    const installed = await installContextMenu({
+      platform: 'win32',
+      appDataDir: fakeAppData,
+      nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      cliPath: 'C:\\Users\\demo\\airbridge\\bin\\airbridge.js',
+    });
+
+    assert.equal(installed.installed, true);
+    assert.equal(
+      installed.path,
+      path.join(fakeAppData, 'Microsoft', 'Windows', 'SendTo', 'Send with AirBridge.vbs')
+    );
+
+    const vbs = fs.readFileSync(installed.path, 'utf8');
+    assert.ok(vbs.includes('WshShell.Run cmd, 0, False'));
+    assert.ok(vbs.includes('send --notify --'));
+
+    const removed = await uninstallContextMenu({ platform: 'win32', appDataDir: fakeAppData });
+    assert.equal(removed.removed, true);
+    assert.equal(fs.existsSync(installed.path), false);
+  });
+
+  it('installs and removes Linux Nautilus script cleanly', async () => {
+    const fakeHome = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'linux-home-'));
+    const installed = await installContextMenu({
+      platform: 'linux',
+      homeDir: fakeHome,
+      nodePath: '/usr/bin/node',
+      cliPath: '/home/demo/airbridge/bin/airbridge.js',
+    });
+
+    assert.equal(installed.installed, true);
+    assert.equal(
+      installed.path,
+      path.join(fakeHome, '.local', 'share', 'nautilus', 'scripts', 'Send with AirBridge')
+    );
+
+    const fd = fs.openSync(installed.path, 'r');
+    let stat;
+    let script;
+    try {
+      stat = fs.fstatSync(fd);
+      script = fs.readFileSync(fd, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    assert.equal(Boolean(stat.mode & 0o111), true);
+    assert.ok(script.includes('NAUTILUS_SCRIPT_SELECTED_FILE_PATHS'));
+    assert.ok(script.includes('send --notify -- "$@"'));
+
+    const removed = await uninstallContextMenu({ platform: 'linux', homeDir: fakeHome });
+    assert.equal(removed.removed, true);
+    assert.equal(fs.existsSync(installed.path), false);
+  });
+});
+
+describe('CLI end-to-end transfers and auto-start', () => {
+  it('uploads files and nested folders and pushes inline/stdin clipboard text against a running server', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const workDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'e2e-work-'));
+    const singleFile = path.join(workDir, 'report.txt');
+    const folderDir = path.join(workDir, 'project');
+    fs.mkdirSync(path.join(folderDir, 'sub'), { recursive: true });
+    fs.writeFileSync(singleFile, 'quarterly report');
+    fs.writeFileSync(path.join(folderDir, 'index.txt'), 'root index');
+    fs.writeFileSync(path.join(folderDir, 'sub', 'data.txt'), 'nested data');
+
+    let ws = null;
+
+    try {
+      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=cli_peer_1&name=Phone&simulatePeer=1`);
+      await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+
+      // 1. Upload file and folder via CLI
+      const filesBroadcast = waitForWsMessage(
+        ws,
+        (msg) => msg.type === 'files_uploaded' && Array.isArray(msg.files) && msg.files.length === 3
+      );
+
+      const uploadOut = createCaptureStream();
+      const uploadErr = createCaptureStream();
+      const uploadCode = await runCli(
+        ['--port', String(port), '--json', singleFile, folderDir],
+        { stdout: uploadOut, stderr: uploadErr }
+      );
+      assert.equal(uploadCode, 0, uploadErr.getText());
+      const uploadJson = JSON.parse(uploadOut.getText());
+      assert.equal(uploadJson.success, true);
+      assert.equal(uploadJson.files.length, 3);
+
+      const uploadedEvent = await filesBroadcast;
+      assert.equal(uploadedEvent.files.length, 3);
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'report.txt'), 'utf8'), 'quarterly report');
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'project', 'index.txt'), 'utf8'), 'root index');
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'project', 'sub', 'data.txt'), 'utf8'), 'nested data');
+
+      // 2. Push inline text via -t "hello"
+      const clipInlineEvent = waitForWsMessage(
+        ws,
+        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'hello from cli'
+      );
+      const clipOut = createCaptureStream();
+      const clipErr = createCaptureStream();
+      const clipCode = await runCli(
+        ['--port', String(port), '-t', 'hello from cli'],
+        { stdout: clipOut, stderr: clipErr }
+      );
+      assert.equal(clipCode, 0, clipErr.getText());
+      await clipInlineEvent;
+
+      // 3. Push piped stdin via -t -
+      const clipStdinEvent = waitForWsMessage(
+        ws,
+        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'piped clipboard payload'
+      );
+      const stdinOut = createCaptureStream();
+      const stdinErr = createCaptureStream();
+      const stdinCode = await runCli(
+        ['--port', String(port), '-t', '-'],
+        {
+          stdout: stdinOut,
+          stderr: stdinErr,
+          stdin: Readable.from([Buffer.from('piped clipboard payload')]),
+        }
+      );
+      assert.equal(stdinCode, 0, stdinErr.getText());
+      await clipStdinEvent;
+    } finally {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('auto-starts server/index.js when stopped and fails cleanly if port is occupied', async () => {
+    assert.equal(isLoopbackHost('127.0.0.1'), true);
+    assert.equal(isLoopbackHost('localhost'), true);
+    assert.equal(isLoopbackHost('::1'), true);
+    assert.equal(isLoopbackHost('192.168.1.20'), false);
+
+    // 1. Occupied port fails with clear error
+    const dummyServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('not airbridge');
+    });
+    await new Promise((resolve) => dummyServer.listen(0, '127.0.0.1', resolve));
+    const occupiedPort = dummyServer.address().port;
+
+    try {
+      await assert.rejects(
+        () => ensureServerRunning({
+          baseUrl: `http://127.0.0.1:${occupiedPort}`,
+          host: '127.0.0.1',
+          port: occupiedPort,
+          timeoutMs: 2000,
+        }),
+        /already in use/
+      );
+    } finally {
+      await new Promise((resolve) => dummyServer.close(resolve));
+    }
+
+    // 2. Stopped server on free port is auto-started and accepts an upload
+    const freePort = await getFreePort();
+    const isolatedDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'autostart-'));
+    const isolatedUploads = path.join(isolatedDir, 'uploads');
+    const isolatedData = path.join(isolatedDir, 'data');
+    const sampleFile = path.join(isolatedDir, 'auto.txt');
+    fs.writeFileSync(sampleFile, 'autostart upload body');
+
+    let startedPid = null;
+    try {
+      const startState = await ensureServerRunning({
+        baseUrl: `http://127.0.0.1:${freePort}`,
+        host: '127.0.0.1',
+        port: freePort,
+        timeoutMs: 10000,
+        env: {
+          ...process.env,
+          NODE_ENV: 'test',
+          AIRBRIDGE_UPLOADS_DIR: isolatedUploads,
+          AIRBRIDGE_DATA_DIR: isolatedData,
+        },
+      });
+      assert.equal(startState.started, true);
+      startedPid = startState.pid;
+      assert.ok(startedPid);
+
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(
+        ['--port', String(freePort), '--json', sampleFile],
+        { stdout: out, stderr: err }
+      );
+      assert.equal(code, 0, err.getText());
+      const parsed = JSON.parse(out.getText());
+      assert.equal(parsed.success, true);
+      assert.equal(fs.readFileSync(path.join(isolatedUploads, 'auto.txt'), 'utf8'), 'autostart upload body');
+    } finally {
+      if (startedPid) {
+        try {
+          process.kill(startedPid, 'SIGTERM');
+        } catch (_) {}
+      }
+    }
+  });
+});

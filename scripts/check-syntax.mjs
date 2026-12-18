@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
-const DEFAULT_TARGETS = ['server', 'extension', 'native-host', 'scripts'];
+const DEFAULT_TARGETS = ['bin', 'server', 'extension', 'native-host', 'scripts'];
 const JS_EXTENSIONS = new Set(['.js', '.cjs', '.mjs']);
 const EXCLUDED_DIR_NAMES = new Set(['node_modules', '.git', 'dist']);
 const EXCLUDED_RELATIVE_PREFIXES = [

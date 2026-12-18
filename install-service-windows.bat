@@ -1,6 +1,22 @@
 @echo off
 setlocal
 
+set "INSTALL_CONTEXT_MENU=1"
+:parse_args
+if "%~1"=="" goto args_done
+if /I "%~1"=="--no-context-menu" set "INSTALL_CONTEXT_MENU=0"
+if /I "%~1"=="/no-context-menu" set "INSTALL_CONTEXT_MENU=0"
+if /I "%~1"=="--help" (
+    echo Usage: install-service-windows.bat [--no-context-menu]
+    echo.
+    echo Options:
+    echo   --no-context-menu  Skip registering the Windows Explorer SendTo action
+    exit /b 0
+)
+shift
+goto parse_args
+:args_done
+
 echo ============================================================
 echo   Installing AirBridge 24/7 Windows Background Service
 echo ============================================================
@@ -34,6 +50,18 @@ echo WshShell.Run "node server\index.js", 0, False >> "%VBS_FILE%"
 
 echo [SUCCESS] AirBridge background service registered in Windows Startup folder:
 echo   %VBS_FILE%
+echo.
+if "%INSTALL_CONTEXT_MENU%"=="1" (
+    if exist "%SCRIPT_DIR%bin\airbridge.js" (
+        node "%SCRIPT_DIR%bin\airbridge.js" install-context-menu
+        if %ERRORLEVEL% neq 0 (
+            echo [WARN] Could not register Explorer SendTo action. You can retry with:
+            echo   node "%SCRIPT_DIR%bin\airbridge.js" install-context-menu
+        )
+    )
+) else (
+    echo [*] Skipped Windows Explorer SendTo registration (--no-context-menu).
+)
 echo.
 echo AirBridge will now start automatically in the background whenever Windows boots.
 echo Starting service now in background...

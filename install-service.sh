@@ -1,6 +1,25 @@
 #!/usr/bin/env bash
 
-# Register AirBridge LaunchAgent background service
+# Register AirBridge LaunchAgent background service (and optional Finder Quick Action)
+INSTALL_CONTEXT_MENU=1
+for arg in "$@"; do
+    case "$arg" in
+        --no-context-menu)
+            INSTALL_CONTEXT_MENU=0
+            ;;
+        -h|--help)
+            echo "Usage: ./install-service.sh [--no-context-menu]"
+            echo ""
+            echo "Options:"
+            echo "  --no-context-menu  Skip installing the Finder 'Send with AirBridge' Quick Action"
+            exit 0
+            ;;
+        *)
+            echo "[WARN] Unknown option: $arg"
+            ;;
+    esac
+done
+
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 mkdir -p ~/Library/LaunchAgents
 LOG_DIR="$HOME/Library/Logs/AirBridge"
@@ -47,6 +66,15 @@ EOF
 launchctl unload ~/Library/LaunchAgents/com.airbridge.server.plist 2>/dev/null || true
 launchctl load ~/Library/LaunchAgents/com.airbridge.server.plist
 
+CONTEXT_MENU_STATUS="Skipped (--no-context-menu)"
+if [ "$INSTALL_CONTEXT_MENU" -eq 1 ] && [ -f "$DIR/bin/airbridge.js" ]; then
+    if "$NODE_BIN" "$DIR/bin/airbridge.js" install-context-menu >/dev/null 2>&1; then
+        CONTEXT_MENU_STATUS="Installed (Finder Quick Action: Send with AirBridge)"
+    else
+        CONTEXT_MENU_STATUS="Failed (run: node bin/airbridge.js install-context-menu)"
+    fi
+fi
+
 # Wait briefly for daemon to initialize port
 sleep 1.2
 
@@ -69,6 +97,7 @@ echo ""
 echo "  Host (This Mac):         http://localhost:5050"
 echo "  Office / Mobile Devices: http://${PRIMARY_IP}:5050"
 echo "  Save Directory:          ~/Downloads/AirBridge"
+echo "  Context Menu:            ${CONTEXT_MENU_STATUS}"
 echo ""
 echo "  [Status] Running silently in the background 24/7."
 echo "  AirBridge starts automatically whenever this Mac boots."

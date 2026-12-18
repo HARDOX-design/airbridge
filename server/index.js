@@ -1343,6 +1343,11 @@ app.use('/api/chat', requireOfficeAuth, createChatRouter({
 app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
   stateStore,
   broadcast,
+  getDefaultSenderName: () => getSanitizedHostname(),
+  writeOsClipboard,
+  setLastSyncedOsClip: (text) => {
+    lastSyncedOsClip = text;
+  },
 }));
 
 const filesRouter = createFilesRouter({
