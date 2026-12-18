@@ -361,6 +361,52 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
         body: JSON.stringify({ paths: ['album/.partial.part'] }),
       });
       assert.equal(hiddenNestedRes.status, 403);
+
+      // 8. Deterministic first-error ordering (symlink 403 before invalid empty 400, and vice versa)
+      const symlinkFirstRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
+        method: 'POST',
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ paths: ['escape-link.txt', ''] }),
+      });
+      assert.equal(symlinkFirstRes.status, 403);
+
+      const emptyFirstRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
+        method: 'POST',
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ paths: ['', 'escape-link.txt'] }),
+      });
+      assert.equal(emptyFirstRes.status, 400);
+
+      // 9. Single-pass canonicalization: shared ancestors are lstat'd once and no duplicate trailing lstat occurs
+      const deepDir = path.join(UPLOADS_DIR, 'deep_a', 'deep_b', 'deep_c');
+      fs.mkdirSync(deepDir, { recursive: true });
+      const nestedRelPaths = [];
+      for (let i = 0; i < 4; i++) {
+        const rel = `deep_a/deep_b/deep_c/nested_${i}.txt`;
+        fs.writeFileSync(path.join(UPLOADS_DIR, rel), `nested-body-${i}`);
+        nestedRelPaths.push(rel);
+      }
+
+      let lstatCount = 0;
+      const origLstat = fs.promises.lstat.bind(fs.promises);
+      fs.promises.lstat = async (...args) => {
+        lstatCount += 1;
+        return origLstat(...args);
+      };
+      try {
+        const nestedRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
+          method: 'POST',
+          headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ paths: [...nestedRelPaths, nestedRelPaths[0]] }),
+        });
+        assert.equal(nestedRes.status, 200);
+        const nestedEntries = parseZipEntryNames(Buffer.from(await nestedRes.arrayBuffer()));
+        assert.deepEqual(nestedEntries, nestedRelPaths);
+        // 3 shared dirs + 5 leaf checks (4 unique + 1 dup input) = 8 lstat calls (previously 5 * 9 = 45)
+        assert.ok(lstatCount <= 10, `Expected <= 10 lstat calls with single-pass canonicalize, got ${lstatCount}`);
+      } finally {
+        fs.promises.lstat = origLstat;
+      }
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

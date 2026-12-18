@@ -337,8 +337,18 @@ class StateStore {
   }
 
   removeTargetedFile(filename) {
-    const key = this.normalizeTargetedKey(filename);
-    if (!key) return false;
+    return this.removeTargetedFiles([filename]);
+  }
+
+  removeTargetedFiles(filenames) {
+    if (!filenames || typeof filenames[Symbol.iterator] !== 'function') return false;
+    const keysToRemove = new Set();
+    for (const filename of filenames) {
+      const key = this.normalizeTargetedKey(filename);
+      if (key) keysToRemove.add(key);
+    }
+    if (keysToRemove.size === 0 || this.targetedFiles.size === 0) return false;
+
     const removedRecipients = new Set();
     const collectRecipients = (meta) => {
       if (meta && Array.isArray(meta.recipientIds)) {
@@ -348,18 +358,30 @@ class StateStore {
       }
     };
 
-    const existingRoot = this.targetedFiles.get(key);
-    let removed = this.targetedFiles.delete(key);
-    if (removed) collectRecipients(existingRoot);
-
-    const childPrefix = `${key}/`;
-    for (const [existingKey, existingMeta] of Array.from(this.targetedFiles.entries())) {
-      if (existingKey.startsWith(childPrefix)) {
-        this.targetedFiles.delete(existingKey);
-        collectRecipients(existingMeta);
+    let removed = false;
+    for (const key of keysToRemove) {
+      const existingRoot = this.targetedFiles.get(key);
+      if (this.targetedFiles.delete(key)) {
+        collectRecipients(existingRoot);
         removed = true;
       }
     }
+
+    if (this.targetedFiles.size > 0) {
+      for (const [existingKey, existingMeta] of this.targetedFiles) {
+        let slashIdx = existingKey.indexOf('/');
+        while (slashIdx !== -1) {
+          if (keysToRemove.has(existingKey.slice(0, slashIdx))) {
+            this.targetedFiles.delete(existingKey);
+            collectRecipients(existingMeta);
+            removed = true;
+            break;
+          }
+          slashIdx = existingKey.indexOf('/', slashIdx + 1);
+        }
+      }
+    }
+
     if (removed && removedRecipients.size > 0) {
       this._pruneUnreferencedRecipients(removedRecipients);
     }

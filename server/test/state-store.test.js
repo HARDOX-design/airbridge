@@ -580,4 +580,52 @@ describe('State Persistence & Atomic Concurrency', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('removes exact keys and nested child prefixes in one scan via removeTargetedFiles and prunes recipients once', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-batch-targeted-'));
+    try {
+      const store = new StateStore({ appDataDir: tempDir, caseInsensitive: false });
+      store.setTargetedFile('docs/a.txt', { recipientIds: ['dev_only_a'] });
+      store.setTargetedFile('folder/sub/b.txt', { recipientIds: ['dev_folder'] });
+      store.setTargetedFile('folder/c.txt', { recipientIds: ['dev_shared'] });
+      store.setTargetedFile('keep/d.txt', { recipientIds: ['dev_shared', 'dev_keep'] });
+      store.setTargetedFile('folder_sibling/e.txt', { recipientIds: ['dev_sibling'] });
+
+      store.setKnownDeviceIp('dev_only_a', '10.0.0.1');
+      store.setKnownDeviceIp('dev_folder', '10.0.0.2');
+      store.setKnownDeviceIp('dev_shared', '10.0.0.3');
+      store.setKnownDeviceIp('dev_keep', '10.0.0.4');
+      store.setKnownDeviceIp('dev_sibling', '10.0.0.5');
+
+      let pruneCalls = 0;
+      const origPrune = store._pruneUnreferencedRecipients.bind(store);
+      store._pruneUnreferencedRecipients = (...args) => {
+        pruneCalls += 1;
+        return origPrune(...args);
+      };
+
+      const removed = store.removeTargetedFiles(['docs/a.txt', 'folder', 'nonexistent.txt']);
+      assert.equal(removed, true);
+      assert.equal(pruneCalls, 1, 'Expected _pruneUnreferencedRecipients to be called once for the whole batch');
+
+      assert.equal(store.getTargetedFile('docs/a.txt'), null);
+      assert.equal(store.getTargetedFile('folder/sub/b.txt'), null);
+      assert.equal(store.getTargetedFile('folder/c.txt'), null);
+      assert.ok(store.getTargetedFile('keep/d.txt'));
+      assert.ok(store.getTargetedFile('folder_sibling/e.txt'), 'Sibling prefix must not be deleted');
+
+      // Unreferenced recipients pruned; still-referenced recipients preserved
+      assert.equal(store.getKnownDeviceIps().has('dev_only_a'), false);
+      assert.equal(store.getKnownDeviceIps().has('dev_folder'), false);
+      assert.equal(store.getKnownDeviceIps().has('dev_shared'), true);
+      assert.equal(store.getKnownDeviceIps().has('dev_keep'), true);
+      assert.equal(store.getKnownDeviceIps().has('dev_sibling'), true);
+
+      // Empty or non-iterable input returns false cleanly
+      assert.equal(store.removeTargetedFiles([]), false);
+      assert.equal(store.removeTargetedFiles(null), false);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

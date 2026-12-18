@@ -75,9 +75,6 @@ async function resolveVaultTarget(uploadsDir, rawRelPath) {
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || fullPath === ROOT || !fullPath.startsWith(ROOT + path.sep)) {
     return { ok: false, status: 403, error: 'Access denied: Invalid path' };
   }
-  if (!(await isSafeVaultPathAsync(ROOT, fullPath))) {
-    return { ok: false, status: 403, error: 'Forbidden: symbolic links are not allowed', symlinkBlocked: true };
-  }
   const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath);
   if (!canonical.ok) {
     return {

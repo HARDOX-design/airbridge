@@ -391,4 +391,88 @@ describe('Bulk Delete Integration Tests', () => {
       try { fs.unlinkSync(dupFilePath); } catch (_) {}
     }
   });
+
+  it('handles overlapping parent-child delete targets without spurious errors and batches targetedFiles cleanup', async () => {
+    const parentA = path.join(UPLOADS_DIR, 'overlap_parent_a');
+    const parentB = path.join(UPLOADS_DIR, 'overlap_parent_b');
+    fs.mkdirSync(path.join(parentA, 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(parentB, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(parentA, 'sub', 'child_a.txt'), 'a');
+    fs.writeFileSync(path.join(parentB, 'sub', 'child_b.txt'), 'b');
+
+    // Also create a nested batch to verify no duplicate lstat walks and single targetedFiles prune
+    const batchDir = path.join(UPLOADS_DIR, 'batch_perf', 'lvl2', 'lvl3');
+    fs.mkdirSync(batchDir, { recursive: true });
+    const batchFiles = [];
+    for (let i = 0; i < 6; i++) {
+      const rel = `batch_perf/lvl2/lvl3/item_${i}.txt`;
+      fs.writeFileSync(path.join(UPLOADS_DIR, rel), `item-${i}`);
+      stateStore.setTargetedFile(rel, { recipientIds: [`dev_bulk_${i}`] });
+      batchFiles.push(rel);
+    }
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    try {
+      // 1. Overlapping parent-before-child and child-before-parent in the same request
+      const overlapRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filenames: [
+            'overlap_parent_a',
+            'overlap_parent_a/sub/child_a.txt',
+            'overlap_parent_b/sub/child_b.txt',
+            'overlap_parent_b',
+          ],
+        }),
+      });
+      assert.equal(overlapRes.status, 200);
+      const overlapData = await overlapRes.json();
+      assert.equal(overlapData.deletedCount, 4);
+      assert.deepEqual(overlapData.errors, []);
+      assert.equal(fs.existsSync(parentA), false);
+      assert.equal(fs.existsSync(parentB), false);
+
+      // 2. Single-pass lstat and single removeTargetedFiles call on nested batch
+      let lstatCount = 0;
+      let pruneCalls = 0;
+      const origLstat = fs.promises.lstat.bind(fs.promises);
+      const origPrune = stateStore._pruneUnreferencedRecipients.bind(stateStore);
+      fs.promises.lstat = async (...args) => {
+        lstatCount += 1;
+        return origLstat(...args);
+      };
+      stateStore._pruneUnreferencedRecipients = (...args) => {
+        pruneCalls += 1;
+        return origPrune(...args);
+      };
+
+      try {
+        const res = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filenames: batchFiles }),
+        });
+        assert.equal(res.status, 200);
+        const data = await res.json();
+        assert.equal(data.deletedCount, 6);
+        assert.deepEqual(data.errors, []);
+        // 3 shared dirs + 6 leaf files = 9 lstat calls (previously 6 * 9 = 54)
+        assert.ok(lstatCount <= 12, `Expected <= 12 lstat calls for 6 nested files, got ${lstatCount}`);
+        assert.equal(pruneCalls, 1, `Expected 1 recipient prune pass per bulk delete, got ${pruneCalls}`);
+        for (const rel of batchFiles) {
+          assert.equal(stateStore.getTargetedFile(rel), null);
+        }
+      } finally {
+        fs.promises.lstat = origLstat;
+        stateStore._pruneUnreferencedRecipients = origPrune;
+      }
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+      fs.rmSync(path.join(UPLOADS_DIR, 'batch_perf'), { recursive: true, force: true });
+    }
+  });
 });

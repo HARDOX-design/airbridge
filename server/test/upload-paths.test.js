@@ -463,4 +463,76 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('reuses realRoot and verifiedDirs across calls and returns stat when includeStat is true', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-canon-singlepass-'));
+    const vaultDir = path.join(tmpRoot, 'vault');
+    const nestedDir = path.join(vaultDir, 'a', 'b', 'c');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt'].map((name) => {
+      const full = path.join(nestedDir, name);
+      fs.writeFileSync(full, `content-${name}`);
+      return full;
+    });
+
+    try {
+      const realRoot = await fs.promises.realpath(vaultDir);
+      const verifiedDirs = new Set();
+      let lstatCalls = 0;
+      let realpathCalls = 0;
+      const instrumentedFs = {
+        promises: {
+          lstat: async (p) => {
+            lstatCalls += 1;
+            return fs.promises.lstat(p);
+          },
+          realpath: async (p) => {
+            realpathCalls += 1;
+            return fs.promises.realpath(p);
+          },
+        },
+      };
+
+      // Concurrent canonicalization of 4 depth-4 files sharing 3 ancestor directories
+      const results = await Promise.all(
+        files.map((file) =>
+          canonicalizeVaultPathAsync(vaultDir, file, {
+            fsImpl: instrumentedFs,
+            realRoot,
+            verifiedDirs,
+            includeStat: true,
+          })
+        )
+      );
+
+      for (let i = 0; i < results.length; i++) {
+        assert.equal(results[i].ok, true);
+        assert.equal(results[i].exists, true);
+        assert.equal(results[i].realRoot, realRoot);
+        assert.equal(results[i].relFromUploads, `a/b/c/f${i + 1}.txt`);
+        assert.ok(results[i].stat && results[i].stat.isFile());
+      }
+
+      // 3 shared ancestor dirs + 4 leaf files = 7 lstat calls total (never 4 * 4 = 16)
+      assert.equal(lstatCalls, 7);
+      // realRoot was provided, so only 4 leaf realpath calls (0 root realpath calls)
+      assert.equal(realpathCalls, 4);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a')), true);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a', 'b')), true);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a', 'b', 'c')), true);
+
+      // Missing file under verified ancestors returns exists: false and stat: null
+      const missingRes = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(nestedDir, 'does-not-exist.txt'),
+        { fsImpl: instrumentedFs, realRoot, verifiedDirs, includeStat: true }
+      );
+      assert.equal(missingRes.ok, true);
+      assert.equal(missingRes.exists, false);
+      assert.equal(missingRes.stat, null);
+      assert.equal(missingRes.relFromUploads, 'a/b/c/does-not-exist.txt');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
