@@ -3,7 +3,7 @@ const fs = require('fs');
 
 // Reject symbolic links at every existing component beneath the configured root.
 // Missing components are allowed for uploads that create new directories/files.
-function isSafeVaultPath(root, target) {
+function isSafeVaultPath(root, target, fsImpl = fs) {
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const relative = path.relative(base, resolved);
@@ -12,7 +12,7 @@ function isSafeVaultPath(root, target) {
   for (const part of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, part);
     try {
-      if (fs.lstatSync(current).isSymbolicLink()) return false;
+      if (fsImpl.lstatSync(current).isSymbolicLink()) return false;
     } catch (err) {
       if (err.code === 'ENOENT') return true;
       return false;
@@ -21,7 +21,7 @@ function isSafeVaultPath(root, target) {
   return true;
 }
 
-async function isSafeVaultPathAsync(root, target) {
+async function isSafeVaultPathAsync(root, target, fsImpl = fs) {
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const relative = path.relative(base, resolved);
@@ -30,13 +30,265 @@ async function isSafeVaultPathAsync(root, target) {
   for (const part of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, part);
     try {
-      if ((await fs.promises.lstat(current)).isSymbolicLink()) return false;
+      if ((await fsImpl.promises.lstat(current)).isSymbolicLink()) return false;
     } catch (err) {
       if (err.code === 'ENOENT') return true;
       return false;
     }
   }
   return true;
+}
+
+function realpathNativeSync(targetPath, fsImpl = fs) {
+  if (fsImpl.realpathSync && typeof fsImpl.realpathSync.native === 'function') {
+    return fsImpl.realpathSync.native(targetPath);
+  }
+  return fsImpl.realpathSync(targetPath);
+}
+
+function realpathNativeAsync(targetPath, fsImpl = fs) {
+  if (fsImpl.promises && fsImpl.promises.realpath && typeof fsImpl.promises.realpath.native === 'function') {
+    return fsImpl.promises.realpath.native(targetPath);
+  }
+  if (fsImpl.realpath && typeof fsImpl.realpath.native === 'function') {
+    return new Promise((resolve, reject) => {
+      fsImpl.realpath.native(targetPath, (err, resolvedPath) => {
+        if (err) reject(err);
+        else resolve(resolvedPath);
+      });
+    });
+  }
+  return fsImpl.promises.realpath(targetPath);
+}
+
+function isRelativeOutsideBase(relPath) {
+  return relPath === '..' || relPath.startsWith('..' + path.sep) || path.isAbsolute(relPath);
+}
+
+function isMissingPathError(err) {
+  return Boolean(err && (err.code === 'ENOENT' || err.code === 'ENOTDIR'));
+}
+
+/**
+ * Resolves a vault path to its canonical on-disk casing using fs.realpathSync.native
+ * after verifying vault containment and rejecting symbolic links via isSafeVaultPath.
+ * Handles ENOENT cleanly by canonicalizing the deepest existing ancestor inside root
+ * and returning exists: false.
+ */
+function canonicalizeVaultPath(root, target, options = {}) {
+  const fsImpl = (options && options.fsImpl) || fs;
+  const base = path.resolve(root);
+  const resolved = path.resolve(target);
+  const initialRel = path.relative(base, resolved);
+  if (isRelativeOutsideBase(initialRel)) {
+    return { ok: false, symlinkBlocked: false, reason: 'outside_vault' };
+  }
+
+  if (!isSafeVaultPath(base, resolved, fsImpl)) {
+    return { ok: false, symlinkBlocked: true, reason: 'symlink' };
+  }
+
+  let realRoot;
+  try {
+    realRoot = realpathNativeSync(base, fsImpl);
+  } catch (err) {
+    if (isMissingPathError(err)) {
+      const fallbackRel = initialRel.replace(/\\/g, '/');
+      return {
+        ok: true,
+        exists: false,
+        realRoot: base,
+        realPath: resolved,
+        canonicalFullPath: resolved,
+        relFromUploads: fallbackRel,
+      };
+    }
+    return { ok: false, symlinkBlocked: false, reason: 'error', error: err };
+  }
+
+  if (!initialRel) {
+    return {
+      ok: true,
+      exists: true,
+      realRoot,
+      realPath: realRoot,
+      canonicalFullPath: base,
+      relFromUploads: '',
+    };
+  }
+
+  try {
+    const realTarget = realpathNativeSync(resolved, fsImpl);
+    const canonicalRelNative = path.relative(realRoot, realTarget);
+    if (isRelativeOutsideBase(canonicalRelNative)) {
+      return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+    }
+    const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
+    return {
+      ok: true,
+      exists: true,
+      realRoot,
+      realPath: realTarget,
+      canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
+      relFromUploads,
+    };
+  } catch (err) {
+    if (!isMissingPathError(err)) {
+      return { ok: false, symlinkBlocked: false, reason: 'error', error: err };
+    }
+  }
+
+  // Target does not exist yet: canonicalize the deepest existing ancestor within root
+  // and rejoin the missing suffix so new uploads inherit canonical parent directory casing.
+  const segments = initialRel.split(path.sep).filter(Boolean);
+  for (let i = segments.length - 1; i >= 1; i--) {
+    const ancestorPath = path.join(base, ...segments.slice(0, i));
+    try {
+      const realAncestor = realpathNativeSync(ancestorPath, fsImpl);
+      const ancestorRelNative = path.relative(realRoot, realAncestor);
+      if (isRelativeOutsideBase(ancestorRelNative)) {
+        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+      }
+      const missingSuffix = segments.slice(i);
+      const realPath = path.join(realAncestor, ...missingSuffix);
+      const canonicalRelNative = path.relative(realRoot, realPath);
+      if (isRelativeOutsideBase(canonicalRelNative)) {
+        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+      }
+      const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
+      return {
+        ok: true,
+        exists: false,
+        realRoot,
+        realPath,
+        canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
+        relFromUploads,
+      };
+    } catch (ancestorErr) {
+      if (!isMissingPathError(ancestorErr)) {
+        return { ok: false, symlinkBlocked: false, reason: 'error', error: ancestorErr };
+      }
+    }
+  }
+
+  const relFromUploads = initialRel.replace(/\\/g, '/');
+  return {
+    ok: true,
+    exists: false,
+    realRoot,
+    realPath: path.join(realRoot, ...segments),
+    canonicalFullPath: path.resolve(base, relFromUploads),
+    relFromUploads,
+  };
+}
+
+/**
+ * Async equivalent of canonicalizeVaultPath using fs.realpath.native after
+ * verifying vault containment and rejecting symbolic links via isSafeVaultPathAsync.
+ */
+async function canonicalizeVaultPathAsync(root, target, options = {}) {
+  const fsImpl = (options && options.fsImpl) || fs;
+  const base = path.resolve(root);
+  const resolved = path.resolve(target);
+  const initialRel = path.relative(base, resolved);
+  if (isRelativeOutsideBase(initialRel)) {
+    return { ok: false, symlinkBlocked: false, reason: 'outside_vault' };
+  }
+
+  if (!(await isSafeVaultPathAsync(base, resolved, fsImpl))) {
+    return { ok: false, symlinkBlocked: true, reason: 'symlink' };
+  }
+
+  let realRoot;
+  try {
+    realRoot = await realpathNativeAsync(base, fsImpl);
+  } catch (err) {
+    if (isMissingPathError(err)) {
+      const fallbackRel = initialRel.replace(/\\/g, '/');
+      return {
+        ok: true,
+        exists: false,
+        realRoot: base,
+        realPath: resolved,
+        canonicalFullPath: resolved,
+        relFromUploads: fallbackRel,
+      };
+    }
+    return { ok: false, symlinkBlocked: false, reason: 'error', error: err };
+  }
+
+  if (!initialRel) {
+    return {
+      ok: true,
+      exists: true,
+      realRoot,
+      realPath: realRoot,
+      canonicalFullPath: base,
+      relFromUploads: '',
+    };
+  }
+
+  try {
+    const realTarget = await realpathNativeAsync(resolved, fsImpl);
+    const canonicalRelNative = path.relative(realRoot, realTarget);
+    if (isRelativeOutsideBase(canonicalRelNative)) {
+      return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+    }
+    const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
+    return {
+      ok: true,
+      exists: true,
+      realRoot,
+      realPath: realTarget,
+      canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
+      relFromUploads,
+    };
+  } catch (err) {
+    if (!isMissingPathError(err)) {
+      return { ok: false, symlinkBlocked: false, reason: 'error', error: err };
+    }
+  }
+
+  const segments = initialRel.split(path.sep).filter(Boolean);
+  for (let i = segments.length - 1; i >= 1; i--) {
+    const ancestorPath = path.join(base, ...segments.slice(0, i));
+    try {
+      const realAncestor = await realpathNativeAsync(ancestorPath, fsImpl);
+      const ancestorRelNative = path.relative(realRoot, realAncestor);
+      if (isRelativeOutsideBase(ancestorRelNative)) {
+        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+      }
+      const missingSuffix = segments.slice(i);
+      const realPath = path.join(realAncestor, ...missingSuffix);
+      const canonicalRelNative = path.relative(realRoot, realPath);
+      if (isRelativeOutsideBase(canonicalRelNative)) {
+        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+      }
+      const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
+      return {
+        ok: true,
+        exists: false,
+        realRoot,
+        realPath,
+        canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
+        relFromUploads,
+      };
+    } catch (ancestorErr) {
+      if (!isMissingPathError(ancestorErr)) {
+        return { ok: false, symlinkBlocked: false, reason: 'error', error: ancestorErr };
+      }
+    }
+  }
+
+  const relFromUploads = initialRel.replace(/\\/g, '/');
+  return {
+    ok: true,
+    exists: false,
+    realRoot,
+    realPath: path.join(realRoot, ...segments),
+    canonicalFullPath: path.resolve(base, relFromUploads),
+    relFromUploads,
+  };
 }
 
 const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -141,6 +393,8 @@ module.exports = {
   resolveUploadTarget,
   isSafeVaultPath,
   isSafeVaultPathAsync,
+  canonicalizeVaultPath,
+  canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
 };

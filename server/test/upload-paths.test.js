@@ -4,7 +4,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { resolveUploadTarget, isSafeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('../lib/uploadPaths');
+const {
+  resolveUploadTarget,
+  isSafeVaultPathAsync,
+  canonicalizeVaultPath,
+  canonicalizeVaultPathAsync,
+  getCachedUploadPaths,
+  hasHiddenPathSegment,
+} = require('../lib/uploadPaths');
 
 const VAULT = path.resolve('/tmp/airbridge-test-vault');
 
@@ -274,5 +281,186 @@ describe('hasHiddenPathSegment', () => {
     assert.equal(hasHiddenPathSegment(''), false);
     assert.equal(hasHiddenPathSegment(null), false);
     assert.equal(hasHiddenPathSegment(undefined), false);
+  });
+});
+
+describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
+  function createCaseInsensitiveFsMock(vaultRoot, canonicalRoot, canonicalEntries, { symlinkPaths = new Set() } = {}) {
+    const base = path.resolve(vaultRoot);
+    const realBase = path.resolve(canonicalRoot);
+    const lowerMap = new Map();
+    for (const rel of canonicalEntries) {
+      const normalized = rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      lowerMap.set(normalized.toLowerCase(), normalized);
+    }
+    const lowerSymlinks = new Set(
+      Array.from(symlinkPaths).map((rel) => rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase())
+    );
+    let realpathCalls = 0;
+
+    function lookup(p) {
+      const resolved = path.resolve(p);
+      if (resolved === base || resolved === realBase) {
+        return { isRoot: true, canonicalRel: '', isSymlink: false };
+      }
+      const rel = path.relative(base, resolved).replace(/\\/g, '/');
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        const err = new Error(`ENOENT: ${p}`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      const key = rel.toLowerCase();
+      if (lowerSymlinks.has(key)) {
+        return { isRoot: false, canonicalRel: rel, isSymlink: true };
+      }
+      const match = lowerMap.get(key);
+      if (!match) {
+        const err = new Error(`ENOENT: ${p}`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return { isRoot: false, canonicalRel: match, isSymlink: false };
+    }
+
+    const lstatSync = (p) => {
+      const info = lookup(p);
+      return { isSymbolicLink: () => info.isSymlink };
+    };
+    const realpathSyncNative = (p) => {
+      realpathCalls += 1;
+      const info = lookup(p);
+      return info.isRoot ? realBase : path.join(realBase, info.canonicalRel);
+    };
+    const realpathSync = Object.assign((p) => realpathSyncNative(p), { native: realpathSyncNative });
+    const realpathNativeCb = (p, cb) => {
+      try {
+        cb(null, realpathSyncNative(p));
+      } catch (err) {
+        cb(err);
+      }
+    };
+    const realpath = Object.assign((p, cb) => realpathNativeCb(p, cb), { native: realpathNativeCb });
+
+    return {
+      fsImpl: {
+        lstatSync,
+        realpathSync,
+        realpath,
+        promises: {
+          lstat: async (p) => lstatSync(p),
+          realpath: async (p) => realpathSyncNative(p),
+        },
+      },
+      getRealpathCalls: () => realpathCalls,
+    };
+  }
+
+  it('resolves canonical on-disk casing relative to realpath.native(root) on case-insensitive mounts', async () => {
+    const vaultRoot = path.resolve('/var/folders/mock/uploads');
+    const canonicalRoot = path.resolve('/private/var/folders/mock/uploads');
+    const { fsImpl } = createCaseInsensitiveFsMock(vaultRoot, canonicalRoot, [
+      'CanaryFile.txt',
+      'SecretFolder',
+      'SecretFolder/CanaryFile.txt',
+    ]);
+
+    const syncFile = canonicalizeVaultPath(vaultRoot, path.join(vaultRoot, 'canaryfile.txt'), { fsImpl });
+    assert.equal(syncFile.ok, true);
+    assert.equal(syncFile.exists, true);
+    assert.equal(syncFile.relFromUploads, 'CanaryFile.txt');
+    assert.equal(syncFile.canonicalFullPath, path.resolve(vaultRoot, 'CanaryFile.txt'));
+
+    const asyncNested = await canonicalizeVaultPathAsync(
+      vaultRoot,
+      path.join(vaultRoot, 'secretfolder', 'CANARYFILE.TXT'),
+      { fsImpl }
+    );
+    assert.equal(asyncNested.ok, true);
+    assert.equal(asyncNested.exists, true);
+    assert.equal(asyncNested.relFromUploads, 'SecretFolder/CanaryFile.txt');
+    assert.equal(asyncNested.canonicalFullPath, path.resolve(vaultRoot, 'SecretFolder/CanaryFile.txt'));
+  });
+
+  it('rejects symlinks before calling realpath.native', async () => {
+    const vaultRoot = path.resolve('/tmp/airbridge-sym-order');
+    const { fsImpl, getRealpathCalls } = createCaseInsensitiveFsMock(
+      vaultRoot,
+      vaultRoot,
+      ['SecretFolder'],
+      { symlinkPaths: new Set(['SecretFolder/Link.txt', 'SymDir']) }
+    );
+
+    const syncRes = canonicalizeVaultPath(vaultRoot, path.join(vaultRoot, 'secretfolder', 'link.txt'), { fsImpl });
+    assert.equal(syncRes.ok, false);
+    assert.equal(syncRes.symlinkBlocked, true);
+    assert.equal(getRealpathCalls(), 0);
+
+    const asyncRes = await canonicalizeVaultPathAsync(vaultRoot, path.join(vaultRoot, 'symdir', 'nested.txt'), { fsImpl });
+    assert.equal(asyncRes.ok, false);
+    assert.equal(asyncRes.symlinkBlocked, true);
+    assert.equal(getRealpathCalls(), 0);
+  });
+
+  it('handles ENOENT cleanly and canonicalizes existing parent directories for new uploads', async () => {
+    const vaultRoot = path.resolve('/tmp/airbridge-enoent-mock');
+    const { fsImpl } = createCaseInsensitiveFsMock(vaultRoot, vaultRoot, ['SecretFolder']);
+
+    const missingInExistingDirSync = canonicalizeVaultPath(
+      vaultRoot,
+      path.join(vaultRoot, 'secretfolder', 'NewUpload.txt'),
+      { fsImpl }
+    );
+    assert.equal(missingInExistingDirSync.ok, true);
+    assert.equal(missingInExistingDirSync.exists, false);
+    assert.equal(missingInExistingDirSync.relFromUploads, 'SecretFolder/NewUpload.txt');
+
+    const missingCompletelyAsync = await canonicalizeVaultPathAsync(
+      vaultRoot,
+      path.join(vaultRoot, 'BrandNewDir', 'File.txt'),
+      { fsImpl }
+    );
+    assert.equal(missingCompletelyAsync.ok, true);
+    assert.equal(missingCompletelyAsync.exists, false);
+    assert.equal(missingCompletelyAsync.relFromUploads, 'BrandNewDir/File.txt');
+  });
+
+  it('rejects outside-vault paths and real filesystem symlinks', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-canon-real-'));
+    const vaultDir = path.join(tmpRoot, 'vault');
+    const outsideDir = path.join(tmpRoot, 'outside');
+    fs.mkdirSync(path.join(vaultDir, 'SubDir'), { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(vaultDir, 'SubDir', 'RealFile.txt'), 'ok');
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret');
+
+    try {
+      const okReal = await canonicalizeVaultPathAsync(vaultDir, path.join(vaultDir, 'SubDir', 'RealFile.txt'));
+      assert.equal(okReal.ok, true);
+      assert.equal(okReal.exists, true);
+      assert.equal(okReal.relFromUploads, 'SubDir/RealFile.txt');
+
+      const outsideRes = await canonicalizeVaultPathAsync(vaultDir, path.join(outsideDir, 'secret.txt'));
+      assert.equal(outsideRes.ok, false);
+
+      let symlinkCreated = true;
+      const linkPath = path.join(vaultDir, 'escape-link');
+      try {
+        fs.symlinkSync(outsideDir, linkPath, 'dir');
+      } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+        else throw err;
+      }
+      if (symlinkCreated) {
+        const symSync = canonicalizeVaultPath(vaultDir, path.join(linkPath, 'secret.txt'));
+        assert.equal(symSync.ok, false);
+        assert.equal(symSync.symlinkBlocked, true);
+
+        const symAsync = await canonicalizeVaultPathAsync(vaultDir, path.join(linkPath, 'secret.txt'));
+        assert.equal(symAsync.ok, false);
+        assert.equal(symAsync.symlinkBlocked, true);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

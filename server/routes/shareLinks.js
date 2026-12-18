@@ -2,7 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const rateLimit = require('express-rate-limit');
-const { isSafeVaultPathAsync } = require('../security/vaultPaths');
+const { isSafeVaultPathAsync, canonicalizeVaultPathAsync } = require('../security/vaultPaths');
 const { hasHiddenPathSegment } = require('../lib/uploadPaths');
 const { collectArchiveEntriesAsync } = require('../lib/fastZip');
 const {
@@ -93,11 +93,24 @@ async function resolveVaultTarget(uploadsDir, rawRelPath) {
   if (!(await isSafeVaultPathAsync(ROOT, fullPath))) {
     return { ok: false, status: 403, error: 'Forbidden: symbolic links are not allowed', symlinkBlocked: true };
   }
+  const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath);
+  if (!canonical.ok) {
+    return {
+      ok: false,
+      status: 403,
+      error: canonical.symlinkBlocked ? 'Forbidden: symbolic links are not allowed' : 'Access denied: Invalid path',
+      symlinkBlocked: Boolean(canonical.symlinkBlocked),
+    };
+  }
+  const canonicalRel = canonical.relFromUploads || rel.replace(/\\/g, '/');
+  if (hasHiddenPathSegment(canonicalRel)) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
   return {
     ok: true,
     ROOT,
-    fullPath,
-    relPath: rel.replace(/\\/g, '/'),
+    fullPath: canonical.canonicalFullPath || fullPath,
+    relPath: canonicalRel,
   };
 }
 

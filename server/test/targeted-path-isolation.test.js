@@ -398,4 +398,203 @@ describe('Targeted File Vault-Relative Path Isolation', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('enforces canonical disk path authorization across file, folder, archive, overwrite, and delete endpoints on case-insensitive mounts', async () => {
+    const uploadsRoot = path.resolve(process.env.AIRBRIDGE_UPLOADS_DIR);
+    const prevCaseInsensitive = stateStore.caseInsensitive;
+    stateStore.caseInsensitive = false;
+
+    const origExistsSync = fs.existsSync;
+    const origLstatSync = fs.lstatSync;
+    const origRealpathSyncNative = fs.realpathSync.native;
+    const origRealpathNative = fs.realpath.native;
+    const origPromisesLstat = fs.promises.lstat;
+    const origPromisesStat = fs.promises.stat;
+    const origPromisesReaddir = fs.promises.readdir;
+    const origPromisesRm = fs.promises.rm;
+    const origCreateReadStream = fs.createReadStream;
+    const origCreateWriteStream = fs.createWriteStream;
+
+    // Resolve case-variant paths inside uploadsRoot to their true on-disk casing (simulating APFS/NTFS)
+    function resolveCaseInsensitiveOnDisk(inputPath, { allowMissingLeaf = false } = {}) {
+      if (typeof inputPath !== 'string') return inputPath;
+      const resolved = path.resolve(inputPath);
+      const rel = path.relative(uploadsRoot, resolved);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        return inputPath;
+      }
+      if (origExistsSync(resolved)) {
+        return resolved;
+      }
+      const parts = rel.split(path.sep).filter(Boolean);
+      let current = uploadsRoot;
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        const exact = path.join(current, part);
+        if (origExistsSync(exact)) {
+          current = exact;
+          continue;
+        }
+        let entries;
+        try {
+          entries = fs.readdirSync(current);
+        } catch {
+          return inputPath;
+        }
+        const match = entries.find((name) => name.toLowerCase() === part.toLowerCase());
+        if (!match) {
+          if (allowMissingLeaf && i === parts.length - 1) {
+            return path.join(current, part);
+          }
+          return inputPath;
+        }
+        current = path.join(current, match);
+      }
+      return current;
+    }
+
+    fs.existsSync = (p) => origExistsSync(resolveCaseInsensitiveOnDisk(p));
+    fs.lstatSync = (p, ...rest) => origLstatSync(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.realpathSync.native = (p, ...rest) => origRealpathSyncNative(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.realpath.native = (p, ...rest) => origRealpathNative(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.promises.lstat = (p, ...rest) => origPromisesLstat(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.promises.stat = (p, ...rest) => origPromisesStat(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.promises.readdir = (p, ...rest) => origPromisesReaddir(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.promises.rm = (p, ...rest) => origPromisesRm(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.createReadStream = (p, ...rest) => origCreateReadStream(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.createWriteStream = (p, ...rest) => origCreateWriteStream(resolveCaseInsensitiveOnDisk(p, { allowMissingLeaf: true }), ...rest);
+
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      // Upload root CanaryFile.txt targeted to dev_recipient_a with maxDownloads: 1
+      const formRoot = new FormData();
+      formRoot.append('recipients', JSON.stringify(['dev_recipient_a']));
+      formRoot.append('maxDownloads', '1');
+      formRoot.append('files', new Blob(['0123456789']), 'CanaryFile.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        body: formRoot,
+      })).status, 200);
+
+      // Upload nested SecretFolder/CanaryFile.txt targeted to dev_recipient_a
+      const formNested = new FormData();
+      formNested.append('paths', JSON.stringify(['SecretFolder/CanaryFile.txt']));
+      formNested.append('recipients', JSON.stringify(['dev_recipient_a']));
+      formNested.append('files', new Blob(['nested-secret']), 'CanaryFile.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        body: formNested,
+      })).status, 200);
+
+      assert.ok(stateStore.getTargetedFile('CanaryFile.txt'));
+      assert.ok(stateStore.getTargetedFile('SecretFolder/CanaryFile.txt'));
+
+      const unauthHeaders = peerHeaders('dev_unauthorized');
+      const authHeaders = peerHeaders('dev_recipient_a');
+
+      // Unauthorized peer receives 403 for both exact-case and case-variant file downloads/previews
+      assert.equal((await fetch(`${baseUrl}/api/files/CanaryFile.txt`, { headers: unauthHeaders })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/files/canaryfile.txt`, { headers: unauthHeaders })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/files-ranged/CANARYFILE.TXT`, {
+        headers: { ...unauthHeaders, Range: 'bytes=0-3' },
+      })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/files-raw/canaryfile.txt`, { headers: unauthHeaders })).status, 403);
+
+      // Unauthorized peer receives 403 for case-variant folder ZIP, folder manifest, and batch ZIP
+      assert.equal((await fetch(`${baseUrl}/api/download-folder/secretfolder`, { headers: unauthHeaders })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/folder-manifest/SECRETFOLDER`, { headers: unauthHeaders })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/download-batch-zip`, {
+        method: 'POST',
+        headers: { ...unauthHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: ['canaryfile.txt'] }),
+      })).status, 403);
+
+      // Unauthorized peer receives 403 for case-variant delete and bulk-delete
+      assert.equal((await fetch(`${baseUrl}/api/files/canaryfile.txt`, {
+        method: 'DELETE',
+        headers: unauthHeaders,
+      })).status, 403);
+      const bulkRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { ...unauthHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames: ['canaryfile.txt', 'secretfolder/canaryfile.txt'] }),
+      });
+      assert.equal(bulkRes.status, 200);
+      const bulkBody = await bulkRes.json();
+      assert.equal(bulkBody.deletedCount, 0);
+      assert.equal(bulkBody.errors.every((e) => e.error === 'Forbidden'), true);
+
+      // Unauthorized peer receives 403 for case-variant nested overwrite via /api/upload and /api/upload-parallel
+      const overwriteForm = new FormData();
+      overwriteForm.append('paths', JSON.stringify(['secretfolder/canaryfile.txt']));
+      overwriteForm.append('files', new Blob(['clobber']), 'canaryfile.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        headers: unauthHeaders,
+        body: overwriteForm,
+      })).status, 403);
+
+      const parallelOverwrite = new FormData();
+      for (const [k, v] of Object.entries({
+        fileId: 'case_overwrite_1',
+        chunkIndex: '0',
+        totalChunks: '1',
+        chunkSize: '7',
+        fileSize: '7',
+        filename: 'canaryfile.txt',
+        relativePath: 'secretfolder/canaryfile.txt',
+      })) parallelOverwrite.append(k, v);
+      parallelOverwrite.append('chunk', new Blob(['clobber']), 'canaryfile.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        headers: unauthHeaders,
+        body: parallelOverwrite,
+      })).status, 403);
+
+      // Authorized recipient can fetch multi-range chunks across case variants using the same canonical grant key
+      const range1 = await fetch(`${baseUrl}/api/files/canaryfile.txt`, {
+        headers: { ...authHeaders, Range: 'bytes=0-4' },
+      });
+      assert.equal(range1.status, 206);
+      assert.equal(await range1.text(), '01234');
+
+      const range2 = await fetch(`${baseUrl}/api/files/CanaryFile.txt`, {
+        headers: { ...authHeaders, Range: 'bytes=5-9' },
+      });
+      assert.equal(range2.status, 206);
+      assert.equal(await range2.text(), '56789');
+
+      // Uploading a new targeted file into an existing directory via case-variant folder name records canonical key
+      const newNestedForm = new FormData();
+      newNestedForm.append('paths', JSON.stringify(['secretfolder/ExtraSecret.txt']));
+      newNestedForm.append('recipients', JSON.stringify(['dev_recipient_a']));
+      newNestedForm.append('files', new Blob(['extra']), 'ExtraSecret.txt');
+      assert.equal((await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        body: newNestedForm,
+      })).status, 200);
+      assert.ok(stateStore.getTargetedFile('SecretFolder/ExtraSecret.txt'));
+
+      // Host deleting CanaryFile.txt via lowercase request cleans up targeted metadata
+      const hostDelete = await fetch(`${baseUrl}/api/files/canaryfile.txt`, { method: 'DELETE' });
+      assert.equal(hostDelete.status, 200);
+      assert.equal(stateStore.getTargetedFile('CanaryFile.txt'), null);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      fs.existsSync = origExistsSync;
+      fs.lstatSync = origLstatSync;
+      fs.realpathSync.native = origRealpathSyncNative;
+      fs.realpath.native = origRealpathNative;
+      fs.promises.lstat = origPromisesLstat;
+      fs.promises.stat = origPromisesStat;
+      fs.promises.readdir = origPromisesReaddir;
+      fs.promises.rm = origPromisesRm;
+      fs.createReadStream = origCreateReadStream;
+      fs.createWriteStream = origCreateWriteStream;
+      stateStore.caseInsensitive = prevCaseInsensitive;
+    }
+  });
 });

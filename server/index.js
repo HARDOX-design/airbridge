@@ -18,7 +18,7 @@ const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore, detectCaseInsensitiveFilesystem } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
-const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPath, canonicalizeVaultPath, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   BOOT_HOST_SECRET,
@@ -356,7 +356,13 @@ const storage = multer.diskStorage({
         finalName = `${base}_${Date.now()}${ext}`;
       }
     } else if (fs.existsSync(destPath)) {
-      const relFromUploads = path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
+      const canonical = canonicalizeVaultPath(UPLOADS_DIR, destPath);
+      if (!canonical.ok) {
+        const err = new Error('Access denied: symbolic links are not allowed');
+        err.status = 403;
+        return cb(err);
+      }
+      const relFromUploads = canonical.relFromUploads || path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
       const access = isClientPermittedForFile(req, stateStore, relFromUploads);
       if (!access.permitted) {
         const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
