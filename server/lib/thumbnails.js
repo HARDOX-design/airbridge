@@ -244,9 +244,6 @@ function extractExifThumbnailFromBuffer(buf) {
 
       const segDataStart = offset + 2;
       const segDataEnd = offset + segLen;
-      if (segDataStart > len) {
-        return null;
-      }
       const availEnd = Math.min(segDataEnd, len);
 
       // APP1 (0xE1) with "Exif\0\0" header

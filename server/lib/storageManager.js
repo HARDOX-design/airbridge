@@ -88,7 +88,7 @@ async function validateWritableDirectory(rawPath) {
     return { ok: false, status: 400, error: 'Selected folder is not writable' };
   }
 
-  let canonicalDir = resolved;
+  let canonicalDir;
   try {
     canonicalDir = await fs.promises.realpath(resolved);
   } catch {
