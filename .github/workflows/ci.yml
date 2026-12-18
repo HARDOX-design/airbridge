@@ -173,3 +173,7 @@ jobs:
       - name: Run light and dark contrast audit
         working-directory: frontend
         run: npm run test:contrast
+
+      - name: Run scrollable-region accessibility audit
+        working-directory: frontend
+        run: npm run test:scrollable

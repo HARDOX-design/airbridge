@@ -13,6 +13,7 @@
     "typecheck": "tsc -b --noEmit",
     "lint": "oxlint --deny-warnings",
     "test:contrast": "node test/contrast.audit.mjs",
+    "test:scrollable": "node test/scrollable-region.audit.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

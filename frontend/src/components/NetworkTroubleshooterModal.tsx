@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { useTabList } from '../hooks/useTabList';
+import { ScrollableRegion } from './ScrollableRegion';
 import type { ConnectionState, DisconnectInfo, ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
 import {
@@ -564,7 +565,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     <span>{copiedKey === cmdKey ? 'Copied' : 'Copy'}</span>
                   </button>
                 </div>
-                <pre
+                <ScrollableRegion
+                  as="pre"
+                  role="region"
+                  aria-label={`${entry.label} command`}
                   className="text-[11px] font-mono p-2.5 rounded-lg overflow-x-auto select-all"
                   style={{
                     background: 'var(--surface-alt)',
@@ -573,7 +577,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                   }}
                 >
                   <code>{entry.command}</code>
-                </pre>
+                </ScrollableRegion>
               </div>
             );
           })}

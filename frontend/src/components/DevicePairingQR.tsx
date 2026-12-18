@@ -21,6 +21,7 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
+import { ScrollableRegion } from './ScrollableRegion';
 
 interface DevicePairingQRProps {
   isOpen: boolean;
@@ -330,7 +331,11 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 </span>
               </div>
 
-              <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+              <ScrollableRegion
+                role="region"
+                aria-label="Active devices"
+                className="space-y-1.5 max-h-32 overflow-y-auto pr-1"
+              >
                 {devices.map((device) => {
                   const isMe = device.id === myDeviceId;
                   return (
@@ -365,7 +370,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                     </div>
                   );
                 })}
-              </div>
+              </ScrollableRegion>
             </div>
 
             {/* Done Button */}

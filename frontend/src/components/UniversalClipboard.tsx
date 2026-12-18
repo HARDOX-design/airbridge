@@ -6,6 +6,7 @@ import type { ClipboardItem } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
+import { ScrollableRegion } from './ScrollableRegion';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 
@@ -215,7 +216,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                       </span>
                     </div>
 
-                    <div
+                    <ScrollableRegion
+                      role="group"
+                      aria-label={`Clipboard entry from ${item.from}`}
                       className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
                       style={{
                         background: 'var(--surface-alt)',
@@ -224,7 +227,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                       }}
                     >
                       {item.text}
-                    </div>
+                    </ScrollableRegion>
 
                     <div className="flex items-center gap-2">
                       <button onClick={() => handleCopyItem(item)} className="ab-btn ab-btn-ghost h-8 px-3 text-xs">

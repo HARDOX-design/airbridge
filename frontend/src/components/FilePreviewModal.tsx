@@ -2,6 +2,7 @@ import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useId } from 'react';
 import { motion } from 'framer-motion';
 import { AccessibleModal } from './AccessibleModal';
+import { ScrollableRegion } from './ScrollableRegion';
 import {
   X,
   Download,
@@ -349,7 +350,11 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               )}
 
               {kind === 'code' && (
-                <div className="w-full h-[76vh] overflow-auto p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left">
+                <ScrollableRegion
+                  role="region"
+                  aria-label={`File preview: ${file.name}`}
+                  className="w-full h-[76vh] overflow-auto rounded-3xl p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left"
+                >
                   {textLoading ? (
                     <div className="h-full flex items-center justify-center gap-2 text-slate-400">
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -362,7 +367,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   ) : (
                     <pre className="whitespace-pre-wrap break-words">{textContent}</pre>
                   )}
-                </div>
+                </ScrollableRegion>
               )}
             </motion.div>
 
