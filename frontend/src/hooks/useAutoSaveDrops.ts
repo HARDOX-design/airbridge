@@ -9,11 +9,14 @@ interface UseAutoSaveDropsOptions {
   enqueueBatchZipDownload: (input: TransferBatchZipInput) => string;
 }
 
-function readStoredBoolean(key: string): boolean {
+function readStoredBoolean(key: string, defaultValue = false): boolean {
   try {
-    return localStorage.getItem(key) === 'true';
+    const val = localStorage.getItem(key);
+    if (val === 'true') return true;
+    if (val === 'false') return false;
+    return defaultValue;
   } catch {
-    return false;
+    return defaultValue;
   }
 }
 
@@ -54,7 +57,7 @@ export function useAutoSaveDrops({
     readStoredBoolean('airbridge_auto_receive')
   );
   const [mobileTurboParallel, setMobileTurboParallel] = useState<boolean>(() =>
-    readStoredBoolean('airbridge_mobile_turbo')
+    readStoredBoolean('airbridge_mobile_turbo', true)
   );
 
   // Refs guarantee the app-level listener always reads live settings & callbacks with zero stale closures
@@ -102,8 +105,8 @@ export function useAutoSaveDrops({
     } catch {}
     showToastRef.current(
       next
-        ? 'Turbo 4x ON: parallel chunks for 2-128 MB files'
-        : 'Turbo OFF: OS Download Manager (recommended on HTTP)'
+        ? 'Turbo 4x ON: parallel chunked downloads enabled'
+        : 'Turbo OFF: OS single-stream download manager'
     );
   }, []);
 

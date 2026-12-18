@@ -1,9 +1,127 @@
-// AirBridge Service Worker for PWA & Offline Support
-const CACHE_NAME = 'airbridge-cache-v4';
+// AirBridge Service Worker for PWA, Offline Support & Zero-RAM Parallel Download Streaming
+const CACHE_NAME = 'airbridge-cache-v5';
 const SHARE_DB_NAME = 'airbridge-share-target';
 const SHARE_DB_VERSION = 1;
 const SHARE_STORE_NAME = 'pending-shares';
 const SHARE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const DOWNLOAD_STREAM_PREFIX = '/sw-download/';
+const DOWNLOAD_STREAM_TTL_MS = 2 * 60 * 1000; // 2 minutes to initiate navigation
+const activeDownloadStreams = new Map();
+
+function sanitizeDownloadFilename(rawName) {
+  const cleaned = String(rawName || 'download')
+    .replace(/[\r\n"/\\]/g, '_')
+    .trim();
+  return cleaned || 'download';
+}
+
+function registerDownloadStream(id, data, port) {
+  const existing = activeDownloadStreams.get(id);
+  if (existing) {
+    clearTimeout(existing.timer);
+    try { existing.port.close(); } catch {}
+    activeDownloadStreams.delete(id);
+  }
+
+  const timer = setTimeout(() => {
+    const entry = activeDownloadStreams.get(id);
+    if (entry && entry.port === port) {
+      activeDownloadStreams.delete(id);
+      try { port.postMessage({ type: 'cancel', reason: 'timeout' }); } catch {}
+      try { port.close(); } catch {}
+    }
+  }, DOWNLOAD_STREAM_TTL_MS);
+
+  activeDownloadStreams.set(id, {
+    id,
+    filename: sanitizeDownloadFilename(data.filename),
+    size: typeof data.size === 'number' && Number.isFinite(data.size) && data.size > 0 ? data.size : null,
+    mimeType: typeof data.mimeType === 'string' && data.mimeType ? data.mimeType : 'application/octet-stream',
+    port,
+    timer,
+  });
+
+  port.postMessage({ type: 'ready', id });
+}
+
+function handleDownloadStreamRequest(streamId) {
+  const entry = activeDownloadStreams.get(streamId);
+  if (!entry) {
+    return new Response('Download stream expired or unavailable', { status: 404 });
+  }
+  activeDownloadStreams.delete(streamId);
+  clearTimeout(entry.timer);
+
+  const { port } = entry;
+  let streamClosed = false;
+  const closePort = () => {
+    try { port.onmessage = null; } catch {}
+    try { port.close(); } catch {}
+  };
+
+  const stream = new ReadableStream(
+    {
+      start(controller) {
+        port.onmessage = (msgEvent) => {
+          if (streamClosed) return;
+          const msg = msgEvent.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'chunk') {
+            const bytes = msg.data instanceof Uint8Array
+              ? msg.data
+              : (msg.data instanceof ArrayBuffer ? new Uint8Array(msg.data) : null);
+            if (bytes && bytes.byteLength > 0) {
+              controller.enqueue(bytes);
+            }
+            return;
+          }
+          if (msg.type === 'end') {
+            streamClosed = true;
+            controller.close();
+            try {
+              port.postMessage({ type: 'done' });
+            } catch {}
+            closePort();
+            return;
+          }
+          if (msg.type === 'error') {
+            streamClosed = true;
+            controller.error(new Error(typeof msg.message === 'string' ? msg.message : 'Download stream failed'));
+            closePort();
+          }
+        };
+        port.postMessage({ type: 'start', id: entry.id });
+      },
+      pull() {
+        if (streamClosed) return;
+        try {
+          port.postMessage({ type: 'pull' });
+        } catch {}
+      },
+      cancel() {
+        if (streamClosed) return;
+        streamClosed = true;
+        try {
+          port.postMessage({ type: 'cancel' });
+        } catch {}
+        closePort();
+      },
+    },
+    { highWaterMark: 1 }
+  );
+
+  const headers = new Headers({
+    'Content-Type': entry.mimeType,
+    'Content-Disposition': `attachment; filename="${encodeURIComponent(entry.filename)}"; filename*=UTF-8''${encodeURIComponent(entry.filename)}`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  if (entry.size !== null) {
+    headers.set('Content-Length', String(entry.size));
+  }
+
+  return new Response(stream, { status: 200, headers });
+}
 
 function openShareDb() {
   return new Promise((resolve, reject) => {
@@ -110,6 +228,17 @@ self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+  if (data.type !== 'AIRBRIDGE_SW_DOWNLOAD_REGISTER') return;
+  const port = event.ports && event.ports[0];
+  if (!port || typeof data.id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(data.id)) {
+    return;
+  }
+  registerDownloadStream(data.id, data, port);
+});
+
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     Promise.all([
@@ -126,6 +255,17 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
   const parsedUrl = new URL(url);
+
+  // Serve streamed parallel downloads directly into browser/OS Downloads manager
+  if (
+    event.request.method === 'GET' &&
+    parsedUrl.origin === self.location.origin &&
+    parsedUrl.pathname.startsWith(DOWNLOAD_STREAM_PREFIX)
+  ) {
+    const rawId = parsedUrl.pathname.slice(DOWNLOAD_STREAM_PREFIX.length).split('/')[0] || '';
+    event.respondWith(handleDownloadStreamRequest(rawId));
+    return;
+  }
 
   // Intercept Web Share Target POST requests before generic /api/ and POST bypasses
   if (

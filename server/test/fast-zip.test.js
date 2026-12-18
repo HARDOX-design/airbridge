@@ -485,4 +485,23 @@ describe('Fast Stored ZIP Streamer', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('streams multi-file >4MB stored ZIPs with head lookahead and produces valid unzip-verified CRC-32 archives', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-head-lookahead-'));
+    const srcDir = path.join(tmpDir, 'videos');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(path.join(srcDir, '01-clip.mp4'), crypto.randomBytes(5 * 1024 * 1024 + 123));
+    fs.writeFileSync(path.join(srcDir, '02-small.txt'), 'notes');
+    fs.writeFileSync(path.join(srcDir, '03-clip.mp4'), crypto.randomBytes(5 * 1024 * 1024 + 456));
+
+    try {
+      const entries = await collectArchiveEntriesAsync(srcDir, 'videos');
+      const outZip = path.join(tmpDir, 'videos.zip');
+      await writeZipToFile(streamStoredZipResponse, entries, outZip);
+      const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
+      assert.match(unzipOut, /No errors detected/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
