@@ -325,20 +325,10 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
     });
   });
 
-  // Public PIN verification endpoint with per-IP rate limiting & lockout matching office.js
+  // Public PIN verification endpoint with per-IP, per-link rate limiting & lockout matching office.js
   router.post('/:token/verify', verifyPinLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const ip = getNormalizedRemoteAddress(req);
-    const lockout = getPinLockoutInfo(ip);
-
-    if (lockout.locked) {
-      return res.status(429).json({
-        error: `Too many PIN verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
-        locked: true,
-        waitSeconds: lockout.waitSeconds,
-        remainingAttempts: 0,
-      });
-    }
 
     const resolvedToken = resolveShareToken(req.params.token);
     if (!resolvedToken.ok) {
@@ -349,6 +339,18 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
     }
 
     const { link } = resolvedToken;
+    const lockoutScope = `share:${link.id}`;
+    const lockout = getPinLockoutInfo(ip, lockoutScope);
+
+    if (lockout.locked) {
+      return res.status(429).json({
+        error: `Too many PIN verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
+        locked: true,
+        waitSeconds: lockout.waitSeconds,
+        remainingAttempts: 0,
+      });
+    }
+
     const live = await validateLiveTarget(link, req);
     if (!live.ok) {
       return res.status(live.httpStatus).json({
@@ -363,7 +365,7 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
 
     const rawPin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
     if (verifyShareLinkPin(link, rawPin)) {
-      resetPinAttempts(ip);
+      resetPinAttempts(ip, lockoutScope);
       const accessToken = issueSharePinAccessToken(link, ip);
       const remainingMs = Math.max(1000, Math.min(15 * 60 * 1000, link.expiresAt - Date.now()));
       res.cookie(`airbridge_share_${link.id}`, accessToken, {
@@ -375,7 +377,7 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
       return res.json({ verified: true, accessToken });
     }
 
-    const updatedLockout = recordFailedPinAttempt(ip);
+    const updatedLockout = recordFailedPinAttempt(ip, lockoutScope);
     if (updatedLockout.failedAttempts >= 5) {
       return res.status(429).json({
         error: 'Too many PIN verification attempts. Please wait 15 minutes.',

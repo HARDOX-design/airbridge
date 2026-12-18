@@ -254,8 +254,9 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       });
       assert.equal(lockedRes.status, 429);
 
-      // Reset lockout and verify with correct PIN
+      // Resetting office scope must NOT unlock the share link; resetting share scope unlocks it
       resetPinAttempts('127.0.0.1');
+      resetPinAttempts('127.0.0.1', `share:${created.id}`);
       const okVerify = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
         method: 'POST',
         headers: {
@@ -840,5 +841,123 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     } finally {
       await new Promise((resolve) => fallbackServer.close(resolve));
     }
+  });
+
+  it('isolates Room PIN lockout from Share-Link PIN verification in both directions and across share links', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Scope-A.txt'), 'scope-a-body');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Scope-B.txt'), 'scope-b-body');
+
+      const hostHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-simulated-peer': 'true',
+      };
+
+      const createA = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({ path: 'Scope-A.txt', expiresIn: '1h', requirePin: true, pin: '5678' }),
+      });
+      assert.equal(createA.status, 201);
+      const linkA = await createA.json();
+
+      const createB = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({ path: 'Scope-B.txt', expiresIn: '1h', requirePin: true, pin: '9012' }),
+      });
+      assert.equal(createB.status, 201);
+      const linkB = await createB.json();
+
+      // Scenario 1: 4 failed Room PIN attempts + 1 valid Share-Link PIN verify -> 5th failed Room PIN returns 429
+      for (let i = 1; i <= 4; i++) {
+        const res = await fetch(`${url}/api/office/verify-pin`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ pin: '0000' }),
+        });
+        assert.equal(res.status, 401);
+        const body = await res.json();
+        assert.equal(body.remainingAttempts, 5 - i);
+      }
+      const validShareA = await fetch(`${url}/api/share/${encodeURIComponent(linkA.token)}/verify`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '5678' }),
+      });
+      assert.equal(validShareA.status, 200);
+      const fifthRoom = await fetch(`${url}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '0000' }),
+      });
+      assert.equal(fifthRoom.status, 429);
+      const fifthRoomBody = await fifthRoom.json();
+      assert.equal(fifthRoomBody.locked, true);
+
+      // Clear office lockout for Scenario 2
+      resetPinAttempts('127.0.0.1', 'office');
+
+      // Scenario 2: 4 failed Share-Link A PIN attempts + 1 valid Room PIN verify -> 5th failed Share-Link A returns 429
+      for (let i = 1; i <= 4; i++) {
+        const res = await fetch(`${url}/api/share/${encodeURIComponent(linkA.token)}/verify`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ pin: '0000' }),
+        });
+        assert.equal(res.status, 401);
+        const body = await res.json();
+        assert.equal(body.remainingAttempts, 5 - i);
+      }
+      const validRoom = await fetch(`${url}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '7788' }),
+      });
+      assert.equal(validRoom.status, 200);
+      const fifthShareA = await fetch(`${url}/api/share/${encodeURIComponent(linkA.token)}/verify`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '0000' }),
+      });
+      assert.equal(fifthShareA.status, 429);
+      const fifthShareABody = await fifthShareA.json();
+      assert.equal(fifthShareABody.locked, true);
+
+      // Reset Share-Link A so it can be verified validly in Scenario 3
+      resetPinAttempts('127.0.0.1', `share:${linkA.id}`);
+
+      // Scenario 3: 4 failed Share-Link B PIN attempts + 1 valid Share-Link A verify -> 5th failed Share-Link B returns 429
+      for (let i = 1; i <= 4; i++) {
+        const res = await fetch(`${url}/api/share/${encodeURIComponent(linkB.token)}/verify`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ pin: '0000' }),
+        });
+        assert.equal(res.status, 401);
+        const body = await res.json();
+        assert.equal(body.remainingAttempts, 5 - i);
+      }
+      const validShareAAgain = await fetch(`${url}/api/share/${encodeURIComponent(linkA.token)}/verify`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '5678' }),
+      });
+      assert.equal(validShareAAgain.status, 200);
+      const fifthShareB = await fetch(`${url}/api/share/${encodeURIComponent(linkB.token)}/verify`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '0000' }),
+      });
+      assert.equal(fifthShareB.status, 429);
+      const fifthShareBBody = await fifthShareB.json();
+      assert.equal(fifthShareBBody.locked, true);
+
+      resetPinAttempts('127.0.0.1', `share:${linkB.id}`);
+    });
   });
 });

@@ -180,6 +180,64 @@ describe('Security & Auth Unit Tests', () => {
       resetPinAttempts(testIp);
       assert.equal(getPinLockoutInfo(testIp).locked, false);
     });
+
+    it('namespaces lockout counters by scope and records scope in audit events', () => {
+      const ip = '10.0.0.45';
+      const scopeA = 'share:linkA';
+      const scopeB = 'share:linkB';
+      clearSecurityEvents();
+      resetPinAttempts(ip, 'office');
+      resetPinAttempts(ip, scopeA);
+      resetPinAttempts(ip, scopeB);
+
+      // 4 failed office attempts + valid share link A reset must NOT clear office attempts
+      for (let i = 1; i <= 4; i++) {
+        recordFailedPinAttempt(ip, 'office');
+      }
+      assert.equal(getPinLockoutInfo(ip, 'office').remainingAttempts, 1);
+      resetPinAttempts(ip, scopeA);
+      assert.equal(getPinLockoutInfo(ip, 'office').remainingAttempts, 1);
+      recordFailedPinAttempt(ip, 'office');
+      assert.equal(getPinLockoutInfo(ip, 'office').locked, true);
+      assert.equal(getPinLockoutInfo(ip, scopeA).locked, false);
+      assert.equal(getPinLockoutInfo(ip, scopeA).remainingAttempts, 5);
+
+      // 4 failed share link B attempts + office & link A resets must NOT clear link B attempts
+      for (let i = 1; i <= 4; i++) {
+        recordFailedPinAttempt(ip, scopeB);
+      }
+      resetPinAttempts(ip, 'office');
+      resetPinAttempts(ip, scopeA);
+      assert.equal(getPinLockoutInfo(ip, scopeB).remainingAttempts, 1);
+      recordFailedPinAttempt(ip, scopeB);
+      assert.equal(getPinLockoutInfo(ip, scopeB).locked, true);
+
+      // Verify progressive 8-attempt (30m) and 12-attempt (60m) durations are preserved
+      for (let i = 6; i <= 8; i++) {
+        recordFailedPinAttempt(ip, scopeB);
+      }
+      const eightInfo = getPinLockoutInfo(ip, scopeB);
+      assert.equal(eightInfo.locked, true);
+      assert.ok(eightInfo.waitSeconds > 15 * 60 && eightInfo.waitSeconds <= 30 * 60);
+
+      for (let i = 9; i <= 12; i++) {
+        recordFailedPinAttempt(ip, scopeB);
+      }
+      const twelveInfo = getPinLockoutInfo(ip, scopeB);
+      assert.equal(twelveInfo.locked, true);
+      assert.ok(twelveInfo.waitSeconds > 30 * 60 && twelveInfo.waitSeconds <= 60 * 60);
+
+      // Audit events include scope for both pin_failed and ip_locked
+      const events = getSecurityEvents(50);
+      assert.ok(events.some((e) => e.type === 'pin_failed' && e.detail.includes('(scope: office)')));
+      assert.ok(events.some((e) => e.type === 'ip_locked' && e.detail.includes('(scope: office)')));
+      assert.ok(events.some((e) => e.type === 'pin_failed' && e.detail.includes('(scope: share:linkB)')));
+      assert.ok(events.some((e) => e.type === 'ip_locked' && e.detail.includes('(scope: share:linkB)')));
+
+      resetPinAttempts(ip, 'office');
+      resetPinAttempts(ip, scopeA);
+      resetPinAttempts(ip, scopeB);
+    });
   });
 
   describe('Session Token Issuance & Verification', () => {

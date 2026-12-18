@@ -64,15 +64,15 @@ function isAuthorizedRequest(req, state) {
     const rawPin = (req.headers['x-airbridge-pin'] || (req.query && req.query.pin) || (req.body && req.body.pin) || '');
     const clientPin = typeof rawPin === 'string' ? rawPin.trim() : String(rawPin).trim();
     const ip = getNormalizedRemoteAddress(req);
-    if (getPinLockoutInfo(ip).locked) return false;
+    if (getPinLockoutInfo(ip, 'office').locked) return false;
 
     // Always compare supplied value outside presence checks
     const pinMatches = verifyPinTimingSafe(clientPin, state.officeSecurity.pin);
     if (pinMatches) {
-      resetPinAttempts(ip);
+      resetPinAttempts(ip, 'office');
       isPinAuthed = true;
     } else if (clientPin.length > 0) {
-      recordFailedPinAttempt(ip);
+      recordFailedPinAttempt(ip, 'office');
     }
   }
 

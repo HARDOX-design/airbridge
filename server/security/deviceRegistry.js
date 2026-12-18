@@ -23,8 +23,79 @@ const LOCKOUTS_FILE = shouldPersistLockouts
   ? path.join(getAppDataDir(), '.airbridge_lockouts.json')
   : null;
 
-// Progressive lockout map for PIN attempts: ip -> { failedAttempts: number, lockedUntil: number }
+const DEFAULT_PIN_LOCKOUT_SCOPE = 'office';
+const MAX_PIN_LOCKOUT_ENTRIES = 5000;
+const STALE_UNLOCKED_PIN_ATTEMPT_TTL_MS = 60 * 60 * 1000;
+
+// Progressive lockout map for PIN attempts: `${scope}:${ip}` -> { failedAttempts: number, lockedUntil: number, lastAttemptAt: number }
 const pinLockouts = new Map();
+
+function normalizePinScope(scope) {
+  if (typeof scope !== 'string') return DEFAULT_PIN_LOCKOUT_SCOPE;
+  const trimmed = scope.trim();
+  return trimmed || DEFAULT_PIN_LOCKOUT_SCOPE;
+}
+
+function getPinLockoutKey(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
+  return `${normalizePinScope(scope)}:${String(ip || '')}`;
+}
+
+function normalizePersistedLockoutKey(rawKey) {
+  if (typeof rawKey !== 'string') return '';
+  const trimmed = rawKey.trim();
+  if (!trimmed || trimmed === '__proto__' || trimmed === 'constructor' || trimmed === 'prototype') {
+    return '';
+  }
+  if (trimmed.startsWith('office:') || trimmed.startsWith('share:')) {
+    return trimmed;
+  }
+  return `${DEFAULT_PIN_LOCKOUT_SCOPE}:${trimmed}`;
+}
+
+function prunePinLockouts(now = Date.now()) {
+  let removed = false;
+  for (const [key, record] of pinLockouts.entries()) {
+    if (!record) {
+      pinLockouts.delete(key);
+      removed = true;
+      continue;
+    }
+    if (record.lockedUntil && record.lockedUntil <= now) {
+      pinLockouts.delete(key);
+      removed = true;
+      continue;
+    }
+    if (
+      !record.lockedUntil &&
+      key.startsWith('share:') &&
+      (!record.lastAttemptAt || (now - record.lastAttemptAt) >= STALE_UNLOCKED_PIN_ATTEMPT_TTL_MS)
+    ) {
+      pinLockouts.delete(key);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+function evictOverflowPinLockouts() {
+  if (pinLockouts.size < MAX_PIN_LOCKOUT_ENTRIES) return;
+  for (const [key, record] of pinLockouts.entries()) {
+    if (pinLockouts.size < MAX_PIN_LOCKOUT_ENTRIES) return;
+    if (key.startsWith('share:') && (!record || !record.lockedUntil)) {
+      pinLockouts.delete(key);
+    }
+  }
+  for (const key of pinLockouts.keys()) {
+    if (pinLockouts.size < MAX_PIN_LOCKOUT_ENTRIES) return;
+    if (key.startsWith('share:')) {
+      pinLockouts.delete(key);
+    }
+  }
+  for (const key of pinLockouts.keys()) {
+    if (pinLockouts.size < MAX_PIN_LOCKOUT_ENTRIES) return;
+    pinLockouts.delete(key);
+  }
+}
 
 function loadPersistedLockouts() {
   if (!LOCKOUTS_FILE) return;
@@ -34,11 +105,15 @@ function loadPersistedLockouts() {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     const now = Date.now();
-    for (const [ip, rec] of Object.entries(parsed)) {
+    for (const [rawKey, rec] of Object.entries(parsed)) {
+      if (pinLockouts.size >= MAX_PIN_LOCKOUT_ENTRIES) break;
+      const key = normalizePersistedLockoutKey(rawKey);
+      if (!key) continue;
       if (rec && typeof rec.lockedUntil === 'number' && rec.lockedUntil > now) {
-        pinLockouts.set(ip, {
+        pinLockouts.set(key, {
           failedAttempts: Number(rec.failedAttempts) || 5,
           lockedUntil: rec.lockedUntil,
+          lastAttemptAt: typeof rec.lastAttemptAt === 'number' ? rec.lastAttemptAt : now,
         });
       }
     }
@@ -55,9 +130,13 @@ function persistLockouts() {
     }
     const now = Date.now();
     const out = Object.create(null);
-    for (const [ip, rec] of pinLockouts.entries()) {
+    for (const [key, rec] of pinLockouts.entries()) {
       if (rec && rec.lockedUntil > now) {
-        out[ip] = { failedAttempts: rec.failedAttempts, lockedUntil: rec.lockedUntil };
+        out[key] = {
+          failedAttempts: rec.failedAttempts,
+          lockedUntil: rec.lockedUntil,
+          lastAttemptAt: rec.lastAttemptAt || now,
+        };
       }
     }
     const tmp = `${LOCKOUTS_FILE}.${process.pid}.tmp`;
@@ -174,11 +253,7 @@ function resetDeviceRegistrationRateLimit(ip = null) {
 
 setInterval(() => {
   const now = Date.now();
-  for (const [ip, record] of pinLockouts.entries()) {
-    if (record.lockedUntil && record.lockedUntil <= now) {
-      pinLockouts.delete(ip);
-    }
-  }
+  prunePinLockouts(now);
   const windowMs = resolvePositiveIntEnv('AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS', DEFAULT_WS_DEVICE_REG_WINDOW_MS);
   const cutoff = now - windowMs;
   for (const [ip, timestamps] of deviceRegTimestampsByIp.entries()) {
@@ -292,10 +367,17 @@ function unregisterActiveDeviceIp(deviceId, ip) {
   }
 }
 
-function recordFailedPinAttempt(ip) {
+function recordFailedPinAttempt(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
   const now = Date.now();
-  const current = pinLockouts.get(ip) || { failedAttempts: 0, lockedUntil: 0 };
+  const normalizedScope = normalizePinScope(scope);
+  const key = getPinLockoutKey(ip, normalizedScope);
+  if (!pinLockouts.has(key) && pinLockouts.size >= MAX_PIN_LOCKOUT_ENTRIES) {
+    prunePinLockouts(now);
+    evictOverflowPinLockouts();
+  }
+  const current = pinLockouts.get(key) || { failedAttempts: 0, lockedUntil: 0, lastAttemptAt: now };
   current.failedAttempts += 1;
+  current.lastAttemptAt = now;
 
   if (current.failedAttempts >= 12) {
     current.lockedUntil = now + 60 * 60 * 1000;
@@ -304,29 +386,31 @@ function recordFailedPinAttempt(ip) {
   } else if (current.failedAttempts >= 5) {
     current.lockedUntil = now + 15 * 60 * 1000;
   }
-  pinLockouts.set(ip, current);
+  pinLockouts.set(key, current);
   recordSecurityEvent('pin_failed', {
     ip,
-    detail: `Failed PIN attempt #${current.failedAttempts}`,
+    detail: `Failed PIN attempt #${current.failedAttempts} (scope: ${normalizedScope})`,
   });
   if (current.lockedUntil > now) {
     const minutes = Math.round((current.lockedUntil - now) / 60000);
     recordSecurityEvent('ip_locked', {
       ip,
-      detail: `IP locked for ${minutes}m after ${current.failedAttempts} failed attempts`,
+      detail: `IP locked for ${minutes}m after ${current.failedAttempts} failed attempts (scope: ${normalizedScope})`,
     });
     persistLockouts();
   }
   return current;
 }
 
-function resetPinAttempts(ip) {
-  const existed = pinLockouts.delete(ip);
+function resetPinAttempts(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
+  const key = getPinLockoutKey(ip, scope);
+  const existed = pinLockouts.delete(key);
   if (existed) persistLockouts();
 }
 
-function getPinLockoutInfo(ip) {
-  const record = pinLockouts.get(ip);
+function getPinLockoutInfo(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
+  const key = getPinLockoutKey(ip, scope);
+  const record = pinLockouts.get(key);
   if (!record) return { locked: false, remainingAttempts: 5 };
   const now = Date.now();
   if (record.lockedUntil > now) {
@@ -334,8 +418,17 @@ function getPinLockoutInfo(ip) {
     return { locked: true, waitSeconds, remainingAttempts: 0 };
   }
   if (record.lockedUntil && record.lockedUntil <= now) {
-    pinLockouts.delete(ip);
+    pinLockouts.delete(key);
     persistLockouts();
+    return { locked: false, remainingAttempts: 5 };
+  }
+  if (
+    !record.lockedUntil &&
+    key.startsWith('share:') &&
+    record.lastAttemptAt &&
+    (now - record.lastAttemptAt) >= STALE_UNLOCKED_PIN_ATTEMPT_TTL_MS
+  ) {
+    pinLockouts.delete(key);
     return { locked: false, remainingAttempts: 5 };
   }
   return { locked: false, remainingAttempts: Math.max(0, 5 - record.failedAttempts) };

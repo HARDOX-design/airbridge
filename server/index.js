@@ -739,7 +739,7 @@ function handleUpgradeRequest(req, socket, head) {
   });
 
   if (state.officeSecurity?.enabled && !authInfo.isHost) {
-    const lockout = getPinLockoutInfo(authInfo.remoteIp);
+    const lockout = getPinLockoutInfo(authInfo.remoteIp, 'office');
     if (lockout.locked) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
       socket.destroy();
@@ -750,10 +750,10 @@ function handleUpgradeRequest(req, socket, head) {
   let hasPinAuth = authInfo.isHost || !state.officeSecurity?.enabled || authInfo.hasCookieAuth;
   if (state.officeSecurity?.enabled && !hasPinAuth) {
     if (authInfo.hasValidQueryPin) {
-      resetPinAttempts(authInfo.remoteIp);
+      resetPinAttempts(authInfo.remoteIp, 'office');
       hasPinAuth = true;
     } else if (authInfo.queryPin !== null && authInfo.queryPin !== '') {
-      recordFailedPinAttempt(authInfo.remoteIp);
+      recordFailedPinAttempt(authInfo.remoteIp, 'office');
     }
 
     if (!hasPinAuth) {
@@ -985,7 +985,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
       if (msg.type === 'authenticate') {
         if (!ws.isHost) {
-          const lockout = getPinLockoutInfo(ip);
+          const lockout = getPinLockoutInfo(ip, 'office');
           if (lockout.locked) {
             ws.send(JSON.stringify({
               type: 'auth_failed',
@@ -1012,7 +1012,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           ws.session = activeSession;
         }
         if (!s.officeSecurity?.enabled || ws.isHost || hasValidSessionToken || verifyPinTimingSafe(clientPin, s.officeSecurity?.pin)) {
-          if (!ws.isHost) resetPinAttempts(ip);
+          if (!ws.isHost) resetPinAttempts(ip, 'office');
           ws.hasPinAuth = true;
 
           if (s.officeSecurity?.enabled && s.officeSecurity?.requireApproval && !ws.isHost) {
@@ -1053,7 +1053,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           sendClientInit(ws);
           broadcastDevicesList();
         } else {
-          if (!ws.isHost) recordFailedPinAttempt(ip);
+          if (!ws.isHost) recordFailedPinAttempt(ip, 'office');
           ws.send(JSON.stringify({ type: 'auth_failed', error: 'Invalid PIN' }));
         }
         return;
