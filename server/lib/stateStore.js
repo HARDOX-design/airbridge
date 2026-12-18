@@ -3,6 +3,23 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
+const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
+const MAX_IPS_PER_DEVICE = 16;
+const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeStoredIp(ip) {
+  if (!ip || typeof ip !== 'string') return '';
+  const trimmed = ip.trim().toLowerCase();
+  if (!trimmed) return '';
+  return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+}
+
+function isSafeDeviceKey(deviceId) {
+  if (typeof deviceId !== 'string') return false;
+  const clean = deviceId.trim();
+  return clean.length > 0 && clean.length <= 128 && !FORBIDDEN_MAP_KEYS.has(clean);
+}
+
 function generateRoomPin() {
   return crypto.randomInt(1000, 10000).toString();
 }
@@ -182,6 +199,8 @@ class StateStore {
     };
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
+    this.knownDeviceIps = new Map(); // Persisted deviceId -> Set<normalizedIp> bindings
+    this._onTargetedRecipientsPruned = null;
     this._deviceIdentitySecret = null;
     this.mutationSeq = 0;
     this.walEntryCount = 0;
@@ -219,16 +238,130 @@ class StateStore {
     return this.targetedFiles.get(key) || null;
   }
 
+  getActiveTargetedRecipientIds(now = Date.now()) {
+    const recipientIds = new Set();
+    for (const meta of this.targetedFiles.values()) {
+      if (!meta || typeof meta !== 'object') continue;
+      if (typeof meta.expiresAt === 'number' && Number.isFinite(meta.expiresAt) && meta.expiresAt <= now) {
+        continue;
+      }
+      if (typeof meta.maxDownloads === 'number' && meta.maxDownloads > 0 && (meta.downloadCount || 0) >= meta.maxDownloads) {
+        continue;
+      }
+      if (Array.isArray(meta.recipientIds)) {
+        for (const id of meta.recipientIds) {
+          if (isSafeDeviceKey(id)) {
+            recipientIds.add(id.trim());
+          }
+        }
+      }
+    }
+    return recipientIds;
+  }
+
+  getKnownDeviceIps() {
+    return this.knownDeviceIps;
+  }
+
+  setKnownDeviceIp(deviceId, ip) {
+    if (!isSafeDeviceKey(deviceId)) return false;
+    const cleanId = deviceId.trim();
+    const cleanIp = normalizeStoredIp(ip);
+    if (!cleanIp) return false;
+
+    let ips = this.knownDeviceIps.get(cleanId);
+    if (!ips) {
+      if (this.knownDeviceIps.size >= MAX_PERSISTED_KNOWN_DEVICE_IPS) {
+        const pinnedIds = this.getActiveTargetedRecipientIds();
+        for (const existingKey of this.knownDeviceIps.keys()) {
+          if (!pinnedIds.has(existingKey)) {
+            this.knownDeviceIps.delete(existingKey);
+            break;
+          }
+        }
+      }
+      ips = new Set();
+      this.knownDeviceIps.set(cleanId, ips);
+    }
+    if (!ips.has(cleanIp)) {
+      if (ips.size >= MAX_IPS_PER_DEVICE) {
+        const oldestIp = ips.values().next().value;
+        if (oldestIp !== undefined) ips.delete(oldestIp);
+      }
+      ips.add(cleanIp);
+    }
+    return true;
+  }
+
+  removeKnownDeviceIp(deviceId) {
+    if (!isSafeDeviceKey(deviceId)) return false;
+    return this.knownDeviceIps.delete(deviceId.trim());
+  }
+
+  _pruneUnreferencedRecipients(candidateIds, now = Date.now()) {
+    if (!candidateIds || candidateIds.size === 0) return [];
+    const activeIds = this.getActiveTargetedRecipientIds(now);
+    const unreferenced = [];
+    for (const id of candidateIds) {
+      if (!activeIds.has(id)) {
+        unreferenced.push(id);
+        this.knownDeviceIps.delete(id);
+      }
+    }
+    if (unreferenced.length > 0 && typeof this._onTargetedRecipientsPruned === 'function') {
+      try {
+        this._onTargetedRecipientsPruned(unreferenced);
+      } catch (_) {}
+    }
+    return unreferenced;
+  }
+
+  pruneExpiredTargetedFiles(now = Date.now()) {
+    const candidateRecipients = new Set();
+    let removedCount = 0;
+    for (const [key, meta] of Array.from(this.targetedFiles.entries())) {
+      if (meta && typeof meta.expiresAt === 'number' && Number.isFinite(meta.expiresAt) && meta.expiresAt <= now) {
+        if (Array.isArray(meta.recipientIds)) {
+          for (const id of meta.recipientIds) {
+            if (isSafeDeviceKey(id)) candidateRecipients.add(id.trim());
+          }
+        }
+        this.targetedFiles.delete(key);
+        removedCount++;
+      }
+    }
+    if (candidateRecipients.size > 0) {
+      this._pruneUnreferencedRecipients(candidateRecipients, now);
+    }
+    return removedCount;
+  }
+
   removeTargetedFile(filename) {
     const key = this.normalizeTargetedKey(filename);
     if (!key) return false;
+    const removedRecipients = new Set();
+    const collectRecipients = (meta) => {
+      if (meta && Array.isArray(meta.recipientIds)) {
+        for (const id of meta.recipientIds) {
+          if (isSafeDeviceKey(id)) removedRecipients.add(id.trim());
+        }
+      }
+    };
+
+    const existingRoot = this.targetedFiles.get(key);
     let removed = this.targetedFiles.delete(key);
+    if (removed) collectRecipients(existingRoot);
+
     const childPrefix = `${key}/`;
-    for (const existingKey of Array.from(this.targetedFiles.keys())) {
+    for (const [existingKey, existingMeta] of Array.from(this.targetedFiles.entries())) {
       if (existingKey.startsWith(childPrefix)) {
         this.targetedFiles.delete(existingKey);
+        collectRecipients(existingMeta);
         removed = true;
       }
+    }
+    if (removed && removedRecipients.size > 0) {
+      this._pruneUnreferencedRecipients(removedRecipients);
     }
     return removed;
   }
@@ -420,6 +553,18 @@ class StateStore {
           );
         }
       }
+      if (Array.isArray(parsed.knownDeviceIps)) {
+        this.knownDeviceIps = new Map();
+        for (const entry of parsed.knownDeviceIps) {
+          if (!Array.isArray(entry) || entry.length < 2) continue;
+          const [rawDeviceId, rawIps] = entry;
+          if (!isSafeDeviceKey(rawDeviceId) || !Array.isArray(rawIps)) continue;
+          for (const rawIp of rawIps) {
+            this.setKnownDeviceIp(rawDeviceId, rawIp);
+          }
+        }
+      }
+      this.pruneExpiredTargetedFiles();
       if (parsed.officeSecurity && typeof parsed.officeSecurity === 'object') {
         this.state.officeSecurity.enabled = Boolean(parsed.officeSecurity.enabled);
         if (parsed.officeSecurity.pin) {
@@ -619,6 +764,30 @@ class StateStore {
     });
   }
 
+  _serializeKnownDeviceIps() {
+    const pinnedIds = this.getActiveTargetedRecipientIds();
+    const entries = [];
+    const seen = new Set();
+
+    // Prioritize all active targeted recipient bindings first
+    for (const id of pinnedIds) {
+      const ips = this.knownDeviceIps.get(id);
+      if (!ips || ips.size === 0) continue;
+      entries.push([id, Array.from(ips).slice(-MAX_IPS_PER_DEVICE)]);
+      seen.add(id);
+    }
+
+    // Include remaining known bindings up to the bounded persistence cap
+    for (const [id, ips] of this.knownDeviceIps.entries()) {
+      if (entries.length >= MAX_PERSISTED_KNOWN_DEVICE_IPS) break;
+      if (seen.has(id) || !ips || ips.size === 0) continue;
+      entries.push([id, Array.from(ips).slice(-MAX_IPS_PER_DEVICE)]);
+      seen.add(id);
+    }
+
+    return entries;
+  }
+
   _serializeState(walSeq) {
     return JSON.stringify({
       walSeq,
@@ -628,6 +797,7 @@ class StateStore {
       knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
       approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
       targetedFiles: Array.from(this.targetedFiles.entries()),
+      knownDeviceIps: this._serializeKnownDeviceIps(),
       officeSecurity: {
         enabled: Boolean(this.state.officeSecurity?.enabled),
         pin: String(this.state.officeSecurity?.pin || ''),

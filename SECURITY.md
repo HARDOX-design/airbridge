@@ -36,3 +36,8 @@ To help us investigate and resolve the issue quickly, please provide:
 - **Assessment**: We will confirm the vulnerability and assess its severity.
 - **Resolution**: A fix will be developed, tested, and released promptly.
 - **Public Disclosure**: Once a patch is published, a coordinated security advisory will be issued thanking the reporter.
+
+## Known Limitations
+
+- **IP-Based Device Binding (DHCP & Shared NAT)**: AirBridge pins and persists device-ID-to-IP bindings for targeted file recipients as a defense-in-depth layer alongside signed device identity tokens. IP-based binding alone does not protect against a different LAN peer reusing the same IP address after DHCP lease reassignment or sharing an IP address behind a shared NAT gateway.
+

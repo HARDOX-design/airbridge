@@ -39,12 +39,15 @@ const {
   recordFailedPinAttempt,
   resetPinAttempts,
   verifyPinTimingSafe,
+  bindDeviceRegistryStateStore,
+  checkAndRecordDeviceRegistrationRate,
   isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
   isCurrentSession,
   isSessionApproved,
   isClientPermittedForFile,
+  recordSecurityEvent,
 } = require('./middleware/auth');
 const {
   ensureSelfSignedCert,
@@ -114,6 +117,16 @@ const stateStore = new StateStore({
   caseInsensitive: isUploadsCaseInsensitive,
 });
 setDeviceIdentitySecret(stateStore.getDeviceIdentitySecret());
+bindDeviceRegistryStateStore(stateStore);
+
+setInterval(() => {
+  if (typeof stateStore.pruneExpiredTargetedFiles === 'function') {
+    const pruned = stateStore.pruneExpiredTargetedFiles();
+    if (pruned > 0) {
+      stateStore.save();
+    }
+  }
+}, 5 * 60 * 1000).unref?.();
 
 // Start startup + periodic 15-min chunk reaper (cleans abandoned chunks older than 2 hours)
 startChunkReaper(CHUNKS_TEMP_DIR);
@@ -767,6 +780,20 @@ function handleUpgradeRequest(req, socket, head) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
+  }
+
+  if (!isHost) {
+    const regRate = checkAndRecordDeviceRegistrationRate(remoteIp, verifiedUpgradeDeviceId);
+    if (!regRate.allowed) {
+      recordSecurityEvent('ws_device_reg_rate_limited', {
+        ip: remoteIp,
+        detail: `Rate-limited new WebSocket deviceId registrations from ${remoteIp}`,
+      });
+      const retryAfter = Number.isInteger(regRate.retryAfterSeconds) ? regRate.retryAfterSeconds : 60;
+      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${retryAfter}\r\nConnection: close\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
   }
 
   if (!isHost && !verifiedUpgradeDeviceId) {

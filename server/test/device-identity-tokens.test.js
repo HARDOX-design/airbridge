@@ -221,8 +221,10 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
       });
 
       // 3. Peer B opens and closes 1,005 WebSocket connections with ?id=evict_0..evict_1004
-      //    (batched concurrently in small chunks for speed while staying under MAX_WS_PER_IP=25)
+      //    (batched concurrently in small chunks for speed while staying under MAX_WS_PER_IP=25).
+      //    Per-IP registration rate limiting may throttle excess distinct deviceId registrations with HTTP 429.
       const BATCH_SIZE = 15;
+      let rateLimitedCount = 0;
       for (let start = 0; start < 1005; start += BATCH_SIZE) {
         const end = Math.min(1005, start + BATCH_SIZE);
         const batch = [];
@@ -232,6 +234,15 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
               localAddress: peerBIp,
               headers: { 'x-airbridge-simulated-peer': '1' },
             });
+            ws.once('unexpected-response', (_req, res) => {
+              res.resume();
+              if (res.statusCode === 429) {
+                rateLimitedCount++;
+                resolve();
+              } else {
+                reject(new Error(`Unexpected WebSocket upgrade status: ${res.statusCode}`));
+              }
+            });
             ws.once('open', () => ws.close());
             ws.once('close', () => resolve());
             ws.once('error', reject);
@@ -239,6 +250,7 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
         }
         await Promise.all(batch);
       }
+      assert.ok(rateLimitedCount > 0, 'Expected per-IP WebSocket deviceId registration rate limit (HTTP 429) to throttle churn');
 
       // 4. After 1,005 WS registrations, Peer B sending unsigned x-airbridge-device-id MUST receive HTTP 403
       const evictSpoofGet = await httpRequest({
