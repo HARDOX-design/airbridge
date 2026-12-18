@@ -342,9 +342,8 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
               durationMs: 120,
               avgSpeedMBs: 1.5,
               uploadedCount: 2,
-              failedCount: 1,
               failedItems: [fileB],
-              failures: [{ relativePath: 'b.txt', error: 'Network reset' }],
+              failures: [{ item: fileB, error: 'Network reset' }],
             };
           }
           return {
@@ -354,7 +353,6 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
             durationMs: 40,
             avgSpeedMBs: 2.0,
             uploadedCount: 1,
-            failedCount: 0,
             failedItems: [],
             failures: [],
           };
@@ -454,7 +452,8 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
                   ok: true,
                   status: 'saved',
                   mode: 'disk',
-                  stats: { durationMs: 50, totalBytes: 1024, avgSpeedMBs: 10, mode: 'disk' },
+                  durationMs: 50,
+                  avgSpeedMBs: 10,
                 });
               });
             });

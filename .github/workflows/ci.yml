@@ -88,6 +88,11 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      - name: Run frontend unit tests
+        if: matrix.node-version == 22
+        working-directory: frontend
+        run: npm test
+
   workflow-lint:
     name: Workflow Lint
     runs-on: ubuntu-latest
@@ -177,3 +182,7 @@ jobs:
       - name: Run scrollable-region accessibility audit
         working-directory: frontend
         run: npm run test:scrollable
+
+      - name: Run live-announcer accessibility flows
+        working-directory: frontend
+        run: npm run test:a11y-flows
