@@ -9,9 +9,19 @@ let deviceIdentitySecret = crypto.randomBytes(32).toString('hex');
 const DEVICE_TOKEN_COOKIE = 'airbridge_device';
 const DEVICE_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
+// Per-request memoization caches keyed by req object so HMAC verification runs at most once per HTTP request.
+const verifiedSessionCache = new WeakMap();
+const verifiedDeviceTokenCache = new WeakMap();
+let sessionStateVersion = 0;
+
+function getSessionStateVersion() {
+  return sessionStateVersion;
+}
+
 function setDeviceIdentitySecret(secret) {
   if (typeof secret === 'string' && /^[0-9a-f]{64}$/i.test(secret)) {
     deviceIdentitySecret = secret;
+    sessionStateVersion++;
   }
 }
 
@@ -53,10 +63,12 @@ function revokeDeviceSessions(deviceId) {
   }
   const prev = revokedDevices.get(cleanId);
   revokedDevices.set(cleanId, typeof prev === 'number' ? Math.max(now, prev + 1) : now);
+  sessionStateVersion++;
 }
 
 function rotateSessions() {
   authVersion++;
+  sessionStateVersion++;
   approvedSessions.clear();
   consumedTickets.clear();
   revokedDevices.clear();
@@ -202,28 +214,54 @@ function verifyDeviceToken(token) {
  * Extracts and cryptographically verifies a device identity token from cookie or headers.
  */
 function extractVerifiedDeviceToken(req) {
-  if (!req || !req.headers) return null;
+  if (!req || typeof req !== 'object' || !req.headers) return null;
 
-  const cookieToken = getCookie(req.headers.cookie, DEVICE_TOKEN_COOKIE);
+  const cookieHeader = req.headers.cookie;
+  const deviceTokenHeader = req.headers['x-airbridge-device-token'];
+  const authHeader = req.headers.authorization;
+  const cached = verifiedDeviceTokenCache.get(req);
+  if (
+    cached &&
+    cached.cookieHeader === cookieHeader &&
+    cached.deviceTokenHeader === deviceTokenHeader &&
+    cached.authHeader === authHeader &&
+    cached.secret === deviceIdentitySecret
+  ) {
+    return cached.result;
+  }
+
+  let result = null;
+  const cookieToken = getCookie(cookieHeader, DEVICE_TOKEN_COOKIE);
   const cookieIdentity = verifyDeviceToken(cookieToken);
-  if (cookieIdentity) return cookieIdentity;
+  if (cookieIdentity) {
+    result = cookieIdentity;
+  } else {
+    const headerToken = typeof deviceTokenHeader === 'string'
+      ? deviceTokenHeader.trim()
+      : '';
+    if (headerToken) {
+      const headerIdentity = verifyDeviceToken(headerToken);
+      if (headerIdentity) result = headerIdentity;
+    }
 
-  const headerToken = typeof req.headers['x-airbridge-device-token'] === 'string'
-    ? req.headers['x-airbridge-device-token'].trim()
-    : '';
-  if (headerToken) {
-    const headerIdentity = verifyDeviceToken(headerToken);
-    if (headerIdentity) return headerIdentity;
+    if (!result) {
+      const authStr = typeof authHeader === 'string' ? authHeader : '';
+      const bearerToken = authStr.replace(/^Bearer\s+/i, '').trim();
+      if (bearerToken) {
+        const bearerIdentity = verifyDeviceToken(bearerToken);
+        if (bearerIdentity) result = bearerIdentity;
+      }
+    }
   }
 
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
-  if (bearerToken) {
-    const bearerIdentity = verifyDeviceToken(bearerToken);
-    if (bearerIdentity) return bearerIdentity;
-  }
-
-  return null;
+  verifiedDeviceTokenCache.set(req, {
+    cookieHeader,
+    deviceTokenHeader,
+    authHeader,
+    secret: deviceIdentitySecret,
+    result,
+  });
+  return result;
 }
 
 /**
@@ -364,23 +402,37 @@ function isCurrentSession(session) {
  * Extracts and cryptographically verifies an office user session token from cookie or authorization header.
  */
 function extractVerifiedSession(req) {
-  if (!req || !req.headers) return null;
+  if (!req || typeof req !== 'object' || !req.headers) return null;
 
-  const cookieSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
-  if (cookieSession && cookieSession.sub === 'office_user') return cookieSession;
+  const cookieHeader = req.headers.cookie;
+  const authHeader = req.headers.authorization;
+  const cached = verifiedSessionCache.get(req);
+  if (cached && cached.cookieHeader === cookieHeader && cached.authHeader === authHeader) {
+    return cached.result;
+  }
 
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  const bearerSession = verifySessionToken(token);
-  if (bearerSession && bearerSession.sub === 'office_user') return bearerSession;
+  let result = null;
+  const cookieSession = verifySessionToken(getCookie(cookieHeader, 'airbridge_session'));
+  if (cookieSession && cookieSession.sub === 'office_user') {
+    result = cookieSession;
+  } else {
+    const authStr = typeof authHeader === 'string' ? authHeader : '';
+    const token = authStr.replace(/^Bearer\s+/i, '').trim();
+    const bearerSession = verifySessionToken(token);
+    if (bearerSession && bearerSession.sub === 'office_user') {
+      result = bearerSession;
+    }
+  }
 
-  return null;
+  verifiedSessionCache.set(req, { cookieHeader, authHeader, result });
+  return result;
 }
 
 module.exports = {
   BOOT_HOST_SECRET,
   SESSION_SECRET,
   DEVICE_TOKEN_COOKIE,
+  getSessionStateVersion,
   setDeviceIdentitySecret,
   generateDeviceId,
   rotateSessions,

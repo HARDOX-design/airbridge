@@ -7,6 +7,7 @@ const {
   getNormalizedRemoteAddress,
 } = require('./networkOrigin');
 const {
+  getSessionStateVersion,
   extractVerifiedSession,
   extractVerifiedDeviceToken,
   isCurrentSession,
@@ -190,30 +191,60 @@ function getPinLockoutInfo(ip) {
   return { locked: false, remainingAttempts: Math.max(0, 5 - record.failedAttempts) };
 }
 
+const clientDeviceIdCache = new WeakMap();
+
 /**
  * Extracts requesting client device ID solely from a verified signed session,
  * verified signed device identity token, or verified IP-bound download grant token.
  * Never trusts unsigned X-AirBridge-Device-Id headers, query, or body values.
+ * Memoized per request via WeakMap so repeated permission checks avoid redundant HMAC work.
  */
 function getClientDeviceId(req) {
+  if (!req || typeof req !== 'object') return null;
+
+  const stateVersion = getSessionStateVersion();
+  const cookieHeader = req.headers ? req.headers.cookie : undefined;
+  const authHeader = req.headers ? req.headers.authorization : undefined;
+  const deviceTokenHeader = req.headers ? req.headers['x-airbridge-device-token'] : undefined;
+  const dlToken = req.query && typeof req.query.dlToken === 'string' ? req.query.dlToken : '';
+
+  const cached = clientDeviceIdCache.get(req);
+  if (
+    cached &&
+    cached.stateVersion === stateVersion &&
+    cached.cookieHeader === cookieHeader &&
+    cached.authHeader === authHeader &&
+    cached.deviceTokenHeader === deviceTokenHeader &&
+    cached.dlToken === dlToken
+  ) {
+    return cached.result;
+  }
+
+  let result = null;
   const session = extractVerifiedSession(req);
   if (isCurrentSession(session) && session.deviceId) {
-    return String(session.deviceId).trim();
-  }
-
-  const deviceIdentity = extractVerifiedDeviceToken(req);
-  if (deviceIdentity && deviceIdentity.deviceId) {
-    return String(deviceIdentity.deviceId).trim();
-  }
-
-  if (req && req.query && typeof req.query.dlToken === 'string') {
-    const dlPayload = verifyDownloadToken(req.query.dlToken, getNormalizedRemoteAddress(req));
-    if (dlPayload && dlPayload.deviceId) {
-      return String(dlPayload.deviceId).trim();
+    result = String(session.deviceId).trim();
+  } else {
+    const deviceIdentity = extractVerifiedDeviceToken(req);
+    if (deviceIdentity && deviceIdentity.deviceId) {
+      result = String(deviceIdentity.deviceId).trim();
+    } else if (dlToken) {
+      const dlPayload = verifyDownloadToken(dlToken, getNormalizedRemoteAddress(req));
+      if (dlPayload && dlPayload.deviceId) {
+        result = String(dlPayload.deviceId).trim();
+      }
     }
   }
 
-  return null;
+  clientDeviceIdCache.set(req, {
+    stateVersion,
+    cookieHeader,
+    authHeader,
+    deviceTokenHeader,
+    dlToken,
+    result,
+  });
+  return result;
 }
 
 module.exports = {

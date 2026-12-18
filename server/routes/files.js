@@ -423,10 +423,20 @@ function createFilesRouter(options) {
     const permitted = [];
     let excludedCount = 0;
     const ROOT = path.resolve(UPLOADS_DIR);
+    const rootWithSep = ROOT.endsWith(path.sep) ? ROOT : ROOT + path.sep;
+    const isPosixSep = path.sep === '/';
     const entries = precollectedEntries ?? await collectArchiveEntriesAsync(dirPath, '');
 
-    for (const entry of entries) {
-      const relFromUploads = path.relative(ROOT, entry.fullPath).replace(/\\/g, '/');
+    const YIELD_BATCH_SIZE = 128;
+    for (let i = 0; i < entries.length; i++) {
+      if (i > 0 && (i & (YIELD_BATCH_SIZE - 1)) === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const entry = entries[i];
+      const rawRel = entry.fullPath.startsWith(rootWithSep)
+        ? entry.fullPath.slice(rootWithSep.length)
+        : path.relative(ROOT, entry.fullPath);
+      const relFromUploads = isPosixSep ? rawRel : rawRel.replace(/\\/g, '/');
       const access = isClientPermittedForFile(req, relFromUploads);
       if (access.permitted) {
         permitted.push({
@@ -512,11 +522,14 @@ function createFilesRouter(options) {
   function hasTargetedEntriesInDir(dirPath) {
     if (!stateStore.targetedFiles || stateStore.targetedFiles.size === 0) return false;
     const ROOT = path.resolve(UPLOADS_DIR);
-    const rel = path.relative(ROOT, path.resolve(dirPath)).replace(/\\/g, '/');
-    if (!rel) return true;
+    const rawRel = path.relative(ROOT, path.resolve(dirPath)).replace(/\\/g, '/');
+    if (!rawRel) return true;
+    const rel = normalizeGrantTargetKey(rawRel);
+    if (!rel) return false;
     const prefix = `${rel}/`;
     for (const key of stateStore.targetedFiles.keys()) {
-      if (key === rel || key.startsWith(prefix)) {
+      const normalizedKey = normalizeGrantTargetKey(key);
+      if (normalizedKey === rel || normalizedKey.startsWith(prefix)) {
         return true;
       }
     }
