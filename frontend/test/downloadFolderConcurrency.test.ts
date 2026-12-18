@@ -737,4 +737,136 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     assert.equal(fileHandle.writable.closed, true);
     assert.equal(fileHandle.writable.writes.length, 8);
   });
+
+  it('releases HTTP socket permits before slow writable.close() flushes and utilizes full 6 desktop sockets via shared semaphore', async () => {
+    const manifestFiles = [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        relativePath: `small_${i}.bin`,
+        size: 1024,
+        url: `/api/files/small_${i}.bin`,
+      })),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        relativePath: `mid_${i}.bin`,
+        size: 5 * 1024 * 1024,
+        url: `/api/files/mid_${i}.bin`,
+      })),
+    ];
+    const manifest = {
+      folderName: 'DirectPipeFolder',
+      totalBytes: manifestFiles.reduce((s, f) => s + f.size, 0),
+      files: manifestFiles,
+    };
+
+    let activeHttp = 0;
+    let peakHttp = 0;
+    let overlapHttpDuringClose = 0;
+    let activeCloses = 0;
+    const pipePreventCloseFlags: Array<boolean | undefined> = [];
+
+    const filesCreated: MockFileHandle[] = [];
+    const targetRoot = {
+      name: 'DirectPipeRoot',
+      async getDirectoryHandle() {
+        return targetRoot;
+      },
+      async getFileHandle(name: string) {
+        const writes: Array<{ position?: number; size: number }> = [];
+        let closed = false;
+        let aborted = false;
+        const fh: MockFileHandle = {
+          name,
+          writable: {
+            writes,
+            get closed() { return closed; },
+            set closed(v: boolean) { closed = v; },
+            get aborted() { return aborted; },
+            set aborted(v: boolean) { aborted = v; },
+            async write(chunk: any) {
+              writes.push({ size: chunk?.byteLength ?? chunk?.data?.byteLength ?? 0 });
+            },
+            async close() {
+              activeCloses++;
+              if (activeHttp > 0) overlapHttpDuringClose++;
+              await delay(12);
+              activeCloses--;
+              closed = true;
+            },
+            async abort() {
+              aborted = true;
+            },
+          },
+          async createWritable() {
+            return fh.writable;
+          },
+        };
+        filesCreated.push(fh);
+        return fh;
+      },
+    };
+
+    setupDesktopWindow({
+      showDirectoryPicker: async () => ({
+        async getDirectoryHandle() {
+          return targetRoot;
+        },
+      }),
+    });
+
+    const tinyBuf = new ArrayBuffer(1024);
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      if (url.includes('/api/folder-manifest')) {
+        return new Response(JSON.stringify(manifest), { status: 200 });
+      }
+
+      activeHttp++;
+      peakHttp = Math.max(peakHttp, activeHttp);
+      if (activeCloses > 0) overlapHttpDuringClose++;
+      await delay(6);
+      activeHttp--;
+
+      if (url.includes('mid_')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          body: {
+            async pipeTo(_dest: any, opts?: { preventClose?: boolean }) {
+              pipePreventCloseFlags.push(opts?.preventClose);
+              await delay(3);
+            },
+          },
+        } as unknown as Response;
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: null,
+        arrayBuffer: async () => tinyBuf,
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const sharedSem = downloadMod.getSharedTransferSocketSemaphore();
+    const res = await downloadMod.downloadFileSafely(
+      '/api/download-folder/DirectPipeFolder',
+      'DirectPipeFolder.zip',
+      manifest.totalBytes,
+      undefined,
+      undefined,
+      { socketSemaphore: sharedSem }
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'saved');
+    assert.equal(filesCreated.length, 12);
+    assert.ok(filesCreated.every((fh) => fh.writable.closed && !fh.writable.aborted));
+    assert.equal(peakHttp, 6, `Expected shared desktop socket semaphore to utilize all 6 sockets, got ${peakHttp}`);
+    assert.ok(pipePreventCloseFlags.length === 6 && pipePreventCloseFlags.every((v) => v === true));
+    assert.ok(overlapHttpDuringClose > 0, 'Expected subsequent HTTP fetches to overlap with slow writable.close() flushes');
+  });
 });

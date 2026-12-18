@@ -7,8 +7,9 @@ const deflateRawAsync = promisify(zlib.deflateRaw);
 const HAS_NATIVE_CRC32 = typeof zlib.crc32 === 'function';
 const ZIP_STREAM_HWM = 4 * 1024 * 1024;
 const PREFETCH_ENTRY_MAX_BYTES = 4 * 1024 * 1024;
-const STORED_PREFETCH_MAX_BYTES = 2 * 1024 * 1024;
-const STORED_PREFETCH_CONCURRENCY = 24;
+const STORED_PREFETCH_MAX_BYTES = PREFETCH_ENTRY_MAX_BYTES;
+const STORED_PREFETCH_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+const STORED_PREFETCH_CONCURRENCY = 16;
 const PREFETCH_CONCURRENCY = 28;
 const COALESCE_WRITE_BYTES = 1024 * 1024;
 const DEFLATE_LEVEL = 1;
@@ -651,6 +652,62 @@ function sliceForRange(buf, bufStart, rangeStart, rangeEnd) {
 }
 
 /**
+ * Bounds async file prefetching for stored ZIP streaming by both entry count and total buffered bytes.
+ */
+function createStoredZipPrefetcher({ startIdx, plan, signal, shouldPrefetch }) {
+  const inflight = new Map();
+  let nextIdx = startIdx;
+  let queuedBytes = 0;
+
+  const pump = () => {
+    while (
+      inflight.size < STORED_PREFETCH_CONCURRENCY &&
+      nextIdx < plan.length &&
+      !signal.aborted
+    ) {
+      const candidate = plan[nextIdx];
+      if (!shouldPrefetch(candidate)) {
+        nextIdx++;
+        continue;
+      }
+      if (queuedBytes + candidate.sizeNum > STORED_PREFETCH_MAX_TOTAL_BYTES && inflight.size > 0) {
+        break;
+      }
+      const idx = nextIdx++;
+      queuedBytes += candidate.sizeNum;
+      const entrySize = candidate.sizeNum;
+      const p = fs.promises.readFile(candidate.fullPath).then((buf) => {
+        if (buf.length !== entrySize) {
+          throw new Error(`Entry size changed during ZIP stream: ${candidate.fullPath}`);
+        }
+        const crc = zlib.crc32(buf) >>> 0;
+        return { buf, crc };
+      });
+      p.catch(() => {});
+      inflight.set(idx, { promise: p, bytes: entrySize });
+    }
+  };
+
+  const take = async (idx) => {
+    const slot = inflight.get(idx);
+    if (!slot) return null;
+    inflight.delete(idx);
+    try {
+      return await slot.promise;
+    } finally {
+      queuedBytes = Math.max(0, queuedBytes - slot.bytes);
+      pump();
+    }
+  };
+
+  return {
+    pump,
+    has: (idx) => inflight.has(idx),
+    take,
+  };
+}
+
+/**
  * Streams an uncompressed STORED ZIP with exact Content-Length, Accept-Ranges: bytes,
  * hardware-accelerated CRC-32, coalesced small-file writes, and 206 byte-range support.
  */
@@ -731,37 +788,19 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
 
       try {
         const firstIdx = findFirstOverlappingIndex(plan, rStart);
-        const rangePrefetch = new Map();
-        let nextPrefetchIdx = firstIdx;
-        const pumpRangePrefetch = () => {
-          while (
-            rangePrefetch.size < STORED_PREFETCH_CONCURRENCY &&
-            nextPrefetchIdx < plan.length &&
-            !signal.aborted
-          ) {
-            const idx = nextPrefetchIdx++;
-            const candidate = plan[idx];
-            if (candidate.offset > rEnd) break;
-            if (
-              candidate.sizeNum > 0 &&
-              candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES &&
-              rStart <= candidate.dataStart &&
-              rEnd >= candidate.dataEnd - 1n
-            ) {
-              const p = fs.promises.readFile(candidate.fullPath).then((buf) => {
-                if (buf.length !== candidate.sizeNum) {
-                  throw new Error(`Entry size changed during ZIP range stream: ${candidate.fullPath}`);
-                }
-                const crc = zlib.crc32(buf) >>> 0;
-                return { buf, crc };
-              });
-              p.catch(() => {});
-              rangePrefetch.set(idx, p);
-            }
-          }
-        };
+        const rangePrefetch = createStoredZipPrefetcher({
+          startIdx: firstIdx,
+          plan,
+          signal,
+          shouldPrefetch: (candidate) =>
+            candidate.offset <= rEnd &&
+            candidate.sizeNum > 0 &&
+            candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES &&
+            rStart <= candidate.dataStart &&
+            rEnd >= candidate.dataEnd - 1n,
+        });
 
-        pumpRangePrefetch();
+        rangePrefetch.pump();
 
         for (let idx = firstIdx; idx < plan.length; idx++) {
           if (signal.aborted) break;
@@ -780,14 +819,12 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
             const isFullEntry = fStart === 0 && fEnd === item.sizeNum - 1;
 
             if (rangePrefetch.has(idx)) {
-              const prefetched = await rangePrefetch.get(idx);
-              rangePrefetch.delete(idx);
-              pumpRangePrefetch();
+              const prefetched = await rangePrefetch.take(idx);
               if (signal.aborted) break;
               recordEntryCrc(item, prefetched.crc);
               await writeCoalesced(prefetched.buf);
             } else {
-              pumpRangePrefetch();
+              rangePrefetch.pump();
               const expected = fEnd - fStart + 1;
               if (expected >= COALESCE_WRITE_BYTES) {
                 await flushCoalesced();
@@ -818,7 +855,7 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
               }
             }
           } else {
-            pumpRangePrefetch();
+            rangePrefetch.pump();
           }
 
           if (rStart < item.endOffset && rEnd >= item.dataEnd) {
@@ -882,28 +919,15 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
       }
     }
 
-    // Sliding-window parallel prefetch for <=2MB files eliminates thousands of sequential open/read stalls
-    const storedPrefetch = new Map();
-    let nextPrefetchIdx = 0;
-    const pumpStoredPrefetch = () => {
-      while (storedPrefetch.size < STORED_PREFETCH_CONCURRENCY && nextPrefetchIdx < plan.length && !signal.aborted) {
-        const idx = nextPrefetchIdx++;
-        const candidate = plan[idx];
-        if (candidate.sizeNum > 0 && candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES) {
-          const p = fs.promises.readFile(candidate.fullPath).then((buf) => {
-            if (buf.length !== candidate.sizeNum) {
-              throw new Error(`Entry size changed during ZIP stream: ${candidate.fullPath}`);
-            }
-            const crc = zlib.crc32(buf) >>> 0;
-            return { buf, crc };
-          });
-          p.catch(() => {});
-          storedPrefetch.set(idx, p);
-        }
-      }
-    };
+    // Sliding-window parallel prefetch for <=8MB files eliminates sequential open/read stalls
+    const storedPrefetch = createStoredZipPrefetcher({
+      startIdx: 0,
+      plan,
+      signal,
+      shouldPrefetch: (candidate) => candidate.sizeNum > 0 && candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES,
+    });
 
-    pumpStoredPrefetch();
+    storedPrefetch.pump();
 
     for (let idx = 0; idx < plan.length; idx++) {
       if (signal.aborted) break;
@@ -913,14 +937,12 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
 
       let crc = 0;
       if (storedPrefetch.has(idx)) {
-        const prefetched = await storedPrefetch.get(idx);
-        storedPrefetch.delete(idx);
-        pumpStoredPrefetch();
+        const prefetched = await storedPrefetch.take(idx);
         if (signal.aborted) break;
         crc = prefetched.crc;
         await writeCoalesced(prefetched.buf);
       } else {
-        pumpStoredPrefetch();
+        storedPrefetch.pump();
         if (item.sizeNum > 0) {
           if (item.sizeNum >= COALESCE_WRITE_BYTES) {
             await flushCoalesced();

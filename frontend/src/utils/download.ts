@@ -169,14 +169,14 @@ function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): n
 }
 
 const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Desktop
-const SHARED_TRANSFER_SOCKETS = isMobile ? 3 : 4; // Keep >= 2 sockets free for API calls (listing, deletion, abort)
+const SHARED_TRANSFER_SOCKETS = isMobile ? 4 : 6; // Full HTTP parallel socket utilization on mobile (4) and desktop (6)
 const MAX_QUEUED_DISK_WRITES = 3; // Bound queued SSD write slices across a transfer
 const MOBILE_PARALLEL_RANGES = 4; // Balanced parallelism for mobile Wi-Fi radios and RAM
 const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;   // 2MB threshold for mobile range fallback/turbo
 const MOBILE_MAX_BLOB_SIZE = 128 * 1024 * 1024;     // 128MB cap prevents mobile WebKit/Chrome OOM
 const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;  // 4MB threshold for desktop LAN acceleration
 const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024;     // 64MB threshold for direct disk write when available
-const DESKTOP_MAX_BLOB_SIZE = 768 * 1024 * 1024;    // 768MB incremental Blob cap when save picker unavailable
+const DESKTOP_MAX_BLOB_SIZE = 1024 * 1024 * 1024;   // 1 GiB incremental Blob cap when save picker unavailable
 
 function toCompressedRangeUrl(url: string): string {
   const isArchive = url.includes('/api/download-folder/') || url.includes('/api/download-zip');
@@ -745,7 +745,9 @@ async function downloadFolderDirect(
           const writable = await fileHandle.createWritable();
           try {
             if (entry.size > 0) {
+              let transferHeld = false;
               await transferSemaphore.acquire(signal);
+              transferHeld = true;
               try {
                 const resp = await fetch(serverUrl(entry.url), { headers: authHeaders, signal });
                 if (!resp.ok) {
@@ -757,20 +759,26 @@ async function downloadFolderDirect(
                   }
                   throw new Error(`Failed to fetch ${entry.relativePath}`);
                 }
-                if (resp.body && typeof resp.body.pipeTo === 'function') {
-                  await resp.body.pipeTo(writable, signal ? { signal } : undefined);
+                if (entry.size > 4 * 1024 * 1024 && resp.body && typeof resp.body.pipeTo === 'function') {
+                  // Keep writable open across pipeTo so socket permits release before atomic swap-file close() flush
+                  await resp.body.pipeTo(
+                    writable,
+                    signal ? { signal, preventClose: true } : { preventClose: true }
+                  );
                 } else {
                   const buf = await resp.arrayBuffer();
                   if (signal?.aborted) throw createAbortError();
+                  transferSemaphore.release();
+                  transferHeld = false;
                   await writable.write(buf);
-                  await writable.close();
                 }
               } finally {
-                transferSemaphore.release();
+                if (transferHeld) {
+                  transferSemaphore.release();
+                }
               }
-            } else {
-              await writable.close();
             }
+            await writable.close();
           } catch (err) {
             try { await writable.abort?.(); } catch {}
             throw err;
@@ -785,7 +793,7 @@ async function downloadFolderDirect(
   };
 
   try {
-    const workers = Math.min(MAX_PARALLEL_RANGES, manifest.files.length);
+    const workers = Math.min(MAX_PARALLEL_RANGES + 2, manifest.files.length);
     await Promise.all(Array.from({ length: workers }, () => worker()));
     if (signal?.aborted) return { status: 'cancelled', totalBytes: 0 };
     if (onProgress) onProgress({ percent: 100 });
