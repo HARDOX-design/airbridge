@@ -393,11 +393,11 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Ready badge)`, failures);
 
-    await page.getByRole('button', { name: 'Hotspot Mode' }).click();
+    await page.getByRole('tab', { name: 'Hotspot Mode' }).click();
     await page.waitForSelector('text=Android Personal Hotspot', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OnTheGoModal (Hotspot Mode)`, failures);
 
-    await page.getByRole('button', { name: 'USB Cable' }).click();
+    await page.getByRole('tab', { name: 'USB Cable' }).click();
     await page.waitForSelector('text=Zero Wi-Fi USB-C Cable Mode', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OnTheGoModal (USB Cable)`, failures);
   } finally {

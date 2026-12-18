@@ -996,6 +996,8 @@ const RoomDashboardApp: React.FC = () => {
                 <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={autoClipSync}
                     onClick={toggleAutoClipSync}
                     className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
                     style={{
@@ -1005,7 +1007,7 @@ const RoomDashboardApp: React.FC = () => {
                     }}
                     title="Toggle automatic clipboard sync"
                   >
-                    <span className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+                    <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? 'Live Clip ON' : 'Live Clip OFF'}</span>
                   </button>
                   {clipboardItems[0] && (
@@ -1217,7 +1219,9 @@ const RoomDashboardApp: React.FC = () => {
             return (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => handleTabChange(tab.id)}
+                aria-current={active ? 'page' : undefined}
                 className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
                 style={{
                   color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useId } from 'react';
 import {
   Search,
   FolderOpen,
@@ -58,6 +58,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const idPrefix = useId();
+  const listboxId = `${idPrefix}-listbox`;
 
   useEffect(() => {
     if (isOpen) {
@@ -185,6 +187,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [isOpen, items, activeIndex, onClose]);
 
+  const activeOptionId = items.length > 0 && items[activeIndex] ? `${idPrefix}-option-${activeIndex}` : undefined;
+
   return (
     <AccessibleModal
       isOpen={isOpen}
@@ -206,6 +210,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               <input
                 ref={inputRef}
                 type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={isOpen}
+                aria-controls={listboxId}
+                aria-activedescendant={activeOptionId}
+                aria-label="Search commands and vault files"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Jump to files, security, clipboard, or tools..."
@@ -216,7 +226,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               </span>
             </div>
 
-            <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+            <div
+              id={listboxId}
+              role="listbox"
+              aria-label="Commands and vault files"
+              className="max-h-80 overflow-y-auto p-2 space-y-1"
+            >
               {items.length === 0 ? (
                 <div className="py-10 text-center text-xs text-ab-textSecondary">
                   No commands or Vault files match &ldquo;{query}&rdquo;
@@ -227,6 +242,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   return (
                     <button
                       key={item.id}
+                      id={`${idPrefix}-option-${idx}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      tabIndex={-1}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => {
                         item.onSelect();

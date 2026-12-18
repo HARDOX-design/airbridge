@@ -1,4 +1,4 @@
-import React, { useState, useId } from 'react';
+import React, { useState, useId, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, 
@@ -27,7 +27,28 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   onInstallPwa,
 }) => {
   const titleId = useId();
+  const tabIdPrefix = useId();
   const [activeSubTab, setActiveSubTab] = useState<'install' | 'hotspot' | 'usb'>('install');
+  const subTabs = ['install', 'hotspot', 'usb'] as const;
+  const subTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const handleSubTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % subTabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + subTabs.length) % subTabs.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = subTabs.length - 1;
+    }
+    if (nextIndex !== null) {
+      e.preventDefault();
+      setActiveSubTab(subTabs[nextIndex]);
+      subTabRefs.current[nextIndex]?.focus();
+    }
+  };
 
   return (
     <AccessibleModal
@@ -65,9 +86,23 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             </div>
 
             {/* Segmented Control */}
-            <div className="grid grid-cols-3 gap-1 bg-[#EEF1F5] dark:bg-[#141821] p-1 rounded-xl mb-6 text-xs font-medium border border-[#E2E8F0] dark:border-white/[0.08]">
+            <div
+              role="tablist"
+              aria-label="On The Go connection modes"
+              className="grid grid-cols-3 gap-1 bg-[#EEF1F5] dark:bg-[#141821] p-1 rounded-xl mb-6 text-xs font-medium border border-[#E2E8F0] dark:border-white/[0.08]"
+            >
               <button
+                ref={(el) => {
+                  subTabRefs.current[0] = el;
+                }}
+                id={`${tabIdPrefix}-tab-install`}
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'install'}
+                aria-controls={`${tabIdPrefix}-panel-install`}
+                tabIndex={activeSubTab === 'install' ? 0 : -1}
                 onClick={() => setActiveSubTab('install')}
+                onKeyDown={(e) => handleSubTabKeyDown(e, 0)}
                 className={`apple-press relative py-2 px-3 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
                   activeSubTab === 'install'
                     ? 'bg-[#111827] text-white dark:bg-[#F8FAFC] dark:text-[#0B0D11] font-semibold'
@@ -79,7 +114,17 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               </button>
 
               <button
+                ref={(el) => {
+                  subTabRefs.current[1] = el;
+                }}
+                id={`${tabIdPrefix}-tab-hotspot`}
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'hotspot'}
+                aria-controls={`${tabIdPrefix}-panel-hotspot`}
+                tabIndex={activeSubTab === 'hotspot' ? 0 : -1}
                 onClick={() => setActiveSubTab('hotspot')}
+                onKeyDown={(e) => handleSubTabKeyDown(e, 1)}
                 className={`apple-press relative py-2 px-3 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
                   activeSubTab === 'hotspot'
                     ? 'bg-[#111827] text-white dark:bg-[#F8FAFC] dark:text-[#0B0D11] font-semibold'
@@ -91,7 +136,17 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               </button>
 
               <button
+                ref={(el) => {
+                  subTabRefs.current[2] = el;
+                }}
+                id={`${tabIdPrefix}-tab-usb`}
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'usb'}
+                aria-controls={`${tabIdPrefix}-panel-usb`}
+                tabIndex={activeSubTab === 'usb' ? 0 : -1}
                 onClick={() => setActiveSubTab('usb')}
+                onKeyDown={(e) => handleSubTabKeyDown(e, 2)}
                 className={`apple-press relative py-2 px-3 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
                   activeSubTab === 'usb'
                     ? 'bg-[#111827] text-white dark:bg-[#F8FAFC] dark:text-[#0B0D11] font-semibold'
@@ -107,6 +162,9 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             <AnimatePresence mode="wait">
               {activeSubTab === 'install' && (
                 <motion.div 
+                  id={`${tabIdPrefix}-panel-install`}
+                  role="tabpanel"
+                  aria-labelledby={`${tabIdPrefix}-tab-install`}
                   key="install-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -182,6 +240,9 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
 
               {activeSubTab === 'hotspot' && (
                 <motion.div 
+                  id={`${tabIdPrefix}-panel-hotspot`}
+                  role="tabpanel"
+                  aria-labelledby={`${tabIdPrefix}-tab-hotspot`}
                   key="hotspot-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -212,6 +273,9 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
 
               {activeSubTab === 'usb' && (
                 <motion.div 
+                  id={`${tabIdPrefix}-panel-usb`}
+                  role="tabpanel"
+                  aria-labelledby={`${tabIdPrefix}-tab-usb`}
                   key="usb-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
