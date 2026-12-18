@@ -112,18 +112,28 @@ describe('Service Worker parallel range download streaming', () => {
       visibilityState: 'visible',
       addEventListener() {},
       removeEventListener() {},
-      createElement() {
+      createElement(tag: string) {
         return {
+          tagName: tag.toUpperCase(),
+          src: '',
           href: '',
           download: '',
+          tabIndex: 0,
           style: {},
-          click() {
-            clickedHref = this.href;
-            queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
-          },
+          setAttribute() {},
+          remove() {},
+          click() {},
         };
       },
-      body: { appendChild() {}, removeChild() {} },
+      body: {
+        appendChild(el: { src?: string }) {
+          if (el.src && el.src.startsWith('/sw-download/')) {
+            clickedHref = el.src;
+            queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+          }
+        },
+        removeChild() {},
+      },
     };
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -197,19 +207,29 @@ describe('Service Worker parallel range download streaming', () => {
       visibilityState: 'visible',
       addEventListener() {},
       removeEventListener() {},
-      createElement() {
+      createElement(tag: string) {
         return {
+          tagName: tag.toUpperCase(),
+          src: '',
           href: '',
           download: '',
+          tabIndex: 0,
           style: {},
-          click() {
+          setAttribute() {},
+          remove() {},
+          click() {},
+        };
+      },
+      body: {
+        appendChild(el: { src?: string }) {
+          if (el.src && el.src.startsWith('/sw-download/')) {
             setTimeout(() => {
               swPort?.postMessage({ type: 'cancel' });
             }, 25);
-          },
-        };
+          }
+        },
+        removeChild() {},
       },
-      body: { appendChild() {}, removeChild() {} },
     };
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

@@ -1486,6 +1486,9 @@ if (fs.existsSync(publicDir)) {
   app.use(express.static(publicDir));
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {
+      if (req.path.startsWith('/sw-download/')) {
+        return res.status(404).type('text/plain').send('Service worker download stream unavailable');
+      }
       return res.sendFile(path.join(publicDir, 'index.html'));
     }
     next();

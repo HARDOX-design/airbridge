@@ -229,6 +229,7 @@ self.addEventListener('install', () => {
 });
 
 self.addEventListener('message', (event) => {
+  if (event.origin !== self.location.origin) return;
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type !== 'AIRBRIDGE_SW_DOWNLOAD_REGISTER') return;

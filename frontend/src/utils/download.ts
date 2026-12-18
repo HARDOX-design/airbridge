@@ -950,24 +950,33 @@ export async function downloadParallelViaServiceWorker(
 
   let readyReceived = false;
   let swDone = false;
-  let isFlushing = false;
+  let activeFlush: Promise<void> | null = null;
+  let activeFlushToken = 0;
+  let cleanupStreamFrame: (() => void) | null = null;
 
-  const flushContiguous = async () => {
-    if (isFlushing) return;
-    isFlushing = true;
-    try {
-      while (!combinedSignal.aborted && completedSlices.has(nextFlushIdx)) {
-        await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
-        const buf = completedSlices.get(nextFlushIdx)!;
-        completedSlices.delete(nextFlushIdx);
-        swCredits--;
-        nextFlushIdx++;
-        port.postMessage({ type: 'chunk', data: buf }, [buf]);
-        notifyWaiters();
-      }
-    } finally {
-      isFlushing = false;
+  const flushContiguous = async (): Promise<void> => {
+    while (activeFlush) {
+      await activeFlush;
     }
+    if (!completedSlices.has(nextFlushIdx) || combinedSignal.aborted) return;
+    const myToken = ++activeFlushToken;
+    activeFlush = (async () => {
+      try {
+        while (!combinedSignal.aborted && completedSlices.has(nextFlushIdx)) {
+          await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+          if (combinedSignal.aborted) break;
+          const buf = completedSlices.get(nextFlushIdx)!;
+          completedSlices.delete(nextFlushIdx);
+          swCredits--;
+          nextFlushIdx++;
+          port.postMessage({ type: 'chunk', data: buf }, [buf]);
+          notifyWaiters();
+        }
+      } finally {
+        if (activeFlushToken === myToken) activeFlush = null;
+      }
+    })();
+    await activeFlush;
   };
 
   port.onmessage = (msgEvent) => {
@@ -1020,7 +1029,7 @@ export async function downloadParallelViaServiceWorker(
     }
 
     const swStreamUrl = `/sw-download/${streamId}/${encodeURIComponent(filename)}`;
-    triggerNativeDownload(swStreamUrl, filename, 15000);
+    cleanupStreamFrame = triggerServiceWorkerDownload(swStreamUrl);
 
     await runParallelRangeDownloads(
       url,
@@ -1036,7 +1045,9 @@ export async function downloadParallelViaServiceWorker(
       (range) => waitUntil(() => range.index < nextFlushIdx + maxReorderWindow)
     );
 
-    await flushContiguous();
+    while (!combinedSignal.aborted && (activeFlush || completedSlices.has(nextFlushIdx))) {
+      await flushContiguous();
+    }
     if (combinedSignal.aborted) throw createAbortError();
     port.postMessage({ type: 'end' });
     await waitUntil(() => swDone, 3000).catch(() => {});
@@ -1055,9 +1066,43 @@ export async function downloadParallelViaServiceWorker(
   } finally {
     signal?.removeEventListener('abort', onExternalAbort);
     completedSlices.clear();
+    try { cleanupStreamFrame?.(); } catch {}
     try { port.onmessage = null; } catch {}
     try { port.close(); } catch {}
   }
+}
+
+/**
+ * Navigates a hidden same-origin iframe (never `<a download>`, which Chromium
+ * routes past Service Worker `fetch` interception) so the Service Worker responds
+ * with `Content-Disposition: attachment` directly into the OS Download Manager.
+ */
+function triggerServiceWorkerDownload(swUrl: string): () => void {
+  const iframe = document.createElement('iframe');
+  if (iframe.style) {
+    iframe.style.display = 'none';
+  }
+  if (typeof iframe.setAttribute === 'function') {
+    iframe.setAttribute('aria-hidden', 'true');
+  }
+  iframe.tabIndex = -1;
+  iframe.src = swUrl;
+  document.body.appendChild(iframe);
+  let cleaned = false;
+  return () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      iframe.src = 'about:blank';
+    } catch {}
+    try {
+      if (typeof iframe.remove === 'function') {
+        iframe.remove();
+      } else {
+        document.body.removeChild(iframe);
+      }
+    } catch {}
+  };
 }
 
 function triggerNativeDownload(
