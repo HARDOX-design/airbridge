@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   Download,
   Eye,
   FolderOpen,
@@ -9,6 +10,7 @@ import {
   Lock,
   MoreVertical,
   Search,
+  SquarePen,
   X,
 } from 'lucide-react';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
@@ -67,6 +69,8 @@ interface FolderBrowserProps {
   onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
   onShareFile?: (target: ShareLinkTarget) => void;
   activeLinkPaths?: Set<string>;
+  showToast?: (msg: string) => void;
+  onRefreshVault?: () => void;
 }
 
 const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
@@ -82,9 +86,15 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   onDecryptFile,
   onShareFile,
   activeLinkPaths,
+  showToast,
+  onRefreshVault,
 }) => {
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const [openEncryptedMenuKey, setOpenEncryptedMenuKey] = useState<string | null>(null);
+  const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [isRenaming, setIsRenaming] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -232,6 +242,79 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
   const isZipDownloading = Boolean(getActiveDownload(`${folder.name}.zip`));
 
+  const startEntryRename = (entryRelName: string) => {
+    const leaf = entryRelName.split('/').pop() || entryRelName;
+    setRenamingEntry(entryRelName);
+    setRenameValue(leaf);
+    setTimeout(() => {
+      const input = renameInputRef.current;
+      if (!input) return;
+      input.focus();
+      const dotIdx = leaf.lastIndexOf('.');
+      if (dotIdx > 0) {
+        input.setSelectionRange(0, dotIdx);
+      } else {
+        input.select();
+      }
+    }, 0);
+  };
+
+  const cancelEntryRename = () => {
+    setRenamingEntry(null);
+    setRenameValue('');
+  };
+
+  const submitEntryRename = async (entryRelName: string) => {
+    const leaf = entryRelName.split('/').pop() || entryRelName;
+    const trimmed = renameValue.trim();
+    if (!trimmed || trimmed === leaf) {
+      cancelEntryRename();
+      return;
+    }
+    const fullRelPath = `${folder.name}/${entryRelName}`.replace(/\/+/g, '/');
+    setIsRenaming(true);
+    try {
+      const res = await fetch(serverUrl('/api/files/rename'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ path: fullRelPath, newName: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const updatedLeaf = typeof data.newName === 'string' ? data.newName : trimmed;
+        const parentPrefix = entryRelName.includes('/')
+          ? entryRelName.slice(0, entryRelName.lastIndexOf('/') + 1)
+          : '';
+        const updatedEntryRelName = `${parentPrefix}${updatedLeaf}`;
+        const updatedUrlPath = `/api/download/${`${folder.name}/${updatedEntryRelName}`
+          .split('/')
+          .filter(Boolean)
+          .map((seg) => encodeURIComponent(seg))
+          .join('/')}`;
+        cancelEntryRename();
+        onUpdateFolder((prev) => {
+          if (!prev || prev.name !== folder.name) return prev;
+          return {
+            ...prev,
+            files: prev.files.map((item) =>
+              item.name === entryRelName
+                ? { ...item, name: updatedEntryRelName, path: updatedUrlPath }
+                : item
+            ),
+          };
+        });
+        showToast?.(`Renamed to ${updatedLeaf}`);
+        onRefreshVault?.();
+      } else {
+        showToast?.(data.error || 'Failed to rename file');
+      }
+    } catch {
+      showToast?.('Failed to rename file');
+    } finally {
+      setIsRenaming(false);
+    }
+  };
+
   return (
     <div className="space-y-3" data-testid="folder-browser">
       <div
@@ -367,6 +450,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             const typeLabel = getFileTypeLabel(leafName);
             const activeEntryDownload = getActiveDownload(trackingKey);
             const isEntryDownloading = Boolean(activeEntryDownload);
+            const isEditingThis = renamingEntry === entry.name;
+            const parentPrefix = entry.name.includes('/')
+              ? entry.name.slice(0, entry.name.lastIndexOf('/') + 1)
+              : '';
             const timing = localDownloadTimings[trackingKey];
             const isMenuOpen = openEncryptedMenuKey === entry.name;
 
@@ -376,56 +463,154 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
                 style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
               >
-                <InteractiveSurface
-                  onClick={canPreview ? () => onPreviewFile({ ...entry, name: leafName }) : undefined}
-                  aria-label={canPreview ? `Preview ${leafName}` : undefined}
-                  className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
-                >
-                  <div
-                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                    style={{
-                      background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                      border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
-                    }}
-                  >
-                    {isEncrypted ? (
-                      <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
-                    ) : (
-                      <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {entry.name}
-                    </span>
-                    <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                {isEditingThis ? (
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div
+                      className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                        border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+                      }}
+                    >
                       {isEncrypted ? (
-                        <>
-                          <span>{formatByteCount(entry.size)}</span>
-                          <span>·</span>
-                          <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
-                        </>
+                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
                       ) : (
-                        <>
-                          <span>{typeLabel}</span>
-                          <span>·</span>
-                          <span>{formatByteCount(entry.size)}</span>
-                        </>
+                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                       )}
-                      {timing && (
-                        <>
-                          <span>·</span>
-                          <span style={{ color: 'var(--success)' }}>
-                            Down {formatDurationMs(timing.durationMs)}
-                            {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void submitEntryRename(entry.name);
+                        }}
+                        className="flex items-center gap-1.5 min-w-0"
+                      >
+                        {parentPrefix && (
+                          <span className="text-xs font-mono shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                            {parentPrefix}
                           </span>
-                        </>
-                      )}
-                    </span>
+                        )}
+                        <input
+                          ref={renameInputRef}
+                          type="text"
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelEntryRename();
+                            }
+                          }}
+                          disabled={isRenaming}
+                          aria-label={`Rename ${leafName}`}
+                          data-testid="folder-inline-rename-input"
+                          className="h-8 px-2.5 rounded-lg text-xs sm:text-sm font-medium outline-none w-full max-w-md"
+                          style={{
+                            background: 'var(--surface-alt)',
+                            color: 'var(--text-primary)',
+                            border: '1.5px solid var(--accent)',
+                            boxShadow: '0 0 0 3px var(--accent-soft)',
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          disabled={isRenaming}
+                          data-testid="folder-inline-rename-save"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-opacity disabled:opacity-50"
+                          style={{ background: 'var(--accent)', color: '#ffffff' }}
+                          title="Save name"
+                          aria-label="Save name"
+                        >
+                          {isRenaming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelEntryRename}
+                          disabled={isRenaming}
+                          data-testid="folder-inline-rename-cancel"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors"
+                          style={{
+                            background: 'var(--surface-alt)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-secondary)',
+                          }}
+                          title="Cancel rename"
+                          aria-label="Cancel rename"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </form>
+                      <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                        <span>{isEncrypted ? 'Encrypted' : typeLabel}</span>
+                        <span>·</span>
+                        <span>{formatByteCount(entry.size)}</span>
+                      </span>
+                    </div>
                   </div>
-                </InteractiveSurface>
+                ) : (
+                  <InteractiveSurface
+                    onClick={canPreview ? () => onPreviewFile({ ...entry, name: leafName }) : undefined}
+                    aria-label={canPreview ? `Preview ${leafName}` : undefined}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
+                  >
+                    <div
+                      className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                        border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+                      }}
+                    >
+                      {isEncrypted ? (
+                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+                      ) : (
+                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                        {entry.name}
+                      </span>
+                      <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                        {isEncrypted ? (
+                          <>
+                            <span>{formatByteCount(entry.size)}</span>
+                            <span>·</span>
+                            <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>{typeLabel}</span>
+                            <span>·</span>
+                            <span>{formatByteCount(entry.size)}</span>
+                          </>
+                        )}
+                        {timing && (
+                          <>
+                            <span>·</span>
+                            <span style={{ color: 'var(--success)' }}>
+                              Down {formatDurationMs(timing.durationMs)}
+                              {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </InteractiveSurface>
+                )}
 
+                {!isEditingThis && (
                 <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startEntryRename(entry.name)}
+                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                    style={{ color: 'var(--text-secondary)' }}
+                    title="Rename file"
+                    aria-label={`Rename ${leafName}`}
+                  >
+                    <SquarePen className="w-4 h-4" />
+                  </button>
                   {canPreview && (
                     <button
                       type="button"
@@ -546,6 +731,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                     </div>
                   )}
                 </div>
+                )}
               </div>
             );
           })}

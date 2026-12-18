@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
 const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_COLLISION_POLICIES = new Set(['auto_suffix', 'overwrite', 'skip']);
+const DEFAULT_COLLISION_POLICY = 'auto_suffix';
 
 function normalizeStoredIp(ip) {
   if (!ip || typeof ip !== 'string') return '';
@@ -193,7 +195,9 @@ class StateStore {
         allowUploads: true,
         allowChat: true,
         allowClipboard: true,
+        collisionPolicy: DEFAULT_COLLISION_POLICY,
       },
+      vaultDestination: null, // Optional custom absolute save directory persisted by host
       approvedDevices: [], // Array of approved device IDs: ['dev_xxx', ...]
       pendingApprovalRequests: [], // Array of pending requests: [{ id, name, ip, os, requestedAt }]
     };
@@ -220,6 +224,10 @@ class StateStore {
 
     this.writeQueue = Promise.resolve();
     this.init();
+  }
+
+  setCaseInsensitive(flag) {
+    this.caseInsensitive = Boolean(flag);
   }
 
   normalizeTargetedKey(filename) {
@@ -386,6 +394,39 @@ class StateStore {
       this._pruneUnreferencedRecipients(removedRecipients);
     }
     return removed;
+  }
+
+  renameTargetedFile(oldPath, newPath) {
+    const oldKey = this.normalizeTargetedKey(oldPath);
+    const newKey = this.normalizeTargetedKey(newPath);
+    if (!oldKey || !newKey || oldKey === newKey) return false;
+
+    let migrated = false;
+    const directMeta = this.targetedFiles.get(oldKey);
+    if (directMeta) {
+      this.targetedFiles.delete(oldKey);
+      const existingTarget = this.targetedFiles.get(newKey);
+      this.targetedFiles.set(newKey, existingTarget ? mergeTargetedFileMeta(existingTarget, directMeta) : directMeta);
+      migrated = true;
+    }
+
+    const oldPrefix = `${oldKey}/`;
+    const newPrefix = `${newKey}/`;
+    for (const [existingKey, existingMeta] of Array.from(this.targetedFiles.entries())) {
+      if (existingKey.startsWith(oldPrefix)) {
+        const suffix = existingKey.slice(oldPrefix.length);
+        const migratedKey = `${newPrefix}${suffix}`;
+        this.targetedFiles.delete(existingKey);
+        const existingTarget = this.targetedFiles.get(migratedKey);
+        this.targetedFiles.set(
+          migratedKey,
+          existingTarget ? mergeTargetedFileMeta(existingTarget, existingMeta) : existingMeta
+        );
+        migrated = true;
+      }
+    }
+
+    return migrated;
   }
 
   _applyMutation(op, payload) {
@@ -611,6 +652,15 @@ class StateStore {
         if (typeof parsed.roomSettings.allowClipboard === 'boolean') {
           this.state.roomSettings.allowClipboard = parsed.roomSettings.allowClipboard;
         }
+        if (
+          typeof parsed.roomSettings.collisionPolicy === 'string' &&
+          VALID_COLLISION_POLICIES.has(parsed.roomSettings.collisionPolicy.trim().toLowerCase())
+        ) {
+          this.state.roomSettings.collisionPolicy = parsed.roomSettings.collisionPolicy.trim().toLowerCase();
+        }
+      }
+      if (typeof parsed.vaultDestination === 'string' && parsed.vaultDestination.trim()) {
+        this.state.vaultDestination = parsed.vaultDestination.trim();
       }
       console.log(`[StateStore] Loaded state: ${this.state.chatHistory.length} chats, ${this.state.clipboardHistory.length} clipboard items, ${this.state.approvedDevices.length} approved devices.`);
     } catch (err) {
@@ -831,7 +881,13 @@ class StateStore {
         allowUploads: this.state.roomSettings?.allowUploads !== false,
         allowChat: this.state.roomSettings?.allowChat !== false,
         allowClipboard: this.state.roomSettings?.allowClipboard !== false,
+        collisionPolicy: VALID_COLLISION_POLICIES.has(this.state.roomSettings?.collisionPolicy)
+          ? this.state.roomSettings.collisionPolicy
+          : DEFAULT_COLLISION_POLICY,
       },
+      vaultDestination: typeof this.state.vaultDestination === 'string' && this.state.vaultDestination.trim()
+        ? this.state.vaultDestination.trim()
+        : null,
     });
   }
 

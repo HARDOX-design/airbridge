@@ -75,6 +75,7 @@ const RoomDashboardApp: React.FC = () => {
     roomSettings,
     roomFullInfo,
     updateRoomSettings,
+    updateVaultDestination,
     kickDevice,
     retryConnection,
     isAndroid,
@@ -1203,6 +1204,9 @@ const RoomDashboardApp: React.FC = () => {
               isMac={isMac}
               isWindows={isWindows}
               serverInfo={serverInfo}
+              roomSettings={roomSettings}
+              onUpdateRoomSettings={updateRoomSettings}
+              onUpdateVaultDestination={updateVaultDestination}
               files={vaultFilesList}
               onOptimisticRemove={removeFilesOptimistically}
               onRefreshFiles={refreshVaultFiles}

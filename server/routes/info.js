@@ -183,6 +183,7 @@ function createInfoRouter(options) {
         allowUploads: true,
         allowChat: true,
         allowClipboard: true,
+        collisionPolicy: 'auto_suffix',
       },
       officeSecurity: {
         enabled: isSecEnabled,

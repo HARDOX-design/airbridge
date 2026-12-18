@@ -8,6 +8,7 @@ const https = require('https');
 const { WebSocketServer, WebSocket } = require('ws');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const multer = require('multer');
 let compression = null;
@@ -16,7 +17,9 @@ try {
 } catch (e) {}
 const qrcodeTerminal = require('qrcode-terminal');
 
-const { StateStore, detectCaseInsensitiveFilesystem } = require('./lib/stateStore');
+const { StateStore } = require('./lib/stateStore');
+const { createStorageManager } = require('./lib/storageManager');
+const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./lib/collisionPolicy');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
@@ -94,29 +97,24 @@ const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
 const isLinux = process.platform === 'linux';
 
-// Resolve transfer directory in ~/Downloads/AirBridge (or isolated override / local fallback)
-const DOWNLOADS_DIR = process.env.AIRBRIDGE_UPLOADS_DIR
+// Resolve default transfer directory in ~/Downloads/AirBridge (or isolated override / local fallback)
+const DEFAULT_DOWNLOADS_DIR = process.env.AIRBRIDGE_UPLOADS_DIR
   ? path.resolve(process.env.AIRBRIDGE_UPLOADS_DIR)
   : path.join(os.homedir(), 'Downloads', 'AirBridge');
-if (!fs.existsSync(DOWNLOADS_DIR)) {
-  try {
-    fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
-  } catch (err) {
-    console.error('Failed to create Downloads/AirBridge directory, falling back to ./uploads', err);
-  }
-}
-const UPLOADS_DIR = fs.existsSync(DOWNLOADS_DIR) ? DOWNLOADS_DIR : path.join(__dirname, '..', 'uploads');
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
+const FALLBACK_UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
 
-// Initialize persistent state store with auto-migration from legacy UPLOADS_DIR
-// and startup detection of vault filesystem case sensitivity
-const isUploadsCaseInsensitive = detectCaseInsensitiveFilesystem(UPLOADS_DIR);
+// Initialize persistent state store with auto-migration from legacy uploads directory
 const stateStore = new StateStore({
-  legacyUploadsDir: UPLOADS_DIR,
-  caseInsensitive: isUploadsCaseInsensitive,
+  legacyUploadsDir: DEFAULT_DOWNLOADS_DIR,
 });
+
+// Dynamic storage manager backed by stateStore (resolves active save folder at request time)
+const storageManager = createStorageManager({
+  defaultDir: DEFAULT_DOWNLOADS_DIR,
+  fallbackDir: FALLBACK_UPLOADS_DIR,
+  stateStore,
+});
+const getUploadsDir = () => storageManager.getUploadsDir();
 setDeviceIdentitySecret(stateStore.getDeviceIdentitySecret());
 bindDeviceRegistryStateStore(stateStore);
 
@@ -141,7 +139,7 @@ function getSanitizedHostname() {
 }
 
 function getSanitizedDownloadsDir() {
-  return UPLOADS_DIR.replace(os.homedir(), '~');
+  return storageManager.getSanitizedDownloadsDir();
 }
 
 // IP detection helper with Wi-Fi, Hotspot, USB Tethering & virtual interface filtering
@@ -311,13 +309,28 @@ app.use('/api', apiLimiter);
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// Configure multer for file uploads
+// Per-request upload collision metadata keyed by req (avoids mutating multer req.file with internal paths)
+const uploadCollisionMeta = new WeakMap();
+
+function getUploadMetaMap(req) {
+  let map = uploadCollisionMeta.get(req);
+  if (!map) {
+    map = new Map();
+    uploadCollisionMeta.set(req, map);
+  }
+  return map;
+}
+
+// Configure multer for file uploads (resolves active save folder & collision policy dynamically per request)
 const storage = multer.diskStorage({
   destination: async function (req, file, cb) {
-    let targetDir;
+    // Advance the per-request file counter synchronously before awaiting so parallel multipart parts keep distinct indices.
+    const fileIndex = req._fileIndex || 0;
+    req._fileIndex = fileIndex + 1;
+    const uploadsRoot = path.resolve(getUploadsDir());
+    const metaMap = getUploadMetaMap(req);
+
     try {
-      const fileIndex = req._fileIndex || 0;
-      req._fileIndex = fileIndex + 1;
       let rawRel = file.originalname || '';
       const pathsArray = getCachedUploadPaths(req);
       if (pathsArray && pathsArray[fileIndex]) {
@@ -326,7 +339,7 @@ const storage = multer.diskStorage({
       const normalizedRaw = rawRel
         ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
         : '';
-      const target = resolveUploadTarget(UPLOADS_DIR, rawRel);
+      const target = resolveUploadTarget(uploadsRoot, rawRel);
       file._cleanRelPath = target.cleanRel;
 
       if (hasHiddenPathSegment(normalizedRaw) || hasHiddenPathSegment(target.cleanRel)) {
@@ -334,26 +347,87 @@ const storage = multer.diskStorage({
         err.status = 403;
         return cb(err);
       }
-      if (!(await isSafeVaultPathAsync(UPLOADS_DIR, path.join(target.targetDir, target.fileName)))) {
+
+      const initialDestPath = path.resolve(target.targetDir, target.fileName);
+      if (!initialDestPath.startsWith(uploadsRoot + path.sep)) {
+        const err = new Error('Access denied: Path traversal detected');
+        err.status = 403;
+        return cb(err);
+      }
+      if (!(await isSafeVaultPathAsync(uploadsRoot, initialDestPath))) {
         const err = new Error('Access denied: symbolic links are not allowed');
         err.status = 403;
         return cb(err);
       }
+
+      const policy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+      let destExists = false;
+      try {
+        await fs.promises.access(initialDestPath);
+        destExists = true;
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') {
+          return cb(err);
+        }
+      }
+
+      if (policy === 'skip' && destExists) {
+        await fs.promises.mkdir(CHUNKS_TEMP_DIR, { recursive: true });
+        const tempName = `.skip_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`;
+        const entry = {
+          uploadsRoot,
+          cleanRel: target.cleanRel,
+          skipped: true,
+          tempName,
+          existingRelPath: target.cleanRel,
+          existingFileName: target.fileName,
+        };
+        metaMap.set(fileIndex, entry);
+        metaMap.set(file, entry);
+        return cb(null, CHUNKS_TEMP_DIR);
+      }
+
+      const entry = {
+        uploadsRoot,
+        cleanRel: target.cleanRel,
+        skipped: false,
+        policy,
+      };
+      metaMap.set(fileIndex, entry);
+      metaMap.set(file, entry);
+
       await fs.promises.mkdir(target.targetDir, { recursive: true });
-      targetDir = target.targetDir;
+      return cb(null, target.targetDir);
     } catch (err) {
       return cb(err);
     }
-    cb(null, targetDir);
   },
   filename: async function (req, file, cb) {
-    let finalName;
     try {
-      const target = resolveUploadTarget(UPLOADS_DIR, file._cleanRelPath || file.originalname || 'file');
-      const targetDir = target.targetDir;
+      const metaMap = getUploadMetaMap(req);
+      const entry = metaMap.get(file);
+      const uploadsRoot = entry?.uploadsRoot || path.resolve(getUploadsDir());
 
-      finalName = target.fileName;
-      const destPath = path.join(targetDir, finalName);
+      if (entry && entry.skipped) {
+        metaMap.set(entry.tempName, entry);
+        return cb(null, entry.tempName);
+      }
+
+      const target = resolveUploadTarget(
+        uploadsRoot,
+        entry?.cleanRel || file._cleanRelPath || file.originalname || 'file'
+      );
+      const targetDir = target.targetDir;
+      const policy = entry?.policy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+
+      let finalName = target.fileName;
+      const destPath = path.resolve(targetDir, finalName);
+      if (!destPath.startsWith(uploadsRoot + path.sep)) {
+        const err = new Error('Access denied: Path traversal detected');
+        err.status = 403;
+        return cb(err);
+      }
+
       let destExists = false;
       try {
         await fs.promises.access(destPath);
@@ -364,20 +438,14 @@ const storage = multer.diskStorage({
         }
       }
 
-      if (!target.isNested) {
-        if (destExists) {
-          const ext = path.extname(finalName);
-          const base = path.basename(finalName, ext);
-          finalName = `${base}_${Date.now()}${ext}`;
-        }
-      } else if (destExists) {
-        const canonical = await canonicalizeVaultPathAsync(UPLOADS_DIR, destPath);
+      if (destExists && (target.isNested || policy === 'overwrite')) {
+        const canonical = await canonicalizeVaultPathAsync(uploadsRoot, destPath);
         if (!canonical.ok) {
           const err = new Error('Access denied: symbolic links are not allowed');
           err.status = 403;
           return cb(err);
         }
-        const relFromUploads = canonical.relFromUploads || path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
+        const relFromUploads = canonical.relFromUploads || path.relative(uploadsRoot, destPath).replace(/\\/g, '/');
         const access = isClientPermittedForFile(req, stateStore, relFromUploads);
         if (!access.permitted) {
           const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
@@ -385,10 +453,22 @@ const storage = multer.diskStorage({
           return cb(err);
         }
       }
+
+      if (policy === 'auto_suffix') {
+        const available = await findAvailableSuffixedNameAsync(uploadsRoot, targetDir, finalName);
+        finalName = available.fileName;
+        if (entry) {
+          entry.suffixed = available.suffixed;
+        }
+      }
+
+      if (entry) {
+        metaMap.set(path.resolve(targetDir, finalName), entry);
+      }
+      return cb(null, finalName);
     } catch (err) {
       return cb(err);
     }
-    cb(null, finalName);
   },
 });
 
@@ -1352,7 +1432,9 @@ app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
 }));
 
 const filesRouter = createFilesRouter({
-  UPLOADS_DIR,
+  getUploadsDir,
+  storageManager,
+  uploadCollisionMeta,
   CHUNKS_TEMP_DIR,
   upload,
   broadcastFilesUploaded,
@@ -1370,7 +1452,7 @@ setShareLinksChangeListener((event) => {
 
 // Public scoped share-via-link routes (strictly outside requireOfficeAuth; never mint office_user sessions)
 app.use('/api/share', createShareLinksPublicRouter({
-  UPLOADS_DIR,
+  getUploadsDir,
   stateStore,
   serveScopedFile: filesRouter.serveScopedFile,
   streamScopedFolderZip: filesRouter.streamScopedFolderZip,
@@ -1384,7 +1466,7 @@ app.use('/api/share', createShareLinksPublicRouter({
 
 // Authenticated share-via-link management routes
 app.use('/api/share-links', requireOfficeAuth, createShareLinksManagementRouter({
-  UPLOADS_DIR,
+  getUploadsDir,
   stateStore,
   getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
 }));
@@ -1574,7 +1656,7 @@ if (require.main === module) {
       console.log('============================================================');
       console.log(`\n  Host (${hostPlatform}):     ${localUrl}`);
       console.log(`  Office / Mobile Devices: ${primaryUrl}`);
-      console.log(`  Save Directory:          ${UPLOADS_DIR}\n`);
+      console.log(`  Save Directory:          ${getUploadsDir()}\n`);
       console.log('  Scan this QR Code with your phone camera to connect:\n');
 
       qrcodeTerminal.generate(primaryUrl, { small: true });
@@ -1603,7 +1685,9 @@ module.exports = {
   broadcastFilesUploaded,
   stateStore,
   BOOT_HOST_SECRET,
-  UPLOADS_DIR,
+  get UPLOADS_DIR() {
+    return getUploadsDir();
+  },
   ensureSelfSignedCert,
   createOsClipboardPoller,
 };

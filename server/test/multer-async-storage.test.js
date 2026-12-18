@@ -120,6 +120,8 @@ describe('Async Multer diskStorage', () => {
     const spy = spySyncFsOnUploads();
     const histogram = monitorEventLoopDelay({ resolution: 10 });
     histogram.enable();
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+    stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
 
     try {
       // Pass 1: fresh creation of 200 depth-4 nested files
@@ -172,6 +174,7 @@ describe('Async Multer diskStorage', () => {
       const p99Ms = histogram.percentile(99) / 1e6;
       assert.ok(p99Ms < 250, `Expected p99 event-loop delay < 250ms, got ${p99Ms.toFixed(2)}ms`);
     } finally {
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
       histogram.disable();
       spy.restore();
       await new Promise((resolve) => server.close(resolve));
@@ -208,7 +211,7 @@ describe('Async Multer diskStorage', () => {
       assert.equal(symRes.status, 403);
       assert.equal(fs.existsSync(path.join(outsideDir, 'escape.txt')), false);
 
-      // 3. Root-file duplicate gets timestamp suffix
+      // 3. Root-file duplicate gets auto-suffixed under default auto_suffix policy
       const rootForm1 = new FormData();
       rootForm1.append('files', new Blob(['first']), 'dup-root.txt');
       const rootRes1 = await fetch(`${baseUrl}/api/upload`, {
@@ -227,42 +230,48 @@ describe('Async Multer diskStorage', () => {
       });
       assert.equal(rootRes2.status, 200);
       const rootData2 = await rootRes2.json();
-      assert.match(rootData2.files[0].name, /^dup-root_\d+\.txt$/);
+      assert.equal(rootData2.files[0].name, 'dup-root (2).txt');
 
-      // 4. Nested targeted overwrite authorization: Peer A uploads targeted file, Peer B is rejected with 403, Peer A can overwrite
-      const peerAForm = new FormData();
-      peerAForm.append('paths', JSON.stringify(['priv/secret.txt']));
-      peerAForm.append('recipients', JSON.stringify(['dev_async_a']));
-      peerAForm.append('files', new Blob(['from-a']), 'secret.txt');
-      const peerARes = await fetch(`${baseUrl}/api/upload`, {
-        method: 'POST',
-        headers: peerHeaders('dev_async_a'),
-        body: peerAForm,
-      });
-      assert.equal(peerARes.status, 200);
+      // 4. Nested targeted overwrite authorization: Peer A uploads targeted file, Peer B is rejected with 403, Peer A can overwrite under overwrite policy
+      const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+      stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
+      try {
+        const peerAForm = new FormData();
+        peerAForm.append('paths', JSON.stringify(['priv/secret.txt']));
+        peerAForm.append('recipients', JSON.stringify(['dev_async_a']));
+        peerAForm.append('files', new Blob(['from-a']), 'secret.txt');
+        const peerARes = await fetch(`${baseUrl}/api/upload`, {
+          method: 'POST',
+          headers: peerHeaders('dev_async_a'),
+          body: peerAForm,
+        });
+        assert.equal(peerARes.status, 200);
 
-      const peerBForm = new FormData();
-      peerBForm.append('paths', JSON.stringify(['priv/secret.txt']));
-      peerBForm.append('files', new Blob(['from-b']), 'secret.txt');
-      const peerBRes = await fetch(`${baseUrl}/api/upload`, {
-        method: 'POST',
-        headers: peerHeaders('dev_async_b'),
-        body: peerBForm,
-      });
-      assert.equal(peerBRes.status, 403);
-      assert.equal(await fs.promises.readFile(path.join(UPLOADS_DIR, 'priv/secret.txt'), 'utf8'), 'from-a');
+        const peerBForm = new FormData();
+        peerBForm.append('paths', JSON.stringify(['priv/secret.txt']));
+        peerBForm.append('files', new Blob(['from-b']), 'secret.txt');
+        const peerBRes = await fetch(`${baseUrl}/api/upload`, {
+          method: 'POST',
+          headers: peerHeaders('dev_async_b'),
+          body: peerBForm,
+        });
+        assert.equal(peerBRes.status, 403);
+        assert.equal(await fs.promises.readFile(path.join(UPLOADS_DIR, 'priv/secret.txt'), 'utf8'), 'from-a');
 
-      const peerAOverwrite = new FormData();
-      peerAOverwrite.append('paths', JSON.stringify(['priv/secret.txt']));
-      peerAOverwrite.append('recipients', JSON.stringify(['dev_async_a']));
-      peerAOverwrite.append('files', new Blob(['from-a-v2']), 'secret.txt');
-      const peerAOverwriteRes = await fetch(`${baseUrl}/api/upload`, {
-        method: 'POST',
-        headers: peerHeaders('dev_async_a'),
-        body: peerAOverwrite,
-      });
-      assert.equal(peerAOverwriteRes.status, 200);
-      assert.equal(await fs.promises.readFile(path.join(UPLOADS_DIR, 'priv/secret.txt'), 'utf8'), 'from-a-v2');
+        const peerAOverwrite = new FormData();
+        peerAOverwrite.append('paths', JSON.stringify(['priv/secret.txt']));
+        peerAOverwrite.append('recipients', JSON.stringify(['dev_async_a']));
+        peerAOverwrite.append('files', new Blob(['from-a-v2']), 'secret.txt');
+        const peerAOverwriteRes = await fetch(`${baseUrl}/api/upload`, {
+          method: 'POST',
+          headers: peerHeaders('dev_async_a'),
+          body: peerAOverwrite,
+        });
+        assert.equal(peerAOverwriteRes.status, 200);
+        assert.equal(await fs.promises.readFile(path.join(UPLOADS_DIR, 'priv/secret.txt'), 'utf8'), 'from-a-v2');
+      } finally {
+        stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      }
     } finally {
       try { fs.rmSync(outsideDir, { recursive: true, force: true }); } catch (_) {}
       await new Promise((resolve) => server.close(resolve));

@@ -408,8 +408,9 @@ function extractShareApproval(req) {
   return '';
 }
 
-function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirectoryStatsAsync }) {
+function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateStore, getDirectoryStatsAsync }) {
   const router = express.Router();
+  const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
   const createShareLinkStore = new rateLimit.MemoryStore();
   createShareLinkRateLimitStores.add(createShareLinkStore);
 
@@ -521,7 +522,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
 
     for (const candidatePath of rawPaths) {
       const rawPath = typeof candidatePath === 'string' ? candidatePath : '';
-      const resolved = await resolveVaultTarget(UPLOADS_DIR, rawPath);
+      const resolved = await resolveVaultTarget(resolveUploadsDir(), rawPath);
       if (!resolved.ok) {
         if (resolved.symlinkBlocked) {
           recordSecurityEvent('symlink_blocked', {
@@ -796,6 +797,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
 
 function createShareLinksPublicRouter({
   UPLOADS_DIR,
+  getUploadsDir,
   stateStore = null,
   serveScopedFile,
   streamScopedFolderZip,
@@ -807,6 +809,7 @@ function createShareLinksPublicRouter({
   broadcastFilesUploaded,
 }) {
   const router = express.Router();
+  const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
   const verifyPinStore = new rateLimit.MemoryStore();
   createShareLinkRateLimitStores.add(verifyPinStore);
 
@@ -951,7 +954,7 @@ function createShareLinksPublicRouter({
     const validatedItems = [];
 
     for (const item of itemsToCheck) {
-      const resolved = await resolveVaultTarget(UPLOADS_DIR, item.relPath);
+      const resolved = await resolveVaultTarget(resolveUploadsDir(), item.relPath);
       if (!resolved.ok) {
         if (resolved.symlinkBlocked) {
           recordSecurityEvent('symlink_blocked', {
@@ -1578,7 +1581,7 @@ function createShareLinksPublicRouter({
       return res.status(507).json({ error: 'Insufficient disk space on host storage' });
     }
 
-    const ROOT = path.resolve(UPLOADS_DIR);
+    const ROOT = path.resolve(resolveUploadsDir());
     const dropDir = path.resolve(ROOT, link.dropFolder);
     if (!dropDir.startsWith(ROOT + path.sep) || !(await isSafeVaultPathAsync(ROOT, dropDir))) {
       return res.status(403).json({ error: 'Forbidden: invalid drop folder' });

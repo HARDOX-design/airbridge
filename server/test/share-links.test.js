@@ -605,7 +605,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         assert.equal(meta.fileCount, 2);
         assert.equal(meta.size, expectedSize);
 
-        const resolvedFolder = path.resolve(folderPath);
+        const resolvedFolder = fs.realpathSync(folderPath);
         const folderWalks = readdirTargets.filter(
           (p) => p === resolvedFolder || p.startsWith(resolvedFolder + path.sep)
         );
@@ -663,8 +663,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         assert.equal(coldBody.fileCount, 2);
         assert.equal(coldBody.size, expectedSize);
 
-        const resolvedFolder = path.resolve(folderPath);
-        const resolvedNested = path.resolve(nestedPath);
+        const resolvedFolder = fs.realpathSync(folderPath);
+        const resolvedNested = fs.realpathSync(nestedPath);
         const rootScans = readdirTargets.filter((p) => p === resolvedFolder).length;
         const nestedScans = readdirTargets.filter((p) => p === resolvedNested).length;
         assert.equal(rootScans, 1, `Expected 1 root readdir on cold non-host POST, got ${rootScans}`);
@@ -749,7 +749,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
           assert.equal(meta.size, expectedAfterDeleteSize);
         }
 
-        const resolvedFolder = path.resolve(folderPath);
+        const resolvedFolder = fs.realpathSync(folderPath);
         const folderScans = readdirTargets.filter((p) => p === resolvedFolder).length;
         assert.equal(folderScans, 1, `Expected 1 deduplicated folder scan across 10 concurrent requests, got ${folderScans}`);
       } finally {

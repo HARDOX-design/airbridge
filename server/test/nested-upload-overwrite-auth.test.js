@@ -270,10 +270,16 @@ describe('Nested Upload Overwrite Authorization', () => {
       assert.equal(fs.readFileSync(expiredPath, 'utf8'), 'expired_original');
       assert.equal(fs.readFileSync(limitedPath, 'utf8'), 'limited_original');
 
-      // Host can still overwrite expired targeted files
-      const hostOverwrite = await uploadNested(baseUrl, 'ephemeral/expired.txt', 'host_updated');
-      assert.equal(hostOverwrite.status, 200);
-      assert.equal(fs.readFileSync(expiredPath, 'utf8'), 'host_updated');
+      // Host can still overwrite expired targeted files when collisionPolicy is overwrite
+      const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+      stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
+      try {
+        const hostOverwrite = await uploadNested(baseUrl, 'ephemeral/expired.txt', 'host_updated');
+        assert.equal(hostOverwrite.status, 200);
+        assert.equal(fs.readFileSync(expiredPath, 'utf8'), 'host_updated');
+      } finally {
+        stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      }
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
     }
@@ -284,7 +290,9 @@ describe('Nested Upload Overwrite Authorization', () => {
     await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
 
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
     try {
+      stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
       // Authorized recipient (Peer A) can overwrite their own targeted nested file
       const peerASeed = await uploadNested(baseUrl, 'collab/doc.txt', 'v1', {
         headers: peerHeaders('dev_peer_a'),
@@ -330,7 +338,8 @@ describe('Nested Upload Overwrite Authorization', () => {
       assert.equal(sharedOverwrite.status, 200);
       assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'shared', 'notes.txt'), 'utf8'), 'shared_v2');
 
-      // Root-level colliding upload by Peer B renames instead of overwriting Peer A's targeted root file
+      // Root-level colliding upload by Peer B renames instead of overwriting Peer A's targeted root file under default auto_suffix
+      stateStore.getState().roomSettings.collisionPolicy = 'auto_suffix';
       const rootSeed = await uploadNested(baseUrl, 'root_secret.txt', 'root_original', {
         headers: peerHeaders('dev_peer_a'),
         recipients: ['dev_peer_a'],
@@ -345,6 +354,7 @@ describe('Nested Upload Overwrite Authorization', () => {
       assert.notEqual(rootCollideData.files[0].name, 'root_secret.txt');
       assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'root_secret.txt'), 'utf8'), 'root_original');
     } finally {
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
