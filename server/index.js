@@ -1360,6 +1360,7 @@ const filesRouter = createFilesRouter({
 // Public scoped share-via-link routes (strictly outside requireOfficeAuth; never mint office_user sessions)
 app.use('/api/share', createShareLinksPublicRouter({
   UPLOADS_DIR,
+  stateStore,
   serveScopedFile: filesRouter.serveScopedFile,
   streamScopedFolderZip: filesRouter.streamScopedFolderZip,
   getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,

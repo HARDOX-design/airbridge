@@ -29,25 +29,67 @@ const {
   serializeShareLinkForOwner,
 } = require('../security/shareLinks');
 
-async function resolveDirectoryStatsAsync(dirPath, rootMtimeMs, getDirectoryStatsAsync) {
+function isRestrictedTargetedMeta(targetInfo) {
+  if (!targetInfo || typeof targetInfo !== 'object') return false;
+  const hasRecipients = Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0;
+  const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
+  const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
+  return hasRecipients || hasMaxDownloads || hasExpiresAt;
+}
+
+async function resolveDirectoryStatsAsync(
+  dirPath,
+  rootMtimeMs,
+  getDirectoryStatsAsync,
+  { rootDir = null, stateStore = null, excludeTargeted = false } = {}
+) {
+  let baseStats;
   if (typeof getDirectoryStatsAsync === 'function') {
     const stats = await getDirectoryStatsAsync(dirPath, rootMtimeMs);
-    return {
+    baseStats = {
       totalSize: stats.totalBytes,
       fileCount: stats.count,
       entries: Array.isArray(stats.entries) ? stats.entries : [],
     };
+  } else {
+    const entries = await collectArchiveEntriesAsync(dirPath, '');
+    let totalSize = 0;
+    for (const entry of entries) {
+      totalSize += entry.size;
+    }
+    baseStats = {
+      totalSize,
+      fileCount: entries.length,
+      entries,
+    };
   }
 
-  const entries = await collectArchiveEntriesAsync(dirPath, '');
-  let totalSize = 0;
-  for (const entry of entries) {
-    totalSize += entry.size;
+  if (
+    !excludeTargeted ||
+    !stateStore ||
+    typeof stateStore.getTargetedFile !== 'function' ||
+    !stateStore.targetedFiles ||
+    stateStore.targetedFiles.size === 0
+  ) {
+    return baseStats;
+  }
+
+  const resolvedRoot = rootDir ? path.resolve(rootDir) : null;
+  const filteredEntries = [];
+  let filteredSize = 0;
+  for (const entry of baseStats.entries) {
+    const entryRel = entry.relFromUploads || (resolvedRoot ? path.relative(resolvedRoot, entry.fullPath).replace(/\\/g, '/') : '');
+    const targetInfo = entryRel ? stateStore.getTargetedFile(entryRel) : null;
+    if (isRestrictedTargetedMeta(targetInfo)) {
+      continue;
+    }
+    filteredEntries.push(entry);
+    filteredSize += entry.size;
   }
   return {
-    totalSize,
-    fileCount: entries.length,
-    entries,
+    totalSize: filteredSize,
+    fileCount: filteredEntries.length,
+    entries: filteredEntries,
   };
 }
 
@@ -205,8 +247,27 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
           return res.status(403).json({ error: 'Limited or expiring targeted files cannot be re-shared via public link' });
         }
       }
+    } else if (
+      stat.isDirectory() &&
+      dirStats &&
+      stateStore &&
+      stateStore.targetedFiles instanceof Map &&
+      stateStore.targetedFiles.size > 0 &&
+      typeof stateStore.getTargetedFile === 'function'
+    ) {
+      let publicSize = 0;
+      let publicCount = 0;
+      for (const entry of dirStats.entries) {
+        const entryRel = entry.relFromUploads || path.relative(resolved.ROOT, entry.fullPath).replace(/\\/g, '/');
+        if (isRestrictedTargetedMeta(stateStore.getTargetedFile(entryRel))) {
+          continue;
+        }
+        publicSize += entry.size;
+        publicCount += 1;
+      }
+      size = publicSize;
+      fileCount = publicCount;
     }
-
     const requirePin = Boolean(body.requirePin);
     const customPin = typeof body.pin === 'string' ? body.pin.trim() : null;
     if (requirePin && customPin && !/^\d{4}$/.test(customPin)) {
@@ -290,7 +351,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
   return router;
 }
 
-function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScopedFolderZip, getDirectoryStatsAsync }) {
+function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveScopedFile, streamScopedFolderZip, getDirectoryStatsAsync }) {
   const router = express.Router();
 
   const verifyPinLimiter = rateLimit({
@@ -328,6 +389,14 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
       return { ok: false, httpStatus: 410, status: 'unavailable', error: 'The shared item is no longer available' };
     }
 
+    if (!link.isDirectory && stateStore && typeof stateStore.getTargetedFile === 'function') {
+      const targetInfo = stateStore.getTargetedFile(resolved.relPath);
+      if (isRestrictedTargetedMeta(targetInfo)) {
+        revokeShareLink(link.id, { isHost: true, reason: 'target_removed' });
+        return { ok: false, httpStatus: 410, status: 'unavailable', error: 'The shared item is no longer available' };
+      }
+    }
+
     return { ok: true, resolved, stat };
   }
 
@@ -354,7 +423,11 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
     let size = live.stat.size;
     let fileCount = link.fileCount;
     if (link.isDirectory) {
-      const stats = await resolveDirectoryStatsAsync(live.resolved.fullPath, live.stat.mtimeMs, getDirectoryStatsAsync);
+      const stats = await resolveDirectoryStatsAsync(live.resolved.fullPath, live.stat.mtimeMs, getDirectoryStatsAsync, {
+        rootDir: live.resolved.ROOT,
+        stateStore,
+        excludeTargeted: true,
+      });
       size = stats.totalSize;
       fileCount = stats.fileCount;
     }

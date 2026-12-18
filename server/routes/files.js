@@ -539,7 +539,16 @@ function createFilesRouter(options) {
     }));
   }
 
-  async function collectPermittedArchiveEntriesAsync(dirPath, req, precollectedEntries = null, rootMtimeMs = null) {
+  function isRestrictedTargetedMeta(targetInfo) {
+    if (!targetInfo || typeof targetInfo !== 'object') return false;
+    const hasRecipients = Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0;
+    const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
+    const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
+    return hasRecipients || hasMaxDownloads || hasExpiresAt;
+  }
+
+  async function collectPermittedArchiveEntriesAsync(dirPath, req, precollectedEntries = null, rootMtimeMs = null, options = {}) {
+    const excludeAllTargeted = Boolean(options && options.excludeAllTargeted);
     const permitted = [];
     let excludedCount = 0;
     const ROOT = path.resolve(UPLOADS_DIR);
@@ -571,7 +580,14 @@ function createFilesRouter(options) {
       }
       const lookupKey = normalizeGrantTargetKey(relFromUploads) || entry.normalizedKey;
       const isTargeted = !targetedMap || !lookupKey || targetedMap.has(lookupKey);
-      const access = isTargeted ? isClientPermittedForFile(req, relFromUploads) : { permitted: true };
+      let access;
+      if (excludeAllTargeted) {
+        access = isTargeted
+          ? { permitted: false, reason: 'Targeted files cannot be accessed via public share links' }
+          : { permitted: true };
+      } else {
+        access = isTargeted ? isClientPermittedForFile(req, relFromUploads) : { permitted: true };
+      }
       if (access.permitted) {
         permitted.push({
           fullPath: entry.fullPath,
@@ -725,7 +741,9 @@ function createFilesRouter(options) {
           expiresAt: targetedMeta.expiresAt,
         };
         stateStore.setTargetedFile(relFromUploads, clonedMeta);
-        invalidateShareLinksForPath(relFromUploads);
+        invalidateShareLinksForPath(relFromUploads, {
+          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+        });
       }
 
       return {
@@ -1800,7 +1818,9 @@ function createFilesRouter(options) {
 
         if (transfer.targetedMeta && stateStore.setTargetedFile) {
           stateStore.setTargetedFile(relFromUploads, transfer.targetedMeta);
-          invalidateShareLinksForPath(relFromUploads);
+          invalidateShareLinksForPath(relFromUploads, {
+            caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+          });
           stateStore.save();
         }
 
@@ -1963,7 +1983,9 @@ function createFilesRouter(options) {
       const targetedMeta = parseTargetedOptions(req.body);
       if (targetedMeta && stateStore.setTargetedFile) {
         stateStore.setTargetedFile(relFromUploads, targetedMeta);
-        invalidateShareLinksForPath(relFromUploads);
+        invalidateShareLinksForPath(relFromUploads, {
+          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+        });
         stateStore.save();
       }
 
@@ -2227,7 +2249,7 @@ function createFilesRouter(options) {
     };
   }
 
-  async function handleServeFile(req, res, { inlineSafe = false, targetRelPath = null, skipTargetedCheck = false, cacheControl = null, onConsumeDownload = null } = {}) {
+  async function handleServeFile(req, res, { inlineSafe = false, targetRelPath = null, skipTargetedCheck = false, excludeAllTargeted = false, cacheControl = null, onConsumeDownload = null } = {}) {
     try {
       const resolved = await resolveSafeVaultEntry(
         req,
@@ -2245,7 +2267,17 @@ function createFilesRouter(options) {
 
       const { fullPath: filePath, relFromUploads, stat } = resolved;
       const filename = path.basename(filePath);
-      const access = skipTargetedCheck ? { permitted: true } : isClientPermittedForFile(req, relFromUploads);
+      let access;
+      if (excludeAllTargeted) {
+        const targetInfo = stateStore && typeof stateStore.getTargetedFile === 'function'
+          ? stateStore.getTargetedFile(relFromUploads)
+          : null;
+        access = isRestrictedTargetedMeta(targetInfo)
+          ? { permitted: false, reason: 'Targeted files cannot be accessed via public share links' }
+          : { permitted: true };
+      } else {
+        access = skipTargetedCheck ? { permitted: true } : isClientPermittedForFile(req, relFromUploads);
+      }
       if (!access.permitted) {
         return res.status(403).json({ error: access.reason || 'Forbidden' });
       }
@@ -2431,6 +2463,7 @@ function createFilesRouter(options) {
         prefixArchiveEntries = undefined,
         storeOnly = false,
         skipTargetedCheck = false,
+        excludeAllTargeted = false,
         cacheControl = null,
         onConsumeDownload = null,
         dirMtimeMs = null,
@@ -2445,9 +2478,13 @@ function createFilesRouter(options) {
 
       let { permitted, excludedCount } = hasExplicitEntries
         ? { permitted: [...explicitEntries], excludedCount: 0 }
-        : (skipTargetedCheck || isHost || !hasTargeted || !(await hasTargetedEntriesInDir(dirPath)))
+        : (!excludeAllTargeted && (skipTargetedCheck || isHost)) || !hasTargeted || !(await hasTargetedEntriesInDir(dirPath))
           ? { permitted: null, excludedCount: 0 }
-          : await collectPermittedArchiveEntriesAsync(dirPath, req, null, dirMtimeMs);
+          : await collectPermittedArchiveEntriesAsync(dirPath, req, null, dirMtimeMs, { excludeAllTargeted });
+
+      if (excludeAllTargeted && enforceNonEmpty && permitted !== null && excludedCount > 0 && permitted.length === 0) {
+        return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
+      }
 
       let rangeInfo = null;
       const rawRangeHeader = req.headers && req.headers.range;
@@ -2474,7 +2511,7 @@ function createFilesRouter(options) {
         });
       }
 
-      if (enforceNonEmpty && !skipTargetedCheck && !isHost && excludedCount > 0 && permitted.length === 0) {
+      if (enforceNonEmpty && (excludeAllTargeted || (!skipTargetedCheck && !isHost)) && permitted !== null && excludedCount > 0 && permitted.length === 0) {
         return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
       }
 
@@ -2516,7 +2553,9 @@ function createFilesRouter(options) {
           if (useCompression) {
             await streamCompressedZipResponse(zipEntries, req, res);
           } else {
-            const clientId = getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
+            const clientId = excludeAllTargeted
+              ? 'public-share'
+              : (getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon');
             const permHash = crypto.createHash('sha256');
             permHash.update(clientId);
             for (const e of zipEntries) {
@@ -2971,7 +3010,9 @@ function createFilesRouter(options) {
       });
       if (deleted) {
         invalidateCache(topFolder ? [topFolder] : []);
-        invalidateShareLinksForPath(canonicalRelFromUploads);
+        invalidateShareLinksForPath(canonicalRelFromUploads, {
+          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+        });
         if (stateStore.removeTargetedFile) {
           stateStore.removeTargetedFile(canonicalRelFromUploads);
           stateStore.save();
@@ -3173,7 +3214,9 @@ function createFilesRouter(options) {
     for (const outcome of outcomes) {
       if (outcome.status === 'deleted') {
         deleted.push(outcome.safeName);
-        invalidateShareLinksForPath(outcome.canonicalRelFromUploads);
+        invalidateShareLinksForPath(outcome.canonicalRelFromUploads, {
+          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+        });
         if (outcome.topFolder) {
           affectedFolders.add(outcome.topFolder);
         }
@@ -3318,14 +3361,14 @@ function createFilesRouter(options) {
     handleServeFile(req, res, {
       ...options,
       targetRelPath,
-      skipTargetedCheck: true,
+      excludeAllTargeted: true,
       cacheControl: 'no-store, no-cache, must-revalidate, private',
     });
 
   router.streamScopedFolderZip = (req, res, dirPath, downloadFilename, options = {}) =>
     streamZipFiltered(req, res, dirPath, downloadFilename, true, {
       ...options,
-      skipTargetedCheck: true,
+      excludeAllTargeted: true,
       cacheControl: 'no-store, no-cache, must-revalidate, private',
     });
 

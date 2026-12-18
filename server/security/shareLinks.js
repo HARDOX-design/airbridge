@@ -436,13 +436,24 @@ function revokeShareLink(id, { isHost = false, deviceId = null, reason = 'revoke
   return { ok: true, link };
 }
 
-function invalidateShareLinksForPath(relPath) {
-  const target = normalizeCanonicalRelPath(relPath);
+function normalizeMatchPath(relPath, caseInsensitive = false) {
+  const canonical = normalizeCanonicalRelPath(relPath);
+  if (!canonical) return '';
+  return caseInsensitive ? canonical.normalize('NFC').toLowerCase() : canonical;
+}
+
+function invalidateShareLinksForPath(relPath, options = {}) {
+  const caseInsensitive = typeof options === 'boolean'
+    ? options
+    : Boolean(options && options.caseInsensitive);
+  const target = normalizeMatchPath(relPath, caseInsensitive);
   if (!target) return 0;
+  const targetPrefix = `${target}/`;
   let invalidated = 0;
   for (const link of shareLinksById.values()) {
     if (link.revoked) continue;
-    if (link.relPath === target || link.relPath.startsWith(`${target}/`)) {
+    const linkPath = normalizeMatchPath(link.relPath, caseInsensitive);
+    if (linkPath === target || linkPath.startsWith(targetPrefix)) {
       link.revoked = true;
       link.revokedReason = 'target_removed';
       clearLeasesForLink(link.id);

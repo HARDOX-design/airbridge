@@ -17,6 +17,7 @@ const {
   clearShareLinks,
   createShareLink,
   getShareLinkById,
+  invalidateShareLinksForPath,
   normalizeCanonicalRelPath,
 } = require('../security/shareLinks');
 const { resetShareLinkRateLimiters } = require('../routes/shareLinks');
@@ -44,6 +45,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     state.officeSecurity.pin = '7788';
     state.officeSecurity.requireApproval = false;
     state.targetedFiles = {};
+    stateStore.targetedFiles.clear();
   });
 
   async function withServer(fn) {
@@ -1250,5 +1252,191 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(afterDownload.status, 200);
       assert.equal(await afterDownload.text(), publicContent);
     });
+  });
+
+  it('excludes newly uploaded targeted files (including nested subfolders) from folder share metadata and ZIP downloads', async () => {
+    await withServer(async (url) => {
+      const publicBody = 'PUBLIC_MARKER_CONTENT';
+      const restrictedBody = 'RESTRICTED_MARKER_SECRET';
+      const nestedSecretBody = 'NESTED_SECRET_MARKER';
+
+      // 1. Upload untargeted file shared-iso/public.txt via /api/upload
+      const publicForm = new FormData();
+      publicForm.append('paths', JSON.stringify(['shared-iso/public.txt']));
+      publicForm.append('files', new Blob([publicBody], { type: 'text/plain' }), 'public.txt');
+      const pubUploadRes = await fetch(`${url}/api/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: publicForm,
+      });
+      assert.equal(pubUploadRes.status, 200);
+
+      // 2. Create folder share link for shared-iso
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'shared-iso', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.fileCount, 1);
+
+      // 3. Upload targeted files into shared-iso and nested subfolder shared-iso/sub
+      const restrictedForm = new FormData();
+      restrictedForm.append('paths', JSON.stringify(['shared-iso/restricted.txt', 'shared-iso/sub/nested-secret.txt']));
+      restrictedForm.append('recipients', JSON.stringify(['peer-b']));
+      restrictedForm.append('files', new Blob([restrictedBody], { type: 'text/plain' }), 'restricted.txt');
+      restrictedForm.append('files', new Blob([nestedSecretBody], { type: 'text/plain' }), 'nested-secret.txt');
+      const restrictedUploadRes = await fetch(`${url}/api/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: restrictedForm,
+      });
+      assert.equal(restrictedUploadRes.status, 200);
+
+      // 4. Verify /meta excludes targeted files for both simulated peer and localhost
+      for (const headers of [
+        { 'x-airbridge-simulated-peer': '1' },
+        {},
+      ]) {
+        const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, { headers });
+        assert.equal(metaRes.status, 200);
+        const meta = await metaRes.json();
+        assert.equal(meta.fileCount, 1);
+        assert.equal(meta.size, Buffer.byteLength(publicBody));
+      }
+
+      // 5. Verify /download excludes targeted files for unauthenticated peer, recipient peer-b, and localhost
+      const peerBHeaders = {
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('peer-b'),
+      };
+      for (const headers of [
+        { 'x-airbridge-simulated-peer': '1' },
+        peerBHeaders,
+        {},
+      ]) {
+        const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download?compress=0`, { headers });
+        assert.equal(dlRes.status, 200);
+        assert.equal(dlRes.headers.get('content-type'), 'application/zip');
+        const zipBuf = Buffer.from(await dlRes.arrayBuffer());
+        assert.equal(zipBuf[0], 0x50);
+        assert.equal(zipBuf[1], 0x4b);
+        const rawStr = zipBuf.toString('latin1');
+        assert.ok(rawStr.includes('shared-iso/public.txt'));
+        assert.ok(rawStr.includes(publicBody));
+        assert.ok(!rawStr.includes('restricted.txt'));
+        assert.ok(!rawStr.includes(restrictedBody));
+        assert.ok(!rawStr.includes('nested-secret.txt'));
+        assert.ok(!rawStr.includes(nestedSecretBody));
+      }
+    });
+  });
+
+  it('returns 403 without burning single-use quota when all files in a shared folder become targeted', async () => {
+    await withServer(async (url) => {
+      const folderDir = path.join(UPLOADS_DIR, 'all-targeted-folder');
+      fs.mkdirSync(folderDir, { recursive: true });
+      fs.writeFileSync(path.join(folderDir, 'only.txt'), 'secret-after-targeting');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'all-targeted-folder', singleUse: true }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      stateStore.setTargetedFile('all-targeted-folder/only.txt', {
+        recipientIds: ['peer-b'],
+        maxDownloads: null,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.fileCount, 0);
+      assert.equal(meta.size, 0);
+
+      // Both simulated peer and localhost receive 403 and do not consume the single-use link
+      for (const headers of [{ 'x-airbridge-simulated-peer': '1' }, {}]) {
+        const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, { headers });
+        assert.equal(dlRes.status, 403);
+      }
+      assert.equal(getShareLinkById(created.id).downloadCount, 0);
+    });
+  });
+
+  it('rejects single-file share links when the target becomes restricted by recipients, maxDownloads, or expiresAt', async () => {
+    await withServer(async (url) => {
+      const cases = [
+        {
+          name: 'single-restricted-recipient.txt',
+          meta: { recipientIds: ['peer-b'], maxDownloads: null, downloadCount: 0, expiresAt: null },
+        },
+        {
+          name: 'single-restricted-quota.txt',
+          meta: { recipientIds: [], maxDownloads: 1, downloadCount: 0, expiresAt: null },
+        },
+        {
+          name: 'single-restricted-expiry.txt',
+          meta: { recipientIds: [], maxDownloads: null, downloadCount: 0, expiresAt: Date.now() + 60_000 },
+        },
+      ];
+
+      for (const tc of cases) {
+        fs.writeFileSync(path.join(UPLOADS_DIR, tc.name), `content-${tc.name}`);
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: tc.name }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = await createRes.json();
+
+        stateStore.setTargetedFile(tc.name, tc.meta);
+
+        const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        assert.equal(dlRes.status, 410, `Expected 410 for newly targeted ${tc.name}`);
+
+        const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`);
+        assert.equal(metaRes.status, 410, `Expected 410 on /meta for newly targeted ${tc.name}`);
+      }
+    });
+  });
+
+  it('invalidates share links case-insensitively when caseInsensitive is enabled', () => {
+    const fileLink = createShareLink({ relPath: 'Shared/Report.txt', isDirectory: false });
+    const childLink = createShareLink({ relPath: 'Shared/Sub/Doc.txt', isDirectory: false });
+    const siblingLink = createShareLink({ relPath: 'SharedOther/Doc.txt', isDirectory: false });
+
+    // Case-sensitive mode does not match different casing
+    assert.equal(invalidateShareLinksForPath('shared/report.txt', { caseInsensitive: false }), 0);
+    assert.equal(getShareLinkById(fileLink.id).revoked, false);
+
+    // Case-insensitive mode matches exact file with different casing
+    assert.equal(invalidateShareLinksForPath('shared/report.txt', { caseInsensitive: true }), 1);
+    assert.equal(getShareLinkById(fileLink.id).revoked, true);
+    assert.equal(getShareLinkById(childLink.id).revoked, false);
+
+    // Case-insensitive mode matches descendant paths but not prefix-similar siblings
+    assert.equal(invalidateShareLinksForPath('shared', { caseInsensitive: true }), 1);
+    assert.equal(getShareLinkById(childLink.id).revoked, true);
+    assert.equal(getShareLinkById(siblingLink.id).revoked, false);
   });
 });
