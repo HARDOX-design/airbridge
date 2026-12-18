@@ -25,6 +25,7 @@ import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
 import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 import {
   shouldRefreshFolderForFileDeleted,
   shouldRefreshFolderForFilesArrived,
@@ -74,6 +75,7 @@ interface FolderBrowserProps {
 }
 
 const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
+const SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
 
 export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   folder,
@@ -95,6 +97,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   const [renameValue, setRenameValue] = useState('');
   const [isRenaming, setIsRenaming] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const { announcePolite } = useAnnouncer();
+  const hasSearchedRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -239,6 +243,32 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     const needle = trimmedQuery.toLowerCase();
     return folder.files.filter((f) => f.name.toLowerCase().includes(needle));
   }, [folder.files, trimmedQuery]);
+
+  useEffect(() => {
+    if (!trimmedQuery) {
+      if (!hasSearchedRef.current) return;
+      const timer = window.setTimeout(() => {
+        hasSearchedRef.current = false;
+        announcePolite(
+          `Search cleared. Showing all ${folder.files.length} ${folder.files.length === 1 ? 'file' : 'files'} in ${folder.name}`
+        );
+      }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
+      return () => window.clearTimeout(timer);
+    }
+
+    hasSearchedRef.current = true;
+    const timer = window.setTimeout(() => {
+      if (filteredEntries.length === 0) {
+        announcePolite(`No matching files in ${folder.name} for "${trimmedQuery}"`);
+      } else {
+        announcePolite(
+          `${filteredEntries.length} matching ${filteredEntries.length === 1 ? 'file' : 'files'} in ${folder.name}`
+        );
+      }
+    }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [trimmedQuery, filteredEntries.length, folder.files.length, folder.name, announcePolite]);
 
   const isZipDownloading = Boolean(getActiveDownload(`${folder.name}.zip`));
 

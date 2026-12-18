@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { useTheme } from '../hooks/useTheme';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverUrl } from '../utils/serverUrl';
 
@@ -179,6 +180,7 @@ function getStartup(): Promise<StartupResult> {
 
 export function ExtensionHostGate({ children }: { children: ReactNode }) {
   useTheme();
+  const { announcePolite } = useAnnouncer();
   const [state, setState] = useState<StartupResult | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [setupPath, setSetupPath] = useState<SetupPath>('host');
@@ -212,6 +214,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
     const ok = await copyToClipboard(osGuide.command);
     if (ok) {
       setCopiedCmd(true);
+      announcePolite(`Copied ${osGuide.label} setup command to clipboard`);
       window.setTimeout(() => setCopiedCmd(false), 1800);
     }
   };

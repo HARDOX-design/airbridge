@@ -20,6 +20,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
@@ -108,6 +109,7 @@ function formatErrorSentence(message: string, status: ShareErrorStatus): string 
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
+  const { announcePolite } = useAnnouncer();
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -187,6 +189,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    announcePolite('Loading shared item');
     fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -226,7 +229,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       cancelled = true;
       controller.abort();
     };
-  }, [token, retryNonce]);
+  }, [token, retryNonce, announcePolite]);
 
   // Live countdown timer and automatic expiry transition
   const expiresAt = meta?.expiresAt ?? null;
@@ -403,6 +406,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
 
         setDownloadStarted(downloadName);
+        announcePolite(
+          meta.singleUse
+            ? 'Download started. This single-use link is now used.'
+            : 'Download started'
+        );
         const linkEl = document.createElement('a');
         linkEl.href = url;
         linkEl.download = downloadName;
@@ -415,7 +423,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setIsPreflighting(false);
       }
     },
-    [buildDownloadUrl, downloadStarted, isPreflighting, meta, token]
+    [announcePolite, buildDownloadUrl, downloadStarted, isPreflighting, meta, token]
   );
 
   const decryptAndSaveWithUrl = useCallback(
@@ -688,6 +696,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setAccessToken(data.accessToken);
       }
       setVerified(true);
+      announcePolite('PIN verified. Ready to download.');
     } catch {
       setPinError('Could not verify PIN. Check your connection.');
     } finally {
@@ -1039,9 +1048,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     <button
                       type="submit"
                       disabled={verifyingPin || pinInput.length < 4}
+                      aria-busy={verifyingPin}
+                      aria-label={verifyingPin ? 'Verifying PIN' : undefined}
                       className="ab-btn ab-btn-primary h-10 px-5 shrink-0"
                     >
-                      {verifyingPin ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Unlock'}
+                      {verifyingPin ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                          <span className="sr-only">Verifying PIN</span>
+                        </>
+                      ) : (
+                        'Unlock'
+                      )}
                     </button>
                   </div>
 

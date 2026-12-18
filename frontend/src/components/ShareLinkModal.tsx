@@ -9,6 +9,7 @@ import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 
 export interface ShareLinkTarget {
   relPath: string;
@@ -52,6 +53,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   showToast,
 }) => {
   const titleId = useId();
+  const { announcePolite } = useAnnouncer();
   const hasHttps = Boolean(serverInfo?.httpsPort);
 
   const resolvedConfig = useMemo<ShareLinkModalConfig | null>(() => {
@@ -67,7 +69,6 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       !resolvedConfig.items[0].isDirectory &&
       isEncryptedPayloadFilename(resolvedConfig.items[0].name)
   );
-
   const [link, setLink] = useState<ShareLinkRecord | null>(null);
   const [expiresIn, setExpiresIn] = useState<ExpiryOption>('1h');
   const [requirePin, setRequirePin] = useState(false);
@@ -323,6 +324,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       }
       const created = (await res.json()) as ShareLinkRecord;
       syncFromLink(created);
+      if (created.requirePin && created.pin) {
+        announcePolite(`PIN protection enabled. PIN is ${created.pin.split('').join(' ')}`);
+      } else {
+        announcePolite('Share link created');
+      }
       showToast?.('Share link created');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create share link');
@@ -330,7 +336,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     } finally {
       setIsCreating(false);
     }
-  }, [resolvedConfig, expiresIn, requirePin, singleUse, autoAccept, syncFromLink, showToast]);
+  }, [announcePolite, resolvedConfig, expiresIn, requirePin, singleUse, autoAccept, syncFromLink, showToast]);
 
   const applySettings = useCallback(
     async (next: {
@@ -358,6 +364,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         requirePin,
         singleUse,
         autoAccept,
+        pin: link.pin ?? null,
       };
 
       setExpiresIn(next.expiresIn);
@@ -386,6 +393,16 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         }
         const updated = (await res.json()) as ShareLinkRecord;
         syncFromLink(updated);
+        if (next.requirePin && updated.pin) {
+          const spokenPin = updated.pin.split('').join(' ');
+          if (!previous.requirePin) {
+            announcePolite(`PIN protection enabled. PIN is ${spokenPin}`);
+          } else if (next.regeneratePin || updated.pin !== previous.pin) {
+            announcePolite(`New share PIN generated: ${spokenPin}`);
+          }
+        } else if (previous.requirePin && !next.requirePin) {
+          announcePolite('PIN protection disabled');
+        }
         if (next.regeneratePin) {
           showToast?.('Share PIN regenerated');
         } else if (next.autoAccept && !previous.autoAccept) {
@@ -403,7 +420,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         setIsUpdating(false);
       }
     },
-    [resolvedConfig, link, expiresIn, requirePin, singleUse, autoAccept, syncFromLink, showToast]
+    [announcePolite, resolvedConfig, link, expiresIn, requirePin, singleUse, autoAccept, syncFromLink, showToast]
   );
 
   const handleRetry = () => {
