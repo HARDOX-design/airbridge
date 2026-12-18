@@ -48,6 +48,21 @@ function resolvePositiveInt(value, envVar, fallback) {
   return Number.isInteger(candidate) && candidate > 0 ? candidate : fallback;
 }
 
+function buildTargetedTopLevelSet(targetedFiles, normalizeKey = normalizeTargetedFileKey) {
+  const topLevel = new Set();
+  if (!targetedFiles || targetedFiles.size === 0) return topLevel;
+  for (const key of targetedFiles.keys()) {
+    const normalizedKey = normalizeKey(key);
+    if (!normalizedKey) continue;
+    const slashIdx = normalizedKey.indexOf('/');
+    const segment = slashIdx === -1 ? normalizedKey : normalizedKey.slice(0, slashIdx);
+    if (segment) {
+      topLevel.add(segment);
+    }
+  }
+  return topLevel;
+}
+
 function createFilesRouter(options) {
   const router = express.Router();
   const {
@@ -1971,10 +1986,18 @@ function createFilesRouter(options) {
   function filterCatalogForPeer(req, records) {
     const filtered = [];
     const targetedMap = stateStore && stateStore.targetedFiles instanceof Map ? stateStore.targetedFiles : null;
+    const targetedTopLevel = targetedMap && targetedMap.size > 0
+      ? buildTargetedTopLevelSet(targetedMap, normalizeGrantTargetKey)
+      : null;
     for (let i = 0; i < records.length; i++) {
       const { item, dirStats } = records[i];
       if (item.isDirectory) {
-        if (!hasTargetedEntriesForRel(item.name)) {
+        if (!targetedTopLevel) {
+          filtered.push(item);
+          continue;
+        }
+        const normalizedDirName = normalizeGrantTargetKey(item.name);
+        if (!normalizedDirName || !targetedTopLevel.has(normalizedDirName)) {
           filtered.push(item);
           continue;
         }
@@ -3101,4 +3124,4 @@ function createFilesRouter(options) {
   return router;
 }
 
-module.exports = { createFilesRouter, MAX_BULK_DELETE_FILES };
+module.exports = { createFilesRouter, MAX_BULK_DELETE_FILES, buildTargetedTopLevelSet };

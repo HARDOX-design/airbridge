@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { performance } = require('perf_hooks');
 
 function verifyStoredZipBuffer(zipBuf, folderDir) {
   assert.ok(zipBuf.length >= 22, 'ZIP buffer too small for EOCD');
@@ -42,6 +43,8 @@ process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { app, stateStore, UPLOADS_DIR } = require('../index');
+const { buildTargetedTopLevelSet } = require('../routes/files');
+const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const {
   issueSession,
   issueDeviceToken,
@@ -400,6 +403,222 @@ describe('Shared Async Vault Catalog & Per-Request Auth Memoization', () => {
       for (let i = 0; i < 300; i++) {
         stateStore.removeTargetedFile(`hmac_folder/file_${i}.txt`);
       }
+    }
+  });
+
+  it('builds top-level targeted folder set with exact matches, nested paths, prefix boundaries, invalid keys, and Unicode NFC folding', () => {
+    const targeted = new Map([
+      ['exact_folder', { recipientIds: ['peer_alice'] }],
+      ['nested_dir/sub/secret.txt', { recipientIds: ['peer_alice'] }],
+      ['folder2/item.txt', { recipientIds: ['peer_alice'] }],
+      ['root_file.txt', { recipientIds: ['peer_alice'] }],
+      ['/leading_slash/file.txt', { recipientIds: ['peer_alice'] }],
+      ['win_dir\\sub\\file.txt', { recipientIds: ['peer_alice'] }],
+      ['MixedCase/file.txt', { recipientIds: ['peer_alice'] }],
+      ['', { recipientIds: ['peer_alice'] }],
+      ['/', { recipientIds: ['peer_alice'] }],
+      ['.', { recipientIds: ['peer_alice'] }],
+      ['..', { recipientIds: ['peer_alice'] }],
+      ['../escape/file.txt', { recipientIds: ['peer_alice'] }],
+    ]);
+
+    const sensitiveSet = buildTargetedTopLevelSet(targeted, (k) =>
+      normalizeTargetedFileKey(k, { caseInsensitive: false })
+    );
+    assert.equal(sensitiveSet.has('exact_folder'), true);
+    assert.equal(sensitiveSet.has('nested_dir'), true);
+    assert.equal(sensitiveSet.has('folder2'), true);
+    assert.equal(sensitiveSet.has('folder'), false);
+    assert.equal(sensitiveSet.has('root_file.txt'), true);
+    assert.equal(sensitiveSet.has('leading_slash'), true);
+    assert.equal(sensitiveSet.has('win_dir'), true);
+    assert.equal(sensitiveSet.has('MixedCase'), true);
+    assert.equal(sensitiveSet.has('mixedcase'), false);
+    assert.equal(sensitiveSet.has(''), false);
+    assert.equal(sensitiveSet.has('..'), false);
+    assert.equal(sensitiveSet.has('escape'), false);
+    assert.equal(sensitiveSet.has('sub'), false);
+
+    // Case-insensitive + Unicode NFC/NFD folding
+    const unicodeTargeted = new Map([
+      ['Cafe\u0301/secret.txt', { recipientIds: ['peer_alice'] }],
+      ['EXACT_DIR', { recipientIds: ['peer_alice'] }],
+    ]);
+    const insensitiveSet = buildTargetedTopLevelSet(unicodeTargeted, (k) =>
+      normalizeTargetedFileKey(k, { caseInsensitive: true })
+    );
+    const nfcLookup = normalizeTargetedFileKey('CAF\u00c9', { caseInsensitive: true });
+    assert.equal(insensitiveSet.has(nfcLookup), true);
+    assert.equal(insensitiveSet.has('exact_dir'), true);
+    assert.equal(insensitiveSet.has('caf\u00e9'), true);
+
+    // Empty / null maps return an empty Set
+    assert.equal(buildTargetedTopLevelSet(null).size, 0);
+    assert.equal(buildTargetedTopLevelSet(new Map()).size, 0);
+  });
+
+  it('filters peer GET /api/files accurately for exact folder matches, nested files, similar prefix names, and case-insensitive Unicode NFC folders', async () => {
+    const { server, baseUrl } = await createServer();
+    const origCaseInsensitive = stateStore.caseInsensitive;
+    const createdDirs = [];
+    const targetedKeys = [];
+
+    try {
+      stateStore.caseInsensitive = true;
+
+      const folderDir = path.join(UPLOADS_DIR, 'folder');
+      const folder2Dir = path.join(UPLOADS_DIR, 'folder2');
+      const nestedDir = path.join(UPLOADS_DIR, 'nested_root', 'sub', 'deep');
+      const exactDir = path.join(UPLOADS_DIR, 'exact_match_dir');
+      const unicodeDir = path.join(UPLOADS_DIR, 'caf\u00e9_nfc');
+
+      for (const dir of [folderDir, folder2Dir, nestedDir, exactDir, unicodeDir]) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      createdDirs.push(
+        folderDir,
+        folder2Dir,
+        path.join(UPLOADS_DIR, 'nested_root'),
+        exactDir,
+        unicodeDir
+      );
+
+      fs.writeFileSync(path.join(folderDir, 'public.txt'), 'folder-public');
+      fs.writeFileSync(path.join(folder2Dir, 'public.txt'), 'folder2-public');
+      fs.writeFileSync(path.join(folder2Dir, 'secret.txt'), 'folder2-alice');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'nested_root', 'public.txt'), 'nested-public');
+      fs.writeFileSync(path.join(nestedDir, 'secret.txt'), 'nested-alice');
+      fs.writeFileSync(path.join(exactDir, 'public.txt'), 'exact-public');
+      fs.writeFileSync(path.join(unicodeDir, 'public.txt'), 'unicode-public');
+      fs.writeFileSync(path.join(unicodeDir, 'secret.txt'), 'unicode-alice');
+
+      const rules = [
+        ['folder2/secret.txt', { recipientIds: ['peer_alice'] }],
+        ['nested_root/sub/deep/secret.txt', { recipientIds: ['peer_alice'] }],
+        ['exact_match_dir', { recipientIds: ['peer_alice'] }],
+        ['Cafe\u0301_NFC/secret.txt', { recipientIds: ['peer_alice'] }],
+      ];
+      for (const [k, meta] of rules) {
+        stateStore.setTargetedFile(k, meta);
+        targetedKeys.push(k);
+      }
+
+      // Invalidate catalog cache so newly created dirs are scanned with caseInsensitive=true
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'kick_prefix_cache.txt'), 'kick');
+      const kickRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: 'kick_prefix_cache.txt' }),
+      });
+      assert.equal(kickRes.status, 200);
+
+      const bobData = await fetch(`${baseUrl}/api/files`, { headers: peerHeaders('peer_bob') }).then((r) => r.json());
+      const aliceData = await fetch(`${baseUrl}/api/files`, { headers: peerHeaders('peer_alice') }).then((r) => r.json());
+
+      // Similar prefix: targeting folder2/* must not affect folder
+      assert.equal(bobData.files.find((f) => f.name === 'folder')?.fileCount, 1);
+      assert.equal(aliceData.files.find((f) => f.name === 'folder')?.fileCount, 1);
+      assert.equal(bobData.files.find((f) => f.name === 'folder2')?.fileCount, 1);
+      assert.equal(aliceData.files.find((f) => f.name === 'folder2')?.fileCount, 2);
+
+      // Nested targeted file inside nested_root/sub/deep/secret.txt
+      assert.equal(bobData.files.find((f) => f.name === 'nested_root')?.fileCount, 1);
+      assert.equal(aliceData.files.find((f) => f.name === 'nested_root')?.fileCount, 2);
+
+      // Exact folder key match without '/' still keeps public entries inside exact_match_dir visible
+      assert.equal(bobData.files.find((f) => f.name === 'exact_match_dir')?.fileCount, 1);
+      assert.equal(aliceData.files.find((f) => f.name === 'exact_match_dir')?.fileCount, 1);
+
+      // Case-insensitive Unicode NFD targeted key matches NFC folder on disk
+      assert.equal(bobData.files.find((f) => f.name === 'caf\u00e9_nfc')?.fileCount, 1);
+      assert.equal(aliceData.files.find((f) => f.name === 'caf\u00e9_nfc')?.fileCount, 2);
+    } finally {
+      for (const k of targetedKeys) {
+        stateStore.removeTargetedFile(k);
+      }
+      stateStore.caseInsensitive = origCaseInsensitive;
+      for (const dir of createdDirs) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+      }
+      await new Promise((r) => server.close(r));
+    }
+  });
+
+  it('keeps warm peer GET /api/files latency low with 500 folders and 500 targeted files', async () => {
+    const { server, baseUrl } = await createServer();
+    const origCaseInsensitive = stateStore.caseInsensitive;
+    const folderCount = 500;
+    const targetedCount = 500;
+    const createdDirs = [];
+    const targetedKeys = [];
+
+    try {
+      for (let i = 0; i < folderCount; i++) {
+        const dirName = `perf_dir_${String(i).padStart(3, '0')}`;
+        const dirPath = path.join(UPLOADS_DIR, dirName);
+        fs.mkdirSync(dirPath, { recursive: true });
+        fs.writeFileSync(path.join(dirPath, 'public.txt'), 'ok');
+        createdDirs.push(dirPath);
+      }
+
+      const targetedDir = path.join(UPLOADS_DIR, 'perf_targeted_dir');
+      fs.mkdirSync(targetedDir, { recursive: true });
+      fs.writeFileSync(path.join(targetedDir, 'public.txt'), 'public');
+      fs.writeFileSync(path.join(targetedDir, 'secret_0.txt'), 'secret');
+      createdDirs.push(targetedDir);
+
+      for (let i = 0; i < targetedCount; i++) {
+        const key = `perf_targeted_dir/secret_${i}.txt`;
+        stateStore.setTargetedFile(key, { recipientIds: ['peer_alice'] });
+        targetedKeys.push(key);
+      }
+
+      // Invalidate cache so all 501 folders are scanned into cachedFilesList
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'kick_perf_cache.txt'), 'kick');
+      const kickRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: 'kick_perf_cache.txt' }),
+      });
+      assert.equal(kickRes.status, 200);
+
+      const bobHdrs = peerHeaders('peer_bob');
+      const aliceHdrs = peerHeaders('peer_alice');
+
+      // Warm up cachedFilesList
+      const warmBob = await fetch(`${baseUrl}/api/files`, { headers: bobHdrs }).then((r) => r.json());
+      const warmAlice = await fetch(`${baseUrl}/api/files`, { headers: aliceHdrs }).then((r) => r.json());
+      assert.equal(warmBob.files.find((f) => f.name === 'perf_targeted_dir')?.fileCount, 1);
+      assert.equal(warmAlice.files.find((f) => f.name === 'perf_targeted_dir')?.fileCount, 2);
+      assert.equal(warmBob.files.find((f) => f.name === 'perf_dir_000')?.fileCount, 1);
+
+      // Measure warm peer GET /api/files latency under both caseInsensitive modes
+      for (const caseInsensitive of [false, true]) {
+        stateStore.caseInsensitive = caseInsensitive;
+        const durations = [];
+        for (let i = 0; i < 7; i++) {
+          const t0 = performance.now();
+          const res = await fetch(`${baseUrl}/api/files`, { headers: bobHdrs });
+          assert.equal(res.status, 200);
+          await res.json();
+          durations.push(performance.now() - t0);
+        }
+        durations.sort((a, b) => a - b);
+        const medianMs = durations[Math.floor(durations.length / 2)];
+        assert.ok(
+          medianMs < 50,
+          `Expected warm peer GET /api/files median latency < 50ms (caseInsensitive=${caseInsensitive}), got ${medianMs.toFixed(2)}ms`
+        );
+      }
+    } finally {
+      stateStore.caseInsensitive = origCaseInsensitive;
+      for (const key of targetedKeys) {
+        stateStore.removeTargetedFile(key);
+      }
+      for (const dir of createdDirs) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+      }
+      await new Promise((r) => server.close(r));
     }
   });
 });
