@@ -12,7 +12,6 @@ import {
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { useTabList } from '../hooks/useTabList';
 import { useTheme } from '../hooks/useTheme';
-import { useAnnouncer } from '../hooks/useAnnouncer';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverUrl } from '../utils/serverUrl';
 
@@ -182,7 +181,6 @@ function getStartup(): Promise<StartupResult> {
 
 export function ExtensionHostGate({ children }: { children: ReactNode }) {
   useTheme();
-  const { announcePolite } = useAnnouncer();
   const [state, setState] = useState<StartupResult | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [setupPath, setSetupPath] = useState<SetupPath>('host');
@@ -228,7 +226,6 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
     const ok = await copyToClipboard(osGuide.command);
     if (ok) {
       setCopiedCmd(true);
-      announcePolite(`Copied ${osGuide.label} setup command to clipboard`);
       window.setTimeout(() => setCopiedCmd(false), 1800);
     }
   };
@@ -394,6 +391,15 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                           </>
                         )}
                       </button>
+                      <span
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
+                        className="sr-only"
+                        data-testid="extension-copy-status"
+                      >
+                        {copiedCmd ? `Copied ${osGuide.label} setup command to clipboard` : ''}
+                      </span>
                     </div>
 
                     <button type="button" className="ab-btn ab-btn-primary w-full" onClick={retry}>

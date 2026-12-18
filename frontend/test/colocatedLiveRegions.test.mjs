@@ -14,34 +14,33 @@ const HARNESS_HTML = `<!doctype html>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AirBridge LiveAnnouncer Flows Harness</title>
+    <title>AirBridge Colocated Live Regions Harness</title>
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/@a11y-flows-harness"></script>
+    <script type="module" src="/@colocated-live-regions-harness"></script>
   </body>
 </html>`;
 
+// Intentionally renders every component WITHOUT LiveAnnouncerProvider to verify
+// self-contained colocated role="status" live regions.
 const HARNESS_ENTRY = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import '/src/index.css';
-import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshooterModal.tsx';
 import { ShareDownloadPage } from '/src/components/ShareDownloadPage.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { FolderBrowser } from '/src/components/FolderBrowser.tsx';
 import { ExtensionHostGate } from '/src/components/ExtensionHostGate.tsx';
 
-function A11yFlowsHarness() {
+function ColocatedLiveRegionsHarness() {
   const params = new URLSearchParams(window.location.search);
   const flow = params.get('flow') || 'diagnostics';
   const token = params.get('token') || 'tok-pin';
 
-  let content = null;
-
   if (flow === 'diagnostics') {
-    content = React.createElement(
+    return React.createElement(
       'main',
       { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
       React.createElement(NetworkTroubleshooterModal, {
@@ -63,10 +62,14 @@ function A11yFlowsHarness() {
         onOpenOnTheGo: () => {},
       })
     );
-  } else if (flow === 'share-download') {
-    content = React.createElement(ShareDownloadPage, { token });
-  } else if (flow === 'share-link') {
-    content = React.createElement(
+  }
+
+  if (flow === 'share-download') {
+    return React.createElement(ShareDownloadPage, { token });
+  }
+
+  if (flow === 'share-link') {
+    return React.createElement(
       'main',
       { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
       React.createElement(ShareLinkModal, {
@@ -84,8 +87,10 @@ function A11yFlowsHarness() {
         },
       })
     );
-  } else if (flow === 'folder-browser') {
-    content = React.createElement(
+  }
+
+  if (flow === 'folder-browser') {
+    return React.createElement(
       'main',
       { className: 'min-h-screen p-6 max-w-2xl mx-auto', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
       React.createElement('h1', { className: 'sr-only' }, 'Folder Browser'),
@@ -109,18 +114,20 @@ function A11yFlowsHarness() {
         onDecryptFile: () => {},
       })
     );
-  } else if (flow === 'extension-gate') {
-    content = React.createElement(
+  }
+
+  if (flow === 'extension-gate') {
+    return React.createElement(
       ExtensionHostGate,
       null,
       React.createElement('div', null, 'Host Ready')
     );
   }
 
-  return React.createElement(LiveAnnouncerProvider, null, content);
+  return null;
 }
 
-createRoot(document.getElementById('root')).render(React.createElement(A11yFlowsHarness));
+createRoot(document.getElementById('root')).render(React.createElement(ColocatedLiveRegionsHarness));
 `;
 
 function resolveChromiumExecutable() {
@@ -140,17 +147,16 @@ function resolveChromiumExecutable() {
   return undefined;
 }
 
-async function waitForPoliteMessage(page, expectedSubstring, timeout = 5000) {
-  const polite = page.getByTestId('live-announcer-polite');
+async function waitForStatusText(page, selector, expectedSubstring, timeout = 5000) {
   await page.waitForFunction(
-    ([selector, expected]) => {
-      const el = document.querySelector(selector);
+    ([sel, expected]) => {
+      const el = document.querySelector(sel);
       return Boolean(el && el.textContent && el.textContent.includes(expected));
     },
-    ['[data-testid="live-announcer-polite"]', expectedSubstring],
+    [selector, expectedSubstring],
     { timeout }
   );
-  return (await polite.textContent()) || '';
+  return (await page.locator(selector).first().textContent()) || '';
 }
 
 async function runAxeAudit(page, label) {
@@ -172,7 +178,7 @@ async function maybeScreenshot(page, filename) {
 }
 
 async function testNetworkTroubleshooterModal(browser, baseUrl) {
-  console.log('Testing NetworkTroubleshooterModal...');
+  console.log('Testing NetworkTroubleshooterModal (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   try {
     const page = await context.newPage();
@@ -232,27 +238,37 @@ async function testNetworkTroubleshooterModal(browser, baseUrl) {
       });
     });
 
-    await page.goto(`${baseUrl}/a11y-flows-harness.html?flow=diagnostics`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=diagnostics`, { waitUntil: 'domcontentloaded' });
 
-    const startMsg = await waitForPoliteMessage(page, 'Running network diagnostics');
-    assert.match(startMsg, /Running network diagnostics/);
+    // Verify LiveAnnouncerProvider is NOT mounted
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    // Pre-mounted role="status" container exists while diagnostics are running
+    const statusSelector = '[role="dialog"] [role="status"][aria-live="polite"][aria-atomic="true"]';
+    await page.waitForSelector(statusSelector);
+    await page.getByRole('button', { name: 'Running checks...' }).waitFor({ state: 'visible' });
+    const runningText = (await page.locator(statusSelector).first().textContent()) || '';
+    assert.ok(!runningText.includes('Completed in'), 'Status container should not show completion time while running');
 
     releaseFirstProbe();
 
-    const passMsg = await waitForPoliteMessage(page, 'All Checks Passed');
-    assert.match(passMsg, /Network diagnostics complete: All Checks Passed\. Completed in \d+\.\d{2}s\./);
+    const passText = await waitForStatusText(page, statusSelector, 'All Checks Passed');
+    assert.match(passText, /All Checks Passed/);
+    assert.match(passText, /Completed in \d+\.\d{2}s\./);
     await maybeScreenshot(page, 'a11y-network-troubleshooter.png');
     await runAxeAudit(page, 'NetworkTroubleshooterModal (pass)');
 
     mode = 'warn';
     await page.getByRole('button', { name: 'Re-run Diagnostics' }).click();
-    const warnMsg = await waitForPoliteMessage(page, 'Attention Needed');
-    assert.match(warnMsg, /Network diagnostics complete: Attention Needed \(1 warning\)\. Completed in \d+\.\d{2}s\./);
+    const warnText = await waitForStatusText(page, statusSelector, 'Attention Needed');
+    assert.match(warnText, /Attention Needed/);
+    assert.match(warnText, /Completed in \d+\.\d{2}s\./);
 
     mode = 'fail';
     await page.getByRole('button', { name: 'Re-run Diagnostics' }).click();
-    const failMsg = await waitForPoliteMessage(page, 'Issues Detected');
-    assert.match(failMsg, /Network diagnostics complete: Issues Detected \(\d+ failed\)\. Completed in \d+\.\d{2}s\./);
+    const failText = await waitForStatusText(page, statusSelector, 'Issues Detected');
+    assert.match(failText, /Issues Detected/);
+    assert.match(failText, /Completed in \d+\.\d{2}s\./);
 
     console.log('  [PASS] NetworkTroubleshooterModal');
   } finally {
@@ -261,13 +277,12 @@ async function testNetworkTroubleshooterModal(browser, baseUrl) {
 }
 
 async function testShareDownloadPage(browser, baseUrl) {
-  console.log('Testing ShareDownloadPage...');
+  console.log('Testing ShareDownloadPage (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   try {
     const page = await context.newPage();
 
     await page.addInitScript(() => {
-      // Prevent anchor click from triggering actual navigation in headless test
       HTMLAnchorElement.prototype.click = function () {};
     });
 
@@ -330,12 +345,17 @@ async function testShareDownloadPage(browser, baseUrl) {
       });
     });
 
-    await page.goto(`${baseUrl}/a11y-flows-harness.html?flow=share-download&token=tok-pin`, {
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-pin`, {
       waitUntil: 'domcontentloaded',
     });
 
-    const loadingMsg = await waitForPoliteMessage(page, 'Loading shared item');
-    assert.equal(loadingMsg, 'Loading shared item');
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    // Loading state exposes role="status" aria-live="polite"
+    const loadingStatus = page.locator('[role="status"][aria-live="polite"]');
+    await loadingStatus.waitFor({ state: 'visible' });
+    assert.match((await loadingStatus.textContent()) || '', /Loading shared link/);
+    assert.equal(await loadingStatus.locator('svg').getAttribute('aria-hidden'), 'true');
 
     releaseMeta();
 
@@ -346,6 +366,7 @@ async function testShareDownloadPage(browser, baseUrl) {
     const unlockButton = page.getByRole('button', { name: 'Unlock' });
     await unlockButton.click();
 
+    // PIN submit button retains accessible name and aria-busy="true" while verifying
     const verifyingButton = page.getByRole('button', { name: 'Verifying PIN' });
     await verifyingButton.waitFor({ state: 'visible' });
     assert.equal(await verifyingButton.getAttribute('aria-busy'), 'true');
@@ -355,12 +376,16 @@ async function testShareDownloadPage(browser, baseUrl) {
 
     releaseVerify();
 
-    const verifiedMsg = await waitForPoliteMessage(page, 'PIN verified');
-    assert.match(verifiedMsg, /PIN verified/);
+    // Download confirmation role="status" container is pre-mounted and empty before clicking Download
+    const downloadBtn = page.getByRole('button', { name: 'Download' });
+    await downloadBtn.waitFor({ state: 'visible' });
+    const downloadStatusSelector = '[data-testid="share-download-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    assert.equal(await page.locator(downloadStatusSelector).count(), 1);
+    assert.equal(((await page.locator(downloadStatusSelector).textContent()) || '').trim(), '');
 
-    await page.getByRole('button', { name: 'Download' }).click();
-    const downloadMsg = await waitForPoliteMessage(page, 'Download started');
-    assert.match(downloadMsg, /Download started.*single-use/i);
+    await downloadBtn.click();
+    const downloadText = await waitForStatusText(page, downloadStatusSelector, 'Download started');
+    assert.match(downloadText, /Download started.*single-use/i);
     await runAxeAudit(page, 'ShareDownloadPage (unlocked)');
 
     console.log('  [PASS] ShareDownloadPage');
@@ -370,7 +395,7 @@ async function testShareDownloadPage(browser, baseUrl) {
 }
 
 async function testShareLinkModal(browser, baseUrl) {
-  console.log('Testing ShareLinkModal...');
+  console.log('Testing ShareLinkModal (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   try {
     const page = await context.newPage();
@@ -434,12 +459,19 @@ async function testShareLinkModal(browser, baseUrl) {
       });
     });
 
-    await page.goto(`${baseUrl}/a11y-flows-harness.html?flow=share-link`);
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-link`);
+
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
 
     const createBtn = page.getByRole('button', { name: 'Create Share Link' });
     await createBtn.waitFor({ state: 'visible' });
+
+    // Pre-mounted role="status" element exists inside the PIN setting container before toggling
+    const pinStatusSelector = '[data-testid="share-link-pin-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    assert.equal(await page.locator(pinStatusSelector).count(), 1);
+    assert.equal(((await page.locator(pinStatusSelector).textContent()) || '').trim(), '');
+
     await createBtn.click();
-    await waitForPoliteMessage(page, 'Share link created');
 
     const pinSwitch = page.getByRole('switch', { name: 'Require 4-digit PIN' });
     await pinSwitch.waitFor({ state: 'visible' });
@@ -448,18 +480,18 @@ async function testShareLinkModal(browser, baseUrl) {
     );
 
     await pinSwitch.click();
-    const enabledMsg = await waitForPoliteMessage(page, '4 2 8 1');
-    assert.match(enabledMsg, /PIN protection enabled\. PIN is 4 2 8 1/);
+    const enabledText = await waitForStatusText(page, pinStatusSelector, '4281');
+    assert.match(enabledText, /PIN.*4281/);
     await maybeScreenshot(page, 'a11y-share-link-modal-pin.png');
     await runAxeAudit(page, 'ShareLinkModal (PIN enabled)');
 
     await page.getByRole('button', { name: 'Regenerate PIN' }).click();
-    const regenMsg = await waitForPoliteMessage(page, '9 0 3 7');
-    assert.match(regenMsg, /New share PIN generated: 9 0 3 7/);
+    const regenText = await waitForStatusText(page, pinStatusSelector, '9037');
+    assert.match(regenText, /9037/);
 
     await pinSwitch.click();
-    const disabledMsg = await waitForPoliteMessage(page, 'PIN protection disabled');
-    assert.equal(disabledMsg, 'PIN protection disabled');
+    const disabledText = await waitForStatusText(page, pinStatusSelector, 'PIN protection disabled');
+    assert.equal(disabledText, 'PIN protection disabled');
 
     console.log('  [PASS] ShareLinkModal');
   } finally {
@@ -468,35 +500,48 @@ async function testShareLinkModal(browser, baseUrl) {
 }
 
 async function testFolderBrowser(browser, baseUrl) {
-  console.log('Testing FolderBrowser...');
+  console.log('Testing FolderBrowser (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   try {
     const page = await context.newPage();
-    await page.goto(`${baseUrl}/a11y-flows-harness.html?flow=folder-browser`);
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=folder-browser`);
+
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
 
     const searchInput = page.getByLabel('Search files in ProjectDocs');
     await searchInput.waitFor({ state: 'visible' });
 
+    // Pre-mounted sr-only role="status" element exists near the search bar
+    const searchStatusSelector = '[data-testid="folder-search-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    assert.equal(await page.locator(searchStatusSelector).count(), 1);
+
+    // Metadata paragraph must NOT have aria-live
+    const metadataHasAriaLive = await page.evaluate(() => {
+      const paragraphs = Array.from(document.querySelectorAll('p'));
+      return paragraphs.some((p) => p.textContent?.includes('3 files') && p.hasAttribute('aria-live'));
+    });
+    assert.equal(metadataHasAriaLive, false, 'Metadata paragraph must not have aria-live');
+
     // No announcement on initial render
-    await page.waitForTimeout(400);
-    assert.equal((await page.getByTestId('live-announcer-polite').textContent()) || '', '');
+    await page.waitForTimeout(350);
+    assert.equal((await page.locator(searchStatusSelector).textContent()) || '', '');
 
     await searchInput.fill('report');
-    // Should be debounced at 100ms
+    // Debounced: should still be empty at 100ms
     await page.waitForTimeout(100);
-    assert.equal((await page.getByTestId('live-announcer-polite').textContent()) || '', '');
+    assert.equal((await page.locator(searchStatusSelector).textContent()) || '', '');
 
-    const matchMsg = await waitForPoliteMessage(page, '1 matching file');
-    assert.match(matchMsg, /1 matching file in ProjectDocs/);
+    const matchText = await waitForStatusText(page, searchStatusSelector, '1 matching file');
+    assert.match(matchText, /1 matching file in ProjectDocs/);
 
     await searchInput.fill('nonexistent');
-    const emptyMsg = await waitForPoliteMessage(page, 'No matching files');
-    assert.match(emptyMsg, /No matching files in ProjectDocs for "nonexistent"/);
+    const emptyText = await waitForStatusText(page, searchStatusSelector, 'No matching files');
+    assert.match(emptyText, /No matching files in ProjectDocs for "nonexistent"/);
     await runAxeAudit(page, 'FolderBrowser (no matches)');
 
     await page.getByRole('button', { name: 'Clear folder search' }).click();
-    const clearedMsg = await waitForPoliteMessage(page, 'Search cleared');
-    assert.match(clearedMsg, /Search cleared\. Showing all 3 files in ProjectDocs/);
+    const clearedText = await waitForStatusText(page, searchStatusSelector, 'Search cleared');
+    assert.match(clearedText, /Search cleared\. Showing all 3 files in ProjectDocs/);
 
     console.log('  [PASS] FolderBrowser');
   } finally {
@@ -505,7 +550,7 @@ async function testFolderBrowser(browser, baseUrl) {
 }
 
 async function testExtensionHostGate(browser, baseUrl) {
-  console.log('Testing ExtensionHostGate...');
+  console.log('Testing ExtensionHostGate (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   try {
     const page = await context.newPage();
@@ -522,19 +567,32 @@ async function testExtensionHostGate(browser, baseUrl) {
       route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'offline' }) })
     );
 
-    await page.goto(`${baseUrl}/a11y-flows-harness.html?flow=extension-gate`);
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=extension-gate`);
     await page.waitForSelector('text=Set up AirBridge', { timeout: 5000 });
+
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    // Pre-mounted sr-only role="status" element exists beside the copy button
+    const copyStatusSelector = '[data-testid="extension-copy-status"][role="status"][aria-live="polite"].sr-only';
+    assert.equal(await page.locator(copyStatusSelector).count(), 1);
+    assert.equal((await page.locator(copyStatusSelector).textContent()) || '', '');
 
     const copyBtn = page.getByRole('button', { name: /Copy .* setup command/i });
     await copyBtn.click();
-    const copiedMsg = await waitForPoliteMessage(page, 'setup command to clipboard');
-    assert.match(copiedMsg, /Copied (macOS|Windows|Linux) setup command to clipboard/);
+    const copiedText = await waitForStatusText(page, copyStatusSelector, 'setup command to clipboard');
+    assert.match(copiedText, /Copied (macOS|Windows|Linux) setup command to clipboard/);
 
     await page.getByRole('button', { name: 'Windows' }).click();
     await page.getByRole('button', { name: 'Copy Windows setup command' }).click();
-    const winCopiedMsg = await waitForPoliteMessage(page, 'Copied Windows setup command to clipboard');
-    assert.equal(winCopiedMsg, 'Copied Windows setup command to clipboard');
+    const winCopiedText = await waitForStatusText(page, copyStatusSelector, 'Copied Windows setup command to clipboard');
+    assert.equal(winCopiedText, 'Copied Windows setup command to clipboard');
     await runAxeAudit(page, 'ExtensionHostGate (setup)');
+
+    // Verify existing role="alert" error element remains intact on the Join tab
+    await page.getByRole('tab', { name: /Join a LAN host/i }).click();
+    await page.getByRole('button', { name: /Open LAN host in browser tab/i }).click();
+    const alertEl = page.locator('[role="alert"]');
+    await alertEl.waitFor({ state: 'visible' });
 
     console.log('  [PASS] ExtensionHostGate');
   } finally {
@@ -553,10 +611,10 @@ async function main() {
     },
     plugins: [
       {
-        name: 'airbridge-a11y-flows-harness',
+        name: 'airbridge-colocated-live-regions-harness',
         configureServer(devServer) {
           devServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/a11y-flows-harness.html') {
+            if (req.url && req.url.split('?')[0] === '/colocated-live-regions.html') {
               const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
@@ -566,11 +624,11 @@ async function main() {
           });
         },
         resolveId(id) {
-          if (id === '/@a11y-flows-harness') return '\0a11y-flows-harness';
+          if (id === '/@colocated-live-regions-harness') return '\0colocated-live-regions-harness';
           return null;
         },
         load(id) {
-          if (id === '\0a11y-flows-harness') return HARNESS_ENTRY;
+          if (id === '\0colocated-live-regions-harness') return HARNESS_ENTRY;
           return null;
         },
       },
@@ -600,10 +658,10 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 5 LiveAnnouncerProvider accessibility flows passed.');
+  console.log('\nAll 5 standalone colocated status live region flows passed.');
 }
 
 main().catch((err) => {
-  console.error('LiveAnnouncerProvider flows test failed:', err);
+  console.error('Colocated live regions test failed:', err);
   process.exit(1);
 });
