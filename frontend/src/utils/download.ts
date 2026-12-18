@@ -18,8 +18,90 @@ export interface DownloadStats {
   saveHint?: string;
 }
 
+export type DownloadOutcomeStatus = 'saved' | 'started_native' | 'cancelled' | 'failed';
+
+export interface DownloadResult {
+  ok: boolean;
+  status: DownloadOutcomeStatus;
+  mode?: DownloadStats['mode'];
+  durationMs?: number;
+  avgSpeedMBs?: number;
+  blobUrl?: string;
+  mimeType?: string;
+  saveHint?: string;
+  error?: string;
+  httpStatus?: number;
+}
+
 export interface DownloadOptions {
   mobileTurboParallel?: boolean;
+  signal?: AbortSignal;
+  socketSemaphore?: AsyncSemaphore;
+}
+
+const TERMINAL_DOWNLOAD_HTTP_STATUSES = new Set([401, 403, 404, 410]);
+
+export function isTerminalDownloadHttpStatus(status: number): boolean {
+  return TERMINAL_DOWNLOAD_HTTP_STATUSES.has(status);
+}
+
+export class DownloadHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'DownloadHttpError';
+    this.status = status;
+  }
+}
+
+export function createAbortError(message = 'Transfer cancelled'): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException(message, 'AbortError');
+  }
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isAbortError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      (err as { name?: string }).name === 'AbortError'
+  );
+}
+
+export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function formatHttpErrorMessage(status: number, fallback: string): string {
+  switch (status) {
+    case 401:
+      return 'Authentication required. Unlock the room and try again.';
+    case 403:
+      return 'Access denied for this file.';
+    case 404:
+      return 'File not found. It may have been removed.';
+    case 410:
+      return 'This file is no longer available or has expired.';
+    default:
+      return fallback;
+  }
 }
 
 const isMobile =
@@ -87,6 +169,7 @@ function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): n
 }
 
 const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Desktop
+const SHARED_TRANSFER_SOCKETS = isMobile ? 3 : 4; // Keep >= 2 sockets free for API calls (listing, deletion, abort)
 const MAX_QUEUED_DISK_WRITES = 3; // Bound queued SSD write slices across a transfer
 const MOBILE_PARALLEL_RANGES = 4; // Balanced parallelism for mobile Wi-Fi radios and RAM
 const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;   // 2MB threshold for mobile range fallback/turbo
@@ -106,19 +189,35 @@ function toCompressedRangeUrl(url: string): string {
     : `${ranged}${ranged.includes('?') ? '&' : '?'}compress=1`;
 }
 
-async function resolveRangedArchiveSize(url: string): Promise<{ size: number; acceptsRanges: boolean } | null> {
+async function resolveRangedArchiveSize(
+  url: string,
+  signal?: AbortSignal
+): Promise<{ size: number; acceptsRanges: boolean } | null> {
+  if (signal?.aborted) throw createAbortError();
   try {
     const rangedUrl = toCompressedRangeUrl(url);
     const res = await fetch(rangedUrl, {
       method: 'HEAD',
       headers: getAuthHeaders({ Accept: '*/*' }),
+      signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (isTerminalDownloadHttpStatus(res.status)) {
+        throw new DownloadHttpError(
+          res.status,
+          formatHttpErrorMessage(res.status, `Download failed (HTTP ${res.status})`)
+        );
+      }
+      return null;
+    }
     const len = Number(res.headers.get('content-length'));
     const acceptRanges = (res.headers.get('accept-ranges') || '').toLowerCase() === 'bytes';
     if (!Number.isFinite(len) || len <= 0 || !acceptRanges) return null;
     return { size: len, acceptsRanges: true };
-  } catch {
+  } catch (err) {
+    if (err instanceof DownloadHttpError || isAbortError(err) || signal?.aborted) {
+      throw err;
+    }
     return null;
   }
 }
@@ -144,12 +243,16 @@ async function fetchRangePartsStreamed(
   start: number,
   end: number,
   authHeaders: Record<string, string>,
-  onBytesLoaded?: (bytesInRange: number) => void
+  onBytesLoaded?: (bytesInRange: number) => void,
+  signal?: AbortSignal
 ): Promise<{ parts: Uint8Array[]; totalLength: number }> {
   let attempts = 0;
   const maxAttempts = 3;
 
   while (true) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     attempts++;
     try {
       const response = await fetch(rangedUrl, {
@@ -157,10 +260,23 @@ async function fetchRangePartsStreamed(
           ...authHeaders,
           Range: `bytes=${start}-${end}`,
         },
+        signal,
       });
 
       if (response.status !== 206) {
-        throw new Error(`Range request failed with status ${response.status}`);
+        let serverDetail = '';
+        if (isTerminalDownloadHttpStatus(response.status)) {
+          try {
+            const payload = await response.json();
+            if (payload && typeof payload.error === 'string') {
+              serverDetail = payload.error;
+            }
+          } catch {}
+        }
+        throw new DownloadHttpError(
+          response.status,
+          serverDetail || formatHttpErrorMessage(response.status, `Range request failed with status ${response.status}`)
+        );
       }
 
       const contentRange = response.headers.get('Content-Range');
@@ -177,31 +293,50 @@ async function fetchRangePartsStreamed(
         // network buffers sooner and avoiding a later range-sized allocation.
         const buffer = new Uint8Array(expectedLen);
         let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value && value.byteLength > 0) {
-            if (received + value.byteLength > expectedLen) throw new Error('Server returned too many bytes');
-            buffer.set(value, received);
-            received += value.byteLength;
-            if (onBytesLoaded) onBytesLoaded(received);
+        const onAbort = () => {
+          reader.cancel().catch(() => {});
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          while (true) {
+            if (signal?.aborted) throw createAbortError();
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              if (received + value.byteLength > expectedLen) throw new Error('Server returned too many bytes');
+              buffer.set(value, received);
+              received += value.byteLength;
+              if (onBytesLoaded) onBytesLoaded(received);
+            }
           }
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
         }
+        if (signal?.aborted) throw createAbortError();
         if (received !== expectedLen) throw new Error('Server returned an incomplete byte range');
         return { parts: [buffer], totalLength: received };
       }
 
       const buf = new Uint8Array(await response.arrayBuffer());
+      if (signal?.aborted) throw createAbortError();
       if (buf.byteLength !== expectedLen) throw new Error('Server returned an incomplete byte range');
       if (onBytesLoaded) onBytesLoaded(buf.byteLength);
       return { parts: [buf], totalLength: buf.byteLength };
     } catch (err) {
       if (onBytesLoaded) onBytesLoaded(0);
+      if (isAbortError(err) || signal?.aborted) {
+        throw createAbortError();
+      }
+      if (err instanceof DownloadHttpError && isTerminalDownloadHttpStatus(err.status)) {
+        throw err;
+      }
       console.warn(`Range ${start}-${end} attempt ${attempts} failed:`, err);
       if (attempts >= maxAttempts) {
-        throw new Error(`Failed to download range ${start}-${end} after ${maxAttempts} attempts`);
+        throw err instanceof DownloadHttpError
+          ? err
+          : new Error(`Failed to download range ${start}-${end} after ${maxAttempts} attempts`);
       }
-      await new Promise((r) => setTimeout(r, 300));
+      await sleepWithSignal(300, signal);
     }
   }
 }
@@ -258,7 +393,7 @@ function buildRanges(fileSize: number): DownloadRange[] {
 
 export class AsyncSemaphore {
   private available: number;
-  private readonly waiters: Array<() => void> = [];
+  private readonly waiters: Array<{ resolve: () => void; cleanup?: () => void }> = [];
 
   constructor(permits: number) {
     if (!Number.isInteger(permits) || permits < 1) {
@@ -267,24 +402,53 @@ export class AsyncSemaphore {
     this.available = permits;
   }
 
-  async acquire(): Promise<void> {
+  async acquire(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     if (this.available > 0) {
       this.available--;
       return;
     }
-    await new Promise<void>((resolve) => {
-      this.waiters.push(resolve);
+    await new Promise<void>((resolve, reject) => {
+      const waiter: { resolve: () => void; cleanup?: () => void } = {
+        resolve: () => {
+          waiter.cleanup?.();
+          resolve();
+        },
+      };
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.waiters.indexOf(waiter);
+          if (idx !== -1) {
+            this.waiters.splice(idx, 1);
+          }
+          reject(createAbortError());
+        };
+        waiter.cleanup = () => signal.removeEventListener('abort', onAbort);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      this.waiters.push(waiter);
     });
   }
 
   release(): void {
     const next = this.waiters.shift();
     if (next) {
-      next();
+      next.resolve();
     } else {
       this.available++;
     }
   }
+}
+
+let sharedTransferSocketSemaphore: AsyncSemaphore | null = null;
+
+export function getSharedTransferSocketSemaphore(): AsyncSemaphore {
+  if (!sharedTransferSocketSemaphore) {
+    sharedTransferSocketSemaphore = new AsyncSemaphore(SHARED_TRANSFER_SOCKETS);
+  }
+  return sharedTransferSocketSemaphore;
 }
 
 async function runParallelRangeDownloads(
@@ -296,8 +460,11 @@ async function runParallelRangeDownloads(
     totalLength: number
   ) => Promise<void> | void,
   onProgress?: (info: DownloadProgressInfo) => void,
-  transferSemaphore?: AsyncSemaphore
+  transferSemaphore?: AsyncSemaphore,
+  signal?: AbortSignal
 ): Promise<void> {
+  if (signal?.aborted) throw createAbortError();
+
   const authHeaders: Record<string, string> = getAuthHeaders({ Accept: '*/*' });
   const rangedUrl = toCompressedRangeUrl(url);
   const ranges = buildRanges(fileSize);
@@ -306,16 +473,26 @@ async function runParallelRangeDownloads(
 
   let cursor = 0;
   let aborted = false;
+  const onExternalAbort = () => {
+    aborted = true;
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
   const worker = async (): Promise<void> => {
-    while (!aborted) {
+    while (!aborted && !signal?.aborted) {
       const idx = cursor++;
       if (idx >= ranges.length) break;
       const range = ranges[idx];
-      if (transferSemaphore) {
-        await transferSemaphore.acquire();
-      }
+      let acquired = false;
       try {
-        if (aborted) break;
+        if (transferSemaphore) {
+          await transferSemaphore.acquire(signal);
+          acquired = true;
+        }
+        if (aborted || signal?.aborted) {
+          if (signal?.aborted) throw createAbortError();
+          break;
+        }
         const { parts, totalLength } = await fetchRangePartsStreamed(
           rangedUrl,
           range.start,
@@ -323,23 +500,34 @@ async function runParallelRangeDownloads(
           authHeaders,
           (loaded) => {
             emitProgress(range.index, loaded);
-          }
+          },
+          signal
         );
-        if (aborted) break;
+        if (aborted || signal?.aborted) {
+          if (signal?.aborted) throw createAbortError();
+          break;
+        }
         emitProgress(range.index, range.end - range.start + 1);
         await onRangeComplete(range, parts, totalLength);
       } catch (err) {
         aborted = true;
         throw err;
       } finally {
-        transferSemaphore?.release();
+        if (acquired) {
+          transferSemaphore?.release();
+        }
       }
     }
   };
 
-  const maxWorkers = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES;
-  const workerCount = Math.min(maxWorkers, ranges.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  try {
+    const maxWorkers = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES;
+    const workerCount = Math.min(maxWorkers, ranges.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    if (signal?.aborted) throw createAbortError();
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 /**
@@ -352,16 +540,24 @@ export async function downloadParallelToDisk(
   fileSize: number,
   onProgress?: (info: DownloadProgressInfo) => void,
   transferSemaphore?: AsyncSemaphore,
-  writeSemaphore?: AsyncSemaphore
+  writeSemaphore?: AsyncSemaphore,
+  signal?: AbortSignal
 ): Promise<boolean> {
+  if (signal?.aborted) throw createAbortError();
+
   const writable = await handle.createWritable();
   const activeWriteSemaphore = writeSemaphore ?? new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
   let writeChain: Promise<void> = Promise.resolve();
   let writeError: unknown = null;
   const queueDiskWrite = async (position: number, data: ArrayBuffer) => {
+    if (signal?.aborted) throw createAbortError();
     if (writeError) throw writeError;
     const view = new Uint8Array(data);
-    await activeWriteSemaphore.acquire();
+    await activeWriteSemaphore.acquire(signal);
+    if (signal?.aborted) {
+      activeWriteSemaphore.release();
+      throw createAbortError();
+    }
     if (writeError) {
       activeWriteSemaphore.release();
       throw writeError;
@@ -369,6 +565,11 @@ export async function downloadParallelToDisk(
     const p = (writeChain = writeChain.then(
       async () => {
         try {
+          if (signal?.aborted) {
+            const abortErr = createAbortError();
+            writeError = abortErr;
+            throw abortErr;
+          }
           await writable.write({ type: 'write', position, data: view });
         } catch (err) {
           writeError = err;
@@ -394,9 +595,11 @@ export async function downloadParallelToDisk(
       (range, parts, totalLength) =>
         queueDiskWrite(range.start, concatUint8Arrays(parts, totalLength)),
       onProgress,
-      transferSemaphore
+      transferSemaphore,
+      signal
     );
     await writeChain;
+    if (signal?.aborted) throw createAbortError();
     await writable.close();
     if (onProgress) onProgress({ percent: 100 });
     return true;
@@ -448,8 +651,11 @@ export async function getOrCreateSubdir(
  */
 async function downloadFolderDirect(
   archiveUrl: string,
-  onProgress?: (info: DownloadProgressInfo) => void
+  onProgress?: (info: DownloadProgressInfo) => void,
+  signal?: AbortSignal,
+  socketSemaphore?: AsyncSemaphore
 ): Promise<{ status: 'done' | 'cancelled' | 'unsupported'; totalBytes: number }> {
+  if (signal?.aborted) return { status: 'cancelled', totalBytes: 0 };
   if (typeof window === 'undefined' || !('showDirectoryPicker' in window)) {
     return { status: 'unsupported', totalBytes: 0 };
   }
@@ -458,14 +664,30 @@ async function downloadFolderDirect(
     ? archiveUrl.replace('/api/download-folder/', '/api/folder-manifest/')
     : archiveUrl.replace('/api/download-zip', '/api/folder-manifest');
 
-  const manifestRes = await fetch(manifestPath, { headers: getAuthHeaders({ Accept: 'application/json' }) });
+  const manifestRes = await fetch(manifestPath, {
+    headers: getAuthHeaders({ Accept: 'application/json' }),
+    signal,
+  });
   if (!manifestRes.ok) {
+    if (isTerminalDownloadHttpStatus(manifestRes.status)) {
+      let detail = '';
+      try {
+        const data = await manifestRes.json();
+        if (data && typeof data.error === 'string') detail = data.error;
+      } catch {}
+      throw new DownloadHttpError(
+        manifestRes.status,
+        detail || formatHttpErrorMessage(manifestRes.status, `Folder download failed (HTTP ${manifestRes.status})`)
+      );
+    }
     return { status: 'unsupported', totalBytes: 0 };
   }
   const manifest = await manifestRes.json() as { folderName: string; totalBytes: number; files: ManifestFile[] };
   if (!manifest || !Array.isArray(manifest.files) || manifest.files.length === 0) {
     return { status: 'unsupported', totalBytes: 0 };
   }
+
+  if (signal?.aborted) return { status: 'cancelled', totalBytes: 0 };
 
   let pickedDir: any;
   try {
@@ -475,25 +697,33 @@ async function downloadFolderDirect(
     return { status: 'unsupported', totalBytes: 0 };
   }
 
+  if (signal?.aborted) return { status: 'cancelled', totalBytes: 0 };
+
   const targetRoot = await pickedDir.getDirectoryHandle(manifest.folderName || 'AirBridge_Files', { create: true });
   const totalBytes = Math.max(1, Number(manifest.totalBytes) || 0);
   const loadedPerFile = new Float64Array(manifest.files.length);
   const emitProgress = createProgressReporter(loadedPerFile, totalBytes, onProgress);
 
   const authHeaders = getAuthHeaders({ Accept: '*/*' });
-  const transferSemaphore = new AsyncSemaphore(MAX_PARALLEL_RANGES);
+  const transferSemaphore = socketSemaphore ?? new AsyncSemaphore(MAX_PARALLEL_RANGES);
   const writeSemaphore = new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
   const dirCache = new Map<string, Promise<any>>();
   let cursor = 0;
   let aborted = false;
+  const onExternalAbort = () => {
+    aborted = true;
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
   const worker = async () => {
-    while (!aborted) {
+    while (!aborted && !signal?.aborted) {
       const idx = cursor++;
       if (idx >= manifest.files.length) break;
       const entry = manifest.files[idx];
       const segments = entry.relativePath.split('/').filter(Boolean);
       const fileName = segments.pop() || `file_${idx}`;
       try {
+        if (signal?.aborted) throw createAbortError();
         const parentDir =
           segments.length > 0 ? await getOrCreateSubdir(targetRoot, segments, dirCache) : targetRoot;
         const fileHandle = await parentDir.getFileHandle(fileName, { create: true });
@@ -507,21 +737,31 @@ async function downloadFolderDirect(
               emitProgress(idx, Math.round((p.percent / 100) * entry.size));
             },
             transferSemaphore,
-            writeSemaphore
+            writeSemaphore,
+            signal
           );
           emitProgress(idx, entry.size, true);
         } else {
           const writable = await fileHandle.createWritable();
           try {
             if (entry.size > 0) {
-              await transferSemaphore.acquire();
+              await transferSemaphore.acquire(signal);
               try {
-                const resp = await fetch(serverUrl(entry.url), { headers: authHeaders });
-                if (!resp.ok) throw new Error(`Failed to fetch ${entry.relativePath}`);
+                const resp = await fetch(serverUrl(entry.url), { headers: authHeaders, signal });
+                if (!resp.ok) {
+                  if (isTerminalDownloadHttpStatus(resp.status)) {
+                    throw new DownloadHttpError(
+                      resp.status,
+                      formatHttpErrorMessage(resp.status, `Failed to fetch ${entry.relativePath} (HTTP ${resp.status})`)
+                    );
+                  }
+                  throw new Error(`Failed to fetch ${entry.relativePath}`);
+                }
                 if (resp.body && typeof resp.body.pipeTo === 'function') {
-                  await resp.body.pipeTo(writable);
+                  await resp.body.pipeTo(writable, signal ? { signal } : undefined);
                 } else {
                   const buf = await resp.arrayBuffer();
+                  if (signal?.aborted) throw createAbortError();
                   await writable.write(buf);
                   await writable.close();
                 }
@@ -544,22 +784,30 @@ async function downloadFolderDirect(
     }
   };
 
-  const workers = Math.min(MAX_PARALLEL_RANGES, manifest.files.length);
-  await Promise.all(Array.from({ length: workers }, () => worker()));
-  if (onProgress) onProgress({ percent: 100 });
-  return { status: 'done', totalBytes: manifest.totalBytes };
+  try {
+    const workers = Math.min(MAX_PARALLEL_RANGES, manifest.files.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+    if (signal?.aborted) return { status: 'cancelled', totalBytes: 0 };
+    if (onProgress) onProgress({ percent: 100 });
+    return { status: 'done', totalBytes: manifest.totalBytes };
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 /**
- * Downloads a file using 6 parallel HTTP Range sockets with lossless range compression
+ * Downloads a file using parallel HTTP Range sockets with lossless range compression
  * and incremental per-range Blob slicing (freeing raw Uint8Arrays immediately).
  */
 async function downloadFileParallel(
   url: string,
   filename: string,
   fileSize: number,
-  onProgress?: (info: DownloadProgressInfo) => void
+  onProgress?: (info: DownloadProgressInfo) => void,
+  signal?: AbortSignal,
+  socketSemaphore?: AsyncSemaphore
 ): Promise<{ blobUrl: string; mimeType: string } | null> {
+  if (signal?.aborted) throw createAbortError();
   const rangeBlobs: Blob[] = [];
 
   await runParallelRangeDownloads(
@@ -568,8 +816,12 @@ async function downloadFileParallel(
     (range, parts) => {
       rangeBlobs[range.index] = new Blob(parts as unknown as BlobPart[]);
     },
-    onProgress
+    onProgress,
+    socketSemaphore,
+    signal
   );
+
+  if (signal?.aborted) throw createAbortError();
 
   const mimeType = getMimeTypeForFilename(filename);
   const blob = new Blob(rangeBlobs, { type: mimeType });
@@ -604,12 +856,8 @@ function triggerNativeDownload(
 }
 
 /**
- * Resilient high-throughput multi-tier file downloader:
- * - Same-host loopback: native browser C++ streaming directly to OS storage (zero JS heap).
- * - Mobile (2MB-256MB): 6-channel parallel compressed range acceleration + incremental Blobs.
- * - Desktop LAN >= 256MB (with File System Access API): 6-channel parallel compressed range writes to disk.
- * - Desktop LAN (4MB-768MB): 6-channel parallel compressed range acceleration with live MB/s progress.
- * - Folders, ZIP archives & massive HTTP fallbacks: selective lossless DEFLATE ZIP / native stream.
+ * Resilient high-throughput multi-tier file downloader with AbortSignal cancellation
+ * and structured DownloadResult outcomes.
  */
 export async function downloadFileSafely(
   path: string,
@@ -618,27 +866,43 @@ export async function downloadFileSafely(
   onProgress?: (info: DownloadProgressInfo) => void,
   onComplete?: (stats: DownloadStats) => void,
   options?: DownloadOptions
-): Promise<boolean> {
+): Promise<DownloadResult> {
+  const signal = options?.signal;
+  const socketSemaphore = options?.socketSemaphore;
+
+  if (signal?.aborted) {
+    return { ok: false, status: 'cancelled' };
+  }
+
   const startedAt = performance.now();
-  const reportDone = (
+  const buildStats = (
     mode: DownloadStats['mode'],
-    extra?: { blobUrl?: string; mimeType?: string; saveHint?: string }
-  ) => {
-    if (!onComplete) return;
+    extra?: { blobUrl?: string; mimeType?: string; saveHint?: string; totalBytes?: number }
+  ): DownloadStats => {
     const durationMs = Math.max(1, performance.now() - startedAt);
     const secs = durationMs / 1000;
+    const bytesForSpeed = extra?.totalBytes ?? fileSize;
     const avgSpeedMBs =
-      mode !== 'native' && fileSize && fileSize > 0
-        ? parseFloat((fileSize / (1024 * 1024 * secs)).toFixed(1))
+      mode !== 'native' && bytesForSpeed && bytesForSpeed > 0
+        ? parseFloat((bytesForSpeed / (1024 * 1024 * secs)).toFixed(1))
         : undefined;
-    onComplete({
+    return {
       durationMs,
       avgSpeedMBs,
       mode,
       blobUrl: extra?.blobUrl,
       mimeType: extra?.mimeType,
       saveHint: extra?.saveHint,
-    });
+    };
+  };
+
+  const reportDone = (
+    mode: DownloadStats['mode'],
+    extra?: { blobUrl?: string; mimeType?: string; saveHint?: string; totalBytes?: number }
+  ): DownloadStats => {
+    const stats = buildStats(mode, extra);
+    onComplete?.(stats);
+    return stats;
   };
 
   const url = serverUrl(path);
@@ -647,9 +911,16 @@ export async function downloadFileSafely(
 
   // On Same-Host Loopback: native browser C++ streaming runs directly at >1.3 GB/s without JS copies.
   if (isLoopbackServer()) {
-    const ok = triggerNativeDownload(authedUrl, filename);
-    if (ok) reportDone('native');
-    return ok;
+    const saveHint = isMobile ? getMobileSaveHint() : 'Browser Downloads folder';
+    triggerNativeDownload(authedUrl, filename);
+    const stats = reportDone('native', { saveHint });
+    return {
+      ok: true,
+      status: 'started_native',
+      mode: 'native',
+      durationMs: stats.durationMs,
+      saveHint,
+    };
   }
 
   const isSingleFileUrl = url.includes('/api/files/');
@@ -667,14 +938,24 @@ export async function downloadFileSafely(
     (!fileSize || (fileSize >= MOBILE_PARALLEL_MIN_SIZE && fileSize <= MOBILE_MAX_BLOB_SIZE));
 
   if (isMobile && !wantsMobileParallel) {
-    const ok = triggerNativeDownload(authedUrl, filename);
-    if (ok) reportDone('native', { saveHint: getMobileSaveHint() });
-    return ok;
+    const saveHint = getMobileSaveHint();
+    triggerNativeDownload(authedUrl, filename);
+    const stats = reportDone('native', { saveHint });
+    return {
+      ok: true,
+      status: 'started_native',
+      mode: 'native',
+      durationMs: stats.durationMs,
+      saveHint,
+    };
   }
 
   // Refresh short-lived scoped dlToken for non-synchronous fallback paths if needed
   if (!dlToken) {
     const freshDlToken = await ensureDownloadToken();
+    if (signal?.aborted) {
+      return { ok: false, status: 'cancelled' };
+    }
     if (freshDlToken) {
       authedUrl = appendAuthQueryParams(authedUrl);
     }
@@ -683,28 +964,59 @@ export async function downloadFileSafely(
   // Desktop LocalSend-style fast path for folders: write files directly to a chosen directory with zero ZIP overhead
   if (isArchiveUrl && !isMobile && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
     try {
-      const directRes = await withTransferGuard(() => downloadFolderDirect(url, onProgress));
+      const directRes = await withTransferGuard(() =>
+        downloadFolderDirect(url, onProgress, signal, socketSemaphore)
+      );
       if (directRes.status === 'done') {
-        if (onComplete) {
-          const durationMs = Math.max(1, performance.now() - startedAt);
-          const avgSpeedMBs = directRes.totalBytes > 0
-            ? parseFloat((directRes.totalBytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
-            : undefined;
-          onComplete({ durationMs, avgSpeedMBs, mode: 'disk', saveHint: 'Selected folder on your computer' });
-        }
-        return true;
+        const saveHint = 'Selected folder on your computer';
+        const stats = reportDone('disk', { saveHint, totalBytes: directRes.totalBytes });
+        return {
+          ok: true,
+          status: 'saved',
+          mode: 'disk',
+          durationMs: stats.durationMs,
+          avgSpeedMBs: stats.avgSpeedMBs,
+          saveHint,
+        };
       }
-      if (directRes.status === 'cancelled') return true;
+      if (directRes.status === 'cancelled') {
+        return { ok: false, status: 'cancelled' };
+      }
     } catch (directErr) {
+      if (isAbortError(directErr) || signal?.aborted) {
+        return { ok: false, status: 'cancelled' };
+      }
+      if (directErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(directErr.status)) {
+        return {
+          ok: false,
+          status: 'failed',
+          httpStatus: directErr.status,
+          error: directErr.message,
+        };
+      }
       console.warn('Direct folder download failed, falling back to ZIP:', directErr);
     }
   }
 
   if (isArchiveUrl && (!fileSize || fileSize >= MOBILE_PARALLEL_MIN_SIZE)) {
-    const probed = await resolveRangedArchiveSize(url);
-    if (probed) {
-      rangedTargetSize = probed.size;
-      archiveRangeReady = true;
+    try {
+      const probed = await resolveRangedArchiveSize(url, signal);
+      if (probed) {
+        rangedTargetSize = probed.size;
+        archiveRangeReady = true;
+      }
+    } catch (probeErr) {
+      if (isAbortError(probeErr) || signal?.aborted) {
+        return { ok: false, status: 'cancelled' };
+      }
+      if (probeErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(probeErr.status)) {
+        return {
+          ok: false,
+          status: 'failed',
+          httpStatus: probeErr.status,
+          error: probeErr.message,
+        };
+      }
     }
   }
   const supportsParallel = isSingleFileUrl || (isArchiveUrl && archiveRangeReady);
@@ -718,26 +1030,57 @@ export async function downloadFileSafely(
     ) {
       try {
         const result = await withTransferGuard(() =>
-          downloadFileParallel(url, filename, rangedTargetSize!, onProgress)
+          downloadFileParallel(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
         );
         if (result) {
-          reportDone('parallel', {
+          const saveHint = getMobileSaveHint();
+          const stats = reportDone('parallel', {
             blobUrl: result.blobUrl,
             mimeType: result.mimeType,
-            saveHint: getMobileSaveHint(),
+            saveHint,
           });
-          return true;
+          return {
+            ok: true,
+            status: 'saved',
+            mode: 'parallel',
+            durationMs: stats.durationMs,
+            avgSpeedMBs: stats.avgSpeedMBs,
+            blobUrl: result.blobUrl,
+            mimeType: result.mimeType,
+            saveHint,
+          };
         }
       } catch (mobileParallelErr) {
+        if (isAbortError(mobileParallelErr) || signal?.aborted) {
+          return { ok: false, status: 'cancelled' };
+        }
+        if (mobileParallelErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileParallelErr.status)) {
+          return {
+            ok: false,
+            status: 'failed',
+            httpStatus: mobileParallelErr.status,
+            error: mobileParallelErr.message,
+          };
+        }
         console.warn('Mobile parallel download failed, falling back to OS download manager:', mobileParallelErr);
       }
     }
-    const ok = triggerNativeDownload(authedUrl, filename);
-    if (ok) reportDone('native', { saveHint: getMobileSaveHint() });
-    return ok;
+    if (signal?.aborted) {
+      return { ok: false, status: 'cancelled' };
+    }
+    const saveHint = getMobileSaveHint();
+    triggerNativeDownload(authedUrl, filename);
+    const stats = reportDone('native', { saveHint });
+    return {
+      ok: true,
+      status: 'started_native',
+      mode: 'native',
+      durationMs: stats.durationMs,
+      saveHint,
+    };
   }
 
-  // Tier 1 (Desktop LAN >= 64MB): 6-channel parallel writes directly to disk via File System Access API
+  // Tier 1 (Desktop LAN >= 64MB): parallel writes directly to disk via File System Access API
   if (
     typeof window !== 'undefined' &&
     'showSaveFilePicker' in window &&
@@ -749,20 +1092,41 @@ export async function downloadFileSafely(
       const handle = await (window as any).showSaveFilePicker({
         suggestedName: filename,
       });
+      if (signal?.aborted) {
+        return { ok: false, status: 'cancelled' };
+      }
       const ok = await withTransferGuard(() =>
-        downloadParallelToDisk(url, handle, rangedTargetSize!, onProgress)
+        downloadParallelToDisk(url, handle, rangedTargetSize!, onProgress, socketSemaphore, undefined, signal)
       );
       if (ok) {
-        reportDone('disk', { saveHint: 'Selected file location on disk' });
-        return true;
+        const saveHint = 'Selected file location on disk';
+        const stats = reportDone('disk', { saveHint });
+        return {
+          ok: true,
+          status: 'saved',
+          mode: 'disk',
+          durationMs: stats.durationMs,
+          avgSpeedMBs: stats.avgSpeedMBs,
+          saveHint,
+        };
       }
     } catch (pickerErr: any) {
-      if (pickerErr?.name === 'AbortError') return true;
+      if (isAbortError(pickerErr) || signal?.aborted) {
+        return { ok: false, status: 'cancelled' };
+      }
+      if (pickerErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(pickerErr.status)) {
+        return {
+          ok: false,
+          status: 'failed',
+          httpStatus: pickerErr.status,
+          error: pickerErr.message,
+        };
+      }
       console.warn('Parallel disk write failed, falling back:', pickerErr);
     }
   }
 
-  // Tier 2 (Desktop LAN 4MB - 768MB): 6-channel parallel range acceleration with incremental Blobs
+  // Tier 2 (Desktop LAN 4MB - 768MB): parallel range acceleration with incremental Blobs
   if (
     rangedTargetSize &&
     rangedTargetSize >= DESKTOP_PARALLEL_MIN_SIZE &&
@@ -771,29 +1135,65 @@ export async function downloadFileSafely(
   ) {
     try {
       const result = await withTransferGuard(() =>
-        downloadFileParallel(url, filename, rangedTargetSize!, onProgress)
+        downloadFileParallel(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
       );
       if (result) {
-        reportDone('parallel', {
+        const saveHint = 'Downloads folder';
+        const stats = reportDone('parallel', {
           blobUrl: result.blobUrl,
           mimeType: result.mimeType,
-          saveHint: 'Downloads folder',
+          saveHint,
         });
-        return true;
+        return {
+          ok: true,
+          status: 'saved',
+          mode: 'parallel',
+          durationMs: stats.durationMs,
+          avgSpeedMBs: stats.avgSpeedMBs,
+          blobUrl: result.blobUrl,
+          mimeType: result.mimeType,
+          saveHint,
+        };
       }
     } catch (parallelErr) {
+      if (isAbortError(parallelErr) || signal?.aborted) {
+        return { ok: false, status: 'cancelled' };
+      }
+      if (parallelErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(parallelErr.status)) {
+        return {
+          ok: false,
+          status: 'failed',
+          httpStatus: parallelErr.status,
+          error: parallelErr.message,
+        };
+      }
       console.warn('Parallel range download failed, falling back:', parallelErr);
     }
   }
 
+  if (signal?.aborted) {
+    return { ok: false, status: 'cancelled' };
+  }
+
   // Tier 3: Direct Native Browser Stream
   try {
-    const ok = triggerNativeDownload(authedUrl, filename);
-    if (ok) reportDone('native', { saveHint: 'Downloads folder' });
-    return ok;
-  } catch (linkErr) {
+    const saveHint = 'Browser Downloads folder';
+    triggerNativeDownload(authedUrl, filename);
+    const stats = reportDone('native', { saveHint });
+    return {
+      ok: true,
+      status: 'started_native',
+      mode: 'native',
+      durationMs: stats.durationMs,
+      saveHint,
+    };
+  } catch (linkErr: any) {
     console.error('All download mechanisms failed:', linkErr);
-    return false;
+    return {
+      ok: false,
+      status: 'failed',
+      error: linkErr?.message || 'Download failed',
+    };
   }
 }
 
@@ -805,46 +1205,88 @@ export async function downloadBatchZipSafely(
   relativePaths: string[],
   filename: string,
   estimatedBytes?: number,
-  onComplete?: (stats: DownloadStats) => void
-): Promise<boolean> {
-  const cleanPaths = relativePaths.filter((p) => typeof p === 'string' && p.trim().length > 0);
-  if (cleanPaths.length === 0) return false;
-
-  const startedAt = performance.now();
-  const res = await fetch(serverUrl('/api/download-batch-zip'), {
-    method: 'POST',
-    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({
-      paths: cleanPaths,
-      filename,
-    }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`Batch archive download failed (${res.status})`);
+  onComplete?: (stats: DownloadStats) => void,
+  options?: { signal?: AbortSignal }
+): Promise<DownloadResult> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return { ok: false, status: 'cancelled' };
   }
 
-  const blob = await res.blob();
-  const blobUrl = window.URL.createObjectURL(blob);
-  const ok = triggerNativeDownload(blobUrl, filename, 120000, () => {
-    try { window.URL.revokeObjectURL(blobUrl); } catch {}
-  });
+  const cleanPaths = relativePaths.filter((p) => typeof p === 'string' && p.trim().length > 0);
+  if (cleanPaths.length === 0) {
+    return { ok: false, status: 'failed', error: 'No files selected for batch archive' };
+  }
 
-  if (ok && onComplete) {
+  const startedAt = performance.now();
+  try {
+    const res = await fetch(serverUrl('/api/download-batch-zip'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        paths: cleanPaths,
+        filename,
+      }),
+      signal,
+    });
+
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const data = await res.json();
+        if (data && typeof data.error === 'string') detail = data.error;
+      } catch {}
+      return {
+        ok: false,
+        status: 'failed',
+        httpStatus: res.status,
+        error: detail || formatHttpErrorMessage(res.status, `Batch archive download failed (${res.status})`),
+      };
+    }
+
+    const blob = await res.blob();
+    if (signal?.aborted) {
+      return { ok: false, status: 'cancelled' };
+    }
+
+    const blobUrl = window.URL.createObjectURL(blob);
+    triggerNativeDownload(blobUrl, filename, 120000, () => {
+      try { window.URL.revokeObjectURL(blobUrl); } catch {}
+    });
+
     const durationMs = Math.max(1, performance.now() - startedAt);
     const bytes = blob.size || estimatedBytes || 0;
     const avgSpeedMBs = bytes > 0
       ? parseFloat((bytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
       : undefined;
-    onComplete({
+    const saveHint = getMobileSaveHint();
+    onComplete?.({
       durationMs,
       avgSpeedMBs,
-      mode: 'native',
+      mode: 'parallel',
       blobUrl,
       mimeType: 'application/zip',
-      saveHint: getMobileSaveHint(),
+      saveHint,
     });
-  }
 
-  return ok;
+    return {
+      ok: true,
+      status: 'saved',
+      mode: 'parallel',
+      durationMs,
+      avgSpeedMBs,
+      blobUrl,
+      mimeType: 'application/zip',
+      saveHint,
+    };
+  } catch (err: any) {
+    if (isAbortError(err) || signal?.aborted) {
+      return { ok: false, status: 'cancelled' };
+    }
+    return {
+      ok: false,
+      status: 'failed',
+      error: err?.message || 'Batch archive download failed',
+    };
+  }
 }

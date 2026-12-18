@@ -18,7 +18,7 @@ import { InteractiveSurface } from './InteractiveSurface';
 import { isPreviewableFile } from './FilePreviewModal';
 import { getAuthHeaders } from '../utils/device';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
-import type { DownloadProgressInfo } from '../utils/download';
+import type { TransferJob } from '../utils/transferManager';
 import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
 import {
@@ -56,8 +56,7 @@ function getFileTypeLabel(name: string): string {
 
 interface FolderBrowserProps {
   folder: OpenedFolderState;
-  downloadingName: string | null;
-  downloadProgress: DownloadProgressInfo | null;
+  getActiveDownload: (trackingKey: string) => TransferJob | undefined;
   localDownloadTimings: Record<string, TransferTimingRecord>;
   onBack: () => void;
   onUpdateFolder: (updater: (prev: OpenedFolderState | null) => OpenedFolderState | null) => void;
@@ -71,8 +70,7 @@ const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
 
 export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   folder,
-  downloadingName,
-  downloadProgress,
+  getActiveDownload,
   localDownloadTimings,
   onBack,
   onUpdateFolder,
@@ -209,7 +207,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     return folder.files.filter((f) => f.name.toLowerCase().includes(needle));
   }, [folder.files, trimmedQuery]);
 
-  const isZipDownloading = downloadingName === `${folder.name}.zip`;
+  const isZipDownloading = Boolean(getActiveDownload(`${folder.name}.zip`));
 
   return (
     <div className="space-y-3" data-testid="folder-browser">
@@ -343,7 +341,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             const trackingKey = `${folder.name}/${entry.name}`;
             const canPreview = isPreviewableFile(leafName, false);
             const typeLabel = getFileTypeLabel(leafName);
-            const isEntryDownloading = downloadingName === trackingKey;
+            const activeEntryDownload = getActiveDownload(trackingKey);
+            const isEntryDownloading = Boolean(activeEntryDownload);
             const timing = localDownloadTimings[trackingKey];
 
             return (
@@ -434,9 +433,11 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                   >
                     {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                     <span>
-                      {isEntryDownloading && downloadProgress
-                        ? `${downloadProgress.percent}%`
-                        : 'Save'}
+                      {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
+                        ? `${Math.round(activeEntryDownload.percent)}%`
+                        : isEntryDownloading
+                          ? 'Queued'
+                          : 'Save'}
                     </span>
                   </button>
                 </div>

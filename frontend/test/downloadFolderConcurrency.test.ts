@@ -287,7 +287,7 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
 
     let completedMode: string | undefined;
     let lastPercent = 0;
-    const ok = await downloadMod.downloadFileSafely(
+    const res = await downloadMod.downloadFileSafely(
       '/api/download-folder/LargeFolder',
       'LargeFolder.zip',
       manifest.totalBytes,
@@ -299,7 +299,8 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       }
     );
 
-    assert.equal(ok, true);
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'saved');
     assert.equal(completedMode, 'disk');
     assert.equal(lastPercent, 100);
     assert.equal(filesCreated.length, fileCount);
@@ -434,8 +435,9 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       } as unknown as Response;
     }) as typeof fetch;
 
-    const ok = await downloadMod.downloadFileSafely('/api/download-folder/MixedFolder', 'MixedFolder.zip');
-    assert.equal(ok, true);
+    const res = await downloadMod.downloadFileSafely('/api/download-folder/MixedFolder', 'MixedFolder.zip');
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'saved');
     assert.equal(filesCreated.length, manifestFiles.length);
     assert.ok(peakHttp <= 6, `Expected peakHttp <= 6 across mixed files, got ${peakHttp}`);
     assert.equal(activeHttp, 0);
@@ -512,8 +514,9 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       }
     }) as typeof fetch;
 
-    const ok = await downloadMod.downloadFileSafely('/api/download-folder/DeepProject', 'DeepProject.zip');
-    assert.equal(ok, true);
+    const res = await downloadMod.downloadFileSafely('/api/download-folder/DeepProject', 'DeepProject.zip');
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'saved');
     assert.equal(filesCreated.length, 1000);
     assert.equal(dirStats.subdirCalls, 82, `Expected exactly 82 getDirectoryHandle calls, got ${dirStats.subdirCalls}`);
     assert.equal(dirStats.concurrentRaces, 0, `Expected 0 concurrent creation races, got ${dirStats.concurrentRaces}`);
@@ -715,7 +718,7 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
 
     let finalPercent = 0;
     let mode: string | undefined;
-    const ok = await downloadMod.downloadFileSafely(
+    const res = await downloadMod.downloadFileSafely(
       '/api/files/movie.bin',
       'movie.bin',
       FILE_SIZE,
@@ -727,7 +730,8 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       }
     );
 
-    assert.equal(ok, true);
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'saved');
     assert.equal(mode, 'disk');
     assert.equal(finalPercent, 100);
     assert.equal(fileHandle.writable.closed, true);

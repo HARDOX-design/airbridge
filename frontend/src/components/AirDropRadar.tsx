@@ -1,10 +1,8 @@
 import React, { useState, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
-import type { UploadProgressInfo } from '../utils/chunkedUpload';
 import { isWebCryptoAvailable } from '../utils/e2ee';
-import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
+import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import {
   M3PhotosIcon,
   M3CameraIcon,
@@ -23,9 +21,6 @@ interface AirDropRadarProps {
   isAndroid: boolean;
   isWindows?: boolean;
   deviceName: string;
-  isUploading?: boolean;
-  uploadProgress?: number;
-  uploadProgressInfo?: UploadProgressInfo | null;
   lastUploadSummary?: {
     label: string;
     totalBytes: number;
@@ -55,9 +50,6 @@ interface AirDropRadarProps {
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   devices,
   myDeviceId,
-  isUploading = false,
-  uploadProgress = 0,
-  uploadProgressInfo = null,
   lastUploadSummary = null,
   selectedTargetIds = [],
   onToggleTargetDevice,
@@ -187,67 +179,6 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         }`}
         style={{ border: `1.5px dashed ${isDraggingStage ? 'var(--accent)' : 'var(--border)'}` }}
       >
-        {/* Upload Progress Overlay */}
-        <AnimatePresence>
-          {isUploading && (
-            <motion.div
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(Math.min(100, Math.max(0, uploadProgress)))}
-              aria-valuetext={`${Math.round(uploadProgress)}%${uploadProgressInfo?.currentFileName ? ` — ${uploadProgressInfo.currentFileName}` : ''}${uploadProgressInfo?.totalFiles && uploadProgressInfo.totalFiles > 1 ? `, file ${uploadProgressInfo.fileIndex} of ${uploadProgressInfo.totalFiles}` : ''}`}
-              aria-label={uploadProgressInfo?.currentFileName ? `Uploading ${uploadProgressInfo.currentFileName}` : 'File upload progress'}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="absolute inset-0 z-10 rounded-2xl flex flex-col items-center justify-center gap-3"
-              style={{ background: 'var(--surface)' }}
-            >
-              <div className="relative w-16 h-16">
-                <svg className="w-16 h-16 -rotate-90" aria-hidden="true">
-                  <circle cx="32" cy="32" r="28" stroke="var(--border)" strokeWidth="3" fill="none" />
-                  <circle
-                    cx="32"
-                    cy="32"
-                    r="28"
-                    stroke="var(--accent)"
-                    strokeWidth="3"
-                    fill="none"
-                    strokeDasharray={175.9}
-                    strokeDashoffset={175.9 - (175.9 * uploadProgress) / 100}
-                    strokeLinecap="round"
-                    className="transition-[stroke-dashoffset] duration-200"
-                  />
-                </svg>
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <span className="text-sm font-bold font-mono" style={{ color: 'var(--accent)' }}>
-                    {uploadProgress}%
-                  </span>
-                </div>
-              </div>
-              <div className="text-center px-6">
-                <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {uploadProgressInfo?.currentFileName ? `Sending ${uploadProgressInfo.currentFileName}` : 'Sending...'}
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-1 text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                  {uploadProgressInfo?.totalFiles && uploadProgressInfo.totalFiles > 1 && (
-                    <span>{uploadProgressInfo.fileIndex}/{uploadProgressInfo.totalFiles} files</span>
-                  )}
-                  {uploadProgressInfo?.elapsedSecs !== undefined && (
-                    <span>{formatSecondsCompact(uploadProgressInfo.elapsedSecs)} elapsed</span>
-                  )}
-                  {uploadProgressInfo?.speedMBs !== undefined && uploadProgressInfo.speedMBs > 0 && (
-                    <span style={{ color: 'var(--success)' }}>{uploadProgressInfo.speedMBs} MB/s</span>
-                  )}
-                  {uploadProgressInfo?.etaSecs !== undefined && uploadProgressInfo.etaSecs > 0.3 && (
-                    <span>~{formatSecondsCompact(uploadProgressInfo.etaSecs)} left</span>
-                  )}
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
         <div className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}>
           <div
             className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mb-4 sm:mb-5"
@@ -346,7 +277,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             </div>
           )}
 
-          {!isUploading && lastUploadSummary && (
+          {lastUploadSummary && (
             <div
               className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono tabular-nums"
               style={{
