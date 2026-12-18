@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
-import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
@@ -12,13 +12,10 @@ interface DeviceRemoteToolsProps {
   isConnected: boolean;
   devices: ConnectedDevice[];
   myDeviceId?: string;
-  chatMessages: ChatMessage[];
   serverInfo?: ServerInfo | null;
   onRingPhone: () => void;
   onPingMac: () => void;
-  onSendMessage: (text: string) => void;
   showToast: (msg: string) => void;
-  onOpenChat?: () => void;
   onOpenPairing?: () => void;
   onOpenDiagnostics?: () => void;
 }

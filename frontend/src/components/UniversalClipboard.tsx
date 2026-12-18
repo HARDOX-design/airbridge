@@ -15,7 +15,6 @@ interface UniversalClipboardProps {
   onSendClipboard: (text: string) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onClearClipboard?: () => Promise<boolean> | void;
-  isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
   hostLabel?: string;

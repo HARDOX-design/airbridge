@@ -23,7 +23,6 @@ interface PeerChatProps {
   isHost?: boolean;
   showToast: (msg: string) => void;
   isMac: boolean;
-  isAndroid: boolean;
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
   initialDraft?: string;

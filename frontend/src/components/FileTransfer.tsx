@@ -80,7 +80,6 @@ export interface TransferTimingRecord {
 }
 
 interface FileTransferProps {
-  isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
@@ -88,7 +87,6 @@ interface FileTransferProps {
   onOptimisticRemove: (names: string | string[]) => void;
   onRefreshFiles: () => void;
   transferTimings?: Record<string, TransferTimingRecord>;
-  onRecordTiming?: (name: string, timing: TransferTimingRecord) => void;
   autoReceiveDrops: boolean;
   onToggleAutoReceiveDrops: () => void;
   mobileTurboParallel: boolean;
@@ -98,7 +96,6 @@ interface FileTransferProps {
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
-  companionDeck?: React.ReactNode;
 }
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';

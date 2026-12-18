@@ -57,9 +57,6 @@ interface HeaderProps {
   myDeviceId?: string;
   serverInfo: ServerInfo | null;
   deviceName: string;
-  isAndroid: boolean;
-  isMac: boolean;
-  isWindows?: boolean;
   officeSecurityEnabled?: boolean;
   officePin?: string;
   roomSettings: RoomSettings;

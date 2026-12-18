@@ -55,8 +55,6 @@ function ContrastHarness() {
       onClose: () => {},
       deferredPrompt: mode === 'install' ? {} : null,
       onInstallPwa: () => {},
-      isAndroid: false,
-      isMac: true,
     })
   );
 }

@@ -130,7 +130,6 @@ function ScrollableHarness() {
           },
         ],
         onSendClipboard: () => true,
-        isAndroid: false,
         isMac: true,
         isHost: true,
         showToast: () => {},
