@@ -359,4 +359,374 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('does not delete another client fallback chunk_*.tmp file when aborting fileId "chunk"', async () => {
+    const server = createLoopbackAwareServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+
+    try {
+      // 1. Live out-of-order multipart upload from Client A while Client B aborts fileId="chunk"
+      const boundary = '----AirBridgeOutOfOrder' + Math.random().toString(16).slice(2);
+      const chunkPayload = Buffer.from('HELLO_FALLBACK_CHUNK');
+      const chunkPart = Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="chunk"; filename="out-of-order.bin"\r\n` +
+          `Content-Type: application/octet-stream\r\n\r\n`
+        ),
+        chunkPayload,
+        Buffer.from('\r\n'),
+      ]);
+      const fields = {
+        fileId: 'victim_out_of_order_01',
+        chunkIndex: '0',
+        totalChunks: '1',
+        chunkSize: String(chunkPayload.length),
+        filename: 'out-of-order.bin',
+        relativePath: 'out-of-order.bin',
+        fileSize: String(chunkPayload.length),
+      };
+      const trailingParts = [];
+      for (const [name, value] of Object.entries(fields)) {
+        trailingParts.push(Buffer.from(
+          `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
+          `${value}\r\n`
+        ));
+      }
+      trailingParts.push(Buffer.from(`--${boundary}--\r\n`));
+      const metadataPart = Buffer.concat(trailingParts);
+      const totalLength = chunkPart.length + metadataPart.length;
+
+      fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true });
+
+      const clientAResponsePromise = new Promise((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/api/upload-parallel',
+          headers: {
+            ...peerHeaders('dev_victim_a'),
+            'Content-Type': `multipart/form-data; boundary=${boundary}`,
+            'Content-Length': String(totalLength),
+          },
+        }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            let json = null;
+            try { json = JSON.parse(text); } catch (_) {}
+            resolve({ status: res.statusCode, text, json });
+          });
+        });
+        req.on('error', reject);
+        req.write(chunkPart);
+
+        // Wait until the fallback chunk_<ts>_<hex>.tmp file appears in CHUNKS_TEMP_DIR
+        const waitForFallbackFile = async () => {
+          const deadline = Date.now() + 3000;
+          while (Date.now() < deadline) {
+            const entries = fs.readdirSync(CHUNKS_TEMP_DIR);
+            if (entries.some((name) => /^chunk_\d+_[a-f0-9]+\.tmp$/i.test(name))) {
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 10));
+          }
+        };
+
+        waitForFallbackFile().then(async () => {
+          // Client B attempts to delete Client A's staged fallback chunk by aborting fileId="chunk"
+          const abortRes = await postAbort({
+            port,
+            localAddress: '127.0.0.2',
+            headers: peerHeaders('dev_attacker_b'),
+            fileId: 'chunk',
+          });
+          assert.equal(abortRes.status, 200);
+          assert.equal(abortRes.json.removedCount, 0);
+
+          // Finish Client A's multipart stream
+          req.end(metadataPart);
+        }).catch(reject);
+      });
+
+      const clientARes = await clientAResponsePromise;
+      assert.equal(clientARes.status, 200, `Expected Client A upload to succeed, got ${clientARes.status}: ${clientARes.text}`);
+      assert.equal(clientARes.json.completed, true);
+
+      // 2. Even if an attacker owns an active transfer with fileId="chunk" and aborts it,
+      // another client's chunk_<ts>_<hex>.tmp fallback file must remain intact.
+      const fallbackPath = path.join(CHUNKS_TEMP_DIR, `chunk_${Date.now()}_0123456789abcdef0123456789abcdef.tmp`);
+      fs.writeFileSync(fallbackPath, 'victim-fallback-data');
+      try {
+        const attackerStart = await postParallelChunk({
+          port,
+          localAddress: '127.0.0.2',
+          headers: peerHeaders('dev_attacker_b'),
+          fileId: 'chunk',
+          chunkIndex: 0,
+          totalChunks: 2,
+          chunkSize: 4,
+          filename: 'attacker.bin',
+          relativePath: 'attacker.bin',
+          fileSize: 8,
+          payload: 'XXXX',
+        });
+        assert.equal(attackerStart.status, 200);
+
+        const attackerAbort = await postAbort({
+          port,
+          localAddress: '127.0.0.2',
+          headers: peerHeaders('dev_attacker_b'),
+          fileId: 'chunk',
+        });
+        assert.equal(attackerAbort.status, 200);
+        assert.equal(fs.existsSync(fallbackPath), true, 'Expected fallback chunk_*.tmp file to remain intact');
+      } finally {
+        try { fs.unlinkSync(fallbackPath); } catch (_) {}
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('does not allow pre-aborting an unstarted fileId or cross-client tombstones to block another client with 410', async () => {
+    const server = createLoopbackAwareServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+
+    try {
+      const preAbortFileId = 'victim_pretombstone_0001';
+      // Client B pre-aborts an unstarted fileId
+      const preAbortRes = await postAbort({
+        port,
+        localAddress: '127.0.0.2',
+        headers: peerHeaders('dev_attacker_pre'),
+        fileId: preAbortFileId,
+      });
+      assert.equal(preAbortRes.status, 200);
+      assert.equal(preAbortRes.json.success, true);
+      assert.equal(preAbortRes.json.aborted, true);
+      assert.equal(preAbortRes.json.removedCount, 0);
+
+      // Client A uploads with that fileId and must succeed (not HTTP 410)
+      const victimUpload = await postParallelChunk({
+        port,
+        localAddress: '127.0.0.1',
+        headers: peerHeaders('dev_victim_pre'),
+        fileId: preAbortFileId,
+        chunkIndex: 0,
+        totalChunks: 1,
+        chunkSize: 4,
+        filename: 'victim-pre.bin',
+        relativePath: 'victim-pre.bin',
+        fileSize: 4,
+        payload: 'ABCD',
+      });
+      assert.equal(victimUpload.status, 200);
+      assert.equal(victimUpload.json.completed, true);
+
+      // Even if Client B starts and aborts an owned transfer with sharedFileId,
+      // Client A can still upload with sharedFileId (tombstone is owner-scoped)
+      const sharedFileId = 'shared_owner_scoped_0002';
+      const bStart = await postParallelChunk({
+        port,
+        localAddress: '127.0.0.2',
+        headers: peerHeaders('dev_attacker_pre'),
+        fileId: sharedFileId,
+        chunkIndex: 0,
+        totalChunks: 2,
+        chunkSize: 4,
+        filename: 'b-shared.bin',
+        relativePath: 'b-shared.bin',
+        fileSize: 8,
+        payload: '1111',
+      });
+      assert.equal(bStart.status, 200);
+
+      const bAbort = await postAbort({
+        port,
+        localAddress: '127.0.0.2',
+        headers: peerHeaders('dev_attacker_pre'),
+        fileId: sharedFileId,
+      });
+      assert.equal(bAbort.status, 200);
+
+      // Client B itself still receives 410 for late chunks
+      const bLate = await postParallelChunk({
+        port,
+        localAddress: '127.0.0.2',
+        headers: peerHeaders('dev_attacker_pre'),
+        fileId: sharedFileId,
+        chunkIndex: 1,
+        totalChunks: 2,
+        chunkSize: 4,
+        filename: 'b-shared.bin',
+        relativePath: 'b-shared.bin',
+        fileSize: 8,
+        payload: '2222',
+      });
+      assert.equal(bLate.status, 410);
+
+      // Client A is not blocked by Client B's tombstone
+      const aUpload = await postParallelChunk({
+        port,
+        localAddress: '127.0.0.1',
+        headers: peerHeaders('dev_victim_pre'),
+        fileId: sharedFileId,
+        chunkIndex: 0,
+        totalChunks: 1,
+        chunkSize: 4,
+        filename: 'a-shared.bin',
+        relativePath: 'a-shared.bin',
+        fileSize: 4,
+        payload: 'ZZZZ',
+      });
+      assert.equal(aUpload.status, 200);
+      assert.equal(aUpload.json.completed, true);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('returns 403 on abort endpoints for peers when roomSettings.allowUploads is false', async () => {
+    const server = createLoopbackAwareServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+
+    const state = stateStore.getState();
+    const prevAllowUploads = state.roomSettings.allowUploads;
+    state.roomSettings.allowUploads = false;
+
+    try {
+      const postRes = await postAbort({
+        port,
+        localAddress: '127.0.0.2',
+        headers: peerHeaders('dev_blocked_peer'),
+        fileId: 'chunk_blocked_abort_01',
+      });
+      assert.equal(postRes.status, 403);
+
+      const deleteRes = await sendHttpRequest({
+        port,
+        method: 'DELETE',
+        path: '/api/upload-parallel/chunk_blocked_abort_01',
+        localAddress: '127.0.0.2',
+        headers: peerHeaders('dev_blocked_peer'),
+      });
+      assert.equal(deleteRes.status, 403);
+
+      // Host remains permitted even when peer uploads are disabled
+      const hostRes = await postAbort({
+        port,
+        localAddress: '127.0.0.1',
+        headers: {},
+        fileId: 'chunk_blocked_abort_01',
+      });
+      assert.equal(hostRes.status, 200);
+    } finally {
+      state.roomSettings.allowUploads = prevAllowUploads;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('bounds abortedTransfers map size by evicting oldest tombstones', async () => {
+    const express = require('express');
+    const { createFilesRouter } = require('../routes/files');
+
+    const boundedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-aborted-cap-'));
+    const boundedUploads = path.join(boundedRoot, 'uploads');
+    const boundedChunks = path.join(boundedRoot, 'chunks');
+    fs.mkdirSync(boundedUploads, { recursive: true });
+    fs.mkdirSync(boundedChunks, { recursive: true });
+
+    const boundedApp = express();
+    boundedApp.use(express.json());
+    boundedApp.use('/api', createFilesRouter({
+      UPLOADS_DIR: boundedUploads,
+      CHUNKS_TEMP_DIR: boundedChunks,
+      upload: { single: () => (_req, _res, next) => next(), array: () => (_req, _res, next) => next() },
+      broadcastFilesUploaded: () => {},
+      broadcast: () => {},
+      isMac: false,
+      isWindows: false,
+      stateStore: { getState: () => ({ roomSettings: { allowUploads: true } }), save: () => {} },
+      maxAbortedTransfers: 2,
+    }));
+
+    const server = createLoopbackAwareServer(boundedApp);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+
+    try {
+      const headers = peerHeaders('dev_cap_owner');
+      const ids = ['cap_abort_id_01', 'cap_abort_id_02', 'cap_abort_id_03'];
+
+      for (const fileId of ids) {
+        const start = await postParallelChunk({
+          port,
+          localAddress: '127.0.0.1',
+          headers,
+          fileId,
+          chunkIndex: 0,
+          totalChunks: 2,
+          chunkSize: 4,
+          filename: `${fileId}.bin`,
+          relativePath: `${fileId}.bin`,
+          fileSize: 8,
+          payload: 'AAAA',
+        });
+        assert.equal(start.status, 200);
+
+        const ab = await postAbort({
+          port,
+          localAddress: '127.0.0.1',
+          headers,
+          fileId,
+        });
+        assert.equal(ab.status, 200);
+      }
+
+      // Most recent 2 tombstones are still enforced (HTTP 410)
+      for (const recentId of ['cap_abort_id_02', 'cap_abort_id_03']) {
+        const late = await postParallelChunk({
+          port,
+          localAddress: '127.0.0.1',
+          headers,
+          fileId: recentId,
+          chunkIndex: 1,
+          totalChunks: 2,
+          chunkSize: 4,
+          filename: `${recentId}.bin`,
+          relativePath: `${recentId}.bin`,
+          fileSize: 8,
+          payload: 'BBBB',
+        });
+        assert.equal(late.status, 410, `Expected recent tombstone ${recentId} to return 410`);
+      }
+
+      // Oldest tombstone (cap_abort_id_01) was evicted due to maxAbortedTransfers: 2
+      const reused = await postParallelChunk({
+        port,
+        localAddress: '127.0.0.1',
+        headers,
+        fileId: 'cap_abort_id_01',
+        chunkIndex: 0,
+        totalChunks: 1,
+        chunkSize: 4,
+        filename: 'cap_abort_id_01_reused.bin',
+        relativePath: 'cap_abort_id_01_reused.bin',
+        fileSize: 4,
+        payload: 'CCCC',
+      });
+      assert.equal(reused.status, 200, 'Expected evicted tombstone fileId to be accepted again');
+      assert.equal(reused.json.completed, true);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      try { fs.rmSync(boundedRoot, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
 });
