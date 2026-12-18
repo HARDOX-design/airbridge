@@ -17,6 +17,7 @@ const {
   isHostRequest,
   getNormalizedRemoteAddress,
   getClientDeviceId,
+  isRestrictedTargetedMeta,
   isClientPermittedForFile,
   getPinLockoutInfo,
   recordFailedPinAttempt,
@@ -47,14 +48,6 @@ const {
   notifyShareLinkSubscribers,
   writeSseStatusEvent,
 } = require('../security/shareLinks');
-
-function isRestrictedTargetedMeta(targetInfo) {
-  if (!targetInfo || typeof targetInfo !== 'object') return false;
-  const hasRecipients = Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0;
-  const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
-  const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
-  return hasRecipients || hasMaxDownloads || hasExpiresAt;
-}
 
 const MAX_BUNDLE_ITEMS = 500;
 const shareUploadContextMap = new WeakMap();
@@ -810,6 +803,38 @@ function createShareLinksPublicRouter({
 }) {
   const router = express.Router();
   const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
+  const NO_STORE_CACHE_CONTROL = 'no-store, no-cache, must-revalidate, private';
+
+  function setNoStoreHeaders(res) {
+    res.setHeader('Cache-Control', NO_STORE_CACHE_CONTROL);
+  }
+
+  function initSseResponse(res) {
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+  }
+
+  function sendJsonShareError(res, { httpStatus, status, error, requirePin = false }) {
+    if (requirePin) {
+      return res.status(httpStatus).json({
+        error,
+        requirePin: true,
+      });
+    }
+    return res.status(httpStatus).json({
+      error,
+      status,
+    });
+  }
+
+  router.use((req, res, next) => {
+    setNoStoreHeaders(res);
+    next();
+  });
+
   const verifyPinStore = new rateLimit.MemoryStore();
   createShareLinkRateLimitStores.add(verifyPinStore);
 
@@ -993,27 +1018,99 @@ function createShareLinksPublicRouter({
     return { ok: true, items: validatedItems };
   }
 
-  // Public metadata endpoint (strictly scoped to shared items or receive dropbox)
-  router.get('/:token/meta', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const resolvedToken = resolveShareToken(req.params.token);
+  function resolveShareLinkOrRespond(req, res, { resolveOptions, onError } = {}) {
+    const resolvedToken = resolveOptions
+      ? resolveShareToken(req.params.token, resolveOptions)
+      : resolveShareToken(req.params.token);
     if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
+      const errorPayload = {
+        httpStatus: resolvedToken.httpStatus,
         status: resolvedToken.status,
-      });
+        error: resolvedToken.error,
+      };
+      if (typeof onError === 'function') {
+        onError(errorPayload);
+      } else {
+        sendJsonShareError(res, errorPayload);
+      }
+      return null;
     }
+    return resolvedToken.link;
+  }
 
-    const { link } = resolvedToken;
+  async function validateLiveTargetOrRespond(req, res, link, { onError } = {}) {
     const live = await validateLiveTarget(link, req);
     if (!live.ok) {
-      return res.status(live.httpStatus).json({
-        error: live.error,
+      const errorPayload = {
+        httpStatus: live.httpStatus,
         status: live.status,
-      });
+        error: live.error,
+      };
+      if (typeof onError === 'function') {
+        onError(errorPayload);
+      } else {
+        sendJsonShareError(res, errorPayload);
+      }
+      return null;
     }
+    return live;
+  }
+
+  function verifySharePinOrRespond(req, res, link, clientIp, { onError } = {}) {
+    if (!link.requirePin) {
+      return true;
+    }
+    const pinAccess = extractSharePinAccess(req, link.id);
+    if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
+      const errorPayload = {
+        httpStatus: 401,
+        status: 'pin_required',
+        error: 'PIN verification required',
+        requirePin: true,
+      };
+      if (typeof onError === 'function') {
+        onError(errorPayload);
+      } else {
+        sendJsonShareError(res, errorPayload);
+      }
+      return false;
+    }
+    return true;
+  }
+
+  async function guardPublicShareRequest(req, res, {
+    resolveOptions,
+    checkLiveTarget = true,
+    requirePin = false,
+    onTokenError,
+    onLiveTargetError,
+    onPinError,
+  } = {}) {
+    const link = resolveShareLinkOrRespond(req, res, {
+      resolveOptions,
+      onError: onTokenError,
+    });
+    if (!link) return null;
+
+    const live = checkLiveTarget
+      ? await validateLiveTargetOrRespond(req, res, link, { onError: onLiveTargetError })
+      : null;
+    if (checkLiveTarget && !live) return null;
 
     const clientIp = getNormalizedRemoteAddress(req);
+    if (requirePin && !verifySharePinOrRespond(req, res, link, clientIp, { onError: onPinError })) {
+      return null;
+    }
+
+    return { link, live, clientIp };
+  }
+
+  // Public metadata endpoint (strictly scoped to shared items or receive dropbox)
+  router.get('/:token/meta', async (req, res) => {
+    const guarded = await guardPublicShareRequest(req, res);
+    if (!guarded) return;
+    const { link, live, clientIp } = guarded;
+
     const pinAccess = extractSharePinAccess(req, link.id);
     const verified = !link.requirePin || verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion);
     const rawHttpsPort = typeof getHttpsPort === 'function' ? Number(getHttpsPort(req)) : null;
@@ -1096,55 +1193,29 @@ function createShareLinksPublicRouter({
 
   // Public SSE endpoint pushing minimal lifecycle status updates to open guest pages
   router.get('/:token/events', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const acceptsSse = String(req.headers?.accept || '').toLowerCase().includes('text/event-stream');
-
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      if (resolvedToken.httpStatus === 410 && acceptsSse) {
-        res.status(200);
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Connection', 'keep-alive');
-        res.setHeader('X-Accel-Buffering', 'no');
-        res.flushHeaders?.();
-        writeSseStatusEvent(res, { status: resolvedToken.status });
+    const sendSseStatusError = (err, { onlyOn410 = false } = {}) => {
+      if (acceptsSse && (!onlyOn410 || err.httpStatus === 410)) {
+        initSseResponse(res);
+        writeSseStatusEvent(res, { status: err.status });
         return res.end();
       }
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
-      });
-    }
+      return sendJsonShareError(res, err);
+    };
 
-    const { link } = resolvedToken;
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      if (acceptsSse) {
-        res.status(200);
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Connection', 'keep-alive');
-        res.setHeader('X-Accel-Buffering', 'no');
-        res.flushHeaders?.();
-        writeSseStatusEvent(res, { status: live.status });
-        return res.end();
-      }
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
-      });
-    }
+    const guarded = await guardPublicShareRequest(req, res, {
+      onTokenError: (err) => sendSseStatusError(err, { onlyOn410: true }),
+      onLiveTargetError: (err) => sendSseStatusError(err),
+    });
+    if (!guarded) return;
+    const { link, clientIp } = guarded;
 
-    const clientIp = getNormalizedRemoteAddress(req);
     const sub = subscribeShareLinkSse(link, clientIp, res);
     if (!sub.ok) {
       return res.status(sub.status).json({ error: sub.error });
     }
 
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
+    initSseResponse(res);
     res.write(': connected\n\n');
     if (typeof res.flush === 'function') {
       res.flush();
@@ -1157,18 +1228,10 @@ function createShareLinksPublicRouter({
 
   // Public PIN verification endpoint with per-IP, per-link rate limiting & lockout matching office.js
   router.post('/:token/verify', verifyPinLimiter, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const ip = getNormalizedRemoteAddress(req);
+    const link = resolveShareLinkOrRespond(req, res);
+    if (!link) return;
 
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
-      });
-    }
-
-    const { link } = resolvedToken;
     const lockoutScope = `share:${link.id}`;
     const lockout = getPinLockoutInfo(ip, lockoutScope);
 
@@ -1181,13 +1244,8 @@ function createShareLinksPublicRouter({
       });
     }
 
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
-      });
-    }
+    const live = await validateLiveTargetOrRespond(req, res, link);
+    if (!live) return;
 
     if (!link.requirePin) {
       return res.json({ verified: true });
@@ -1224,7 +1282,7 @@ function createShareLinksPublicRouter({
   });
 
   const sendDownloadError = (req, res, { httpStatus, status, error, requirePin = false }) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    setNoStoreHeaders(res);
     if (wantsHtmlResponse(req)) {
       return res
         .status(httpStatus)
@@ -1237,48 +1295,14 @@ function createShareLinksPublicRouter({
           })
         );
     }
-    if (requirePin) {
-      return res.status(httpStatus).json({
-        error,
-        requirePin: true,
-      });
-    }
-    return res.status(httpStatus).json({
-      error,
-      status,
-    });
+    return sendJsonShareError(res, { httpStatus, status, error, requirePin });
   };
 
   // Public guest request-access endpoint for host approval queue
   router.post('/:token/request-access', requestAccessLimiter, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
-      });
-    }
-
-    const { link } = resolvedToken;
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
-      });
-    }
-
-    const clientIp = getNormalizedRemoteAddress(req);
-    if (link.requirePin) {
-      const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
-        return res.status(401).json({
-          error: 'PIN verification required',
-          requirePin: true,
-        });
-      }
-    }
+    const guarded = await guardPublicShareRequest(req, res, { requirePin: true });
+    if (!guarded) return;
+    const { link, live, clientIp } = guarded;
 
     const body = req.body || {};
     const action = link.mode === 'receive' ? 'upload' : 'download';
@@ -1345,34 +1369,9 @@ function createShareLinksPublicRouter({
 
   // Public guest request-status polling endpoint
   router.get('/:token/request-status/:requestId', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
-      });
-    }
-
-    const { link } = resolvedToken;
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
-      });
-    }
-
-    const clientIp = getNormalizedRemoteAddress(req);
-    if (link.requirePin) {
-      const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
-        return res.status(401).json({
-          error: 'PIN verification required',
-          requirePin: true,
-        });
-      }
-    }
+    const guarded = await guardPublicShareRequest(req, res, { requirePin: true });
+    if (!guarded) return;
+    const { link, clientIp } = guarded;
 
     const statusResult = getShareAccessRequestStatus(link, req.params.requestId, clientIp);
     if (!statusResult.ok) {
@@ -1384,44 +1383,26 @@ function createShareLinksPublicRouter({
 
   // Public scoped download endpoint (supports single file, single folder ZIP, multi-file bundle ZIP, and ?item=<index>)
   const handleScopedDownload = async (req, res) => {
-    const resolvedToken = resolveShareToken(req.params.token, {
-      allowExhaustedWithLease: true,
-      req,
+    const onDownloadGuardError = (err) => sendDownloadError(req, res, err);
+    const link = resolveShareLinkOrRespond(req, res, {
+      resolveOptions: { allowExhaustedWithLease: true, req },
+      onError: onDownloadGuardError,
     });
-    if (!resolvedToken.ok) {
-      return sendDownloadError(req, res, {
-        httpStatus: resolvedToken.httpStatus,
-        status: resolvedToken.status,
-        error: resolvedToken.error,
-      });
-    }
+    if (!link) return;
 
-    const { link } = resolvedToken;
     if (link.mode === 'receive') {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      setNoStoreHeaders(res);
       return res.status(400).json({ error: 'This link is configured for receiving uploads only' });
     }
 
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return sendDownloadError(req, res, {
-        httpStatus: live.httpStatus,
-        status: live.status,
-        error: live.error,
-      });
-    }
+    const live = await validateLiveTargetOrRespond(req, res, link, {
+      onError: onDownloadGuardError,
+    });
+    if (!live) return;
 
     const clientIp = getNormalizedRemoteAddress(req);
-    if (link.requirePin) {
-      const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
-        return sendDownloadError(req, res, {
-          httpStatus: 401,
-          status: 'pin_required',
-          error: 'PIN verification required',
-          requirePin: true,
-        });
-      }
+    if (!verifySharePinOrRespond(req, res, link, clientIp, { onError: onDownloadGuardError })) {
+      return;
     }
 
     let requestedItemIndex = null;
@@ -1541,29 +1522,16 @@ function createShareLinksPublicRouter({
 
   // Public scoped Receive-via-Link upload endpoint (strictly isolated drop folder, never mints office_user session)
   router.post('/:token/upload', async (req, res, next) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
-      });
-    }
+    const link = resolveShareLinkOrRespond(req, res);
+    if (!link) return;
 
-    const { link } = resolvedToken;
     if (link.mode !== 'receive' || !link.dropFolder) {
       return res.status(400).json({ error: 'This share link does not accept uploads' });
     }
 
     const clientIp = getNormalizedRemoteAddress(req);
-    if (link.requirePin) {
-      const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
-        return res.status(401).json({
-          error: 'PIN verification required',
-          requirePin: true,
-        });
-      }
+    if (!verifySharePinOrRespond(req, res, link, clientIp)) {
+      return;
     }
 
     if (!link.autoAccept) {

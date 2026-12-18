@@ -120,6 +120,18 @@ function createRequireOfficeAuth(getState) {
 }
 
 /**
+ * Returns true if targeted-file metadata enforces any access restriction
+ * (recipient whitelist, download cap, or expiration timestamp).
+ */
+function isRestrictedTargetedMeta(targetInfo) {
+  if (!targetInfo || typeof targetInfo !== 'object') return false;
+  const hasRecipients = Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0;
+  const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
+  const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
+  return hasRecipients || hasMaxDownloads || hasExpiresAt;
+}
+
+/**
  * Checks whether the requesting client is allowed to access or modify a file.
  * Host is ALWAYS allowed (unless simulating a peer).
  * If file is targeted, enforces expiration, recipient whitelist, and download limits.
@@ -253,6 +265,7 @@ function resolveWsRequestAuth(req, state, deps = {}) {
 module.exports = {
   isAuthorizedRequest,
   createRequireOfficeAuth,
+  isRestrictedTargetedMeta,
   isClientPermittedForFile,
   resolveWsRequestAuth,
 };

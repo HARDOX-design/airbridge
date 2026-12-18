@@ -16,7 +16,7 @@ const {
   canonicalizeVaultPathAsync,
   hasHiddenPathSegment,
 } = require('../lib/uploadPaths');
-const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
+const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isRestrictedTargetedMeta, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
 const { invalidateShareLinksForPath } = require('../security/shareLinks');
 const {
   HAS_NATIVE_CRC32,
@@ -587,14 +587,6 @@ function createFilesRouter(options) {
       size: e.size,
       mtimeMs: e.mtimeMs,
     }));
-  }
-
-  function isRestrictedTargetedMeta(targetInfo) {
-    if (!targetInfo || typeof targetInfo !== 'object') return false;
-    const hasRecipients = Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0;
-    const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
-    const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
-    return hasRecipients || hasMaxDownloads || hasExpiresAt;
   }
 
   async function collectPermittedArchiveEntriesAsync(dirPath, req, precollectedEntries = null, rootMtimeMs = null, options = {}) {
