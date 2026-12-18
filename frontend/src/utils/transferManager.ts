@@ -1,10 +1,12 @@
 import type { TraversedFile } from './folderUpload';
 import {
+  getSharedEncryptionSemaphore,
   uploadFilesSmartly,
   type UploadOptions,
   type UploadProgressInfo,
   type UploadResult,
 } from './chunkedUpload';
+import { getEncryptedFileSize } from './e2ee';
 import {
   downloadBatchZipSafely,
   downloadFileSafely,
@@ -64,7 +66,7 @@ export interface TransferUploadInput {
   sender: string;
   label?: string;
   targetIds?: string[];
-  options?: Omit<UploadOptions, 'signal' | 'socketSemaphore'>;
+  options?: Omit<UploadOptions, 'signal' | 'socketSemaphore' | 'encryptionSemaphore'>;
 }
 
 export interface TransferDownloadInput {
@@ -125,6 +127,7 @@ export interface TransferManagerDeps {
   downloadFn?: typeof downloadFileSafely;
   batchZipDownloadFn?: typeof downloadBatchZipSafely;
   socketSemaphore?: AsyncSemaphore;
+  encryptionSemaphore?: AsyncSemaphore;
   maxConcurrentJobs?: number;
   callbacks?: TransferManagerCallbacks;
 }
@@ -135,7 +138,7 @@ type RetryMetadata =
       items: TraversedFile[];
       sender: string;
       targetIds: string[];
-      options?: Omit<UploadOptions, 'signal' | 'socketSemaphore'>;
+      options?: Omit<UploadOptions, 'signal' | 'socketSemaphore' | 'encryptionSemaphore'>;
     }
   | {
       kind: 'download';
@@ -208,6 +211,17 @@ function deriveUploadLabel(items: TraversedFile[]): string {
   return `${items.length} files`;
 }
 
+function estimateUploadBytes(
+  items: TraversedFile[],
+  options?: Omit<UploadOptions, 'signal' | 'socketSemaphore' | 'encryptionSemaphore'>
+): number {
+  const hasE2ee = Boolean(options?.e2ee);
+  return items.reduce(
+    (sum, item) => sum + (hasE2ee ? getEncryptedFileSize(item.file) : (item.file.size || 0)),
+    0
+  );
+}
+
 let transferSeq = 0;
 
 function generateTransferId(kind: TransferKind): string {
@@ -220,6 +234,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
   const downloadFn = deps.downloadFn ?? downloadFileSafely;
   const batchZipDownloadFn = deps.batchZipDownloadFn ?? downloadBatchZipSafely;
   const socketSemaphore = deps.socketSemaphore ?? getSharedTransferSocketSemaphore();
+  const encryptionSemaphore = deps.encryptionSemaphore ?? getSharedEncryptionSemaphore();
   const maxConcurrentJobs = deps.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS;
   let callbacks: TransferManagerCallbacks = deps.callbacks ?? {};
 
@@ -275,6 +290,22 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     emit();
   };
 
+  const clearSensitiveState = (state: InternalJobState | undefined) => {
+    if (!state) return;
+    if (state.retryMeta.kind === 'upload' && state.retryMeta.options?.e2ee) {
+      state.retryMeta.options.e2ee.passphrase = '';
+      state.retryMeta.options = {
+        ...state.retryMeta.options,
+        e2ee: undefined,
+      };
+    }
+  };
+
+  const deleteInternalState = (id: string) => {
+    clearSensitiveState(internals.get(id));
+    internals.delete(id);
+  };
+
   const pruneHistory = () => {
     if (jobs.length <= MAX_RECENT_JOBS) return;
     const kept: TransferJob[] = [];
@@ -283,7 +314,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     for (let i = jobs.length - 1; i >= 0; i--) {
       const job = jobs[i];
       if (dropped < maxToDrop && isClearableStatus(job.status)) {
-        internals.delete(job.id);
+        deleteInternalState(job.id);
         dropped++;
         continue;
       }
@@ -338,6 +369,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       ...(meta.targetIds.length > 0 ? { recipients: meta.targetIds } : {}),
       signal: state.controller.signal,
       socketSemaphore,
+      encryptionSemaphore,
     };
 
     try {
@@ -454,6 +486,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       const completionMessage = `Beamed ${label}${privateSuffix}${timingSuffix}`;
       tracker?.complete(completionMessage);
       callbacks.onToast?.(completionMessage, 'success');
+      clearSensitiveState(state);
     } catch (err: any) {
       if (state.controller.signal.aborted) {
         updateJob(id, {
@@ -709,7 +742,13 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     const id = generateTransferId('upload');
     const now = Date.now();
     const label = input.label || deriveUploadLabel(input.items);
-    const totalBytes = input.items.reduce((sum, item) => sum + (item.file.size || 0), 0);
+    const totalBytes = estimateUploadBytes(input.items, input.options);
+    const clonedOptions = input.options
+      ? {
+          ...input.options,
+          ...(input.options.e2ee ? { e2ee: { ...input.options.e2ee } } : {}),
+        }
+      : undefined;
 
     const job: TransferJob = {
       id,
@@ -733,7 +772,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         items: [...input.items],
         sender: input.sender,
         targetIds: input.targetIds ? [...input.targetIds] : [],
-        options: input.options,
+        options: clonedOptions,
       },
       started: false,
     });
@@ -863,7 +902,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
     if (state.retryMeta.kind === 'upload') {
       patch.totalFiles = state.retryMeta.items.length;
-      patch.totalBytes = state.retryMeta.items.reduce((sum, item) => sum + (item.file.size || 0), 0);
+      patch.totalBytes = estimateUploadBytes(state.retryMeta.items, state.retryMeta.options);
       patch.currentFileName = state.retryMeta.items[0]?.file.name;
       patch.fileIndex = 1;
     }
@@ -878,7 +917,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     if (!isTerminalStatus(job.status)) {
       cancelTransfer(id);
     }
-    internals.delete(id);
+    deleteInternalState(id);
     jobs = jobs.filter((j) => j.id !== id);
     emit();
   };
@@ -888,7 +927,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     let removed = false;
     for (const job of jobs) {
       if (isClearableStatus(job.status)) {
-        internals.delete(job.id);
+        deleteInternalState(job.id);
         removed = true;
       } else {
         remaining.push(job);

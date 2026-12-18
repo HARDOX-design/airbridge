@@ -51,7 +51,7 @@ import {
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import { TransferTray } from './components/TransferTray';
-import { encryptFileAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from './utils/e2ee';
+import { isWebCryptoAvailable } from './utils/e2ee';
 import {
   consumeStagedShares,
   formatSharedText,
@@ -551,7 +551,6 @@ const RoomDashboardApp: React.FC = () => {
   const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
     if (!files || files.length === 0) return;
 
-    let uploadBatch = files;
     if (encryptEnabled) {
       if (!isWebCryptoAvailable()) {
         showToast('AES-256-GCM encryption requires HTTPS or localhost. Switch QR/URL to HTTPS first.', 'error');
@@ -561,41 +560,23 @@ const RoomDashboardApp: React.FC = () => {
         showToast('Enter an encryption passphrase before uploading with E2EE ON.', 'error');
         return;
       }
-      try {
-        showToast(`Encrypting ${files.length} item${files.length === 1 ? '' : 's'} with AES-256-GCM...`, 'info');
-        uploadBatch = await Promise.all(
-          files.map(async (item) => {
-            if (isEncryptedPayloadFilename(item.file.name)) return item;
-            const encryptedFile = await encryptFileAesGcm(item.file, encryptPassphrase);
-            const nextRel = item.relativePath
-              ? (isEncryptedPayloadFilename(item.relativePath) ? item.relativePath : `${item.relativePath}.abenc`)
-              : encryptedFile.name;
-            return {
-              file: encryptedFile,
-              relativePath: nextRel,
-            };
-          })
-        );
-      } catch (encErr: any) {
-        showToast(encErr?.message || 'Client-side encryption failed', 'error');
-        return;
-      }
     }
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
-    const hasFolder = uploadBatch.some((item) => item.relativePath.includes('/'));
-    const rootFolder = hasFolder ? uploadBatch[0].relativePath.split('/')[0] : '';
+    const hasFolder = files.some((item) => item.relativePath.includes('/'));
+    const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
     const label = hasFolder
-      ? `${rootFolder || 'folder'} (${uploadBatch.length.toLocaleString()} files)`
-      : uploadBatch.length === 1
-      ? uploadBatch[0].file.name
-      : `${uploadBatch.length} files`;
+      ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
+      : files.length === 1
+      ? files[0].file.name
+      : `${files.length} files`;
 
     enqueueUpload({
-      items: uploadBatch,
+      items: files,
       sender: deviceName,
       label,
       targetIds,
+      options: encryptEnabled ? { e2ee: { passphrase: encryptPassphrase } } : undefined,
     });
   };
 

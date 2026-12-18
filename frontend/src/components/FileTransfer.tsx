@@ -384,7 +384,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
       const cipherBuf = await res.arrayBuffer();
       const decrypted = await decryptBufferAesGcm(cipherBuf, decryptPassphrase, decryptTarget.name);
-      const blob = new Blob([new Uint8Array(decrypted.bytes).buffer], { type: decrypted.mimeType });
+      const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
       const blobUrl = URL.createObjectURL(blob);
 
       const anchor = document.createElement('a');
