@@ -10,7 +10,7 @@ export default defineConfig({
     rolldownOptions: {
       input: 'src/main.tsx',
       output: {
-        inlineDynamicImports: true,
+        codeSplitting: false,
         entryFileNames: 'dashboard.js',
         assetFileNames: (asset) =>
           asset.names.some(name => name.endsWith('.css')) ? 'dashboard.css' : '[name]-[hash][extname]',
