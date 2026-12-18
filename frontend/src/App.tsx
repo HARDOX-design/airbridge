@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
+import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
@@ -30,6 +31,7 @@ const PeerChat = lazy(() => import('./components/PeerChat').then((m) => ({ defau
 const CameraRapidSnap = lazy(() => import('./components/CameraRapidSnap').then((m) => ({ default: m.CameraRapidSnap })));
 const RingingModal = lazy(() => import('./components/RingingModal').then((m) => ({ default: m.RingingModal })));
 const OnTheGoModal = lazy(() => import('./components/OnTheGoModal').then((m) => ({ default: m.OnTheGoModal })));
+const NetworkTroubleshooterModal = lazy(() => import('./components/NetworkTroubleshooterModal').then((m) => ({ default: m.NetworkTroubleshooterModal })));
 const OfficeSecuritySettingsModal = lazy(() => import('./components/OfficeSecuritySettingsModal').then((m) => ({ default: m.OfficeSecuritySettingsModal })));
 const FolderBeamModal = lazy(() => import('./components/FolderBeamModal').then((m) => ({ default: m.FolderBeamModal })));
 const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
@@ -55,6 +57,10 @@ const RoomDashboardApp: React.FC = () => {
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
   const {
     isConnected,
+    connectionState,
+    lastCloseEvent,
+    kickedInfo,
+    reconnectAttempt,
     devices,
     myDeviceId,
     deviceName,
@@ -120,7 +126,14 @@ const RoomDashboardApp: React.FC = () => {
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
   const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
+  const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab>('install');
+  const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
+
+  const openOnTheGo = (tab: OnTheGoTab = 'install') => {
+    setOnTheGoTab(tab);
+    setIsOnTheGoOpen(true);
+  };
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -779,6 +792,7 @@ const RoomDashboardApp: React.FC = () => {
       {/* Floating Apple Dynamic Island */}
       <Header
         isConnected={isConnected}
+        connectionState={connectionState}
         devices={cleanDevices}
         myDeviceId={myDeviceId}
         serverInfo={serverInfo}
@@ -807,7 +821,9 @@ const RoomDashboardApp: React.FC = () => {
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => setIsOnTheGoOpen(true)}
+        onOpenOnTheGo={() => openOnTheGo('install')}
+        onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+        onReconnect={retryConnection}
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
@@ -822,30 +838,145 @@ const RoomDashboardApp: React.FC = () => {
         tabIndex={-1}
         className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6 focus:outline-none"
       >
-        {/* Room Full Capacity Notice */}
-        {roomFullInfo && (
+        {/* Persistent Removed by Host (4004) Banner */}
+        {!isConnected && connectionState === 'kicked' && (
+          <div
+            role="alert"
+            aria-label="Removed by host"
+            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: 'rgba(225, 29, 72, 0.1)', color: 'var(--status-danger-text)' }}
+              >
+                <UserX className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Removed by host
+                </h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {kickedInfo?.message || lastCloseEvent?.reason || 'The room host removed this device from the session.'}{' '}
+                  <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+              <button
+                type="button"
+                onClick={retryConnection}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Rejoin</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDiagnosticsOpen(true)}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+              >
+                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Run Diagnostics</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Room Full Capacity Notice (4003) */}
+        {(roomFullInfo || (!isConnected && connectionState === 'room_full')) && (
           <div
             role="region"
             aria-label="Room capacity reached"
             className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--status-warning-text)' }}
+              >
                 <Users className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  Room Capacity Reached ({roomFullInfo.currentCount}/{roomFullInfo.maxParticipants})
+                  {roomFullInfo
+                    ? `Room Capacity Reached (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
+                    : 'Room Capacity Reached'}
                 </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.
+                  {roomFullInfo
+                    ? `This AirBridge room is currently limited to ${roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.`
+                    : lastCloseEvent?.reason || 'This AirBridge room is currently full. Ask the host to raise the participant limit.'}
                 </p>
               </div>
             </div>
-            <button onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
-              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Retry</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+              <button
+                type="button"
+                onClick={retryConnection}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDiagnosticsOpen(true)}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+              >
+                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Run Diagnostics</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Persistent Offline / Reconnecting Recovery Banner */}
+        {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
+          <div
+            role="status"
+            aria-label="Connection disconnected"
+            className="ab-card p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  background: connectionState === 'offline' ? 'rgba(225, 29, 72, 0.1)' : 'rgba(245, 158, 11, 0.12)',
+                  color: connectionState === 'offline' ? 'var(--status-danger-text)' : 'var(--status-warning-text)',
+                }}
+              >
+                <WifiOff className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {connectionState === 'offline' ? 'Offline — Local network unavailable' : 'Reconnecting to AirBridge'}
+                </h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {lastCloseEvent?.reason || 'Live WebSocket connection is currently unavailable.'}
+                  {lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}
+                  {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · Attempt ${reconnectAttempt}` : ''}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+              <button
+                type="button"
+                onClick={retryConnection}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reconnect</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDiagnosticsOpen(true)}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+              >
+                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Run Diagnostics</span>
+              </button>
+            </div>
           </div>
         )}
         {/* Live Host Connection Approval Banner */}
@@ -1179,6 +1310,7 @@ const RoomDashboardApp: React.FC = () => {
           >
             <Suspense fallback={null}>
               <DeviceRemoteTools
+                isConnected={isConnected}
                 devices={cleanDevices}
                 myDeviceId={myDeviceId}
                 chatMessages={chatMessages}
@@ -1188,6 +1320,7 @@ const RoomDashboardApp: React.FC = () => {
                 onSendMessage={sendChatMessage}
                 onOpenChat={() => handleTabChange('chat')}
                 onOpenPairing={handleReopenPairingStage}
+                onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}
               />
             </Suspense>
@@ -1305,12 +1438,28 @@ const RoomDashboardApp: React.FC = () => {
 
         {isOnTheGoOpen && (
           <OnTheGoModal
+            key={onTheGoTab}
             isOpen={isOnTheGoOpen}
             onClose={() => setIsOnTheGoOpen(false)}
             deferredPrompt={deferredPrompt}
             onInstallPwa={handleInstallPwa}
             isAndroid={isAndroid}
             isMac={isMac}
+            initialTab={onTheGoTab}
+          />
+        )}
+
+        {isDiagnosticsOpen && (
+          <NetworkTroubleshooterModal
+            isOpen={isDiagnosticsOpen}
+            onClose={() => setIsDiagnosticsOpen(false)}
+            isConnected={isConnected}
+            connectionState={connectionState}
+            lastCloseEvent={lastCloseEvent}
+            serverInfo={serverInfo}
+            onReconnect={retryConnection}
+            onOpenOnTheGo={openOnTheGo}
+            showToast={showToast}
           />
         )}
 

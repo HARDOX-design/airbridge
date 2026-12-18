@@ -150,7 +150,9 @@ function getNetworkIps() {
 
   for (const name of Object.keys(interfaces)) {
     const lowerName = name.toLowerCase();
-    const isVirtual = /vethernet|virtual|vmnet|wsl|tailscale|zerotier|docker|loopback|tap|tun|awdl|llw|anpi|^gif|^stf/i.test(lowerName)
+    const isVpn = /(^utun\d*$|^tun\d*$|^tap\d*$|^wg\d*$|tailscale|zerotier|wireguard|openvpn|nordlynx|mullvad|cloudflare|anyconnect|cisco|vpn|^ppp\d*$)/i.test(lowerName);
+    const isVirtual = isVpn
+      || /vethernet|virtual|vmnet|wsl|docker|loopback|awdl|llw|anpi|^gif|^stf/i.test(lowerName)
       || (lowerName.startsWith('bridge') && lowerName !== 'bridge100');
 
     for (const iface of interfaces[name]) {
@@ -180,6 +182,7 @@ function getNetworkIps() {
         isEthernet,
         isHotspot,
         isVirtual,
+        isVpn,
         score,
       });
     }
@@ -1296,6 +1299,7 @@ const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
 app.use('/api', createInfoRouter({
   getNetworkIps,
   PORT,
+  getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getCertInfo: getLocalCertInfo,
   getSanitizedHostname,
@@ -1304,6 +1308,8 @@ app.use('/api', createInfoRouter({
   isLinux,
   getSanitizedDownloadsDir,
   getUniqueDevices,
+  getWsClientCount: () => wss.clients.size,
+  maxWsClients: MAX_WS_CLIENTS,
   stateStore,
   getHostBattery,
 }));

@@ -23,8 +23,11 @@ import {
   Minus,
   Plus,
   Lock,
+  Activity,
+  Plane,
+  RefreshCw,
 } from 'lucide-react';
-import type { ConnectedDevice, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
 import type { ToastInfo } from './DynamicIsland';
 import {
   M3AirDropIcon,
@@ -63,6 +66,7 @@ export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; 
 
 interface HeaderProps {
   isConnected: boolean;
+  connectionState?: ConnectionState;
   devices: ConnectedDevice[];
   myDeviceId?: string;
   serverInfo: ServerInfo | null;
@@ -92,6 +96,8 @@ interface HeaderProps {
   onToggleTheme: () => void;
   onOpenQR: () => void;
   onOpenOnTheGo: () => void;
+  onOpenDiagnostics?: () => void;
+  onReconnect?: () => void;
   onOpenSecuritySettings?: () => void;
   onOpenCommandPalette?: () => void;
   onUpdateName: (name: string) => void;
@@ -102,6 +108,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   isConnected,
+  connectionState,
   devices,
   myDeviceId = '',
   serverInfo,
@@ -127,6 +134,9 @@ export const Header: React.FC<HeaderProps> = ({
   activeToast = null,
   onToggleTheme,
   onOpenQR,
+  onOpenOnTheGo,
+  onOpenDiagnostics,
+  onReconnect,
   onOpenSecuritySettings,
   onOpenCommandPalette,
   onUpdateName,
@@ -335,8 +345,15 @@ export const Header: React.FC<HeaderProps> = ({
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : 'AirBridge';
 
+  const effectiveConnectionState: ConnectionState = connectionState ?? (isConnected ? 'connected' : 'offline');
   const statusText = !isConnected
-    ? (window.location.protocol === 'chrome-extension:' ? 'Offline' : '...')
+    ? effectiveConnectionState === 'reconnecting'
+      ? 'Reconnecting'
+      : effectiveConnectionState === 'kicked'
+      ? 'Removed'
+      : effectiveConnectionState === 'room_full'
+      ? 'Room Full'
+      : 'Offline'
     : maxLimit > 0
     ? `${totalOnline}/${maxLimit}`
     : otherDevices.length > 0
@@ -422,15 +439,23 @@ export const Header: React.FC<HeaderProps> = ({
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
                     !isConnected
-                      ? 'bg-amber-400'
+                      ? effectiveConnectionState === 'reconnecting'
+                        ? 'bg-amber-400 animate-pulse'
+                        : 'bg-rose-500'
                       : maxLimit > 0 && totalOnline >= maxLimit
                       ? 'bg-amber-400'
                       : 'bg-emerald-500'
                   }`}
                 />
                 <span
-                  className={isConnected ? 'font-semibold' : undefined}
-                  style={{ color: isConnected ? 'var(--status-success-text)' : 'var(--status-warning-text)' }}
+                  className="font-semibold"
+                  style={{
+                    color: isConnected
+                      ? 'var(--status-success-text)'
+                      : effectiveConnectionState === 'reconnecting'
+                      ? 'var(--status-warning-text)'
+                      : 'var(--status-danger-text)',
+                  }}
                 >
                   {statusText}
                 </span>
@@ -492,8 +517,25 @@ export const Header: React.FC<HeaderProps> = ({
               </>
             )}
 
-            {/* Right: Security + Pair + Expand Dynamic Island */}
+            {/* Right: Diagnostics + Security + Pair + Expand Dynamic Island */}
             <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenDiagnostics && !isConnected && (
+                <button
+                  type="button"
+                  onClick={onOpenDiagnostics}
+                  className="apple-press w-7 h-7 rounded-full flex items-center justify-center border shrink-0"
+                  style={{
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    borderColor: 'rgba(245, 158, 11, 0.3)',
+                    color: 'var(--status-warning-text)',
+                  }}
+                  aria-label="Run Network Diagnostics"
+                  title="Run Network Diagnostics"
+                >
+                  <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+
               {onOpenSecuritySettings && officeSecurityEnabled && (
                 <button
                   type="button"
@@ -549,7 +591,7 @@ export const Header: React.FC<HeaderProps> = ({
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round(Math.min(100, Math.max(0, transferProgress)))}
-                    aria-valuetext={`${Math.round(transferProgress)}%${transferFileName ? ` — ${transferFileName}` : ''}${transferSpeedMBs !== undefined && transferSpeedMBs > 0 ? `, ${transferSpeedMBs} MB/s` : ''}`}
+                    aria-valuetext={`${Math.round(transferProgress)}%${transferFileName ? `: ${transferFileName}` : ''}${transferSpeedMBs !== undefined && transferSpeedMBs > 0 ? `, ${transferSpeedMBs} MB/s` : ''}`}
                     aria-label={transferFileName ? `Uploading ${transferFileName}` : 'File upload progress'}
                     className="px-4 py-2 space-y-1"
                   >
@@ -762,24 +804,66 @@ export const Header: React.FC<HeaderProps> = ({
                           </p>
                         </div>
 
-                        {onOpenSecuritySettings && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {!isConnected && onReconnect && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsExpanded(false);
+                                onReconnect();
+                              }}
+                              className={`apple-press h-8 px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 ${islandPillActive}`}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{effectiveConnectionState === 'kicked' ? 'Rejoin' : 'Reconnect'}</span>
+                            </button>
+                          )}
+
+                          {onOpenDiagnostics && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsExpanded(false);
+                                onOpenDiagnostics();
+                              }}
+                              className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
+                            >
+                              <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Diagnostics</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => {
                               setIsExpanded(false);
-                              onOpenSecuritySettings();
+                              onOpenOnTheGo();
                             }}
-                            className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
-                              officeSecurityEnabled
-                                ? 'bg-emerald-500/15 border-emerald-500/30'
-                                : `${islandSoftBg} ${islandHoverBg} ${islandBorder}`
-                            }`}
-                            style={officeSecurityEnabled ? { color: 'var(--status-success-text)' } : undefined}
+                            className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
                           >
-                            <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
-                            <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : 'Security'}</span>
+                            <Plane className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>On The Go</span>
                           </button>
-                        )}
+
+                          {onOpenSecuritySettings && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsExpanded(false);
+                                onOpenSecuritySettings();
+                              }}
+                              className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                                officeSecurityEnabled
+                                  ? 'bg-emerald-500/15 border-emerald-500/30'
+                                  : `${islandSoftBg} ${islandHoverBg} ${islandBorder}`
+                              }`}
+                              style={officeSecurityEnabled ? { color: 'var(--status-success-text)' } : undefined}
+                            >
+                              <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
+                              <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : 'Security'}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Peers & Hardware */}

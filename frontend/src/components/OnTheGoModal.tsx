@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 
+export type OnTheGoTab = 'install' | 'hotspot' | 'usb';
+
 interface OnTheGoModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -18,6 +20,7 @@ interface OnTheGoModalProps {
   onInstallPwa: () => void;
   isAndroid: boolean;
   isMac: boolean;
+  initialTab?: OnTheGoTab;
 }
 
 export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
@@ -25,10 +28,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   onClose,
   deferredPrompt,
   onInstallPwa,
+  initialTab = 'install',
 }) => {
   const titleId = useId();
   const tabIdPrefix = useId();
-  const [activeSubTab, setActiveSubTab] = useState<'install' | 'hotspot' | 'usb'>('install');
+  const [activeSubTab, setActiveSubTab] = useState<OnTheGoTab>(initialTab);
   const subTabs = ['install', 'hotspot', 'usb'] as const;
   const subTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 

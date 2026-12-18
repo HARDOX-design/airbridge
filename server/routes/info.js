@@ -1,9 +1,11 @@
 const express = require('express');
+const os = require('os');
 const {
   isHostRequest,
   isHostAddress,
   isAllowedBrowserOrigin,
   isAuthorizedRequest,
+  createRequireOfficeAuth,
   getClientDeviceId,
   extractVerifiedSession,
   extractVerifiedDeviceToken,
@@ -16,11 +18,69 @@ const {
 } = require('../middleware/auth');
 const { getLocalCertInfo } = require('../security');
 
+function normalizePort(value, fallback = null) {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 && num <= 65535 ? num : fallback;
+}
+
+function buildFirewallCommands(httpPort, httpsPort) {
+  const safeHttp = normalizePort(httpPort, 5050);
+  const safeHttps = normalizePort(httpsPort, null);
+
+  const macos = [
+    {
+      label: 'Allow Node.js through macOS Application Firewall',
+      command: 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$(which node)" && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$(which node)"',
+    },
+    {
+      label: `Verify AirBridge is listening on port ${safeHttp}`,
+      command: safeHttps
+        ? `lsof -nP -iTCP:${safeHttp},${safeHttps} -sTCP:LISTEN`
+        : `lsof -nP -iTCP:${safeHttp} -sTCP:LISTEN`,
+    },
+  ];
+
+  const windows = [
+    {
+      label: `Allow inbound HTTP port ${safeHttp} (PowerShell Admin)`,
+      command: `New-NetFirewallRule -DisplayName "AirBridge HTTP (${safeHttp})" -Direction Inbound -Protocol TCP -LocalPort ${safeHttp} -Action Allow`,
+    },
+  ];
+  if (safeHttps) {
+    windows.push({
+      label: `Allow inbound HTTPS port ${safeHttps} (PowerShell Admin)`,
+      command: `New-NetFirewallRule -DisplayName "AirBridge HTTPS (${safeHttps})" -Direction Inbound -Protocol TCP -LocalPort ${safeHttps} -Action Allow`,
+    });
+  }
+
+  const linux = [
+    {
+      label: safeHttps
+        ? `Allow ports ${safeHttp} and ${safeHttps} with UFW`
+        : `Allow port ${safeHttp} with UFW`,
+      command: safeHttps
+        ? `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP" && sudo ufw allow ${safeHttps}/tcp comment "AirBridge HTTPS"`
+        : `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP"`,
+    },
+    {
+      label: safeHttps
+        ? `Allow ports ${safeHttp} and ${safeHttps} with firewalld`
+        : `Allow port ${safeHttp} with firewalld`,
+      command: safeHttps
+        ? `sudo firewall-cmd --add-port=${safeHttp}/tcp --add-port=${safeHttps}/tcp --permanent && sudo firewall-cmd --reload`
+        : `sudo firewall-cmd --add-port=${safeHttp}/tcp --permanent && sudo firewall-cmd --reload`,
+    },
+  ];
+
+  return { macos, windows, linux };
+}
+
 function createInfoRouter(options) {
   const router = express.Router();
   const {
     getNetworkIps,
     PORT,
+    getHttpPort,
     getHttpsPort,
     getCertInfo,
     getSanitizedHostname,
@@ -29,9 +89,23 @@ function createInfoRouter(options) {
     isLinux,
     getSanitizedDownloadsDir,
     getUniqueDevices,
+    getWsClientCount,
+    maxWsClients,
     stateStore,
     getHostBattery,
   } = options;
+
+  const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
+
+  function getOsDisplay() {
+    if (isWindows) {
+      return 'Windows ' + (os.release().startsWith('10.0.2') ? '11' : '10');
+    }
+    if (isLinux) {
+      return 'Linux ' + os.release();
+    }
+    return 'macOS ' + os.release();
+  }
 
   router.get('/info', (req, res) => {
     const net = getNetworkIps();
@@ -63,12 +137,7 @@ function createInfoRouter(options) {
       (state.pendingApprovalRequests || []).some(r => r.id === devId && r.sessionId === session.sessionId)
     );
 
-    let osDisplay = 'macOS ' + require('os').release();
-    if (isWindows) {
-      osDisplay = 'Windows ' + (require('os').release().startsWith('10.0.2') ? '11' : '10');
-    } else if (isLinux) {
-      osDisplay = 'Linux ' + require('os').release();
-    }
+    const osDisplay = getOsDisplay();
 
     let pendingRequests = state.pendingApprovalRequests || [];
     if (Array.isArray(pendingRequests)) {
@@ -77,11 +146,12 @@ function createInfoRouter(options) {
       state.pendingApprovalRequests = pendingRequests;
     }
 
+    const configuredHttpPort = typeof getHttpPort === 'function' ? getHttpPort() : PORT;
     const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
     const certInfo = httpsPort ? (typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo()) : null;
     const isEncrypted = Boolean(req.socket && req.socket.encrypted);
     const localPort = req.socket && req.socket.localPort ? req.socket.localPort : null;
-    const activeHttpPort = (!isEncrypted && localPort) ? localPort : PORT;
+    const activeHttpPort = (!isEncrypted && localPort) ? localPort : configuredHttpPort;
     const activeHttpsPort = (isEncrypted && localPort) ? localPort : httpsPort;
     const isAllowedOrigin = isAllowedBrowserOrigin(req, {
       httpPort: activeHttpPort,
@@ -90,11 +160,11 @@ function createInfoRouter(options) {
     res.json({
       primaryIp: net.primaryIp,
       allIps: net.allIps,
-      port: PORT,
-      httpsPort,
+      port: activeHttpPort,
+      httpsPort: activeHttpsPort,
       tlsFingerprint: certInfo?.fingerprint256 || undefined,
-      url: `http://${net.primaryIp}:${PORT}`,
-      httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
+      url: `http://${net.primaryIp}:${activeHttpPort}`,
+      httpsUrl: activeHttpsPort ? `https://${net.primaryIp}:${activeHttpsPort}` : undefined,
       hostname: getSanitizedHostname(),
       platform: process.platform,
       os: osDisplay,
@@ -123,6 +193,71 @@ function createInfoRouter(options) {
       },
       approvedDevices: (isHost && isSecEnabled) ? (state.approvedDevices || []) : undefined,
       pendingApprovalRequests: (isHost && isSecEnabled) ? pendingRequests : undefined,
+    });
+  });
+
+  router.get('/diagnostics', requireOfficeAuth, (req, res) => {
+    const net = getNetworkIps();
+    const state = stateStore.getState();
+    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+
+    const configuredHttpPort = typeof getHttpPort === 'function' ? getHttpPort() : PORT;
+    const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const isEncrypted = Boolean(req.socket && req.socket.encrypted);
+    const localPort = req.socket && req.socket.localPort ? req.socket.localPort : null;
+    const activeHttpPort = normalizePort((!isEncrypted && localPort) ? localPort : configuredHttpPort, 5050);
+    const activeHttpsPort = normalizePort((isEncrypted && localPort) ? localPort : httpsPort, null);
+
+    const uniqueDevices = getUniqueDevices();
+    const wsClientCount = typeof getWsClientCount === 'function'
+      ? Number(getWsClientCount()) || 0
+      : uniqueDevices.length;
+
+    const hostOs = isWindows ? 'windows' : isMac ? 'macos' : 'linux';
+    const interfaces = Array.isArray(net.allIps)
+      ? net.allIps.map((entry) => ({
+          interface: entry.interface,
+          address: entry.address,
+          isWifi: Boolean(entry.isWifi),
+          isEthernet: Boolean(entry.isEthernet),
+          isHotspot: Boolean(entry.isHotspot),
+          isVirtual: Boolean(entry.isVirtual),
+          isVpn: Boolean(entry.isVpn),
+          isPrimary: entry.address === net.primaryIp,
+        }))
+      : [];
+
+    res.json({
+      ok: true,
+      timestamp: Date.now(),
+      hostname: getSanitizedHostname(),
+      platform: process.platform,
+      os: getOsDisplay(),
+      isHost,
+      ports: {
+        http: activeHttpPort,
+        https: activeHttpsPort,
+      },
+      primaryIp: net.primaryIp,
+      interfaces,
+      websocket: {
+        activeClients: wsClientCount,
+        uniqueDevices: uniqueDevices.length,
+        maxClients: Number(maxWsClients) || 100,
+      },
+      officeSecurity: {
+        enabled: isSecEnabled,
+        requireApproval: Boolean(isSecEnabled && state.officeSecurity?.requireApproval),
+      },
+      roomSettings: {
+        maxParticipants: Number(state.roomSettings?.maxParticipants) || 0,
+      },
+      firewall: {
+        hostOs,
+        commands: buildFirewallCommands(activeHttpPort, activeHttpsPort),
+      },
     });
   });
 
