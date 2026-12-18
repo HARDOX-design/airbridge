@@ -2,11 +2,33 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getAuthHeaders } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 
+export interface PendingShareRequest {
+  id: string;
+  deviceLabel: string;
+  action: 'download' | 'upload';
+  itemIndex: number | null;
+  summary: string;
+  status: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface ShareLinkRecord {
   id: string;
   token: string;
   sharePath: string;
+  mode: 'send' | 'receive';
   path: string;
+  items: Array<{
+    index: number;
+    relPath: string;
+    name: string;
+    isDirectory: boolean;
+    size: number;
+    fileCount: number | null;
+  }>;
+  isBundle: boolean;
+  dropFolder: string | null;
   name: string;
   isDirectory: boolean;
   size: number;
@@ -17,7 +39,10 @@ export interface ShareLinkRecord {
   requirePin: boolean;
   pin: string | null;
   singleUse: boolean;
+  autoAccept: boolean;
   downloadCount: number;
+  uploadCount: number;
+  pendingRequests: PendingShareRequest[];
   revoked: boolean;
 }
 
@@ -123,13 +148,24 @@ export function useShareLinks(enabled = true) {
 
   const linksByPath = useMemo(() => {
     const map = new Map<string, ShareLinkRecord[]>();
-    for (const item of links) {
-      const key = normalizeShareRelPath(item.path);
+    const appendKey = (rawPath: string, item: ShareLinkRecord) => {
+      const key = normalizeShareRelPath(rawPath);
+      if (!key) return;
       const list = map.get(key);
       if (list) {
-        list.push(item);
+        if (!list.includes(item)) list.push(item);
       } else {
         map.set(key, [item]);
+      }
+    };
+    for (const item of links) {
+      if (item.mode === 'receive') continue;
+      if (Array.isArray(item.items) && item.items.length > 0) {
+        for (const entry of item.items) {
+          appendKey(entry.relPath, item);
+        }
+      } else {
+        appendKey(item.path, item);
       }
     }
     return map;

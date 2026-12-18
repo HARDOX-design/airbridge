@@ -35,7 +35,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal } from './FilePreviewModal';
 import { isPreviewableFile } from '../utils/filePreview';
-import type { ShareLinkTarget } from './ShareLinkModal';
+import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { useShareLinks, normalizeShareRelPath } from '../hooks/useShareLinks';
 
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
@@ -144,7 +144,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [openedFolder, setOpenedFolder] = useState<OpenedFolderState | null>(null);
   const [loadingFolderName, setLoadingFolderName] = useState<string | null>(null);
   const [decryptTarget, setDecryptTarget] = useState<{ path: string; name: string; size?: number } | null>(null);
-  const [shareTarget, setShareTarget] = useState<ShareLinkTarget | null>(null);
+  const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
+
+  const openSingleShareModal = (item: ShareLinkTarget) => {
+    setShareModalConfig({ mode: 'send', items: [item] });
+  };
+
+  const openBulkShareModal = () => {
+    const selectedItems: ShareLinkTarget[] = allFiles
+      .filter((f) => selectedFiles.has(f.name))
+      .map((f) => ({
+        relPath: f.name,
+        name: f.name,
+        size: f.size,
+        isDirectory: f.isDirectory,
+        fileCount: f.fileCount,
+      }));
+    if (selectedItems.length === 0) return;
+    setShareModalConfig({ mode: 'send', items: selectedItems });
+  };
   const [decryptPassphrase, setDecryptPassphrase] = useState('');
   const [showDecryptPass, setShowDecryptPass] = useState(false);
   const [isDecrypting, setIsDecrypting] = useState(false);
@@ -657,6 +675,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
           <button
             type="button"
+            onClick={() => setShareModalConfig({ mode: 'receive' })}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+            title="Generate an isolated upload link so a guest can send files into the vault"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>Receive via Link</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleAutoReceiveDrops}
             aria-pressed={autoReceiveDrops}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
@@ -817,6 +845,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               Clear
             </button>
             <button
+              type="button"
+              onClick={openBulkShareModal}
+              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-colors"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Share Link ({selectedFiles.size})</span>
+            </button>
+            <button
               onClick={() => setShowBulkConfirm(true)}
               disabled={isBulkDeleting}
               className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
@@ -938,7 +974,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onDownload={handleSafeDownload}
             onPreviewFile={setPreviewFile}
             onDecryptFile={openDecryptModal}
-            onShareFile={(target) => setShareTarget(target)}
+            onShareFile={(target) => openSingleShareModal(target)}
             activeLinkPaths={activeLinkPaths}
           />
         </Suspense>
@@ -1144,7 +1180,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            setShareTarget({
+                            openSingleShareModal({
                               relPath: file.name,
                               name: file.name,
                               size: file.size,
@@ -1503,7 +1539,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            setShareTarget({
+                            openSingleShareModal({
                               relPath: file.name,
                               name: file.name,
                               size: file.size,
@@ -1561,11 +1597,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast={showToast}
       />
 
-      {shareTarget && (
+      {shareModalConfig && (
         <Suspense fallback={null}>
           <ShareLinkModal
-            target={shareTarget}
-            onClose={() => setShareTarget(null)}
+            config={shareModalConfig}
+            onClose={() => setShareModalConfig(null)}
             serverInfo={serverInfo}
             showToast={showToast}
           />
@@ -1580,13 +1616,28 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           serverInfo={serverInfo}
           onEditLink={(item) => {
             setIsActiveLinksOpen(false);
-            setShareTarget({
-              relPath: item.path,
-              name: item.name,
-              size: item.size,
-              isDirectory: item.isDirectory,
-              fileCount: item.fileCount ?? undefined,
-            });
+            if (item.mode === 'receive') {
+              setShareModalConfig({ mode: 'receive', linkId: item.id });
+            } else {
+              const items = Array.isArray(item.items) && item.items.length > 0
+                ? item.items.map((entry) => ({
+                    relPath: entry.relPath,
+                    name: entry.name,
+                    size: entry.size,
+                    isDirectory: entry.isDirectory,
+                    fileCount: entry.fileCount ?? undefined,
+                  }))
+                : [
+                    {
+                      relPath: item.path,
+                      name: item.name,
+                      size: item.size,
+                      isDirectory: item.isDirectory,
+                      fileCount: item.fileCount ?? undefined,
+                    },
+                  ];
+              setShareModalConfig({ mode: 'send', items });
+            }
           }}
           onRevokeLink={revokeLink}
           showToast={showToast}

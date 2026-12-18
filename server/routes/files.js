@@ -3434,6 +3434,19 @@ function createFilesRouter(options) {
 
   router.getDirectoryStatsAsync = getDirectoryStatsAsync;
 
+  router.streamScopedBundleZip = (req, res, explicitEntries, downloadFilename, options = {}) =>
+    streamZipFiltered(req, res, UPLOADS_DIR, downloadFilename, true, {
+      ...options,
+      explicitEntries,
+      prefixArchiveEntries: false,
+      storeOnly: true,
+      skipTargetedCheck: true,
+      cacheControl: 'no-store, no-cache, must-revalidate, private',
+    });
+
+  router.hasSufficientDiskSpace = hasSufficientDiskSpace;
+  router.invalidateCache = invalidateCache;
+
   return router;
 }
 

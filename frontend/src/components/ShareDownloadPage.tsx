@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Download,
+  Upload,
   Lock,
   LockOpen,
   Clock,
@@ -14,6 +15,9 @@ import {
   Eye,
   EyeOff,
   RotateCw,
+  X,
+  Files,
+  ShieldCheck,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { AirBridgeEmblem } from './AirBridgeLogo';
@@ -29,20 +33,40 @@ import {
   type DownloadProgress,
 } from '../utils/e2ee';
 
-interface ShareMeta {
+interface ShareMetaItem {
+  index: number;
   name: string;
   isDirectory: boolean;
   size: number;
   fileCount: number | null;
+}
+
+interface ShareMeta {
+  mode: 'send' | 'receive';
+  name: string;
+  isDirectory: boolean;
+  isBundle: boolean;
+  size: number;
+  fileCount: number | null;
+  items: ShareMetaItem[];
   expiresAt: number;
   requirePin: boolean;
   singleUse: boolean;
+  autoAccept: boolean;
   downloadCount: number;
+  uploadCount: number;
   verified: boolean;
   httpsPort?: number | null;
 }
 
 type ShareErrorStatus = 'not_found' | 'revoked' | 'expired' | 'exhausted' | 'unavailable' | 'error';
+
+interface PendingApprovalState {
+  requestId: string;
+  action: 'download' | 'upload';
+  itemIndex: number | null;
+  label: string;
+}
 
 interface ShareDownloadPageProps {
   token: string;
@@ -96,7 +120,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [pinError, setPinError] = useState('');
   const [accessToken, setAccessToken] = useState('');
   const [verified, setVerified] = useState(false);
-  const [downloadStarted, setDownloadStarted] = useState(false);
+  const [downloadStarted, setDownloadStarted] = useState<string | null>(null);
   const [unlockedFilename, setUnlockedFilename] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
@@ -107,13 +131,32 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [downloadError, setDownloadError] = useState('');
   const cachedCiphertextRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
 
+  const [pendingApproval, setPendingApproval] = useState<PendingApprovalState | null>(null);
+  const [approvalFeedback, setApprovalFeedback] = useState('');
+  const [isRequestingAccess, setIsRequestingAccess] = useState(false);
+
+  // Receive-via-Link upload state
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const [uploadDoneCount, setUploadDoneCount] = useState<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedFilesRef = useRef<File[]>([]);
+
+  useEffect(() => {
+    selectedFilesRef.current = selectedFiles;
+  }, [selectedFiles]);
+
   const webCryptoReady = isWebCryptoAvailable();
-  const isEncrypted = Boolean(meta && !meta.isDirectory && isEncryptedPayloadFilename(meta.name));
+  const isEncrypted = Boolean(
+    meta && meta.mode !== 'receive' && !meta.isBundle && !meta.isDirectory && isEncryptedPayloadFilename(meta.name)
+  );
   const httpsSwitchUrl = buildHttpsSwitchUrl(meta?.httpsPort);
 
   const downloadStartedRef = useRef(false);
   useEffect(() => {
-    downloadStartedRef.current = downloadStarted;
+    downloadStartedRef.current = Boolean(downloadStarted);
   }, [downloadStarted]);
 
   const [prevToken, setPrevToken] = useState(token);
@@ -121,7 +164,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setPrevToken(token);
     setLoading(true);
     setErrorState(null);
-    setDownloadStarted(false);
+    setDownloadStarted(null);
     setUnlockedFilename('');
     setPassphrase('');
     setDecryptError('');
@@ -131,6 +174,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setPinError('');
     setAccessToken('');
     setVerified(false);
+    setPendingApproval(null);
+    setApprovalFeedback('');
+    setUploadDoneCount(null);
+    setSelectedFiles([]);
   }
 
   useEffect(() => {
@@ -229,7 +276,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         } else if (status === 'exhausted') {
           es.close();
           if (downloadStartedRef.current) {
-            setDownloadStarted(true);
+            setDownloadStarted((prev) => prev || 'completed');
             setMeta((prev) => (prev ? { ...prev, singleUse: true, downloadCount: Math.max(1, prev.downloadCount) } : prev));
           } else {
             setMeta(null);
@@ -290,6 +337,311 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setRetryNonce((n) => n + 1);
   };
 
+  const buildDownloadUrl = useCallback(
+    (itemIndex: number | null, approvalToken?: string) => {
+      const params = new URLSearchParams();
+      if (accessToken) params.set('access', accessToken);
+      if (approvalToken) params.set('approval', approvalToken);
+      if (itemIndex !== null) params.set('item', String(itemIndex));
+
+      const query = params.toString();
+      const base = serverUrl(`/api/share/${encodeURIComponent(token)}/download`);
+      return query ? `${base}?${query}` : base;
+    },
+    [accessToken, token]
+  );
+
+  const triggerBrowserDownload = useCallback(
+    async (itemIndex: number | null, approvalToken?: string) => {
+      if (!meta || isPreflighting) return;
+      if (meta.singleUse && downloadStarted) return;
+
+      const url = buildDownloadUrl(itemIndex, approvalToken);
+      let downloadName = meta.isDirectory || meta.isBundle ? `${meta.name}.zip` : meta.name;
+      if (itemIndex !== null && meta.items[itemIndex]) {
+        const chosen = meta.items[itemIndex];
+        downloadName = chosen.isDirectory ? `${chosen.name}.zip` : chosen.name;
+      }
+
+      setIsPreflighting(true);
+      setDownloadError('');
+      try {
+        // Preflight with HEAD (does not consume single-use quota) to avoid navigating guests to error responses
+        const headRes = await fetch(url, {
+          method: 'HEAD',
+          headers: { Accept: 'application/json' },
+        });
+
+        if (headRes.status === 401) {
+          setVerified(false);
+          setAccessToken('');
+          setPinError('PIN verification required. Enter the 4-digit PIN to download.');
+          return;
+        }
+
+        if (headRes.status === 403) {
+          setApprovalFeedback('Host approval is required before downloading.');
+          return;
+        }
+
+        if (headRes.status === 410 || headRes.status === 404) {
+          const metaRes = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
+            headers: { Accept: 'application/json' },
+          }).catch(() => null);
+          const errBody = metaRes ? await metaRes.json().catch(() => ({})) : {};
+          setMeta(null);
+          setErrorState({
+            status: (errBody.status as ShareErrorStatus) || (headRes.status === 404 ? 'not_found' : 'expired'),
+            message: errBody.error || 'This share link is no longer active',
+          });
+          return;
+        }
+
+        if (!headRes.ok) {
+          setDownloadError('Could not start download. Please try again.');
+          return;
+        }
+
+        setDownloadStarted(downloadName);
+        const linkEl = document.createElement('a');
+        linkEl.href = url;
+        linkEl.download = downloadName;
+        document.body.appendChild(linkEl);
+        linkEl.click();
+        linkEl.remove();
+      } catch {
+        setDownloadError('Could not reach the AirBridge host. Check your connection and try again.');
+      } finally {
+        setIsPreflighting(false);
+      }
+    },
+    [buildDownloadUrl, downloadStarted, isPreflighting, meta, token]
+  );
+
+  const decryptAndSaveWithUrl = useCallback(
+    async (activePassphrase: string, approvalToken?: string) => {
+      if (!meta) return;
+      if (!isWebCryptoAvailable()) {
+        setDecryptError('Private decryption requires a secure HTTPS connection.');
+        return;
+      }
+      if (!activePassphrase) {
+        setDecryptError('Enter the passphrase to unlock this file.');
+        return;
+      }
+
+      setDecryptError('');
+      try {
+        let cipherBytes = cachedCiphertextRef.current;
+
+        if (!cipherBytes) {
+          setDecryptStage('downloading');
+          setDecryptProgress({
+            loaded: 0,
+            total: meta.size || 0,
+            percent: meta.size > 0 ? 0 : null,
+          });
+
+          const res = await fetch(buildDownloadUrl(null, approvalToken), {
+            credentials: 'same-origin',
+          });
+
+          if (res.status === 401) {
+            setVerified(false);
+            setPinError('PIN verification required');
+            return;
+          }
+
+          if (res.status === 403) {
+            setApprovalFeedback('Host approval is required before downloading.');
+            return;
+          }
+
+          if (res.status === 410 || res.status === 404) {
+            const errBody = await res.json().catch(() => ({}));
+            setMeta(null);
+            setErrorState({
+              status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
+              message: errBody.error || 'This share link is no longer active',
+            });
+            return;
+          }
+
+          if (!res.ok) {
+            throw new Error(`Could not download encrypted file (${res.status})`);
+          }
+
+          cipherBytes = await readResponseWithProgress(res, meta.size, (progress) => {
+            setDecryptProgress(progress);
+          });
+          cachedCiphertextRef.current = cipherBytes;
+        }
+
+        setDecryptStage('decrypting');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        const decrypted = await decryptBufferAesGcm(cipherBytes, activePassphrase, meta.name);
+        const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
+        const blobUrl = URL.createObjectURL(blob);
+
+        const linkEl = document.createElement('a');
+        linkEl.href = blobUrl;
+        linkEl.download = decrypted.name;
+        linkEl.style.display = 'none';
+        document.body.appendChild(linkEl);
+        linkEl.click();
+        linkEl.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+
+        setUnlockedFilename(decrypted.name);
+        setDownloadStarted(decrypted.name);
+        setPassphrase('');
+      } catch (err) {
+        setDecryptError(err instanceof Error ? err.message : 'Incorrect passphrase. Please try again.');
+      } finally {
+        setDecryptStage('idle');
+      }
+    },
+    [buildDownloadUrl, meta]
+  );
+
+  const pendingDecryptPassphraseRef = useRef('');
+
+  const handleDecryptAndSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!meta) return;
+    if (!isWebCryptoAvailable()) {
+      setDecryptError('Private decryption requires a secure HTTPS connection.');
+      return;
+    }
+    if (!passphrase) {
+      setDecryptError('Enter the passphrase to unlock this file.');
+      return;
+    }
+    if (!meta.autoAccept && !cachedCiphertextRef.current) {
+      pendingDecryptPassphraseRef.current = passphrase;
+      await requestHostApproval({
+        action: 'download',
+        itemIndex: null,
+        label: stripEncryptedExtension(meta.name),
+      });
+      return;
+    }
+    await decryptAndSaveWithUrl(passphrase);
+  };
+
+  const executeGuestUpload = useCallback(
+    async (filesToSend: File[], approvalToken?: string) => {
+      if (filesToSend.length === 0) return;
+      setIsUploading(true);
+      setUploadError('');
+      try {
+        const formData = new FormData();
+        for (const file of filesToSend) {
+          formData.append('files', file, file.name);
+        }
+        const headers: Record<string, string> = {};
+        if (accessToken) headers['x-airbridge-share-access'] = accessToken;
+        if (approvalToken) headers['x-airbridge-share-approval'] = approvalToken;
+
+        const res = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/upload`), {
+          method: 'POST',
+          headers,
+          body: formData,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 410 || res.status === 404) {
+          setMeta(null);
+          setErrorState({
+            status: (data.status as ShareErrorStatus) || 'expired',
+            message: data.error || 'This share link is no longer active',
+          });
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(data.error || 'Upload failed');
+        }
+        setUploadDoneCount(Number(data.uploadedCount) || filesToSend.length);
+        setSelectedFiles([]);
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Upload failed');
+      } finally {
+        setIsUploading(false);
+      }
+    },
+    [accessToken, token]
+  );
+
+  // Poll host approval status when a guest request is pending
+  useEffect(() => {
+    if (!pendingApproval) return;
+    let cancelled = false;
+
+    const checkStatus = async () => {
+      try {
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (accessToken) headers['x-airbridge-share-access'] = accessToken;
+
+        const res = await fetch(
+          serverUrl(`/api/share/${encodeURIComponent(token)}/request-status/${encodeURIComponent(pendingApproval.requestId)}`),
+          { headers }
+        );
+        const data = await res.json().catch(() => ({}));
+
+        if (cancelled) return;
+
+        if (res.status === 410 || res.status === 404) {
+          setPendingApproval(null);
+          if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
+            setMeta(null);
+            setErrorState({
+              status: data.status as ShareErrorStatus,
+              message: data.error || 'This share link is no longer active',
+            });
+          } else {
+            setApprovalFeedback(data.error || 'Approval request expired. Please try again.');
+          }
+          return;
+        }
+
+        if (data.status === 'approved' && typeof data.approvalToken === 'string') {
+          const action = pendingApproval.action;
+          const itemIdx = pendingApproval.itemIndex;
+          setPendingApproval(null);
+          setApprovalFeedback('');
+          if (action === 'upload') {
+            void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
+          } else if (pendingDecryptPassphraseRef.current) {
+            const activePass = pendingDecryptPassphraseRef.current;
+            pendingDecryptPassphraseRef.current = '';
+            void decryptAndSaveWithUrl(activePass, data.approvalToken);
+          } else {
+            void triggerBrowserDownload(itemIdx, data.approvalToken);
+          }
+        } else if (data.status === 'declined') {
+          pendingDecryptPassphraseRef.current = '';
+          setPendingApproval(null);
+          setApprovalFeedback('The host declined your request.');
+        } else if (data.status === 'expired') {
+          pendingDecryptPassphraseRef.current = '';
+          setPendingApproval(null);
+          setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
+        }
+      } catch {
+        // Ignore transient network poll hiccups
+      }
+    };
+
+    const timer = setInterval(() => {
+      void checkStatus();
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
+
   const handleVerifyPin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = pinInput.trim();
@@ -343,144 +695,120 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     }
   };
 
-  const buildDownloadUrl = () => {
-    const base = serverUrl(`/api/share/${encodeURIComponent(token)}/download`);
-    if (accessToken) {
-      return `${base}?access=${encodeURIComponent(accessToken)}`;
-    }
-    return base;
-  };
-
-  const handleDownload = async () => {
-    if (!meta || isPreflighting || (meta.singleUse && downloadStarted)) return;
-    setIsPreflighting(true);
-    setDownloadError('');
-
-    const dlUrl = buildDownloadUrl();
+  const requestHostApproval = async (opts: {
+    action: 'download' | 'upload';
+    itemIndex: number | null;
+    label: string;
+    fileNames?: string[];
+    totalSize?: number;
+  }) => {
+    setIsRequestingAccess(true);
+    setApprovalFeedback('');
+    setUploadError('');
     try {
-      // Preflight with HEAD (does not consume single-use quota) to avoid navigating guests to error responses
-      const headRes = await fetch(dlUrl, {
-        method: 'HEAD',
-        headers: { Accept: 'application/json' },
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['x-airbridge-share-access'] = accessToken;
+
+      const res = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/request-access`), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: opts.action,
+          itemIndex: opts.itemIndex,
+          fileNames: opts.fileNames,
+          totalSize: opts.totalSize,
+        }),
       });
+      const data = await res.json().catch(() => ({}));
 
-      if (headRes.status === 401) {
-        setVerified(false);
-        setAccessToken('');
-        setPinError('PIN verification required. Enter the 4-digit PIN to download.');
-        return;
-      }
-
-      if (headRes.status === 410 || headRes.status === 404) {
-        const metaRes = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
-          headers: { Accept: 'application/json' },
-        }).catch(() => null);
-        const errBody = metaRes ? await metaRes.json().catch(() => ({})) : {};
+      if (res.status === 410 || res.status === 404) {
         setMeta(null);
         setErrorState({
-          status: (errBody.status as ShareErrorStatus) || (headRes.status === 404 ? 'not_found' : 'expired'),
-          message: errBody.error || 'This share link is no longer active',
+          status: (data.status as ShareErrorStatus) || 'expired',
+          message: data.error || 'This share link is no longer active',
         });
         return;
       }
 
-      if (!headRes.ok) {
-        setDownloadError('Could not start download. Please try again.');
+      if (!res.ok) {
+        setApprovalFeedback(data.error || 'Could not request host approval');
         return;
       }
 
-      setDownloadStarted(true);
-      const linkEl = document.createElement('a');
-      linkEl.href = dlUrl;
-      linkEl.download = meta.isDirectory ? `${meta.name}.zip` : meta.name;
-      document.body.appendChild(linkEl);
-      linkEl.click();
-      linkEl.remove();
+      if (data.status === 'approved' && typeof data.approvalToken === 'string') {
+        if (opts.action === 'upload') {
+          await executeGuestUpload(selectedFiles, data.approvalToken);
+        } else if (pendingDecryptPassphraseRef.current) {
+          const activePass = pendingDecryptPassphraseRef.current;
+          pendingDecryptPassphraseRef.current = '';
+          await decryptAndSaveWithUrl(activePass, data.approvalToken);
+        } else {
+          await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
+        }
+      } else if (data.requestId) {
+        setPendingApproval({
+          requestId: data.requestId,
+          action: opts.action,
+          itemIndex: opts.itemIndex,
+          label: opts.label,
+        });
+      }
     } catch {
-      setDownloadError('Could not reach the AirBridge host. Check your connection and try again.');
+      setApprovalFeedback('Could not reach host for approval. Check your connection.');
     } finally {
-      setIsPreflighting(false);
+      setIsRequestingAccess(false);
     }
   };
 
-  const handleDecryptAndSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!meta) return;
-    if (!isWebCryptoAvailable()) {
-      setDecryptError('Private decryption requires a secure HTTPS connection.');
+  const handleDownloadAction = (itemIndex: number | null = null) => {
+    if (!meta || (meta.singleUse && Boolean(downloadStarted))) return;
+    setApprovalFeedback('');
+    setDownloadError('');
+    if (meta.autoAccept) {
+      void triggerBrowserDownload(itemIndex);
       return;
     }
-    if (!passphrase) {
-      setDecryptError('Enter the passphrase to unlock this file.');
+    const label =
+      itemIndex !== null && meta.items[itemIndex]
+        ? meta.items[itemIndex].name
+        : meta.isBundle
+          ? `Download All (${meta.items.length} files)`
+          : meta.name;
+    void requestHostApproval({ action: 'download', itemIndex, label });
+  };
+
+  const handleUploadAction = () => {
+    if (!meta || selectedFiles.length === 0) return;
+    setApprovalFeedback('');
+    setUploadError('');
+    if (meta.autoAccept) {
+      void executeGuestUpload(selectedFiles);
       return;
     }
+    const totalSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+    const label =
+      selectedFiles.length === 1
+        ? selectedFiles[0].name
+        : `${selectedFiles.length} files (${formatByteCount(totalSize)})`;
+    void requestHostApproval({
+      action: 'upload',
+      itemIndex: null,
+      label,
+      fileNames: selectedFiles.map((f) => f.name),
+      totalSize,
+    });
+  };
 
-    setDecryptError('');
-    try {
-      let cipherBytes = cachedCiphertextRef.current;
+  const appendSelectedFiles = (incoming: FileList | File[]) => {
+    const arr = Array.from(incoming);
+    if (arr.length === 0) return;
+    setUploadDoneCount(null);
+    setUploadError('');
+    setSelectedFiles((prev) => [...prev, ...arr]);
+  };
 
-      if (!cipherBytes) {
-        setDecryptStage('downloading');
-        setDecryptProgress({
-          loaded: 0,
-          total: meta.size || 0,
-          percent: meta.size > 0 ? 0 : null,
-        });
-
-        const res = await fetch(buildDownloadUrl(), {
-          credentials: 'same-origin',
-        });
-
-        if (res.status === 401) {
-          setVerified(false);
-          setPinError('PIN verification required');
-          return;
-        }
-
-        if (res.status === 410 || res.status === 404) {
-          const errBody = await res.json().catch(() => ({}));
-          setMeta(null);
-          setErrorState({
-            status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
-            message: errBody.error || 'This share link is no longer active',
-          });
-          return;
-        }
-
-        if (!res.ok) {
-          throw new Error(`Could not download encrypted file (${res.status})`);
-        }
-
-        cipherBytes = await readResponseWithProgress(res, meta.size, (progress) => {
-          setDecryptProgress(progress);
-        });
-        cachedCiphertextRef.current = cipherBytes;
-      }
-
-      setDecryptStage('decrypting');
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      const decrypted = await decryptBufferAesGcm(cipherBytes, passphrase, meta.name);
-      const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
-      const blobUrl = URL.createObjectURL(blob);
-
-      const linkEl = document.createElement('a');
-      linkEl.href = blobUrl;
-      linkEl.download = decrypted.name;
-      linkEl.style.display = 'none';
-      document.body.appendChild(linkEl);
-      linkEl.click();
-      linkEl.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-
-      setUnlockedFilename(decrypted.name);
-      setDownloadStarted(true);
-      setPassphrase('');
-    } catch (err) {
-      setDecryptError(err instanceof Error ? err.message : 'Incorrect passphrase. Please try again.');
-    } finally {
-      setDecryptStage('idle');
-    }
+  const removeSelectedFile = (index: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
   const getErrorHeading = (status: ShareErrorStatus) => {
@@ -490,7 +818,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       case 'expired':
         return 'Share link expired';
       case 'exhausted':
-        return 'Download limit reached';
+        return 'Link limit reached';
       case 'unavailable':
         return 'Item no longer available';
       case 'not_found':
@@ -501,7 +829,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const isSingleUseCompleted = Boolean(meta?.singleUse && downloadStarted);
-  const badgeLabel = meta ? (meta.isDirectory ? 'Shared Folder' : 'Shared File') : 'Shared Link';
+  const isReceiveMode = meta?.mode === 'receive';
+  const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
+  const totalSelectedUploadSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+  const badgeLabel = isReceiveMode
+    ? 'Receive Dropbox'
+    : isBundle
+      ? 'Shared Bundle'
+      : meta
+        ? meta.isDirectory
+          ? 'Shared Folder'
+          : 'Shared File'
+        : 'Shared Link';
 
   return (
     <div
@@ -528,7 +867,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
       {/* Main Centered Card */}
       <main
-        className="w-full max-w-[440px] rounded-2xl overflow-hidden shadow-xl"
+        className={`w-full ${isBundle || isReceiveMode ? 'max-w-[500px]' : 'max-w-[440px]'} rounded-2xl overflow-hidden shadow-xl`}
         style={{
           background: 'var(--surface)',
           border: '1px solid var(--border)',
@@ -538,7 +877,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           <div className="px-6 py-14 flex flex-col items-center justify-center text-center gap-3">
             <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--text-tertiary)' }} />
             <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-              Loading shared item…
+              Loading shared link…
             </p>
           </div>
         ) : errorState ? (
@@ -576,7 +915,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   border: '1px solid var(--border)',
                 }}
               >
-                {meta.isDirectory ? (
+                {isReceiveMode ? (
+                  <Upload className="w-7 h-7 text-emerald-500" />
+                ) : isBundle ? (
+                  <Files className="w-7 h-7" style={{ color: 'var(--accent)' }} />
+                ) : meta.isDirectory ? (
                   <FolderArchive className="w-7 h-7 text-amber-500" />
                 ) : (
                   <FileText className="w-7 h-7" style={{ color: isEncrypted ? 'var(--text-primary)' : 'var(--accent)' }} />
@@ -597,16 +940,30 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               </div>
 
               <h1 className="font-display text-lg font-semibold tracking-tight break-all">
-                {isEncrypted ? stripEncryptedExtension(meta.name) : meta.name}
+                {isReceiveMode
+                  ? 'Send files to host'
+                  : isBundle
+                    ? `${meta.items.length} shared items`
+                    : isEncrypted
+                      ? stripEncryptedExtension(meta.name)
+                      : meta.name}
               </h1>
 
               <p
                 className="text-xs font-mono tabular-nums mt-1.5"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                {isEncrypted ? 'ENCRYPTED' : getFileExtensionLabel(meta.name, meta.isDirectory)} ·{' '}
-                {meta.isDirectory && meta.fileCount !== null ? `${meta.fileCount} items · ` : ''}
-                {formatByteCount(meta.size)}
+                {isReceiveMode ? (
+                  'Isolated upload dropbox · Vault contents remain private'
+                ) : isBundle ? (
+                  `BUNDLE · ${meta.items.length} items · ${formatByteCount(meta.size)}`
+                ) : (
+                  <>
+                    {isEncrypted ? 'ENCRYPTED' : getFileExtensionLabel(meta.name, meta.isDirectory)} ·{' '}
+                    {meta.isDirectory && meta.fileCount !== null ? `${meta.fileCount} items · ` : ''}
+                    {formatByteCount(meta.size)}
+                  </>
+                )}
               </p>
 
               {/* Status Pills */}
@@ -629,6 +986,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     <span>Single-use</span>
                   </span>
                 )}
+
+                {!meta.autoAccept && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>Host approval</span>
+                  </span>
+                )}
               </div>
             </div>
 
@@ -643,7 +1014,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 <form onSubmit={(e) => void handleVerifyPin(e)} className="flex flex-col gap-3">
                   <div className="flex items-center gap-2 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                     <Lock className="w-3.5 h-3.5" />
-                    <span>Enter the 4-digit PIN to unlock this download</span>
+                    <span>
+                      Enter the 4-digit PIN to unlock this {isReceiveMode ? 'upload dropbox' : 'download'}
+                    </span>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -682,6 +1055,165 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </p>
                   )}
                 </form>
+              ) : pendingApproval ? (
+                <div className="py-4 flex flex-col items-center text-center gap-3">
+                  <Loader2 className="w-7 h-7 animate-spin text-blue-500" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Waiting for host approval…
+                    </p>
+                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      {pendingApproval.action === 'upload' ? 'Uploading' : 'Downloading'}: {pendingApproval.label}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pendingDecryptPassphraseRef.current = '';
+                      setPendingApproval(null);
+                    }}
+                    className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs mt-1"
+                  >
+                    Cancel request
+                  </button>
+                </div>
+              ) : isReceiveMode ? (
+                <div className="flex flex-col gap-3.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files) {
+                        appendSelectedFiles(e.target.files);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => fileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      if (e.dataTransfer.files) {
+                        appendSelectedFiles(e.dataTransfer.files);
+                      }
+                    }}
+                    className={`rounded-xl p-6 text-center cursor-pointer transition-colors ${
+                      isDragging ? 'border-blue-500 bg-blue-500/10' : ''
+                    }`}
+                    style={{
+                      background: isDragging ? undefined : 'var(--surface)',
+                      border: `1.5px dashed ${isDragging ? '#3b82f6' : 'var(--border)'}`,
+                    }}
+                  >
+                    <Upload className="w-6 h-6 mx-auto mb-2" style={{ color: 'var(--text-secondary)' }} />
+                    <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Drop files here or click to choose
+                    </p>
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                      Files are saved directly to an isolated drop folder on the host
+                    </p>
+                  </div>
+
+                  {selectedFiles.length > 0 && (
+                    <div
+                      className="rounded-xl overflow-hidden divide-y max-h-48 overflow-y-auto"
+                      style={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      {selectedFiles.map((file, idx) => (
+                        <div
+                          key={`${file.name}-${file.size}-${idx}`}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+                            <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {file.name}
+                            </span>
+                            <span className="font-mono text-[11px] shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                              {formatByteCount(file.size)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeSelectedFile(idx)}
+                            aria-label={`Remove ${file.name}`}
+                            className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={selectedFiles.length === 0 || isUploading || isRequestingAccess}
+                    onClick={handleUploadAction}
+                    className="ab-btn ab-btn-primary w-full h-11 text-sm disabled:opacity-50"
+                  >
+                    {isUploading || isRequestingAccess ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Upload className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isUploading
+                        ? 'Uploading…'
+                        : selectedFiles.length > 0
+                          ? `Send ${selectedFiles.length} ${selectedFiles.length === 1 ? 'file' : 'files'} (${formatByteCount(totalSelectedUploadSize)})`
+                          : 'Select files to send'}
+                    </span>
+                  </button>
+
+                  {approvalFeedback && (
+                    <p role="alert" className="text-xs font-medium text-center" style={{ color: 'var(--status-danger-text)' }}>
+                      {approvalFeedback}
+                    </p>
+                  )}
+
+                  {uploadError && (
+                    <p role="alert" className="text-xs font-medium text-center" style={{ color: 'var(--status-danger-text)' }}>
+                      {uploadError}
+                    </p>
+                  )}
+
+                  {uploadDoneCount !== null && (
+                    <div
+                      className="flex items-center justify-center gap-1.5 text-xs font-medium"
+                      style={{ color: 'var(--status-success-text)' }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        Uploaded {uploadDoneCount} {uploadDoneCount === 1 ? 'file' : 'files'} to host vault
+                        {meta.singleUse ? ' · Single-use link completed' : ''}
+                      </span>
+                    </div>
+                  )}
+                </div>
               ) : isEncrypted ? (
                 !webCryptoReady ? (
                   <div className="flex flex-col gap-3 text-center">
@@ -714,12 +1246,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
                     <button
                       type="button"
-                      onClick={handleDownload}
-                      className="text-xs font-medium hover:underline py-1"
+                      disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                      onClick={() => handleDownloadAction(null)}
+                      className="text-xs font-medium hover:underline py-1 disabled:opacity-50"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       Download encrypted file
                     </button>
+
+                    {(downloadError || approvalFeedback) && (
+                      <p
+                        role="alert"
+                        className="text-xs font-medium text-center"
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        {downloadError || approvalFeedback}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <form onSubmit={(e) => void handleDecryptAndSave(e)} className="flex flex-col gap-3.5">
@@ -742,7 +1285,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           }}
                           placeholder="Enter passphrase"
                           autoFocus
-                          disabled={decryptStage !== 'idle'}
+                          disabled={decryptStage !== 'idle' || isRequestingAccess}
                           className="ab-input h-10 text-sm pr-10 w-full"
                         />
                         <button
@@ -789,22 +1332,22 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       </div>
                     )}
 
-                    {decryptError && (
+                    {(decryptError || approvalFeedback) && (
                       <p
                         role="alert"
                         className="text-xs font-medium"
                         style={{ color: 'var(--status-danger-text)' }}
                       >
-                        {decryptError}
+                        {decryptError || approvalFeedback}
                       </p>
                     )}
 
                     <button
                       type="submit"
-                      disabled={decryptStage !== 'idle' || !passphrase}
+                      disabled={decryptStage !== 'idle' || isRequestingAccess || !passphrase}
                       className="ab-btn ab-btn-success w-full h-11 text-sm"
                     >
-                      {decryptStage !== 'idle' ? (
+                      {decryptStage !== 'idle' || isRequestingAccess ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
                         <LockOpen className="w-4 h-4" />
@@ -814,7 +1357,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           ? 'Decrypting file...'
                           : decryptStage === 'downloading'
                             ? 'Downloading...'
-                            : 'Unlock & Save'}
+                            : isRequestingAccess
+                              ? 'Requesting approval...'
+                              : 'Unlock & Save'}
                       </span>
                     </button>
 
@@ -847,13 +1392,58 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 )
               ) : (
                 <div className="flex flex-col gap-3">
+                  {isBundle && (
+                    <div
+                      className="rounded-xl overflow-hidden divide-y max-h-60 overflow-y-auto"
+                      style={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      {meta.items.map((item) => (
+                        <div
+                          key={item.index}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            {item.isDirectory ? (
+                              <FolderArchive className="w-4 h-4 text-amber-500 shrink-0" />
+                            ) : (
+                              <FileText className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                                {item.name}
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                                {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
+                                {formatByteCount(item.size)}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                            onClick={() => handleDownloadAction(item.index)}
+                            className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                            aria-label={`Download ${item.name}`}
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Download</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   <button
                     type="button"
-                    disabled={isPreflighting || isSingleUseCompleted}
-                    onClick={() => void handleDownload()}
+                    disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                    onClick={() => handleDownloadAction(null)}
                     className="ab-btn ab-btn-primary w-full h-11 text-sm"
                   >
-                    {isPreflighting ? (
+                    {isRequestingAccess || isPreflighting ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : isSingleUseCompleted ? (
                       <CheckCircle2 className="w-4 h-4" />
@@ -865,19 +1455,21 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         ? 'Preparing download…'
                         : isSingleUseCompleted
                           ? 'Download Started'
-                          : meta.isDirectory
-                            ? 'Download ZIP'
-                            : 'Download'}
+                          : isBundle
+                            ? `Download All (${meta.items.length} items ZIP)`
+                            : meta.isDirectory
+                              ? 'Download ZIP'
+                              : 'Download'}
                     </span>
                   </button>
 
-                  {downloadError && (
+                  {(downloadError || approvalFeedback) && (
                     <p
                       role="alert"
                       className="text-xs font-medium text-center"
                       style={{ color: 'var(--status-danger-text)' }}
                     >
-                      {downloadError}
+                      {downloadError || approvalFeedback}
                     </p>
                   )}
 
@@ -890,7 +1482,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       <span>
                         {meta.singleUse
                           ? 'Download started · This single-use link is now used'
-                          : 'Download started'}
+                          : `Download started (${downloadStarted})`}
                       </span>
                     </div>
                   )}
@@ -902,7 +1494,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       </main>
 
       <p className="mt-5 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-        Direct local network transfer · Only this shared item is accessible
+        Direct LAN transfer · {isReceiveMode ? 'Uploads only · Vault contents stay private' : 'Access scoped strictly to shared items'}
       </p>
     </div>
   );
