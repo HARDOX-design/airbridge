@@ -1,0 +1,216 @@
+import type { TraversedFile } from './folderUpload.ts';
+import { getPreviewKind, type PreviewKind } from './filePreview.ts';
+
+export interface StagedItem {
+  id: string;
+  file: File;
+  relativePath: string;
+  name: string;
+  folderPath: string;
+  size: number;
+  mimeType: string;
+  kind: PreviewKind;
+  thumbnailUrl?: string;
+}
+
+export interface MergeStagedResult {
+  items: StagedItem[];
+  addedItems: StagedItem[];
+  addedCount: number;
+  duplicateCount: number;
+}
+
+export interface StagedSummary {
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface StagedFolderGroup {
+  key: string;
+  label: string;
+  isFolder: boolean;
+  items: StagedItem[];
+  totalBytes: number;
+}
+
+export const LARGE_BATCH_GROUP_THRESHOLD = 200;
+
+let stagedSeq = 0;
+
+function generateStagedId(): string {
+  stagedSeq += 1;
+  return `staged_${Date.now()}_${stagedSeq}`;
+}
+
+/**
+ * Normalizes path separators to forward slashes and strips leading/trailing slashes
+ * using linear index scanning (avoiding regex backtracking).
+ */
+export function normalizeStagedPath(relativePath: string | undefined, fallbackName: string): string {
+  const raw = (relativePath || fallbackName || 'file').replace(/\\/g, '/');
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) === 47) start += 1; // '/'
+  while (end > start && raw.charCodeAt(end - 1) === 47) end -= 1;
+  const cleaned = raw.slice(start, end);
+  return cleaned || fallbackName || 'file';
+}
+
+export function splitStagedPath(normalizedPath: string): { name: string; folderPath: string } {
+  const lastSlash = normalizedPath.lastIndexOf('/');
+  if (lastSlash === -1) {
+    return { name: normalizedPath, folderPath: '' };
+  }
+  return {
+    name: normalizedPath.slice(lastSlash + 1) || normalizedPath,
+    folderPath: normalizedPath.slice(0, lastSlash),
+  };
+}
+
+export function getStagedDedupeKey(relativePath: string, size: number): string {
+  return `${relativePath}::${size}`;
+}
+
+export function detectStagedKind(name: string, mimeType: string): PreviewKind {
+  const byExt = getPreviewKind(name);
+  if (byExt !== 'unknown') return byExt;
+  const lowerMime = (mimeType || '').toLowerCase();
+  if (lowerMime.startsWith('image/')) return 'image';
+  if (lowerMime.startsWith('video/')) return 'video';
+  if (lowerMime.startsWith('audio/')) return 'audio';
+  if (lowerMime === 'application/pdf') return 'pdf';
+  if (lowerMime.startsWith('text/')) return 'code';
+  return 'unknown';
+}
+
+export function mergeStagedItems(
+  existing: StagedItem[],
+  incoming: TraversedFile[],
+): MergeStagedResult {
+  if (!incoming || incoming.length === 0) {
+    return {
+      items: existing,
+      addedItems: [],
+      addedCount: 0,
+      duplicateCount: 0,
+    };
+  }
+
+  const seen = new Set<string>();
+  for (const item of existing) {
+    seen.add(getStagedDedupeKey(item.relativePath, item.size));
+  }
+
+  const addedItems: StagedItem[] = [];
+  let duplicateCount = 0;
+
+  for (const entry of incoming) {
+    const file = entry.file;
+    if (!file) continue;
+    const normalizedPath = normalizeStagedPath(entry.relativePath, file.name);
+    const size = typeof file.size === 'number' ? file.size : 0;
+    const dedupeKey = getStagedDedupeKey(normalizedPath, size);
+
+    if (seen.has(dedupeKey)) {
+      duplicateCount += 1;
+      continue;
+    }
+
+    seen.add(dedupeKey);
+    const { name, folderPath } = splitStagedPath(normalizedPath);
+    const mimeType = file.type || '';
+    addedItems.push({
+      id: generateStagedId(),
+      file,
+      relativePath: normalizedPath,
+      name,
+      folderPath,
+      size,
+      mimeType,
+      kind: detectStagedKind(name, mimeType),
+    });
+  }
+
+  return {
+    items: addedItems.length > 0 ? [...existing, ...addedItems] : existing,
+    addedItems,
+    addedCount: addedItems.length,
+    duplicateCount,
+  };
+}
+
+export function summarizeStagedItems(items: StagedItem[]): StagedSummary {
+  let totalBytes = 0;
+  for (const item of items) {
+    totalBytes += item.size;
+  }
+  return {
+    fileCount: items.length,
+    totalBytes,
+  };
+}
+
+/**
+ * Groups staged items by top-level folder so large batches (>200 files)
+ * stay compact and smooth to scroll while preserving per-folder and per-file removal.
+ */
+export function groupStagedItems(items: StagedItem[]): StagedFolderGroup[] {
+  const groups = new Map<string, StagedFolderGroup>();
+
+  for (const item of items) {
+    const slashIdx = item.relativePath.indexOf('/');
+    const isFolder = slashIdx !== -1;
+    const topFolder = isFolder ? item.relativePath.slice(0, slashIdx) : '';
+    const key = isFolder ? `folder:${topFolder}` : 'flat:__root__';
+    const label = isFolder ? topFolder : 'Individual files';
+
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        label,
+        isFolder,
+        items: [],
+        totalBytes: 0,
+      };
+      groups.set(key, group);
+    }
+    group.items.push(item);
+    group.totalBytes += item.size;
+  }
+
+  return Array.from(groups.values());
+}
+
+export function formatRecipientSummary(
+  selectedTargetIds: string[],
+  otherDevices: Array<{ id: string; name: string }>,
+): string {
+  if (!selectedTargetIds || selectedTargetIds.length === 0) {
+    return 'Everyone in room';
+  }
+
+  const deviceById = new Map<string, string>();
+  for (const dev of otherDevices) {
+    deviceById.set(dev.id, dev.name);
+  }
+
+  const matchedNames: string[] = [];
+  for (const id of selectedTargetIds) {
+    const name = deviceById.get(id);
+    if (name && !matchedNames.includes(name)) {
+      matchedNames.push(name);
+    }
+  }
+
+  if (matchedNames.length === 0) {
+    return 'Everyone in room';
+  }
+  if (matchedNames.length === 1) {
+    return matchedNames[0];
+  }
+  if (matchedNames.length === 2) {
+    return `${matchedNames[0]}, ${matchedNames[1]}`;
+  }
+  return `${matchedNames[0]}, ${matchedNames[1]} +${matchedNames.length - 2} more`;
+}

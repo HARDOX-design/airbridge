@@ -59,7 +59,7 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
               </div>
             )}
             <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {targetCount > 0 ? 'Release to send privately' : 'Release to send'}
+              {targetCount > 0 ? 'Release to stage for selected peers' : 'Release to add to queue'}
             </h2>
             <p className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
               Direct LAN · folder trees preserved · unlimited size

@@ -11,7 +11,9 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface } from './InteractiveSurface';
+import { StagingQueueCard } from './StagingQueueCard';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
+import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
@@ -45,6 +47,12 @@ interface AirDropRadarProps {
   encryptPassphrase?: string;
   onToggleEncrypt?: () => void;
   onChangeEncryptPassphrase?: (value: string) => void;
+  stagedItems?: StagedItem[];
+  onRemoveStagedItem?: (id: string) => void;
+  onRemoveStagedItems?: (ids: Set<string>) => void;
+  onClearStagedItems?: () => void;
+  onSendStaged?: () => void;
+  isSendingStaged?: boolean;
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
@@ -66,6 +74,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   encryptPassphrase = '',
   onToggleEncrypt,
   onChangeEncryptPassphrase,
+  stagedItems = [],
+  onRemoveStagedItem,
+  onRemoveStagedItems,
+  onClearStagedItems,
+  onSendStaged,
+  isSendingStaged = false,
 }) => {
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
@@ -80,6 +94,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
+  const recipientSummary = formatRecipientSummary(selectedTargetIds, otherDevices);
+  const hasStagedItems = stagedItems.length > 0;
 
   const handleDeviceClick = (device: ConnectedDevice) => {
     if (device.os === 'Android' || device.os === 'iOS') {
@@ -129,12 +145,14 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       onDropFiles(extractFilesFromList(e.target.files), true);
+      e.target.value = '';
     }
   };
 
   const handleFolderInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       onDropFiles(extractFilesFromList(e.target.files), true);
+      e.target.value = '';
     }
   };
 
@@ -175,13 +193,40 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
       {/* Center Stage Drop Zone */}
       <div
         onDragOver={(e) => { e.preventDefault(); setIsDraggingStage(true); }}
-        onDragLeave={() => setIsDraggingStage(false)}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDraggingStage(false);
+          }
+        }}
         onDrop={handleStageDrop}
         className={`relative rounded-2xl transition-colors duration-150 ${
           isDraggingStage ? 'ring-2 ring-blue-500/40 bg-blue-50 dark:bg-blue-500/[0.06]' : ''
         }`}
-        style={{ border: `1.5px dashed ${isDraggingStage ? 'var(--accent)' : 'var(--border)'}` }}
+        style={{
+          border: `1.5px dashed ${isDraggingStage ? 'var(--accent)' : 'var(--border)'}`,
+          background: !isDraggingStage && hasStagedItems ? 'var(--surface)' : undefined,
+        }}
       >
+        {hasStagedItems ? (
+          <StagingQueueCard
+            items={stagedItems}
+            recipientSummary={recipientSummary}
+            isDraggingStage={isDraggingStage}
+            uploadsDisabled={uploadsDisabled}
+            isSending={isSendingStaged}
+            encryptEnabled={encryptEnabled}
+            encryptPassphrase={encryptPassphrase}
+            onToggleEncrypt={onToggleEncrypt}
+            onChangeEncryptPassphrase={onChangeEncryptPassphrase}
+            onPickFiles={() => fileInputRef.current?.click()}
+            onPickFolder={handlePickFolder}
+            onPickPhotos={() => mediaInputRef.current?.click()}
+            onRemoveItem={(id) => onRemoveStagedItem?.(id)}
+            onRemoveItems={(ids) => onRemoveStagedItems?.(ids)}
+            onClearAll={() => onClearStagedItems?.()}
+            onSend={() => onSendStaged?.()}
+          />
+        ) : (
         <div className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}>
           <div
             className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mb-4 sm:mb-5"
@@ -191,7 +236,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </div>
 
           <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-center" style={{ color: 'var(--text-primary)' }}>
-            {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? 'Drop to send' : 'Drop files here'}
+            {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? 'Drop to stage' : 'Drop files here'}
           </h1>
           <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
             {uploadsDisabled
@@ -345,6 +390,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Connected Peers Strip (or compact Pair prompt when zero remote peers are online) */}

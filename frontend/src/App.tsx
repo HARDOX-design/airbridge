@@ -34,12 +34,12 @@ const RingingModal = lazy(() => import('./components/RingingModal').then((m) => 
 const OnTheGoModal = lazy(() => import('./components/OnTheGoModal').then((m) => ({ default: m.OnTheGoModal })));
 const NetworkTroubleshooterModal = lazy(() => import('./components/NetworkTroubleshooterModal').then((m) => ({ default: m.NetworkTroubleshooterModal })));
 const OfficeSecuritySettingsModal = lazy(() => import('./components/OfficeSecuritySettingsModal').then((m) => ({ default: m.OfficeSecuritySettingsModal })));
-const FolderBeamModal = lazy(() => import('./components/FolderBeamModal').then((m) => ({ default: m.FolderBeamModal })));
 const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
 const ShareDownloadPage = lazy(() => import('./components/ShareDownloadPage').then((m) => ({ default: m.ShareDownloadPage })));
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
+import { useStagingQueue } from './hooks/useStagingQueue';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import {
@@ -248,13 +248,14 @@ const RoomDashboardApp: React.FC = () => {
     enqueueBatchZipDownload,
   });
 
-  // Folder Beam Confirmation Alert state
-  const [pendingFolderUpload, setPendingFolderUpload] = useState<{
-    folderName: string;
-    files: TraversedFile[];
-    skippedHiddenCount?: number;
-    targetIds?: string[];
-  } | null>(null);
+  const {
+    stagedItems,
+    stageFiles,
+    removeStagedItem,
+    removeStagedItems,
+    clearStagedItems,
+  } = useStagingQueue();
+  const [isSendingStaged, setIsSendingStaged] = useState(false);
 
   const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
     try {
@@ -270,7 +271,8 @@ const RoomDashboardApp: React.FC = () => {
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
   const isConsumingShareRef = useRef(false);
-  const executeUploadRef = useRef<((files: TraversedFile[], explicitTargetIds?: string[]) => Promise<void>) | null>(null);
+  const stageIncomingFilesRef = useRef<((items: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void) | null>(null);
+  const activeTabRef = useRef<TabType>(activeTab);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
@@ -327,12 +329,34 @@ const RoomDashboardApp: React.FC = () => {
     return () => window.removeEventListener('keydown', handleCmdK);
   }, []);
 
-  const handleGlobalUpload = useCallback(async (
+  const handleTabChange = useCallback((tab: TabType) => {
+    setActiveTab(tab);
+    activeTabRef.current = tab;
+    try {
+      localStorage.setItem('airbridge_active_tab', tab);
+      window.history.replaceState(null, '', `#${tab}`);
+    } catch { }
+  }, []);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  const handleGlobalUpload = useCallback((
     items: TraversedFile[] | FileList | File[],
-    isFromInput = false,
+    _isFromInput = false,
     explicitTargetIds?: string[]
   ) => {
     if (!items || (items as any).length === 0) return;
+
+    if (isOfficeLocked) {
+      showToast('Room is locked. Unlock to stage files for upload.', 'error');
+      return;
+    }
+    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
+      showToast('File uploads are disabled by the room host', 'error');
+      return;
+    }
 
     let normalized: TraversedFile[] = [];
     if (items instanceof FileList) {
@@ -356,45 +380,44 @@ const RoomDashboardApp: React.FC = () => {
       return;
     }
 
-    const hasDirectoryStructure = shareable.some((item) => item.relativePath.includes('/'));
+    if (explicitTargetIds && explicitTargetIds.length > 0) {
+      setSelectedTargetIds(explicitTargetIds);
+    }
 
-    if (isFromInput) {
-      if (skippedHidden.length > 0) {
+    const { addedCount, duplicateCount } = stageFiles(shareable);
+    const switchedFromOtherTab = activeTabRef.current !== 'files';
+    if (switchedFromOtherTab) {
+      handleTabChange('files');
+    }
+
+    if (duplicateCount > 0) {
+      if (addedCount === 0) {
         showToast(
-          `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+          `Skipped ${duplicateCount.toLocaleString()} duplicate ${duplicateCount === 1 ? 'file' : 'files'} already in the staging queue`,
+          'info',
+        );
+      } else {
+        showToast(
+          `Staged ${addedCount.toLocaleString()} ${addedCount === 1 ? 'file' : 'files'} (skipped ${duplicateCount.toLocaleString()} duplicate${duplicateCount === 1 ? '' : 's'})`,
           'info',
         );
       }
-      await executeUploadRef.current?.(shareable, explicitTargetIds);
-      return;
-    }
-
-    if (hasDirectoryStructure || shareable.length > 15) {
-      let rootFolderName = 'Beam Folder';
-      const sample = shareable.find((item) => item.relativePath.includes('/'));
-      if (sample) {
-        rootFolderName = sample.relativePath.split('/')[0];
-      } else if (shareable.length > 0) {
-        rootFolderName = `${shareable.length} Items`;
-      }
-
-      setPendingFolderUpload({
-        folderName: rootFolderName,
-        files: shareable,
-        skippedHiddenCount: skippedHidden.length,
-        targetIds: explicitTargetIds,
-      });
-      return;
-    }
-
-    if (skippedHidden.length > 0) {
+    } else if (skippedHidden.length > 0) {
       showToast(
         `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
         'info',
       );
+    } else if (switchedFromOtherTab && addedCount > 0) {
+      showToast(
+        `Staged ${addedCount.toLocaleString()} ${addedCount === 1 ? 'file' : 'files'} in Transfer`,
+        'info',
+      );
     }
-    await executeUploadRef.current?.(shareable, explicitTargetIds);
-  }, [showToast]);
+  }, [isOfficeLocked, serverInfo?.isHost, roomSettings.allowUploads, stageFiles, handleTabChange, showToast]);
+
+  useEffect(() => {
+    stageIncomingFilesRef.current = handleGlobalUpload;
+  }, [handleGlobalUpload]);
 
   // Window-level Drag & Drop detection
   useEffect(() => {
@@ -507,7 +530,7 @@ const RoomDashboardApp: React.FC = () => {
       return true;
     }
 
-    void handleGlobalUpload(pastedFiles);
+    handleGlobalUpload(pastedFiles);
     return true;
   };
 
@@ -549,17 +572,17 @@ const RoomDashboardApp: React.FC = () => {
     };
   }, []);
 
-  const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
-    if (!files || files.length === 0) return;
+  const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]): Promise<boolean> => {
+    if (!files || files.length === 0) return false;
 
     if (encryptEnabled) {
       if (!isWebCryptoAvailable()) {
         showToast('Private encryption requires a secure HTTPS connection. Switch to HTTPS first.', 'error');
-        return;
+        return false;
       }
       if (!encryptPassphrase) {
         showToast('Enter a passphrase before uploading encrypted files.', 'error');
-        return;
+        return false;
       }
     }
 
@@ -579,11 +602,35 @@ const RoomDashboardApp: React.FC = () => {
       targetIds,
       options: encryptEnabled ? { e2ee: { passphrase: encryptPassphrase } } : undefined,
     });
+    return true;
   };
 
-  useEffect(() => {
-    executeUploadRef.current = executeUpload;
-  });
+  const handleSendStaged = async () => {
+    if (isSendingStaged || stagedItems.length === 0) return;
+    if (isOfficeLocked) {
+      showToast('Room is locked. Unlock to send files.', 'error');
+      return;
+    }
+    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
+      showToast('File uploads are disabled by the room host', 'error');
+      return;
+    }
+
+    const batchToSend: TraversedFile[] = stagedItems.map((item) => ({
+      file: item.file,
+      relativePath: item.relativePath,
+    }));
+
+    setIsSendingStaged(true);
+    try {
+      const dispatched = await executeUpload(batchToSend);
+      if (dispatched) {
+        clearStagedItems();
+      }
+    } finally {
+      setIsSendingStaged(false);
+    }
+  };
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -612,7 +659,8 @@ const RoomDashboardApp: React.FC = () => {
   const isUploading = transferJobs.some(
     (job) => job.kind === 'upload' && (job.status === 'queued' || job.status === 'active')
   );
-  const showFirstRunPairingStage = remoteDevices.length === 0 && !pairingStageDismissed && !isUploading;
+  const showFirstRunPairingStage =
+    remoteDevices.length === 0 && !pairingStageDismissed && !isUploading && stagedItems.length === 0;
 
   const wasWaitingForFirstPeerRef = useRef(false);
   useEffect(() => {
@@ -641,14 +689,6 @@ const RoomDashboardApp: React.FC = () => {
     removeFilesOptimistically,
     refreshFiles: refreshVaultFiles,
   } = useVaultFiles(recentUploadedFiles);
-
-  const handleTabChange = (tab: TabType) => {
-    setActiveTab(tab);
-    try {
-      localStorage.setItem('airbridge_active_tab', tab);
-      window.history.replaceState(null, '', `#${tab}`);
-    } catch { }
-  };
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -743,13 +783,17 @@ const RoomDashboardApp: React.FC = () => {
 
         if (stagedFiles.length > 0) {
           handleTabChange('files');
-          await executeUploadRef.current?.(stagedFiles);
+          stageIncomingFilesRef.current?.(stagedFiles);
+          showToast(
+            `Staged ${stagedFiles.length.toLocaleString()} shared ${stagedFiles.length === 1 ? 'file' : 'files'}: review and click Send`,
+            'info',
+          );
         }
       })
       .finally(() => {
         isConsumingShareRef.current = false;
       });
-  }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, showToast]);
+  }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, handleTabChange, showToast]);
 
   const isDark = theme === 'dark';
   const activeTransferJob =
@@ -929,7 +973,7 @@ const RoomDashboardApp: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {connectionState === 'offline' ? 'Offline — Local network unavailable' : 'Reconnecting to AirBridge'}
+                  {connectionState === 'offline' ? 'Offline: Local network unavailable' : 'Reconnecting to AirBridge'}
                 </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                   {lastCloseEvent?.reason || 'Live WebSocket connection is currently unavailable.'}
@@ -1094,6 +1138,12 @@ const RoomDashboardApp: React.FC = () => {
                 encryptPassphrase={encryptPassphrase}
                 onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
                 onChangeEncryptPassphrase={setEncryptPassphrase}
+                stagedItems={stagedItems}
+                onRemoveStagedItem={removeStagedItem}
+                onRemoveStagedItems={removeStagedItems}
+                onClearStagedItems={clearStagedItems}
+                onSendStaged={handleSendStaged}
+                isSendingStaged={isSendingStaged}
               />
             )}
 
@@ -1451,21 +1501,6 @@ const RoomDashboardApp: React.FC = () => {
             isOpen={isRinging}
             ringSource={ringSource}
             onDismiss={dismissRing}
-          />
-        )}
-
-        {!!pendingFolderUpload && (
-          <FolderBeamModal
-            isOpen={!!pendingFolderUpload}
-            folderName={pendingFolderUpload?.folderName || ''}
-            files={pendingFolderUpload?.files || []}
-            skippedHiddenCount={pendingFolderUpload?.skippedHiddenCount || 0}
-            onConfirm={(selectedFiles) => {
-              const explicitTargets = pendingFolderUpload?.targetIds;
-              setPendingFolderUpload(null);
-              executeUpload(selectedFiles, explicitTargets);
-            }}
-            onClose={() => setPendingFolderUpload(null)}
           />
         )}
 
