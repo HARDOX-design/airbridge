@@ -84,6 +84,13 @@ function isRetryableUploadError(err: unknown): boolean {
   return !(err instanceof UploadHttpError) || err.status === 408 || err.status === 429 || err.status >= 500;
 }
 
+function isBatchBisectableError(err: unknown): boolean {
+  if (!(err instanceof UploadHttpError)) return false;
+  if (err.status < 400 || err.status >= 500) return false;
+  if (err.status === 401 || err.status === 408 || err.status === 429) return false;
+  return !/uploads are disabled|pin|locked|session|unlock/i.test(err.message);
+}
+
 function watchUploadActivity(
   xhr: XMLHttpRequest,
   reject: (error: Error) => void,
@@ -687,8 +694,9 @@ export async function uploadFilesSmartly(
       await Promise.all(largeWorkers);
     }
 
-    // 2. Process Small File Batches in Parallel with Retry Guards
+    // 2. Process Small File Batches in Parallel with Retry & Per-File Bisection Guards
     if (batches.length > 0 && !signal?.aborted) {
+      let nextBatchId = batches.length;
       const batchQueue = batches.map((b, idx) => ({ batch: b, id: idx }));
       const batchWorker = async (): Promise<void> => {
         while (batchQueue.length > 0 && !signal?.aborted) {
@@ -700,13 +708,19 @@ export async function uploadFilesSmartly(
           let batchAttempts = 0;
           let uploaded = false;
           let batchErrorMessage = 'Batch upload failed';
+          let lastError: unknown = null;
           while (batchAttempts < 3 && !signal?.aborted) {
             try {
               batchAttempts++;
               await uploadSmallBatch(batch, sender, (loaded) => {
                 batchLoaded = loaded;
-                const display = batch.length === 1 ? batch[0].file.name : `Batch ${id + 1} (${batch.length} files)`;
-                updateProgress(key, Math.min(batchSize, batchLoaded), display, largeFiles.length + id + 1);
+                const display = batch.length === 1 ? batch[0].file.name : `Batch (${batch.length} files)`;
+                updateProgress(
+                  key,
+                  Math.min(batchSize, batchLoaded),
+                  display,
+                  Math.min(items.length, largeFiles.length + uploadedCount + 1),
+                );
               }, options);
               uploaded = true;
               break;
@@ -715,9 +729,13 @@ export async function uploadFilesSmartly(
               if (isAbortError(err) || signal?.aborted) {
                 return;
               }
+              lastError = err;
               batchErrorMessage = err instanceof Error ? err.message : 'Batch upload failed';
               console.warn(`Batch ${id + 1} attempt ${batchAttempts} failed:`, err);
               if (!isRetryableUploadError(err) || batchAttempts >= 3) {
+                if (batch.length > 1 && isBatchBisectableError(err)) {
+                  break;
+                }
                 if (!firstFailure) firstFailure = batchErrorMessage;
                 console.error(`Batch ${id + 1} failed, continuing next batch:`, err);
                 break;
@@ -733,6 +751,17 @@ export async function uploadFilesSmartly(
           if (signal?.aborted) return;
 
           if (!uploaded) {
+            if (batch.length > 1 && isBatchBisectableError(lastError)) {
+              const mid = Math.ceil(batch.length / 2);
+              const firstHalf = batch.slice(0, mid);
+              const secondHalf = batch.slice(mid);
+              batchQueue.push(
+                { batch: firstHalf, id: nextBatchId++ },
+                { batch: secondHalf, id: nextBatchId++ },
+              );
+              continue;
+            }
+            if (!firstFailure) firstFailure = batchErrorMessage;
             for (const item of batch) {
               failedItems.push(item);
               failures.push({ item, error: batchErrorMessage });
@@ -742,7 +771,12 @@ export async function uploadFilesSmartly(
           cumulativeLoadedBytes += batchSize;
           uploadedCount += batch.length;
           activeBytes.delete(key);
-          updateProgress(key, 0, `Batch ${id + 1} completed`, largeFiles.length + id + 1);
+          updateProgress(
+            key,
+            0,
+            batch.length === 1 ? batch[0].file.name : `Uploaded ${batch.length} files`,
+            Math.min(items.length, largeFiles.length + uploadedCount),
+          );
           activeBytes.delete(key);
         }
       };

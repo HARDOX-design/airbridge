@@ -9,6 +9,7 @@ export interface FolderBeamModalProps {
   isOpen: boolean;
   folderName: string;
   files: TraversedFile[];
+  skippedHiddenCount?: number;
   onConfirm: (selectedFiles: TraversedFile[]) => void;
   onClose: () => void;
 }
@@ -17,6 +18,7 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
   isOpen,
   folderName,
   files,
+  skippedHiddenCount = 0,
   onConfirm,
   onClose,
 }) => {
@@ -106,6 +108,19 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                   Sent directly to your AirBridge host
                 </span>
               </div>
+
+              {skippedHiddenCount > 0 && (
+                <div
+                  className="p-3 rounded-xl text-xs"
+                  style={{
+                    background: 'var(--surface-alt)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  Skipped {skippedHiddenCount.toLocaleString()} hidden dotfile{skippedHiddenCount === 1 ? '' : 's'} (.git, .DS_Store, etc.) blocked by vault security.
+                </div>
+              )}
             </div>
 
             <div className="mt-6 flex flex-col-reverse sm:flex-row items-center justify-end gap-2">

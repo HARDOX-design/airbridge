@@ -3,6 +3,43 @@ export interface TraversedFile {
   relativePath: string;
 }
 
+export interface PartitionedFiles {
+  shareable: TraversedFile[];
+  skippedHidden: TraversedFile[];
+}
+
+/**
+ * Mirrors the server's vaultPaths.hasHiddenPathSegment rule so client folder
+ * uploads can skip dot-prefixed entries (e.g. `.git/`, `.DS_Store`, `.env`)
+ * instead of failing an entire multipart batch with HTTP 403.
+ */
+export function hasHiddenPathSegment(relPath: string | null | undefined): boolean {
+  if (typeof relPath !== 'string' || !relPath) return false;
+  return relPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .some((segment) => segment.trim().startsWith('.'));
+}
+
+/**
+ * Partitions traversed files into shareable non-hidden items and hidden
+ * dot-prefixed items that the server vault blocks.
+ */
+export function partitionHiddenFiles(items: TraversedFile[]): PartitionedFiles {
+  const shareable: TraversedFile[] = [];
+  const skippedHidden: TraversedFile[] = [];
+  for (const item of items) {
+    const candidatePath = item.relativePath || item.file.name || '';
+    if (hasHiddenPathSegment(candidatePath)) {
+      skippedHidden.push(item);
+    } else {
+      shareable.push(item);
+    }
+  }
+  return { shareable, skippedHidden };
+}
+
 /**
  * Splits an array of items into batches of at most batchSize.
  * Prevents exceeding server multipart limits while keeping high LAN throughput.

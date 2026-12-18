@@ -42,7 +42,12 @@ import { useVaultFiles } from './hooks/useVaultFiles';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
-import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
+import {
+  scanDataTransferItems,
+  extractFilesFromList,
+  partitionHiddenFiles,
+  type TraversedFile,
+} from './utils/folderUpload';
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import { TransferTray } from './components/TransferTray';
@@ -246,6 +251,7 @@ const RoomDashboardApp: React.FC = () => {
   const [pendingFolderUpload, setPendingFolderUpload] = useState<{
     folderName: string;
     files: TraversedFile[];
+    skippedHiddenCount?: number;
     targetIds?: string[];
   } | null>(null);
 
@@ -343,31 +349,51 @@ const RoomDashboardApp: React.FC = () => {
 
     if (normalized.length === 0) return;
 
-    if (isFromInput) {
-      await executeUploadRef.current?.(normalized, explicitTargetIds);
+    const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
+    if (shareable.length === 0) {
+      showToast('Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.', 'error');
       return;
     }
 
-    const hasDirectoryStructure = normalized.some((item) => item.relativePath.includes('/'));
-    if (hasDirectoryStructure || normalized.length > 15) {
+    const hasDirectoryStructure = shareable.some((item) => item.relativePath.includes('/'));
+
+    if (isFromInput) {
+      if (skippedHidden.length > 0) {
+        showToast(
+          `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+          'info',
+        );
+      }
+      await executeUploadRef.current?.(shareable, explicitTargetIds);
+      return;
+    }
+
+    if (hasDirectoryStructure || shareable.length > 15) {
       let rootFolderName = 'Beam Folder';
-      const sample = normalized.find((item) => item.relativePath.includes('/'));
+      const sample = shareable.find((item) => item.relativePath.includes('/'));
       if (sample) {
         rootFolderName = sample.relativePath.split('/')[0];
-      } else if (normalized.length > 0) {
-        rootFolderName = `${normalized.length} Items`;
+      } else if (shareable.length > 0) {
+        rootFolderName = `${shareable.length} Items`;
       }
 
       setPendingFolderUpload({
         folderName: rootFolderName,
-        files: normalized,
+        files: shareable,
+        skippedHiddenCount: skippedHidden.length,
         targetIds: explicitTargetIds,
       });
       return;
     }
 
-    await executeUploadRef.current?.(normalized, explicitTargetIds);
-  }, []);
+    if (skippedHidden.length > 0) {
+      showToast(
+        `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+        'info',
+      );
+    }
+    await executeUploadRef.current?.(shareable, explicitTargetIds);
+  }, [showToast]);
 
   // Window-level Drag & Drop detection
   useEffect(() => {
@@ -1447,6 +1473,7 @@ const RoomDashboardApp: React.FC = () => {
             isOpen={!!pendingFolderUpload}
             folderName={pendingFolderUpload?.folderName || ''}
             files={pendingFolderUpload?.files || []}
+            skippedHiddenCount={pendingFolderUpload?.skippedHiddenCount || 0}
             onConfirm={(selectedFiles) => {
               const explicitTargets = pendingFolderUpload?.targetIds;
               setPendingFolderUpload(null);
