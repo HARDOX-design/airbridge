@@ -23,7 +23,13 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    npm install --prefix frontend
    ```
 
-3. Start the development server and frontend:
+3. Enable the repository pre-commit hook (optional, recommended):
+   ```bash
+   npm run hooks:install
+   ```
+   This configures `git config core.hooksPath .githooks` so staged JS/CJS/MJS syntax, `extension/manifest.json`, and `frontend/` lint checks run automatically before each commit (supported on macOS, Linux, and Windows via Git Bash).
+
+4. Start the development server and frontend:
    ```bash
    # Terminal 1: Start backend server
    node server/index.js
@@ -35,14 +41,17 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
 ## Pull Request Guidelines
 
 1. Create a descriptive feature branch from `main`.
-2. Follow established project formatting and architecture.
-3. Ensure the frontend builds cleanly without warnings or type errors:
+2. Follow established project formatting (`.editorconfig`) and architecture.
+3. Ensure the frontend typechecks, lints, and builds cleanly without warnings or errors:
    ```bash
+   npm run typecheck --prefix frontend
+   npm run lint --prefix frontend
    npm run build --prefix frontend
    ```
-4. Verify backend syntax and security compliance:
+4. Verify syntax across `server/`, `extension/`, `native-host/`, and `scripts/`, and run server tests:
    ```bash
-   node -c server/index.js
+   npm run check:syntax
+   npm test --prefix server
    ```
 5. If modifying GitHub Actions workflows, run workflow linters locally:
    ```bash

@@ -9,6 +9,14 @@
 
 Before opening or updating a pull request, run the exact checks executed by `.github/workflows/ci.yml` to preserve parity with CI. If dependencies are not yet installed, install them cleanly first (`npm ci --ignore-scripts` in `frontend/` and `server/`).
 
+### Root Syntax Check
+
+```bash
+npm run check:syntax
+```
+
+- Validates all authored JavaScript/CommonJS/ESM files across `server/`, `extension/`, `native-host/`, and `scripts/` with `node --check`, validates `extension/manifest.json` with `JSON.parse`, and skips generated outputs (`extension/assets/`, `frontend/dist/`, `server/public/`, `node_modules/`).
+
 ### Frontend (`frontend/`)
 
 ```bash
@@ -16,23 +24,67 @@ cd frontend
 npm run typecheck
 npm run lint
 npm run build
+npm run test:contrast
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json` and `tsconfig.node.json`).
 - `npm run lint`: Runs `oxlint --deny-warnings` with strict React correctness rules (`react/rules-of-hooks`, `react/refs`, `react/immutability`, `react/purity`, `react-hooks/exhaustive-deps`, `react/set-state-in-effect` at `error` level); must exit 0 with 0 warnings and 0 errors.
 - `npm run build`: Runs `tsc -b && vite build` to verify the production bundle builds cleanly.
+- `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
 - `npm run build:extension`: Rebuilds `extension/assets/` when frontend sources change so the extension drift check in CI passes.
 
 ### Server (`server/`)
 
 ```bash
 cd server
-node -c index.js
+npm run check
 npm test
 npm audit --audit-level=high
 ```
 
+- `npm run check`: Runs `node --check` across all JS source and test files in `server/`.
+
+### Extension & Native Host
+
+```bash
+npm run check:extension
+npm run build:extension
+git diff --exit-code extension/assets/
+```
+
+- `npm run check:extension`: Runs `node --check` on `extension/background.js`, `extension/popup.js`, `native-host/*.cjs`, and `scripts/*.mjs`, and validates `extension/manifest.json`.
+- `npm run build:extension`: Rebuilds `extension/assets/`; commit updated assets when frontend extension code changes.
+
+### Workflow Lint
+
+If modifying `.github/workflows/`:
+
+```bash
+actionlint
+zizmor --strict-collection --collect=workflows .
+```
+
+### Release Checks
+
+Before tagging a `v*` release (`.github/workflows/release.yml`):
+
+```bash
+npm run check:versions -- --tag v<version>
+npm run package:extension
+```
+
+## Git Hooks
+
+Enable the repository-tracked pre-commit hook once per clone:
+
+```bash
+npm run hooks:install
+```
+
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check` on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates `extension/manifest.json` when staged, and runs `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged. The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+
 ## Conventions
 
+- Follow `.editorconfig` formatting rules (UTF-8, LF line endings, 2-space indentation, final newline).
 - Use clear, conventional commit messages without emojis.
 - Keep server tests compatible with both Node.js 20 and Node.js 22 (avoid bare directory arguments to `node --test`).

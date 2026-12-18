@@ -11,5 +11,5 @@ Provide a concise summary of the changes in this pull request and the problem th
 - [ ] My code follows the code style and guidelines of this project.
 - [ ] I have tested changes locally across macOS and mobile browsers.
 - [ ] Frontend build passes without errors (`npm run build --prefix frontend`).
-- [ ] Backend syntax check passes (`node -c server/index.js`).
+- [ ] Syntax checks pass (`npm run check:syntax`).
 - [ ] Commit history is clean and contains zero emojis.
