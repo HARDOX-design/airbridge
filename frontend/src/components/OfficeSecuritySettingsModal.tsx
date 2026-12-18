@@ -74,15 +74,47 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   }, [isHost]);
 
-  useEffect(() => {
-    if (isOpen && isHost) {
-      void fetchAuditEvents();
+  const maxParticipantsStr = String(roomSettings?.maxParticipants || 0);
+  const [prevMaxParticipantsStr, setPrevMaxParticipantsStr] = useState(maxParticipantsStr);
+  if (maxParticipantsStr !== prevMaxParticipantsStr) {
+    setPrevMaxParticipantsStr(maxParticipantsStr);
+    setCustomLimit(maxParticipantsStr);
+  }
+
+  const shouldLoadAudit = isOpen && isHost;
+  const [prevShouldLoadAudit, setPrevShouldLoadAudit] = useState(false);
+  if (shouldLoadAudit !== prevShouldLoadAudit) {
+    setPrevShouldLoadAudit(shouldLoadAudit);
+    if (shouldLoadAudit) {
+      setLoadingAudit(true);
     }
-  }, [isOpen, isHost, fetchAuditEvents]);
+  }
 
   useEffect(() => {
-    setCustomLimit(String(roomSettings?.maxParticipants || 0));
-  }, [roomSettings?.maxParticipants]);
+    if (!shouldLoadAudit) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(buildServerUrl('/api/office/security-audit?limit=15'), {
+      headers: getAuthHeaders(),
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.events)) {
+          setAuditEvents(data.events);
+        }
+      })
+      .catch(() => {
+        // Ignore transient poll failure
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingAudit(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [shouldLoadAudit]);
 
   const requireApproval = Boolean(serverInfo?.officeSecurity?.requireApproval);
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
@@ -92,19 +124,25 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [localEnabled, setLocalEnabled] = useState(officeSecurityEnabled);
   const [localRequireApproval, setLocalRequireApproval] = useState(requireApproval);
 
-  useEffect(() => {
+  const [prevOfficeSecurityEnabled, setPrevOfficeSecurityEnabled] = useState(officeSecurityEnabled);
+  if (officeSecurityEnabled !== prevOfficeSecurityEnabled) {
+    setPrevOfficeSecurityEnabled(officeSecurityEnabled);
     setLocalEnabled(officeSecurityEnabled);
-  }, [officeSecurityEnabled]);
+  }
 
-  useEffect(() => {
+  const [prevRequireApproval, setPrevRequireApproval] = useState(requireApproval);
+  if (requireApproval !== prevRequireApproval) {
+    setPrevRequireApproval(requireApproval);
     setLocalRequireApproval(requireApproval);
-  }, [requireApproval]);
+  }
 
-  useEffect(() => {
+  const [prevOfficePin, setPrevOfficePin] = useState(officePin);
+  if (officePin !== prevOfficePin) {
+    setPrevOfficePin(officePin);
     if (officePin) {
       setCustomPin(officePin);
     }
-  }, [officePin]);
+  }
 
   const baseJoinUrl = serverUrl
     ? serverUrl

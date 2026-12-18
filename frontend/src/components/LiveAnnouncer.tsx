@@ -1,48 +1,20 @@
 import React, {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-
-export type AnnouncePoliteness = 'polite' | 'assertive';
-export type TransferDirection = 'upload' | 'download';
-
-export interface ProgressAnnouncer {
-  start: () => void;
-  update: (percent: number) => void;
-  complete: (detail?: string) => void;
-  fail: (reason?: string) => void;
-}
-
-export interface LiveAnnouncerContextValue {
-  announce: (message: string, politeness?: AnnouncePoliteness) => void;
-  announcePolite: (message: string) => void;
-  announceAssertive: (message: string) => void;
-  createProgressTracker: (direction: TransferDirection, label: string) => ProgressAnnouncer;
-}
+import {
+  LiveAnnouncerContext,
+  type AnnouncePoliteness,
+  type LiveAnnouncerContextValue,
+  type ProgressAnnouncer,
+  type TransferDirection,
+} from '../hooks/useAnnouncer';
 
 const PROGRESS_MILESTONES = [25, 50, 75] as const;
 const ANNOUNCE_DELAY_MS = 50;
-
-const noopProgressTracker: ProgressAnnouncer = {
-  start: () => {},
-  update: () => {},
-  complete: () => {},
-  fail: () => {},
-};
-
-const defaultContextValue: LiveAnnouncerContextValue = {
-  announce: () => {},
-  announcePolite: () => {},
-  announceAssertive: () => {},
-  createProgressTracker: () => noopProgressTracker,
-};
-
-const LiveAnnouncerContext = createContext<LiveAnnouncerContextValue>(defaultContextValue);
 
 export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [politeMessage, setPoliteMessage] = useState('');
@@ -183,7 +155,3 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
     </LiveAnnouncerContext.Provider>
   );
 };
-
-export function useAnnouncer(): LiveAnnouncerContextValue {
-  return useContext(LiveAnnouncerContext);
-}

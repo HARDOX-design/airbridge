@@ -16,7 +16,7 @@ import {
   Slash,
   X,
 } from 'lucide-react';
-import { useTransferManager } from '../contexts/TransferManagerContext';
+import { useTransferManager } from '../hooks/useTransferManager';
 import type { TransferJob } from '../utils/transferManager';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 

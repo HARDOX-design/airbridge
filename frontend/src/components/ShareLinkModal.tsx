@@ -115,19 +115,29 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     []
   );
 
-  useEffect(() => {
-    if (!target) {
+  const targetRelPath = target?.relPath ?? null;
+  const [prevTargetRelPath, setPrevTargetRelPath] = useState<string | null>(targetRelPath);
+  if (targetRelPath !== prevTargetRelPath) {
+    setPrevTargetRelPath(targetRelPath);
+    if (!targetRelPath) {
       setLink(null);
-      activeLinkIdRef.current = null;
       setError('');
       setCopied(false);
+      setIsLoading(false);
+    } else {
+      setIsLoading(true);
+      setError('');
+      setCopied(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!target) {
+      activeLinkIdRef.current = null;
       return;
     }
 
     let cancelled = false;
-    setIsLoading(true);
-    setError('');
-    setCopied(false);
 
     (async () => {
       try {

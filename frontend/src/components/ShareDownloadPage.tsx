@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Download,
   Lock,
@@ -69,39 +69,54 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [verified, setVerified] = useState(false);
   const [downloadStarted, setDownloadStarted] = useState(false);
 
-  const fetchMeta = useCallback(async () => {
+  const [prevToken, setPrevToken] = useState(token);
+  if (token !== prevToken) {
+    setPrevToken(token);
     setLoading(true);
     setErrorState(null);
-    try {
-      const res = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        const status = (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired');
-        setMeta(null);
-        setErrorState({
-          status,
-          message: errBody.error || (res.status === 404 ? 'Share link not found' : 'This share link is no longer active'),
-        });
-        return;
-      }
-      const data = (await res.json()) as ShareMeta;
-      setMeta(data);
-      setVerified(Boolean(data.verified || !data.requirePin));
-    } catch {
-      setErrorState({
-        status: 'error',
-        message: 'Could not reach the AirBridge host on this network.',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
+  }
 
   useEffect(() => {
-    void fetchMeta();
-  }, [fetchMeta]);
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          const status = (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired');
+          if (!cancelled) {
+            setMeta(null);
+            setErrorState({
+              status,
+              message: errBody.error || (res.status === 404 ? 'Share link not found' : 'This share link is no longer active'),
+            });
+          }
+          return;
+        }
+        const data = (await res.json()) as ShareMeta;
+        if (!cancelled) {
+          setMeta(data);
+          setVerified(Boolean(data.verified || !data.requirePin));
+        }
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === 'AbortError') return;
+        setErrorState({
+          status: 'error',
+          message: 'Could not reach the AirBridge host on this network.',
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [token]);
 
   const handleVerifyPin = async (e: React.FormEvent) => {
     e.preventDefault();

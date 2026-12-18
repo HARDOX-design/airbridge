@@ -11,7 +11,7 @@
     "build": "tsc -b && vite build",
     "build:extension": "tsc -b && vite build --config vite.extension.config.ts",
     "typecheck": "tsc -b --noEmit",
-    "lint": "oxlint",
+    "lint": "oxlint --deny-warnings",
     "test:contrast": "node test/contrast.audit.mjs",
     "preview": "vite preview"
   },

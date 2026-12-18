@@ -26,7 +26,7 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '/src/index.css';
 import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
-import { getOsBadgeTheme } from '/src/components/DeviceOsIcon.tsx';
+import { getOsBadgeTheme } from '/src/utils/deviceOs.ts';
 
 function ContrastHarness() {
   const params = new URLSearchParams(window.location.search);

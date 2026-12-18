@@ -15,7 +15,7 @@ import type { TransferTimingRecord } from './FileTransfer';
 import type { ShareLinkTarget } from './ShareLinkModal';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
-import { isPreviewableFile } from './FilePreviewModal';
+import { isPreviewableFile } from '../utils/filePreview';
 import { getAuthHeaders } from '../utils/device';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';

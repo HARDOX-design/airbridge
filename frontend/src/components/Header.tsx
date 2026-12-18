@@ -1,5 +1,5 @@
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useCallback, useId, useRef } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -41,28 +41,13 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { AirBridgeEmblem } from './AirBridgeLogo';
-import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
+import { DeviceOsIcon } from './DeviceOsIcon';
+import { getHostLabel } from '../utils/deviceOs';
+import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
+export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { formatSecondsCompact } from '../utils/formatDuration';
-
-export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
-export type AccentPreset = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
-
-export interface UiPreferences {
-  accentColor: AccentPreset;
-  confettiEnabled: boolean;
-  soundEnabled: boolean;
-  compactStage: boolean;
-}
-
-export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; darkHex: string; soft: string }> = {
-  blue: { label: 'Sky Blue', hex: '#1D4ED8', darkHex: '#60A5FA', soft: 'rgba(59, 130, 246, 0.10)' },
-  emerald: { label: 'Emerald', hex: '#047857', darkHex: '#34D399', soft: 'rgba(16, 185, 129, 0.10)' },
-  violet: { label: 'Violet', hex: '#6D28D9', darkHex: '#A78BFA', soft: 'rgba(139, 92, 246, 0.10)' },
-  amber: { label: 'Amber', hex: '#92400E', darkHex: '#FBBF24', soft: 'rgba(245, 158, 11, 0.10)' },
-  rose: { label: 'Rose', hex: '#BE123C', darkHex: '#FB7185', soft: 'rgba(244, 63, 94, 0.10)' },
-};
 
 interface HeaderProps {
   isConnected: boolean;
@@ -187,43 +172,51 @@ export const Header: React.FC<HeaderProps> = ({
   const isDark = theme === 'dark';
   const isHost = Boolean(serverInfo?.isHost);
 
-  const refreshIslandTicket = useCallback(async () => {
-    if (!officeSecurityEnabled || !isHost) {
-      setIslandTicket('');
-      return;
-    }
-    try {
-      const res = await fetch(serverUrl('/api/office/join-ticket'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      });
-      if (!res.ok) {
-        setIslandTicket('');
-        return;
-      }
-      const data = await res.json().catch(() => null);
-      setIslandTicket(typeof data?.ticket === 'string' ? data.ticket : '');
-    } catch {
+  const shouldFetchIslandTicket = showIslandQr && officeSecurityEnabled && isHost;
+  const [prevShouldFetchIslandTicket, setPrevShouldFetchIslandTicket] = useState(false);
+  if (shouldFetchIslandTicket !== prevShouldFetchIslandTicket) {
+    setPrevShouldFetchIslandTicket(shouldFetchIslandTicket);
+    if (!shouldFetchIslandTicket) {
       setIslandTicket('');
     }
-  }, [officeSecurityEnabled, isHost]);
+  }
 
   useEffect(() => {
-    if (!showIslandQr || !officeSecurityEnabled || !isHost) {
-      setIslandTicket('');
-      return;
-    }
-    void refreshIslandTicket();
-  }, [showIslandQr, officeSecurityEnabled, isHost, officePin, refreshIslandTicket]);
+    if (!shouldFetchIslandTicket) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(serverUrl('/api/office/join-ticket'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
+      .then((data) => {
+        if (!cancelled) {
+          setIslandTicket(typeof data?.ticket === 'string' ? data.ticket : '');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setIslandTicket('');
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [shouldFetchIslandTicket, officePin]);
   const hostLabel = getHostLabel(serverInfo);
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
   const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
   const maxLimit = Number(roomSettings?.maxParticipants) || 0;
 
-  useEffect(() => {
-    setTempRoomName(roomSettings.roomName || 'AirBridge Room');
-    setTempMaxLimit(String(roomSettings.maxParticipants || 0));
-  }, [roomSettings.roomName, roomSettings.maxParticipants]);
+  const syncedRoomName = roomSettings.roomName || 'AirBridge Room';
+  const syncedMaxLimit = String(roomSettings.maxParticipants || 0);
+  const [prevRoomSync, setPrevRoomSync] = useState({ syncedRoomName, syncedMaxLimit });
+  if (prevRoomSync.syncedRoomName !== syncedRoomName || prevRoomSync.syncedMaxLimit !== syncedMaxLimit) {
+    setPrevRoomSync({ syncedRoomName, syncedMaxLimit });
+    setTempRoomName(syncedRoomName);
+    setTempMaxLimit(syncedMaxLimit);
+  }
 
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && pairingProtocol === 'https';

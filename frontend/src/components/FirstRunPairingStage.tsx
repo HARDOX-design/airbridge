@@ -54,11 +54,32 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
   useEffect(() => {
     if (!officeSecurityEnabled || !isHost) {
-      setJoinTicket('');
       return;
     }
-    void refreshJoinTicket();
-  }, [officeSecurityEnabled, isHost, officePin, refreshJoinTicket]);
+    let cancelled = false;
+    void fetch(serverUrl('/api/office/join-ticket'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return '';
+        const data = await res.json().catch(() => null);
+        return typeof data?.ticket === 'string' ? data.ticket : '';
+      })
+      .then((ticket) => {
+        if (!cancelled) {
+          setJoinTicket(ticket);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setJoinTicket('');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [officeSecurityEnabled, isHost, officePin]);
 
   const activeIp =
     selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
@@ -71,10 +92,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
       ? serverOrigin()
       : '';
 
-  const currentUrl =
-    officeSecurityEnabled && isHost && joinTicket
-      ? `${baseUrl}/?ticket=${encodeURIComponent(joinTicket)}`
-      : baseUrl;
+  const activeJoinTicket = officeSecurityEnabled && isHost ? joinTicket : '';
+  const currentUrl = activeJoinTicket
+    ? `${baseUrl}/?ticket=${encodeURIComponent(activeJoinTicket)}`
+    : baseUrl;
 
   const qrLabel = currentUrl
     ? `QR code to connect to AirBridge at ${currentUrl}`
@@ -130,7 +151,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   title="Generate a fresh single-use 5-minute QR ticket"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingTicket ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>{joinTicket ? '5m QR' : 'New ticket'}</span>
+                  <span>{activeJoinTicket ? '5m QR' : 'New ticket'}</span>
                 </button>
               )}
             </div>

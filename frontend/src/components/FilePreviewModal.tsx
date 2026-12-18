@@ -22,6 +22,7 @@ import type { UploadedFileItem } from '../hooks/useWebSocket';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
+import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -37,14 +38,6 @@ interface FilePreviewModalProps {
   showToast: (msg: string) => void;
 }
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif']);
-const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v', 'ogv']);
-const AUDIO_EXTS = new Set(['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg']);
-const CODE_EXTS = new Set([
-  'txt', 'md', 'json', 'js', 'ts', 'tsx', 'jsx', 'py', 'css', 'scss',
-  'yml', 'yaml', 'csv', 'log', 'sh', 'sql', 'env', 'ini', 'toml', 'rs', 'go', 'java', 'cpp', 'c', 'h',
-]);
-const PDF_EXTS = new Set(['pdf']);
 const PREVIEW_MAX_BYTES = 262144;
 const PREVIEW_MAX_CHARS = 250000;
 const PREVIEW_TRUNCATED_SUFFIX = '\n\n... [Preview truncated at 250 KB]';
@@ -83,28 +76,6 @@ function decodeBoundedTextPreview(
   return wasTruncated ? clipped + PREVIEW_TRUNCATED_SUFFIX : clipped;
 }
 
-export function isPreviewableFile(name: string, isDirectory?: boolean): boolean {
-  if (isDirectory) return false;
-  const ext = name.split('.').pop()?.toLowerCase() || '';
-  return (
-    IMAGE_EXTS.has(ext) ||
-    VIDEO_EXTS.has(ext) ||
-    AUDIO_EXTS.has(ext) ||
-    CODE_EXTS.has(ext) ||
-    PDF_EXTS.has(ext)
-  );
-}
-
-function getPreviewKind(name: string): 'image' | 'video' | 'audio' | 'code' | 'pdf' | 'unknown' {
-  const ext = name.split('.').pop()?.toLowerCase() || '';
-  if (IMAGE_EXTS.has(ext)) return 'image';
-  if (VIDEO_EXTS.has(ext)) return 'video';
-  if (AUDIO_EXTS.has(ext)) return 'audio';
-  if (PDF_EXTS.has(ext)) return 'pdf';
-  if (CODE_EXTS.has(ext)) return 'code';
-  return 'unknown';
-}
-
 function buildRawMediaUrl(filePath: string): string {
   const rawPath = serverUrl(filePath.replace('/api/files/', '/api/files-raw/'));
   return appendAuthQueryParams(rawPath);
@@ -131,21 +102,29 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const nextFile = currentIdx >= 0 && currentIdx < previewableList.length - 1 ? previewableList[currentIdx + 1] : null;
 
   const kind = file ? getPreviewKind(file.name) : 'unknown';
+  const fileName = file?.name ?? null;
+  const filePath = file?.path ?? null;
+  const fileSize = file?.size ?? 0;
+  const fileKey = fileName && filePath ? `${fileName}:${filePath}:${fileSize}:${kind}` : null;
 
-  useEffect(() => {
+  const [prevFileKey, setPrevFileKey] = useState<string | null>(fileKey);
+  if (prevFileKey !== fileKey) {
+    setPrevFileKey(fileKey);
     setZoomed(false);
     setCopiedText(false);
     setTextContent(null);
     setTextError(null);
+    setTextLoading(Boolean(filePath && kind === 'code'));
+  }
 
-    if (!file || kind !== 'code') return;
+  useEffect(() => {
+    if (!filePath || kind !== 'code') return;
 
     let cancelled = false;
     const controller = new AbortController();
-    setTextLoading(true);
-    const rawUrl = file.path.replace('/api/files/', '/api/files-raw/');
+    const rawUrl = filePath.replace('/api/files/', '/api/files-raw/');
     const headers: Record<string, string> = { ...getAuthHeaders() };
-    if (file.size > 0) {
+    if (fileSize > 0) {
       headers.Range = `bytes=0-${PREVIEW_MAX_BYTES - 1}`;
     }
 
@@ -159,7 +138,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const buffer = await res.arrayBuffer();
         if (!cancelled) {
-          setTextContent(decodeBoundedTextPreview(buffer, res.status, contentRange, file.size));
+          setTextContent(decodeBoundedTextPreview(buffer, res.status, contentRange, fileSize));
         }
       })
       .catch((err) => {
@@ -174,7 +153,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [file?.name, file?.path, file?.size, kind]);
+  }, [filePath, fileSize, kind]);
 
   useEffect(() => {
     if (!file) return;

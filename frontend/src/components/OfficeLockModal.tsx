@@ -4,7 +4,7 @@ import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
-import { useAnnouncer } from './LiveAnnouncer';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 
 interface OfficeLockModalProps {
   isOpen: boolean;
@@ -35,20 +35,26 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     announceAssertive(msg);
   };
 
-  // Auto-detect if server already reported pending approval or if security is disabled
-  useEffect(() => {
-    if (!isOpen) {
+  const serverSecurityEnabled = serverInfo?.officeSecurity ? Boolean(serverInfo.officeSecurity.enabled) : true;
+  const serverPendingApproval = Boolean(serverInfo?.officeSecurity?.isPendingApproval);
+  const [prevModalSync, setPrevModalSync] = useState({
+    isOpen,
+    serverSecurityEnabled,
+    serverPendingApproval,
+  });
+
+  if (
+    prevModalSync.isOpen !== isOpen ||
+    prevModalSync.serverSecurityEnabled !== serverSecurityEnabled ||
+    prevModalSync.serverPendingApproval !== serverPendingApproval
+  ) {
+    setPrevModalSync({ isOpen, serverSecurityEnabled, serverPendingApproval });
+    if (!isOpen || !serverSecurityEnabled) {
       setIsWaitingApproval(false);
-      return;
-    }
-    if (serverInfo?.officeSecurity && !serverInfo.officeSecurity.enabled) {
-      setIsWaitingApproval(false);
-      return;
-    }
-    if (serverInfo?.officeSecurity?.isPendingApproval) {
+    } else if (serverPendingApproval) {
       setIsWaitingApproval(true);
     }
-  }, [isOpen, serverInfo?.officeSecurity?.isPendingApproval, serverInfo?.officeSecurity?.enabled]);
+  }
 
   // Fallback polling for approval resolution only when WebSocket is disconnected
   useEffect(() => {

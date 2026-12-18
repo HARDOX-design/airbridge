@@ -1,28 +1,14 @@
-import React, { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   createTransferManager,
-  type TransferBatchZipInput,
-  type TransferDownloadInput,
   type TransferJob,
   type TransferManager,
   type TransferManagerCallbacks,
-  type TransferManagerSnapshot,
-  type TransferUploadInput,
 } from '../utils/transferManager';
-
-interface TransferManagerContextValue extends TransferManagerSnapshot {
-  enqueueUpload: (input: TransferUploadInput) => string;
-  enqueueDownload: (input: TransferDownloadInput) => string;
-  enqueueBatchZipDownload: (input: TransferBatchZipInput) => string;
-  cancelTransfer: (id: string) => void;
-  retryTransfer: (id: string) => void;
-  dismissTransfer: (id: string) => void;
-  clearCompleted: () => void;
-  setCallbacks: (callbacks: TransferManagerCallbacks) => void;
-  getActiveDownloadForKey: (trackingKey: string) => TransferJob | undefined;
-}
-
-const TransferManagerContext = createContext<TransferManagerContextValue | null>(null);
+import {
+  TransferManagerContext,
+  type TransferManagerContextValue,
+} from '../hooks/useTransferManager';
 
 interface TransferManagerProviderProps {
   callbacks?: TransferManagerCallbacks;
@@ -71,11 +57,3 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
     </TransferManagerContext.Provider>
   );
 };
-
-export function useTransferManager(): TransferManagerContextValue {
-  const ctx = useContext(TransferManagerContext);
-  if (!ctx) {
-    throw new Error('useTransferManager must be used within a TransferManagerProvider');
-  }
-  return ctx;
-}

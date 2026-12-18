@@ -5,7 +5,8 @@ import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSo
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
-import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
+import { DeviceOsIcon } from './DeviceOsIcon';
+import { getHostLabel } from '../utils/deviceOs';
 
 interface DeviceRemoteToolsProps {
   isConnected: boolean;
@@ -35,6 +36,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 }) => {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
+  const [fallbackConnectedAt] = useState(() => Date.now());
 
   const hostLabel = getHostLabel(serverInfo);
   const isHost = Boolean(serverInfo?.isHost);
@@ -100,7 +102,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             name: `${hostLabel} Host`,
             os: hostLabel as any,
             ip: serverInfo?.primaryIp || '127.0.0.1',
-            connectedAt: 0,
+            connectedAt: fallbackConnectedAt,
             battery: null,
           },
         ]

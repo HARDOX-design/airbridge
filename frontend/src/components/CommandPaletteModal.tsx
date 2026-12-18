@@ -16,7 +16,7 @@ import {
   CornerDownLeft,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
-import type { TabType } from './Header';
+import type { TabType } from '../utils/uiPreferences';
 import { AccessibleModal } from './AccessibleModal';
 
 interface CommandItem {
@@ -61,12 +61,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const idPrefix = useId();
   const listboxId = `${idPrefix}-listbox`;
 
-  useEffect(() => {
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
     if (isOpen) {
       setQuery('');
       setActiveIndex(0);
     }
-  }, [isOpen]);
+  }
 
   const items = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
@@ -165,10 +167,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
-
-  useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown') {
@@ -217,7 +215,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 aria-activedescendant={activeOptionId}
                 aria-label="Search commands and vault files"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActiveIndex(0);
+                }}
                 placeholder="Jump to files, security, clipboard, or tools..."
                 className="flex-1 bg-transparent rounded-md px-1.5 py-0.5 text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8]"
               />

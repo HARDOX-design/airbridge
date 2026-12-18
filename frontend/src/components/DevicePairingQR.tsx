@@ -74,13 +74,45 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     }
   }, [officeSecurityEnabled, isHost]);
 
-  useEffect(() => {
-    if (!isOpen || !officeSecurityEnabled || !isHost) {
+  const shouldFetchTicket = isOpen && officeSecurityEnabled && isHost;
+  const ticketSyncKey = shouldFetchTicket ? `${officePin || ''}` : null;
+  const [prevTicketSyncKey, setPrevTicketSyncKey] = useState<string | null>(null);
+  if (ticketSyncKey !== prevTicketSyncKey) {
+    setPrevTicketSyncKey(ticketSyncKey);
+    if (ticketSyncKey === null) {
       setJoinTicket('');
-      return;
+      setLoadingTicket(false);
+    } else {
+      setLoadingTicket(true);
     }
-    void refreshJoinTicket();
-  }, [isOpen, officeSecurityEnabled, isHost, officePin, refreshJoinTicket]);
+  }
+
+  useEffect(() => {
+    if (!shouldFetchTicket) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(serverUrl('/api/office/join-ticket'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
+      .then((data) => {
+        if (!cancelled) {
+          setJoinTicket(typeof data?.ticket === 'string' ? data.ticket : '');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setJoinTicket('');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingTicket(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [shouldFetchTicket, officePin]);
 
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && protocol === 'https';

@@ -43,18 +43,27 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
   const canClearClipboard = Boolean(isHost);
 
-  useEffect(() => {
+  const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
+  if (initialDraft !== prevInitialDraft) {
+    setPrevInitialDraft(initialDraft);
     if (initialDraft) {
       setInputText(initialDraft);
+    }
+  }
+
+  const [prevCanClearClipboard, setPrevCanClearClipboard] = useState(canClearClipboard);
+  if (canClearClipboard !== prevCanClearClipboard) {
+    setPrevCanClearClipboard(canClearClipboard);
+    if (!canClearClipboard) {
+      setIsConfirmOpen(false);
+    }
+  }
+
+  useEffect(() => {
+    if (initialDraft) {
       onConsumeDraft?.();
     }
   }, [initialDraft, onConsumeDraft]);
-
-  useEffect(() => {
-    if (!canClearClipboard && isConfirmOpen) {
-      setIsConfirmOpen(false);
-    }
-  }, [canClearClipboard, isConfirmOpen]);
 
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
