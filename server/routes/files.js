@@ -25,6 +25,10 @@ const {
   streamStoredZipResponse,
   streamCompressedZipResponse,
 } = require('../lib/fastZip');
+const {
+  createThumbnailService,
+  normalizeThumbnailWidth,
+} = require('../lib/thumbnails');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
@@ -119,6 +123,7 @@ function createFilesRouter(options) {
   const activeDownloadGrants = new Map();
   const storedZipPlanCache = new Map();
   const inflightStoredZipPlans = new Map();
+  const thumbnailService = createThumbnailService({ isMac, isWindows });
 
   function pruneExpiredStoredZipPlans(now = Date.now()) {
     for (const [k, entry] of storedZipPlanCache.entries()) {
@@ -2455,6 +2460,59 @@ function createFilesRouter(options) {
 
   // Raw file preview (sandboxed CSP + attachment fallback for scripting types)
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
+
+  // Lightweight Grid View thumbnails (EXIF APP1 extraction + optional OS resizer; never consumes download credits)
+  async function handleServeThumbnail(req, res) {
+    try {
+      const resolved = await resolveSafeVaultEntry(req, req.params[0], {
+        invalidPathMessage: 'Forbidden',
+        notFoundMessage: 'File not found',
+        expectedType: 'file',
+        wrongTypeMessage: 'Not a file',
+        symlinkDetailPrefix: 'Thumbnail path blocked',
+      });
+      if (!resolved.ok) {
+        return res.status(resolved.status).json({ error: resolved.error });
+      }
+
+      const { ROOT, fullPath: filePath, relFromUploads, stat } = resolved;
+      const access = isClientPermittedForFile(req, relFromUploads);
+      if (!access.permitted) {
+        return res.status(403).json({ error: access.reason || 'Forbidden' });
+      }
+
+      const resolvedFilePath = path.resolve(filePath);
+      if (!resolvedFilePath.startsWith(ROOT + path.sep)) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+
+      const width = normalizeThumbnailWidth(req.query && req.query.w);
+      const result = await thumbnailService.getThumbnail({
+        filePath: resolvedFilePath,
+        vaultRoot: ROOT,
+        stat,
+        width,
+      });
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (!result || !result.buffer) {
+        return res.status(404).end();
+      }
+
+      res.setHeader('Content-Type', result.contentType || 'image/jpeg');
+      res.setHeader('Content-Length', result.buffer.length);
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:;");
+      return res.status(200).send(result.buffer);
+    } catch (err) {
+      console.error('[Thumbnail Serve Error]:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to generate thumbnail' });
+      }
+    }
+  }
+
+  router.get(/^\/thumbnails\/(.*)/, (req, res) => handleServeThumbnail(req, res));
 
   async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false, zipOptions = {}) {
     try {

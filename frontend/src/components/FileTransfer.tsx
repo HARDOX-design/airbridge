@@ -39,7 +39,15 @@ import type { ShareLinkTarget } from './ShareLinkModal';
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
 import { InteractiveSurface } from './InteractiveSurface';
-import { getAuthHeaders, ensureDownloadToken } from '../utils/device';
+import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
+import {
+  GRID_THUMBNAIL_WIDTH,
+  GRID_THUMBNAIL_HEIGHT,
+  canRequestGridThumbnail,
+  canFallbackToRawThumbnail,
+  buildGridThumbnailPath,
+  getGridImageKey,
+} from '../utils/thumbnailGuard';
 import { decryptBufferAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from '../utils/e2ee';
 import {
   getMobileSaveHint,
@@ -101,6 +109,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
+  const [rawFallbackImages, setRawFallbackImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
   const isMobile = isMobileDevice();
@@ -423,12 +432,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: 'APK', type: 'docs' };
     }
     return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'FILE', type: 'docs' };
-  };
-
-  const isImageFile = (name: string, isDirectory?: boolean) => {
-    if (isDirectory) return false;
-    const ext = name.split('.').pop()?.toLowerCase();
-    return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '');
   };
 
   const filteredFiles = useMemo(() => {
@@ -1034,7 +1037,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
             const canPreview = isPreviewableFile(file.name, isDirectory);
-            const isImg = isImageFile(file.name, isDirectory) && !brokenImages.has(file.name);
+            const gridImageKey = getGridImageKey(file.name, file.modifiedAt, file.size);
+            const useRawFallback = rawFallbackImages.has(gridImageKey);
+            const isImg = canRequestGridThumbnail(file.name, isDirectory) && !brokenImages.has(gridImageKey);
+            const thumbnailSrc = useRawFallback
+              ? appendAuthQueryParams(serverUrl(file.path))
+              : appendAuthQueryParams(
+                  serverUrl(buildGridThumbnailPath(file.name, file.modifiedAt, file.size, GRID_THUMBNAIL_WIDTH))
+                );
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
@@ -1060,14 +1070,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     style={{ border: '1px solid var(--border)' }}
                   >
                     <img
-                      src={serverUrl(file.path)}
+                      src={thumbnailSrc}
                       alt={file.name}
                       className="w-full h-full object-cover"
                       loading="lazy"
+                      decoding="async"
+                      width={GRID_THUMBNAIL_WIDTH}
+                      height={GRID_THUMBNAIL_HEIGHT}
                       onError={() => {
+                        if (!useRawFallback && canFallbackToRawThumbnail(file.name, file.size, isDirectory)) {
+                          setRawFallbackImages((prev) => {
+                            const next = new Set(prev);
+                            next.add(gridImageKey);
+                            return next;
+                          });
+                          return;
+                        }
                         setBrokenImages((prev) => {
                           const next = new Set(prev);
-                          next.add(file.name);
+                          next.add(gridImageKey);
                           return next;
                         });
                       }}
