@@ -27,9 +27,8 @@ import {
   Plane,
   RefreshCw,
 } from 'lucide-react';
-import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ToastInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
-import type { ToastInfo } from './DynamicIsland';
 import {
   M3AirDropIcon,
   M3QrCodeIcon,
