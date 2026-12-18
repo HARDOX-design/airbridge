@@ -22,6 +22,8 @@ const {
   recordSecurityEvent,
   getSecurityEvents,
   clearSecurityEvents,
+  registerActiveDeviceIp,
+  unregisterActiveDeviceIp,
 } = require('../middleware/auth');
 const { createOfficeRouter } = require('../routes/office');
 
@@ -599,6 +601,106 @@ describe('Security & Auth Unit Tests', () => {
         assert.ok(certText.includes('BEGIN CERTIFICATE'));
         assert.equal(certText.includes('PRIVATE KEY'), false);
       } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it('enforces lockout, deviceId length, and IP-bound spoofing guards on /api/office/redeem-ticket without consuming the ticket', async () => {
+      const app = express();
+      app.use(express.json());
+      const state = {
+        officeSecurity: { enabled: true, pin: '7341', requireApproval: false },
+        approvedDevices: [],
+        pendingApprovalRequests: [],
+      };
+      const mockStateStore = { getState: () => state, save: async () => {} };
+      app.use('/api/office', createOfficeRouter({
+        stateStore: mockStateStore,
+        broadcast: () => {},
+      }));
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = server.address().port;
+      const victimDeviceId = 'dev_victim_redeem_ticket_guard';
+      const ticket = issueJoinTicket(60_000);
+
+      try {
+        // 1. Lockout 429 must reject with verification lockout text without consuming ticket
+        for (let i = 0; i < 5; i++) {
+          recordFailedPinAttempt('127.0.0.1', 'office');
+        }
+        const lockedRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': '1',
+          },
+          body: JSON.stringify({ ticket, deviceId: 'dev_locked_peer', deviceName: 'Locked Peer' }),
+        });
+        assert.equal(lockedRes.status, 429);
+        const lockedBody = await lockedRes.json();
+        assert.equal(lockedBody.locked, true);
+        assert.ok(lockedBody.waitSeconds > 0);
+        assert.match(lockedBody.error, /^Too many verification attempts\. Please wait \d+ seconds\.$/);
+        resetPinAttempts('127.0.0.1', 'office');
+
+        // 2. Oversized deviceId 400 must reject without consuming ticket
+        const oversizedRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': '1',
+          },
+          body: JSON.stringify({ ticket, deviceId: 'd'.repeat(129), deviceName: 'Oversized Peer' }),
+        });
+        assert.equal(oversizedRes.status, 400);
+        const oversizedBody = await oversizedRes.json();
+        assert.equal(oversizedBody.error, 'Device ID must be at most 128 characters');
+
+        // 3. IP-bound deviceId spoofing 403 must reject without consuming ticket
+        registerActiveDeviceIp(victimDeviceId, '10.9.9.42');
+        const spoofRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': '1',
+          },
+          body: JSON.stringify({ ticket, deviceId: victimDeviceId, deviceName: 'Spoofing Peer' }),
+        });
+        assert.equal(spoofRes.status, 403);
+        const spoofBody = await spoofRes.json();
+        assert.equal(spoofBody.error, 'Device ID is bound to another IP address');
+
+        // 4. Ticket must still be unconsumed and redeemable once by a valid peer
+        const validRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-id': 'dev_valid_redeem_peer',
+          },
+          body: JSON.stringify({ ticket, deviceId: 'dev_valid_redeem_peer', deviceName: 'Valid Peer' }),
+        });
+        assert.equal(validRes.status, 200);
+        const validBody = await validRes.json();
+        assert.equal(validBody.success, true);
+        assert.ok(validBody.token);
+
+        // Replaying the now-consumed ticket must fail with 401
+        const replayRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-id': 'dev_valid_redeem_peer_2',
+          },
+          body: JSON.stringify({ ticket, deviceId: 'dev_valid_redeem_peer_2', deviceName: 'Replay Peer' }),
+        });
+        assert.equal(replayRes.status, 401);
+      } finally {
+        resetPinAttempts('127.0.0.1', 'office');
+        unregisterActiveDeviceIp(victimDeviceId, '10.9.9.42');
         await new Promise((resolve) => server.close(resolve));
       }
     });
