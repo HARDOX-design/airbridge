@@ -202,6 +202,7 @@ test('enforces global active transfer cap (503) across IPs and per-IP new transf
       { 'x-test-ip': '10.0.0.1' }
     );
     assert.equal(peerAOver.status, 429);
+    assert.ok(Number(peerAOver.headers.get('retry-after')) >= 1);
 
     // Peer B opens 1 incomplete transfer (global count now = 3, hits global cap)
     const peerB1 = await postParallelChunk(
@@ -220,6 +221,7 @@ test('enforces global active transfer cap (503) across IPs and per-IP new transf
       { 'x-test-ip': '10.0.0.3' }
     );
     assert.equal(peerCOver.status, 503);
+    assert.ok(Number(peerCOver.headers.get('retry-after')) >= 1);
 
     // Finish Peer B's transfer to free 1 global slot
     const peerB1Done = await postParallelChunk(
@@ -253,6 +255,60 @@ test('enforces global active transfer cap (503) across IPs and per-IP new transf
       { 'x-test-ip': '10.0.0.4' }
     );
     assert.equal(peerDRateLimited.status, 429);
+    assert.ok(Number(peerDRateLimited.headers.get('retry-after')) >= 1);
+    assert.equal(countOpenPartDescriptors(), 0);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('default new-transfer rate limit accommodates high-volume rapid multi-file folder uploads (>100 files)', async () => {
+  const bulkUploadsDir = path.join(root, 'bulk-uploads');
+  const bulkChunksDir = path.join(root, 'bulk-chunks');
+  fs.mkdirSync(bulkUploadsDir, { recursive: true });
+  fs.mkdirSync(bulkChunksDir, { recursive: true });
+
+  const bulkChunkUpload = multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, bulkChunksDir),
+      filename: (_req, _file, cb) => cb(null, `chunk_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`),
+    }),
+  });
+
+  const routerApp = express();
+  routerApp.use('/api', createFilesRouter({
+    UPLOADS_DIR: bulkUploadsDir,
+    CHUNKS_TEMP_DIR: bulkChunksDir,
+    upload: bulkChunkUpload,
+    broadcastFilesUploaded: () => {},
+    broadcast: () => {},
+    isMac: false,
+    isWindows: false,
+    stateStore: { getState: () => ({ roomSettings: { allowUploads: true } }), save: () => {} },
+  }));
+
+  const server = http.createServer(routerApp);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/api/upload-parallel`;
+
+  try {
+    for (let i = 1; i <= 100; i++) {
+      const res = await postParallelChunk(
+        url,
+        {
+          fileId: `bulk_video_${String(i).padStart(4, '0')}`,
+          chunkIndex: '0',
+          totalChunks: '1',
+          chunkSize: '4',
+          filename: `clip_${i}.mp4`,
+          relativePath: `100 Days challenge/clip_${i}.mp4`,
+          fileSize: '4',
+        },
+        'data',
+        { 'X-AirBridge-Simulated-Peer': '1' }
+      );
+      assert.equal(res.status, 200, `Expected file ${i}/100 to succeed without 429, got ${res.status}`);
+    }
     assert.equal(countOpenPartDescriptors(), 0);
   } finally {
     await new Promise((resolve) => server.close(resolve));

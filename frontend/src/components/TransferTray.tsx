@@ -96,7 +96,7 @@ export const TransferTray: React.FC = () => {
     inFlightCount > 0
       ? `${inFlightCount} active transfer${inFlightCount === 1 ? '' : 's'}`
       : failedCount > 0
-        ? `${failedCount} transfer${failedCount === 1 ? '' : 's'} need attention`
+        ? `${failedCount} transfer${failedCount === 1 ? ' needs' : 's need'} attention`
         : `${jobs.length} recent transfer${jobs.length === 1 ? '' : 's'}`;
 
   return (

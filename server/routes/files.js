@@ -42,7 +42,7 @@ const DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL = 64;
 const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
-const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 60;
+const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 2000;
 const DEFAULT_MAX_ABORTED_TRANSFERS = 1000;
 const ABORTED_TRANSFER_TTL_MS = 10 * 60 * 1000;
 const STORED_ZIP_PLAN_CACHE_MAX = 32;
@@ -1091,9 +1091,12 @@ function createFilesRouter(options) {
     }
   }
 
-  function createHttpError(httpStatus, message) {
+  function createHttpError(httpStatus, message, extra = null) {
     const err = new Error(message);
     err.httpStatus = httpStatus;
+    if (extra && typeof extra === 'object') {
+      Object.assign(err, extra);
+    }
     return err;
   }
 
@@ -1258,13 +1261,28 @@ function createFilesRouter(options) {
     const clientIp = owner.clientIp;
     const now = Date.now();
     if (getActiveTransferCountForIp(clientIp) >= maxActiveTransfersPerIp) {
-      throw createHttpError(429, 'Too many concurrent parallel uploads from this device. Please wait for active uploads to finish.');
+      throw createHttpError(
+        429,
+        'Too many concurrent parallel uploads from this device. Please wait for active uploads to finish.',
+        { retryAfterSeconds: 2 }
+      );
     }
     if ((activeTransfers.size + inflightTransferInits.size) >= maxActiveTransfersGlobal) {
-      throw createHttpError(503, 'Server is at maximum concurrent parallel upload capacity. Please retry shortly.');
+      throw createHttpError(
+        503,
+        'Server is at maximum concurrent parallel upload capacity. Please retry shortly.',
+        { retryAfterSeconds: 2 }
+      );
     }
-    if (pruneNewTransferTimestamps(clientIp, now).length >= maxNewTransfersPerIp) {
-      throw createHttpError(429, 'Too many new parallel uploads started recently. Please wait a moment and retry.');
+    const recentTransfers = pruneNewTransferTimestamps(clientIp, now);
+    if (recentTransfers.length >= maxNewTransfersPerIp) {
+      const oldestTs = recentTransfers[0] || now;
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldestTs + newTransferRateWindowMs - now) / 1000));
+      throw createHttpError(
+        429,
+        'Too many new parallel uploads started recently. Please wait a moment and retry.',
+        { retryAfterSeconds }
+      );
     }
 
     const initEntry = {
@@ -1693,18 +1711,29 @@ function createFilesRouter(options) {
     fileHwm: 1024 * 1024,
   });
 
+  function sendParallelChunkError(res, err) {
+    if (err && err.retryAfterSeconds && Number.isFinite(err.retryAfterSeconds) && !res.headersSent) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(err.retryAfterSeconds))));
+    }
+    if (err && err.httpStatus && err.httpStatus >= 400 && err.httpStatus < 600) {
+      if (err.httpStatus === 499) {
+        if (!res.headersSent) res.status(499).end();
+        return true;
+      }
+      res.status(err.httpStatus).json({ error: err.message });
+      return true;
+    }
+    return false;
+  }
+
   function parallelChunkUploadMiddleware(req, res, next) {
     parallelChunkUpload.single('chunk')(req, res, (err) => {
       if (!err) return next();
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({ error: 'Chunk exceeds maximum allowed size' });
       }
-      if (err.httpStatus && err.httpStatus >= 400 && err.httpStatus < 600) {
-        if (err.httpStatus === 499) {
-          if (!res.headersSent) return res.status(499).end();
-          return;
-        }
-        return res.status(err.httpStatus).json({ error: err.message });
+      if (sendParallelChunkError(res, err)) {
+        return;
       }
       if (err.status && err.status >= 400 && err.status < 600) {
         return res.status(err.status).json({ error: err.message });
@@ -1975,8 +2004,8 @@ function createFilesRouter(options) {
       });
     } catch (err) {
       await cleanupTempChunk();
-      if (err && err.httpStatus && err.httpStatus >= 400 && err.httpStatus < 600) {
-        return res.status(err.httpStatus).json({ error: err.message });
+      if (sendParallelChunkError(res, err)) {
+        return;
       }
       const failedId = String(req.body?.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
       const failedTransfer = activeTransfers.get(failedId);

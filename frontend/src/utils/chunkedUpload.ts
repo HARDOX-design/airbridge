@@ -69,6 +69,8 @@ const MAX_CONCURRENT_BATCHES = isMobileUpload ? 3 : 4;
 const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 2;
 const MAX_CONCURRENT_ENCRYPTIONS = 2;
 const UPLOAD_IDLE_TIMEOUT_MS = 60000;
+const MAX_THROTTLE_RETRIES = 6;
+const MAX_THROTTLE_WAIT_MS = 30000;
 
 let sharedEncryptionSemaphore: AsyncSemaphore | null = null;
 
@@ -81,17 +83,84 @@ export function getSharedEncryptionSemaphore(): AsyncSemaphore {
 
 class UploadHttpError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly retryAfterMs?: number;
+  constructor(status: number, message: string, retryAfterMs?: number) {
     super(message);
     this.name = 'UploadHttpError';
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+function parseRetryAfterMs(xhr: XMLHttpRequest): number | undefined {
+  if (typeof xhr.getResponseHeader !== 'function') return undefined;
+  const raw = xhr.getResponseHeader('Retry-After');
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(MAX_THROTTLE_WAIT_MS, Math.max(250, Math.ceil(seconds * 1000)));
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isFinite(targetMs)) {
+    const delta = targetMs - Date.now();
+    if (delta > 0) {
+      return Math.min(MAX_THROTTLE_WAIT_MS, Math.max(250, delta));
+    }
+  }
+  return undefined;
+}
+
+function isThrottleHttpError(err: unknown): err is UploadHttpError {
+  return err instanceof UploadHttpError && (err.status === 429 || err.status === 503);
+}
+
+function computeThrottleWaitMs(throttleAttempt: number, retryAfterMs?: number): number {
+  const jitter = Math.floor(Math.random() * 250);
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.min(MAX_THROTTLE_WAIT_MS, Math.max(250, retryAfterMs + jitter));
+  }
+  return Math.min(12000, 1000 * Math.pow(2, Math.max(0, throttleAttempt - 1)) + jitter);
+}
+
+interface ThrottleCoordinator {
+  waitIfThrottled: (signal?: AbortSignal) => Promise<void>;
+  scheduleCooldown: (waitMs: number) => void;
+}
+
+function createThrottleCoordinator(): ThrottleCoordinator {
+  let cooldownUntilMs = 0;
+  return {
+    async waitIfThrottled(signal?: AbortSignal) {
+      const remaining = cooldownUntilMs - Date.now();
+      if (remaining > 0) {
+        await sleepWithSignal(remaining, signal);
+      }
+    },
+    scheduleCooldown(waitMs: number) {
+      const until = Date.now() + Math.max(0, waitMs);
+      if (until > cooldownUntilMs) {
+        cooldownUntilMs = until;
+      }
+    },
+  };
+}
+
+async function sleepForThrottleError(
+  err: UploadHttpError,
+  throttleAttempt: number,
+  options?: UploadOptions
+): Promise<void> {
+  const waitMs = computeThrottleWaitMs(throttleAttempt, err.retryAfterMs);
+  options?.throttle?.scheduleCooldown(waitMs);
+  await sleepWithSignal(waitMs, options?.signal);
 }
 
 function uploadError(xhr: XMLHttpRequest, fallback: string): UploadHttpError {
   let detail = '';
   try { detail = JSON.parse(xhr.responseText)?.error || ''; } catch {}
-  return new UploadHttpError(xhr.status, detail || `${fallback} (HTTP ${xhr.status})`);
+  return new UploadHttpError(xhr.status, detail || `${fallback} (HTTP ${xhr.status})`, parseRetryAfterMs(xhr));
 }
 
 function isRetryableUploadError(err: unknown): boolean {
@@ -139,6 +208,7 @@ export interface UploadOptions {
   socketSemaphore?: AsyncSemaphore;
   encryptionSemaphore?: AsyncSemaphore;
   e2ee?: UploadE2eeOptions;
+  throttle?: ThrottleCoordinator;
 }
 
 function getPlannedItemSize(item: TraversedFile, e2ee?: UploadE2eeOptions): number {
@@ -234,14 +304,16 @@ function uploadOneChunk(
   const chunkBlob = file.slice(start, end);
 
   let attempts = 0;
+  let throttleAttempts = 0;
 
   const tryOnce = async (): Promise<any> => {
+    if (signal?.aborted) throw createAbortError();
+    await options?.throttle?.waitIfThrottled(signal);
     if (signal?.aborted) throw createAbortError();
     await socketSemaphore.acquire(signal);
     try {
       if (signal?.aborted) throw createAbortError();
       return await new Promise<any>((resolve, reject) => {
-        attempts++;
         const formData = new FormData();
         formData.append('fileId', fileId);
         formData.append('chunkIndex', String(chunkIndex));
@@ -326,6 +398,16 @@ function uploadOneChunk(
       if (isAbortError(err) || signal?.aborted) {
         throw createAbortError();
       }
+      if (isThrottleHttpError(err)) {
+        throttleAttempts++;
+        console.warn(`Rate-limited chunk ${chunkIndex + 1}/${totalChunks} (retry ${throttleAttempts}/${MAX_THROTTLE_RETRIES}):`, err);
+        if (throttleAttempts >= MAX_THROTTLE_RETRIES) {
+          throw new Error(`Failed to upload ${file.name} at chunk ${chunkIndex + 1}/${totalChunks}: ${err.message}`);
+        }
+        await sleepForThrottleError(err, throttleAttempts, options);
+        return attempt();
+      }
+      attempts++;
       console.warn(`Retry chunk ${chunkIndex + 1}/${totalChunks} (attempt ${attempts}):`, err);
       if (!isRetryableUploadError(err)) throw err;
       if (attempts >= 3) {
@@ -458,6 +540,8 @@ async function uploadSmallBatch(
   const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
 
   if (signal?.aborted) throw createAbortError();
+  await options?.throttle?.waitIfThrottled(signal);
+  if (signal?.aborted) throw createAbortError();
   await socketSemaphore.acquire(signal);
 
   try {
@@ -573,16 +657,20 @@ export async function uploadFilesSmartly(
   }
 
   return withTransferGuard(async () => {
-    let totalBytesAll = items.reduce((acc, curr) => acc + getPlannedItemSize(curr, options?.e2ee), 0);
+    const uploadOptions: UploadOptions = {
+      ...options,
+      throttle: options?.throttle ?? createThrottleCoordinator(),
+    };
+    let totalBytesAll = items.reduce((acc, curr) => acc + getPlannedItemSize(curr, uploadOptions.e2ee), 0);
     const startTime = performance.now();
 
     // Fast path: Single small file (< 16MB)
-    if (items.length === 1 && getPlannedItemSize(items[0], options?.e2ee) < LARGE_FILE_THRESHOLD) {
+    if (items.length === 1 && getPlannedItemSize(items[0], uploadOptions.e2ee) < LARGE_FILE_THRESHOLD) {
       let loadedBytes = 0;
       let effectiveTotalBytes = totalBytesAll;
       let preparedItem: TraversedFile | null = null;
       try {
-        if (options?.e2ee && !isEncryptedPayloadFilename(items[0].file.name)) {
+        if (uploadOptions.e2ee && !isEncryptedPayloadFilename(items[0].file.name)) {
           onProgress?.({
             percent: 0,
             currentFileName: `Encrypting ${items[0].file.name}...`,
@@ -592,27 +680,42 @@ export async function uploadFilesSmartly(
             elapsedSecs: (performance.now() - startTime) / 1000,
           });
         }
-        preparedItem = await prepareItemForUpload(items[0], options);
+        preparedItem = await prepareItemForUpload(items[0], uploadOptions);
         effectiveTotalBytes = preparedItem.file.size || 0;
-        await uploadSmallBatch([preparedItem], sender, (loaded) => {
-          loadedBytes = Math.min(effectiveTotalBytes, loaded);
-          const percent = effectiveTotalBytes > 0 ? Math.min(99, Math.round((loadedBytes / effectiveTotalBytes) * 100)) : 50;
-          const elapsedSecs = (performance.now() - startTime) / 1000;
-          const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
-          const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
-          const etaSecs = bytesPerSec > 0 && effectiveTotalBytes > loadedBytes
-            ? (effectiveTotalBytes - loadedBytes) / bytesPerSec
-            : undefined;
-          onProgress?.({
-            percent,
-            currentFileName: items[0].file.name,
-            fileIndex: 1,
-            totalFiles: 1,
-            speedMBs,
-            elapsedSecs,
-            etaSecs,
-          });
-        }, options);
+        let singleThrottleAttempts = 0;
+        while (true) {
+          try {
+            await uploadSmallBatch([preparedItem], sender, (loaded) => {
+              loadedBytes = Math.min(effectiveTotalBytes, loaded);
+              const percent = effectiveTotalBytes > 0 ? Math.min(99, Math.round((loadedBytes / effectiveTotalBytes) * 100)) : 50;
+              const elapsedSecs = (performance.now() - startTime) / 1000;
+              const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
+              const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
+              const etaSecs = bytesPerSec > 0 && effectiveTotalBytes > loadedBytes
+                ? (effectiveTotalBytes - loadedBytes) / bytesPerSec
+                : undefined;
+              onProgress?.({
+                percent,
+                currentFileName: items[0].file.name,
+                fileIndex: 1,
+                totalFiles: 1,
+                speedMBs,
+                elapsedSecs,
+                etaSecs,
+              });
+            }, uploadOptions);
+            break;
+          } catch (err) {
+            if (!isThrottleHttpError(err) || signal?.aborted || isAbortError(err)) {
+              throw err;
+            }
+            singleThrottleAttempts++;
+            if (singleThrottleAttempts >= MAX_THROTTLE_RETRIES) {
+              throw err;
+            }
+            await sleepForThrottleError(err, singleThrottleAttempts, uploadOptions);
+          }
+        }
       } catch (err) {
         const durationMs = Math.max(1, performance.now() - startTime);
         if (isAbortError(err) || signal?.aborted) {
@@ -756,7 +859,7 @@ export async function uploadFilesSmartly(
             }
             await uploadSingleFileChunked(preparedItem, sender, (loadedBytes, totalChunks) => {
               updateProgress(key, Math.min(actualSize, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1);
-            }, options);
+            }, uploadOptions);
           } catch (err) {
             activeBytes.delete(key);
             if (isAbortError(err) || signal?.aborted) {
@@ -810,7 +913,7 @@ export async function uploadFilesSmartly(
               }
               const nextBatch: TraversedFile[] = [];
               for (const item of batch) {
-                nextBatch.push(await prepareItemForUpload(item, options));
+                nextBatch.push(await prepareItemForUpload(item, uploadOptions));
               }
               preparedBatch = nextBatch;
               actualBatchSize = preparedBatch.reduce((acc, curr) => acc + (curr.file.size || 0), 0);
@@ -835,13 +938,13 @@ export async function uploadFilesSmartly(
           }
 
           let batchAttempts = 0;
+          let batchThrottleAttempts = 0;
           let uploaded = false;
           let batchErrorMessage = 'Batch upload failed';
           let lastError: unknown = null;
           try {
-            while (batchAttempts < 3 && !signal?.aborted) {
+            while (!signal?.aborted) {
               try {
-                batchAttempts++;
                 await uploadSmallBatch(preparedBatch, sender, (loaded) => {
                   batchLoaded = loaded;
                   const display = batch.length === 1 ? batch[0].file.name : `Batch (${batch.length} files)`;
@@ -851,7 +954,7 @@ export async function uploadFilesSmartly(
                     display,
                     Math.min(items.length, largeFiles.length + uploadedCount + 1),
                   );
-                }, options);
+                }, uploadOptions);
                 uploaded = true;
                 break;
               } catch (err) {
@@ -861,6 +964,22 @@ export async function uploadFilesSmartly(
                 }
                 lastError = err;
                 batchErrorMessage = err instanceof Error ? err.message : 'Batch upload failed';
+                if (isThrottleHttpError(err)) {
+                  batchThrottleAttempts++;
+                  console.warn(`Batch ${id + 1} rate-limited (retry ${batchThrottleAttempts}/${MAX_THROTTLE_RETRIES}):`, err);
+                  if (batchThrottleAttempts >= MAX_THROTTLE_RETRIES) {
+                    if (!firstFailure) firstFailure = batchErrorMessage;
+                    console.error(`Batch ${id + 1} failed after rate-limit retries, continuing next batch:`, err);
+                    break;
+                  }
+                  try {
+                    await sleepForThrottleError(err, batchThrottleAttempts, uploadOptions);
+                  } catch {
+                    return;
+                  }
+                  continue;
+                }
+                batchAttempts++;
                 console.warn(`Batch ${id + 1} attempt ${batchAttempts} failed:`, err);
                 if (!isRetryableUploadError(err) || batchAttempts >= 3) {
                   if (batch.length > 1 && isBatchBisectableError(err)) {

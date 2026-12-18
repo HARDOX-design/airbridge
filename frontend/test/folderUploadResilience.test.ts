@@ -218,4 +218,94 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
     assert.equal(result.uploadedCount, 0);
     assert.equal(result.failedItems.length, 3);
   });
+
+  it('paces and retries HTTP 429 parallel chunk and batch uploads using Retry-After without failing items', async () => {
+    let chunkCalls = 0;
+    let batchCalls = 0;
+    let sawParallelRateLimit = false;
+    let sawBatchRateLimit = false;
+
+    class ThrottleMockXHR {
+      upload: Record<string, any> = {};
+      status = 0;
+      responseText = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      private url = '';
+      private retryAfter = '';
+      addEventListener() {}
+      removeEventListener() {}
+      open(_method: string, url: string) {
+        this.url = url;
+      }
+      setRequestHeader() {}
+      getResponseHeader(name: string) {
+        return name.toLowerCase() === 'retry-after' ? this.retryAfter : null;
+      }
+      send(body: FormData) {
+        const isParallel = this.url.includes('/api/upload-parallel');
+        queueMicrotask(() => {
+          if (isParallel) {
+            chunkCalls++;
+            const chunkIndex = Number(body.get('chunkIndex'));
+            const totalChunks = Number(body.get('totalChunks'));
+            const fileSize = Number(body.get('fileSize'));
+            if (!sawParallelRateLimit && chunkIndex === 0) {
+              sawParallelRateLimit = true;
+              this.status = 429;
+              this.retryAfter = '0.25';
+              this.responseText = JSON.stringify({
+                error: 'Too many new parallel uploads started recently. Please wait a moment and retry.',
+              });
+            } else {
+              this.status = 200;
+              this.responseText = JSON.stringify({
+                success: true,
+                completed: chunkIndex === totalChunks - 1,
+                file: { size: fileSize },
+              });
+            }
+          } else {
+            batchCalls++;
+            if (!sawBatchRateLimit) {
+              sawBatchRateLimit = true;
+              this.status = 429;
+              this.retryAfter = '0.25';
+              this.responseText = JSON.stringify({ error: 'Rate limited briefly' });
+            } else {
+              this.status = 200;
+              this.responseText = JSON.stringify({ success: true });
+            }
+          }
+          this.onload?.();
+        });
+      }
+      abort() {}
+    }
+    (globalThis as any).XMLHttpRequest = ThrottleMockXHR;
+
+    // File > 16MB threshold triggers parallel chunked upload (3 chunks at 8MB)
+    const largeBytes = new Uint8Array(16 * 1024 * 1024 + 128);
+    const items = [
+      {
+        file: new File([largeBytes], 'clip-72.mp4', { type: 'video/mp4' }),
+        relativePath: '100 Days challenge/clip-72.mp4',
+      },
+      {
+        file: new File(['notes'], 'notes.txt', { type: 'text/plain' }),
+        relativePath: '100 Days challenge/notes.txt',
+      },
+    ];
+
+    const result = await uploadMod.uploadFilesSmartly(items, 'TestMac');
+
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.uploadedCount, 2);
+    assert.equal(result.failedItems.length, 0);
+    assert.ok(sawParallelRateLimit && chunkCalls >= 4, `Expected chunk 429 retry, saw ${chunkCalls} chunk calls`);
+    assert.ok(sawBatchRateLimit && batchCalls === 2, `Expected batch 429 retry, saw ${batchCalls} batch calls`);
+  });
 });
