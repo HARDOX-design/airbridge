@@ -78,7 +78,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
         const statJobs = [];
         for (const dirent of dirents) {
           const name = dirent.name;
-          if (name.startsWith('.') || name === 'Thumbs.db') continue;
+          if (name.startsWith('.') || name === 'Thumbs.db' || name.endsWith('.part')) continue;
           const full = path.join(current, name);
           if (dirent.isDirectory()) {
             queue.push(full);

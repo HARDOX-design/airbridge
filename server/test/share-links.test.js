@@ -529,4 +529,316 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(bobFolderShare.status, 201);
     });
   });
+
+  it('reuses dirStatsCache across POST /api/share-links and GET /api/share/:token/meta with zero warm readdir calls', async () => {
+    await withServer(async (url) => {
+      const folderPath = path.join(UPLOADS_DIR, 'WarmCachedFolder');
+      const subDir = path.join(folderPath, 'nested');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'a.txt'), 'alpha-123');
+      fs.writeFileSync(path.join(subDir, 'b.txt'), 'beta-45678');
+      const expectedSize = Buffer.byteLength('alpha-123') + Buffer.byteLength('beta-45678');
+
+      // Warm dirStatsCache via GET /api/files (vault listing)
+      const listRes = await fetch(`${url}/api/files`, {
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      assert.equal(listRes.status, 200);
+
+      const originalReaddir = fs.promises.readdir;
+      const readdirTargets = [];
+      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+        readdirTargets.push(path.resolve(String(targetPath)));
+        return originalReaddir.call(this, targetPath, ...args);
+      };
+
+      try {
+        // Warm POST /api/share-links (modal open)
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'WarmCachedFolder', expiresIn: '1h' }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = await createRes.json();
+        assert.equal(created.fileCount, 2);
+        assert.equal(created.size, expectedSize);
+
+        // Warm POST /api/share-links again (toggling settings in modal)
+        const updateRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'WarmCachedFolder', expiresIn: '24h', requirePin: true, pin: '1234' }),
+        });
+        assert.equal(updateRes.status, 201);
+        const updated = await updateRes.json();
+        assert.equal(updated.fileCount, 2);
+        assert.equal(updated.size, expectedSize);
+
+        // Warm GET /api/share/:token/meta
+        const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(metaRes.status, 200);
+        const meta = await metaRes.json();
+        assert.equal(meta.fileCount, 2);
+        assert.equal(meta.size, expectedSize);
+
+        const resolvedFolder = path.resolve(folderPath);
+        const folderWalks = readdirTargets.filter(
+          (p) => p === resolvedFolder || p.startsWith(resolvedFolder + path.sep)
+        );
+        assert.equal(
+          folderWalks.length,
+          0,
+          `Expected 0 recursive readdir calls on warm dirStatsCache, got ${folderWalks.length}`
+        );
+      } finally {
+        fs.promises.readdir = originalReaddir;
+      }
+    });
+  });
+
+  it('performs at most one directory walk for cold non-host POST /api/share-links and zero walks when warm', async () => {
+    await withServer(async (url) => {
+      const folderPath = path.join(UPLOADS_DIR, 'NonHostSinglePassDir');
+      const nestedPath = path.join(folderPath, 'sub');
+      fs.mkdirSync(nestedPath, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'doc1.txt'), 'first-doc');
+      fs.writeFileSync(path.join(nestedPath, 'doc2.txt'), 'second-doc-content');
+      const expectedSize = Buffer.byteLength('first-doc') + Buffer.byteLength('second-doc-content');
+
+      stateStore.setTargetedFile('NonHostSinglePassDir/doc1.txt', {
+        recipientIds: ['dev_carol'],
+        maxDownloads: null,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+      stateStore.save();
+
+      const carolHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_carol'),
+      };
+
+      const originalReaddir = fs.promises.readdir;
+      const readdirTargets = [];
+      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+        readdirTargets.push(path.resolve(String(targetPath)));
+        return originalReaddir.call(this, targetPath, ...args);
+      };
+
+      try {
+        // Cold non-host POST must walk the directory tree exactly once (no double walk)
+        const coldRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: carolHeaders,
+          body: JSON.stringify({ path: 'NonHostSinglePassDir', expiresIn: '1h' }),
+        });
+        assert.equal(coldRes.status, 201);
+        const coldBody = await coldRes.json();
+        assert.equal(coldBody.fileCount, 2);
+        assert.equal(coldBody.size, expectedSize);
+
+        const resolvedFolder = path.resolve(folderPath);
+        const resolvedNested = path.resolve(nestedPath);
+        const rootScans = readdirTargets.filter((p) => p === resolvedFolder).length;
+        const nestedScans = readdirTargets.filter((p) => p === resolvedNested).length;
+        assert.equal(rootScans, 1, `Expected 1 root readdir on cold non-host POST, got ${rootScans}`);
+        assert.equal(nestedScans, 1, `Expected 1 nested readdir on cold non-host POST, got ${nestedScans}`);
+
+        // Warm non-host POST must perform 0 walks
+        readdirTargets.length = 0;
+        const warmRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: carolHeaders,
+          body: JSON.stringify({ path: 'NonHostSinglePassDir', expiresIn: '24h', singleUse: true }),
+        });
+        assert.equal(warmRes.status, 201);
+        const warmBody = await warmRes.json();
+        assert.equal(warmBody.fileCount, 2);
+        assert.equal(warmBody.size, expectedSize);
+        assert.equal(
+          readdirTargets.filter((p) => p === resolvedFolder || p.startsWith(resolvedFolder + path.sep)).length,
+          0,
+          'Expected 0 readdir calls on warm non-host POST'
+        );
+      } finally {
+        fs.promises.readdir = originalReaddir;
+      }
+    });
+  });
+
+  it('deduplicates 10 concurrent cold GET /api/share/:token/meta calls via inflightDirStats and reflects files.js invalidation', async () => {
+    await withServer(async (url) => {
+      const folderPath = path.join(UPLOADS_DIR, 'ConcurrentMetaFolder');
+      fs.mkdirSync(folderPath, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'f1.txt'), 'one-111');
+      fs.writeFileSync(path.join(folderPath, 'f2.txt'), 'two-2222');
+      fs.writeFileSync(path.join(folderPath, 'f3.txt'), 'three-33333');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'ConcurrentMetaFolder', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.fileCount, 3);
+
+      // Delete one file via files.js API to invalidate dirStatsCache and make the next meta request cold
+      const delRes = await fetch(`${url}/api/files/delete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ filename: 'ConcurrentMetaFolder/f3.txt' }),
+      });
+      assert.equal(delRes.status, 200);
+
+      const expectedAfterDeleteSize = Buffer.byteLength('one-111') + Buffer.byteLength('two-2222');
+      const originalReaddir = fs.promises.readdir;
+      const readdirTargets = [];
+      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+        readdirTargets.push(path.resolve(String(targetPath)));
+        await new Promise((r) => setTimeout(r, 25));
+        return originalReaddir.call(this, targetPath, ...args);
+      };
+
+      try {
+        const responses = await Promise.all(
+          Array.from({ length: 10 }, () =>
+            fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+              headers: { 'x-airbridge-simulated-peer': 'true' },
+            })
+          )
+        );
+
+        for (const res of responses) {
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, private');
+          const meta = await res.json();
+          assert.equal(meta.fileCount, 2);
+          assert.equal(meta.size, expectedAfterDeleteSize);
+        }
+
+        const resolvedFolder = path.resolve(folderPath);
+        const folderScans = readdirTargets.filter((p) => p === resolvedFolder).length;
+        assert.equal(folderScans, 1, `Expected 1 deduplicated folder scan across 10 concurrent requests, got ${folderScans}`);
+      } finally {
+        fs.promises.readdir = originalReaddir;
+      }
+
+      // Upload a new file into the shared folder through files.js to verify upload invalidation
+      const form = new FormData();
+      form.append('paths', JSON.stringify(['ConcurrentMetaFolder/f4.txt']));
+      form.append('files', new Blob(['four-444444'], { type: 'text/plain' }), 'f4.txt');
+      const uploadRes = await fetch(`${url}/api/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: form,
+      });
+      assert.equal(uploadRes.status, 200);
+
+      const afterUploadMetaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(afterUploadMetaRes.status, 200);
+      const afterUploadMeta = await afterUploadMetaRes.json();
+      assert.equal(afterUploadMeta.fileCount, 3);
+      assert.equal(afterUploadMeta.size, expectedAfterDeleteSize + Buffer.byteLength('four-444444'));
+    });
+  });
+
+  it('excludes hidden files, Thumbs.db, .part files, and symlinks from shared folder stats', async () => {
+    await withServer(async (url) => {
+      const folderPath = path.join(UPLOADS_DIR, 'FilteredStatsFolder');
+      fs.mkdirSync(folderPath, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'visible.txt'), 'visible-body');
+      fs.writeFileSync(path.join(folderPath, '.hidden.txt'), 'hidden-body');
+      fs.writeFileSync(path.join(folderPath, 'Thumbs.db'), 'thumbs-body');
+      fs.writeFileSync(path.join(folderPath, 'upload.part'), 'partial-body');
+      fs.writeFileSync(path.join(folderPath, '.staged.bin.123.part'), 'dot-partial-body');
+
+      const outsideFile = path.join(TEST_ROOT_DIR, 'outside-symlink-target.txt');
+      fs.writeFileSync(outsideFile, 'outside-secret-content');
+      fs.symlinkSync(outsideFile, path.join(folderPath, 'linked-file.txt'));
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'FilteredStatsFolder', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.fileCount, 1);
+      assert.equal(created.size, Buffer.byteLength('visible-body'));
+
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.fileCount, 1);
+      assert.equal(meta.size, Buffer.byteLength('visible-body'));
+    });
+  });
+
+  it('falls back to collectArchiveEntriesAsync when getDirectoryStatsAsync is not injected', async () => {
+    const express = require('express');
+    const {
+      createShareLinksManagementRouter,
+      createShareLinksPublicRouter,
+    } = require('../routes/shareLinks');
+
+    const fallbackFolder = path.join(UPLOADS_DIR, 'FallbackStatsFolder');
+    fs.mkdirSync(path.join(fallbackFolder, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(fallbackFolder, 'one.txt'), 'hello');
+    fs.writeFileSync(path.join(fallbackFolder, 'nested', 'two.txt'), 'world!');
+    fs.writeFileSync(path.join(fallbackFolder, 'skip.part'), 'ignored');
+    const expectedSize = Buffer.byteLength('hello') + Buffer.byteLength('world!');
+
+    const fallbackApp = express();
+    fallbackApp.use(express.json());
+    fallbackApp.use('/api/share-links', createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }));
+    fallbackApp.use('/api/share', createShareLinksPublicRouter({ UPLOADS_DIR }));
+
+    const fallbackServer = http.createServer(fallbackApp);
+    await new Promise((resolve) => fallbackServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${fallbackServer.address().port}`;
+    try {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'FallbackStatsFolder', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.fileCount, 2);
+      assert.equal(created.size, expectedSize);
+
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`);
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.fileCount, 2);
+      assert.equal(meta.size, expectedSize);
+    } finally {
+      await new Promise((resolve) => fallbackServer.close(resolve));
+    }
+  });
 });

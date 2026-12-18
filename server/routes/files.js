@@ -3121,6 +3121,8 @@ function createFilesRouter(options) {
       cacheControl: 'no-store, no-cache, must-revalidate, private',
     });
 
+  router.getDirectoryStatsAsync = getDirectoryStatsAsync;
+
   return router;
 }
 
