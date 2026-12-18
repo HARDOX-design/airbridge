@@ -18,6 +18,7 @@ const MAX_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const MAX_ACTIVE_LINKS = 2000;
+const MAX_ACTIVE_LINKS_PER_CLIENT = 50;
 
 /** @type {Map<string, object>} */
 const shareLinksById = new Map();
@@ -80,17 +81,58 @@ function verifyLinkSignature(id, sig) {
   return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
 }
 
+function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
+  const suffix = `|${linkId}`;
+  for (const [key, grant] of activeShareDownloadGrants.entries()) {
+    if (key.endsWith(suffix) && grant.expiresAt > now) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isLinkActiveForQuota(rec, now = Date.now()) {
+  if (!rec) return false;
+  if (rec.revoked) return false;
+  if (rec.expiresAt <= now) return false;
+  if (rec.singleUse && rec.downloadCount >= 1) return false;
+  return true;
+}
+
+function isLinkStaleForPruning(rec, now = Date.now()) {
+  if (!rec) return true;
+  if (rec.revoked) return true;
+  if (rec.expiresAt <= now) return true;
+  if (rec.singleUse && rec.downloadCount >= 1 && !hasAnyActiveDownloadLeaseForLink(rec.id, now)) {
+    return true;
+  }
+  return false;
+}
+
+function getNonHostOwnerKey(createdBy) {
+  if (createdBy && createdBy.isHost) return null;
+  const deviceId = createdBy && typeof createdBy.deviceId === 'string' ? createdBy.deviceId.trim() : '';
+  if (deviceId) return `device:${deviceId}`;
+  const normalizedIp = normalizeIpForGrant(createdBy && createdBy.ip);
+  if (normalizedIp) return `ip:${normalizedIp}`;
+  return 'ip:unknown';
+}
+
+function createShareLinkError(code, status, message, limit) {
+  const err = new Error(message);
+  err.code = code;
+  err.status = status;
+  err.limit = limit;
+  return err;
+}
+
 function pruneStaleLinks(now = Date.now()) {
   if (shareLinksById.size < MAX_ACTIVE_LINKS) return;
   for (const [id, rec] of shareLinksById.entries()) {
-    if (rec.revoked || rec.expiresAt <= now) {
+    if (isLinkStaleForPruning(rec, now)) {
       shareLinksById.delete(id);
+      clearLeasesForLink(id);
     }
-  }
-  while (shareLinksById.size >= MAX_ACTIVE_LINKS) {
-    const oldest = shareLinksById.keys().next().value;
-    if (!oldest) break;
-    shareLinksById.delete(oldest);
   }
 }
 
@@ -113,6 +155,53 @@ function createShareLink({
 
   const now = Date.now();
   pruneStaleLinks(now);
+
+  const normalizedCreatedBy = {
+    isHost: Boolean(createdBy && createdBy.isHost),
+    deviceId: createdBy && typeof createdBy.deviceId === 'string' && createdBy.deviceId.trim()
+      ? createdBy.deviceId.trim()
+      : null,
+    ip: createdBy && createdBy.ip ? String(createdBy.ip) : null,
+  };
+
+  if (!normalizedCreatedBy.isHost) {
+    const ownerKey = getNonHostOwnerKey(normalizedCreatedBy);
+    let activeForOwner = 0;
+    for (const rec of shareLinksById.values()) {
+      if (!isLinkActiveForQuota(rec, now)) continue;
+      if (getNonHostOwnerKey(rec.createdBy) === ownerKey) {
+        activeForOwner += 1;
+        if (activeForOwner >= MAX_ACTIVE_LINKS_PER_CLIENT) {
+          throw createShareLinkError(
+            'SHARE_LINK_QUOTA_EXCEEDED',
+            429,
+            `Active share link limit reached (${MAX_ACTIVE_LINKS_PER_CLIENT} per client). Revoke an existing link to create a new one.`,
+            MAX_ACTIVE_LINKS_PER_CLIENT
+          );
+        }
+      }
+    }
+  }
+
+  if (shareLinksById.size >= MAX_ACTIVE_LINKS) {
+    if (normalizedCreatedBy.isHost) {
+      for (const [existingId, existingRec] of shareLinksById.entries()) {
+        if (shareLinksById.size < MAX_ACTIVE_LINKS) break;
+        if (!existingRec.createdBy || !existingRec.createdBy.isHost) {
+          shareLinksById.delete(existingId);
+          clearLeasesForLink(existingId);
+        }
+      }
+    }
+    if (shareLinksById.size >= MAX_ACTIVE_LINKS) {
+      throw createShareLinkError(
+        'SHARE_LINK_CAPACITY_REACHED',
+        503,
+        'Share link store capacity reached. Please revoke unused links or try again later.',
+        MAX_ACTIVE_LINKS
+      );
+    }
+  }
 
   const { key: expiresInKey, ms: ttlMs } = resolveExpiryDuration(expiresIn);
 
@@ -146,11 +235,7 @@ function createShareLink({
     downloadCount: 0,
     revoked: false,
     revokedReason: null,
-    createdBy: {
-      isHost: Boolean(createdBy && createdBy.isHost),
-      deviceId: createdBy && createdBy.deviceId ? String(createdBy.deviceId) : null,
-      ip: createdBy && createdBy.ip ? String(createdBy.ip) : null,
-    },
+    createdBy: normalizedCreatedBy,
   };
 
   shareLinksById.set(id, record);
@@ -413,6 +498,8 @@ function clearShareLinks() {
 
 module.exports = {
   EXPIRY_PRESETS_MS,
+  MAX_ACTIVE_LINKS,
+  MAX_ACTIVE_LINKS_PER_CLIENT,
   normalizeCanonicalRelPath,
   createShareLink,
   getShareLinkById,

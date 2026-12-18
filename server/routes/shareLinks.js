@@ -108,11 +108,43 @@ function extractSharePinAccess(req, linkId) {
   return cookieVal || '';
 }
 
+const createShareLinkRateLimitStores = new Set();
+
+function resetShareLinkRateLimiters() {
+  for (const store of createShareLinkRateLimitStores) {
+    if (typeof store.resetAll === 'function') {
+      store.resetAll();
+    }
+  }
+}
+
 function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirectoryStatsAsync }) {
   const router = express.Router();
+  const createShareLinkStore = new rateLimit.MemoryStore();
+  createShareLinkRateLimitStores.add(createShareLinkStore);
+
+  const createShareLinkLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    store: createShareLinkStore,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    skip: (req) => isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']),
+    handler: (req, res) => {
+      recordSecurityEvent('share_link_rate_limited', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: 'Share link creation rate limit exceeded',
+      });
+      return res.status(429).json({
+        error: 'Too many share link creation requests. Please wait a minute and try again.',
+        code: 'SHARE_LINK_RATE_LIMITED',
+      });
+    },
+  });
 
   // Create a new scoped share link (requires office auth)
-  router.post('/', async (req, res) => {
+  router.post('/', createShareLinkLimiter, async (req, res) => {
     const body = req.body || {};
     const rawPath = typeof body.path === 'string' ? body.path : '';
     const resolved = await resolveVaultTarget(UPLOADS_DIR, rawPath);
@@ -181,22 +213,41 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
       return res.status(400).json({ error: 'PIN must be exactly 4 digits' });
     }
 
-    const link = createShareLink({
-      relPath: resolved.relPath,
-      isDirectory: stat.isDirectory(),
-      name: path.basename(resolved.fullPath),
-      size,
-      fileCount,
-      expiresIn: body.expiresIn,
-      requirePin,
-      pin: customPin,
-      singleUse: Boolean(body.singleUse),
-      createdBy: {
-        isHost,
-        deviceId: getClientDeviceId(req),
-        ip: getNormalizedRemoteAddress(req),
-      },
-    });
+    let link;
+    try {
+      link = createShareLink({
+        relPath: resolved.relPath,
+        isDirectory: stat.isDirectory(),
+        name: path.basename(resolved.fullPath),
+        size,
+        fileCount,
+        expiresIn: body.expiresIn,
+        requirePin,
+        pin: customPin,
+        singleUse: Boolean(body.singleUse),
+        createdBy: {
+          isHost,
+          deviceId: getClientDeviceId(req),
+          ip: getNormalizedRemoteAddress(req),
+        },
+      });
+    } catch (err) {
+      if (err && err.code === 'SHARE_LINK_QUOTA_EXCEEDED') {
+        recordSecurityEvent('share_link_quota_exceeded', {
+          ip: getNormalizedRemoteAddress(req),
+          detail: `Share link per-client quota exceeded for ${resolved.relPath.slice(0, 80)}`,
+        });
+        return res.status(429).json({ error: err.message, code: err.code });
+      }
+      if (err && err.code === 'SHARE_LINK_CAPACITY_REACHED') {
+        recordSecurityEvent('share_link_capacity_reached', {
+          ip: getNormalizedRemoteAddress(req),
+          detail: `Share link global capacity reached for ${resolved.relPath.slice(0, 80)}`,
+        });
+        return res.status(503).json({ error: err.message, code: err.code });
+      }
+      throw err;
+    }
 
     recordSecurityEvent('share_link_created', {
       ip: getNormalizedRemoteAddress(req),
@@ -447,4 +498,5 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
 module.exports = {
   createShareLinksManagementRouter,
   createShareLinksPublicRouter,
+  resetShareLinkRateLimiters,
 };

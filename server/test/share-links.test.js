@@ -11,10 +11,18 @@ process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
-const { clearShareLinks, getShareLinkById, normalizeCanonicalRelPath } = require('../security/shareLinks');
+const {
+  MAX_ACTIVE_LINKS,
+  MAX_ACTIVE_LINKS_PER_CLIENT,
+  clearShareLinks,
+  createShareLink,
+  getShareLinkById,
+  normalizeCanonicalRelPath,
+} = require('../security/shareLinks');
+const { resetShareLinkRateLimiters } = require('../routes/shareLinks');
 const { resetPinAttempts } = require('../security/deviceRegistry');
 const { issueDownloadToken } = require('../security/session');
-const { issueDeviceToken } = require('../middleware/auth');
+const { issueDeviceToken, getSecurityEvents, clearSecurityEvents } = require('../middleware/auth');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -27,6 +35,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
 
   beforeEach(() => {
     clearShareLinks();
+    resetShareLinkRateLimiters();
+    clearSecurityEvents();
     resetPinAttempts('127.0.0.1');
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
     const state = stateStore.getState();
@@ -958,6 +968,287 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(fifthShareBBody.locked, true);
 
       resetPinAttempts('127.0.0.1', `share:${linkB.id}`);
+    });
+  });
+
+  it('rate-limits peer share-link creation with HTTP 429 while skipping host requests', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'rate-limit.txt'), 'rate-limit-content');
+
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_rate_peer'),
+      };
+
+      let createdCount = 0;
+      let rateLimitedStatus = null;
+      let rateLimitedBody = null;
+
+      for (let i = 0; i < 40; i++) {
+        const res = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ path: 'rate-limit.txt' }),
+        });
+        if (res.status === 201) {
+          createdCount += 1;
+        } else {
+          rateLimitedStatus = res.status;
+          rateLimitedBody = await res.json();
+          break;
+        }
+      }
+
+      assert.equal(createdCount, 30, 'Expected peer to hit per-minute creation rate limit at 30 requests');
+      assert.equal(rateLimitedStatus, 429);
+      assert.equal(rateLimitedBody.code, 'SHARE_LINK_RATE_LIMITED');
+
+      const events = getSecurityEvents(20);
+      assert.ok(events.some((ev) => ev.type === 'share_link_rate_limited'), 'Expected share_link_rate_limited audit event');
+
+      // Host requests bypass the creation rate limiter
+      const hostRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'rate-limit.txt' }),
+      });
+      assert.equal(hostRes.status, 201);
+    });
+  });
+
+  it('enforces per-client active-link quotas (deviceId and IP fallback) and frees slots on revoke, expire, and single-use exhaustion', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'quota.txt'), 'quota-payload');
+
+      // 1. Peer identified by deviceId hits MAX_ACTIVE_LINKS_PER_CLIENT
+      const seededDeviceLinks = [];
+      for (let i = 0; i < MAX_ACTIVE_LINKS_PER_CLIENT; i++) {
+        seededDeviceLinks.push(createShareLink({
+          relPath: 'quota.txt',
+          singleUse: i === 2,
+          createdBy: { isHost: false, deviceId: 'dev_quota_peer', ip: '127.0.0.1' },
+        }));
+      }
+
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_quota_peer'),
+      };
+
+      const blockedRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(blockedRes.status, 429);
+      const blockedBody = await blockedRes.json();
+      assert.equal(blockedBody.code, 'SHARE_LINK_QUOTA_EXCEEDED');
+
+      const events = getSecurityEvents(20);
+      assert.ok(events.some((ev) => ev.type === 'share_link_quota_exceeded'), 'Expected share_link_quota_exceeded audit event');
+
+      // Another distinct peer is unaffected by dev_quota_peer's quota
+      const otherPeerRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-pin': '7788',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': issueDeviceToken('dev_other_peer'),
+        },
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(otherPeerRes.status, 201);
+
+      // Revoking a link frees a quota slot
+      const revokeRes = await fetch(`${url}/api/share-links/${encodeURIComponent(seededDeviceLinks[0].id)}`, {
+        method: 'DELETE',
+        headers: peerHeaders,
+      });
+      assert.equal(revokeRes.status, 200);
+
+      const afterRevokeRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(afterRevokeRes.status, 201);
+
+      // Quota is full again; expiring a link frees a slot
+      seededDeviceLinks[1].expiresAt = Date.now() - 1000;
+      const afterExpireRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(afterExpireRes.status, 201);
+
+      // Quota is full again; exhausting a single-use link frees a slot
+      const dlSingleUse = await fetch(`${url}/api/share/${encodeURIComponent(seededDeviceLinks[2].token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(dlSingleUse.status, 200);
+
+      const afterExhaustRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(afterExhaustRes.status, 201);
+
+      // 2. Anonymous peer without deviceId cookie falls back to normalized remote IP
+      const state = stateStore.getState();
+      state.officeSecurity.enabled = false;
+      clearShareLinks();
+      resetShareLinkRateLimiters();
+
+      for (let i = 0; i < MAX_ACTIVE_LINKS_PER_CLIENT; i++) {
+        createShareLink({
+          relPath: 'quota.txt',
+          createdBy: { isHost: false, deviceId: null, ip: '::ffff:127.0.0.1' },
+        });
+      }
+
+      const anonBlocked = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+        },
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(anonBlocked.status, 429);
+      const anonBody = await anonBlocked.json();
+      assert.equal(anonBody.code, 'SHARE_LINK_QUOTA_EXCEEDED');
+    });
+  });
+
+  it('rejects non-host creation with HTTP 503 at global capacity without evicting active host or peer links', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'capacity.txt'), 'capacity-payload');
+
+      const hostLink = createShareLink({
+        relPath: 'capacity.txt',
+        createdBy: { isHost: true, deviceId: null, ip: '127.0.0.1' },
+      });
+      const peerLink = createShareLink({
+        relPath: 'capacity.txt',
+        createdBy: { isHost: false, deviceId: 'dev_protected_peer', ip: '10.0.0.2' },
+      });
+
+      // Fill remaining slots up to MAX_ACTIVE_LINKS with distinct peers
+      const remaining = MAX_ACTIVE_LINKS - 2;
+      for (let i = 0; i < remaining; i++) {
+        createShareLink({
+          relPath: 'capacity.txt',
+          createdBy: { isHost: false, deviceId: `dev_filler_${Math.floor(i / MAX_ACTIVE_LINKS_PER_CLIENT)}`, ip: '10.0.0.9' },
+        });
+      }
+
+      // Fresh peer with 0 links still gets 503 SHARE_LINK_CAPACITY_REACHED
+      const capacityRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-pin': '7788',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': issueDeviceToken('dev_fresh_peer'),
+        },
+        body: JSON.stringify({ path: 'capacity.txt' }),
+      });
+      assert.equal(capacityRes.status, 503);
+      const capacityBody = await capacityRes.json();
+      assert.equal(capacityBody.code, 'SHARE_LINK_CAPACITY_REACHED');
+
+      const events = getSecurityEvents(20);
+      assert.ok(events.some((ev) => ev.type === 'share_link_capacity_reached'), 'Expected share_link_capacity_reached audit event');
+
+      // Both active host link and protected peer link remain intact
+      const hostMeta = await fetch(`${url}/api/share/${encodeURIComponent(hostLink.token)}/meta`);
+      assert.equal(hostMeta.status, 200);
+      const peerMeta = await fetch(`${url}/api/share/${encodeURIComponent(peerLink.token)}/meta`);
+      assert.equal(peerMeta.status, 200);
+
+      // Host can still create a link at global cap by evicting oldest non-host link, preserving active host links
+      const hostNewRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'capacity.txt' }),
+      });
+      assert.equal(hostNewRes.status, 201);
+      const hostMetaAfter = await fetch(`${url}/api/share/${encodeURIComponent(hostLink.token)}/meta`);
+      assert.equal(hostMetaAfter.status, 200);
+    });
+  });
+
+  it('prevents a 2000-request simulated peer flood from evicting an active host share link', async () => {
+    await withServer(async (url) => {
+      const publicContent = 'host-active-share-link-content';
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'public.txt'), publicContent);
+
+      // 1. Host creates a share link for public.txt -> 201 { id, token }
+      const hostCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'public.txt' }),
+      });
+      assert.equal(hostCreateRes.status, 201);
+      const hostCreated = await hostCreateRes.json();
+      assert.ok(hostCreated.id);
+      assert.ok(hostCreated.token);
+
+      // 2. Peer sends 2000 POST /api/share-links with x-airbridge-simulated-peer: 1
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+      };
+
+      let succeeded = 0;
+      let rejected = 0;
+      const batchSize = 50;
+      for (let offset = 0; offset < 2000; offset += batchSize) {
+        const responses = await Promise.all(
+          Array.from({ length: batchSize }, () =>
+            fetch(`${url}/api/share-links`, {
+              method: 'POST',
+              headers: peerHeaders,
+              body: JSON.stringify({ path: 'public.txt' }),
+            })
+          )
+        );
+        for (const res of responses) {
+          if (res.status === 201) {
+            succeeded += 1;
+          } else {
+            assert.ok(res.status === 429 || res.status === 503, `Expected 429 or 503 once capped, got ${res.status}`);
+            rejected += 1;
+          }
+        }
+      }
+
+      assert.ok(succeeded <= MAX_ACTIVE_LINKS_PER_CLIENT, `Peer created too many links: ${succeeded}`);
+      assert.ok(rejected >= 1950, `Expected peer flood to be capped, rejected=${rejected}`);
+
+      // 3. Re-check host link: must stay active (HTTP 200)
+      const afterMeta = await fetch(`${url}/api/share/${encodeURIComponent(hostCreated.token)}/meta`);
+      assert.equal(afterMeta.status, 200);
+      const afterDownload = await fetch(`${url}/api/share/${encodeURIComponent(hostCreated.token)}/download`);
+      assert.equal(afterDownload.status, 200);
+      assert.equal(await afterDownload.text(), publicContent);
     });
   });
 });
