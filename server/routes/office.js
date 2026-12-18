@@ -524,10 +524,11 @@ function createOfficeRouter(options) {
         allowChat: true,
         allowClipboard: true,
         collisionPolicy: 'auto_suffix',
+        requireReceiveReview: false,
       };
     }
 
-    const { roomName, maxParticipants, allowUploads, allowChat, allowClipboard, collisionPolicy } = req.body || {};
+    const { roomName, maxParticipants, allowUploads, allowChat, allowClipboard, collisionPolicy, requireReceiveReview } = req.body || {};
 
     if (typeof roomName === 'string') {
       const cleanName = roomName.trim().slice(0, 40);
@@ -545,6 +546,7 @@ function createOfficeRouter(options) {
     if (typeof allowUploads === 'boolean') state.roomSettings.allowUploads = allowUploads;
     if (typeof allowChat === 'boolean') state.roomSettings.allowChat = allowChat;
     if (typeof allowClipboard === 'boolean') state.roomSettings.allowClipboard = allowClipboard;
+    if (typeof requireReceiveReview === 'boolean') state.roomSettings.requireReceiveReview = requireReceiveReview;
 
     if (collisionPolicy !== undefined) {
       if (!isValidCollisionPolicy(collisionPolicy)) {

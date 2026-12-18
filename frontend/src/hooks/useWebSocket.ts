@@ -59,6 +59,34 @@ export interface ConnectedDevice {
 }
 
 export type CollisionPolicy = 'auto_suffix' | 'overwrite' | 'skip';
+export type PreflightConflictAction = 'keep_both' | 'replace' | 'skip';
+
+export interface IncomingTransferReviewFile {
+  relativePath: string;
+  name: string;
+  size: number;
+  hasCollision: boolean;
+}
+
+export interface IncomingTransferReview {
+  sessionId: string;
+  sender: string;
+  senderDeviceId?: string | null;
+  createdAt: number;
+  expiresAt: number;
+  defaultDestinationDisplay: string;
+  totalBytes: number;
+  collisionCount: number;
+  requireReceiveReview: boolean;
+  files: IncomingTransferReviewFile[];
+}
+
+export interface TransferReviewDecisionPayload {
+  approved: boolean;
+  destinationOverride?: string | null;
+  renames?: Record<string, string>;
+  conflictActions?: Record<string, PreflightConflictAction>;
+}
 
 export interface RoomSettings {
   roomName: string;
@@ -67,6 +95,7 @@ export interface RoomSettings {
   allowChat: boolean;
   allowClipboard: boolean;
   collisionPolicy?: CollisionPolicy;
+  requireReceiveReview?: boolean;
 }
 
 export interface ServerInfo {
@@ -217,6 +246,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     allowChat: true,
     allowClipboard: true,
     collisionPolicy: 'auto_suffix',
+    requireReceiveReview: false,
   };
   const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
   const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
@@ -254,6 +284,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [isRinging, setIsRinging] = useState(false);
   const [ringSource, setRingSource] = useState<string>('');
   const [recentUploadedFiles, setRecentUploadedFiles] = useState<UploadedFileItem[]>([]);
+  const [pendingTransferReviews, setPendingTransferReviews] = useState<IncomingTransferReview[]>([]);
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -892,6 +923,26 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   };
                 });
                 showToast(`Access requested by ${data.device.name}`);
+              }
+              break;
+            }
+
+            case 'incoming_transfer_review': {
+              if (data.session && typeof data.session.sessionId === 'string') {
+                const incoming = data.session as IncomingTransferReview;
+                setPendingTransferReviews((prev) => {
+                  if (prev.some((item) => item.sessionId === incoming.sessionId)) return prev;
+                  return [...prev, incoming];
+                });
+                try { SoundEffects.playReceive(); } catch {}
+              }
+              break;
+            }
+
+            case 'incoming_transfer_review_resolved': {
+              if (typeof data.sessionId === 'string') {
+                const resolvedId = data.sessionId;
+                setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== resolvedId));
               }
               break;
             }
@@ -1567,6 +1618,55 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  // Prune expired pending transfer review prompts automatically
+  useEffect(() => {
+    if (pendingTransferReviews.length === 0) return;
+    const soonestExpiry = Math.min(...pendingTransferReviews.map((r) => r.expiresAt));
+    const delayMs = Math.max(100, soonestExpiry - Date.now() + 50);
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      setPendingTransferReviews((prev) => prev.filter((item) => item.expiresAt > now));
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [pendingTransferReviews]);
+
+  // Host decision for an incoming transfer preflight review
+  const respondToTransferReview = useCallback(async (
+    sessionId: string,
+    decision: TransferReviewDecisionPayload
+  ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/decision`), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(decision),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
+        if (decision.approved) {
+          showToast(
+            data.destinationDisplay
+              ? `Transfer accepted — saving to ${data.destinationDisplay}`
+              : 'Incoming transfer accepted',
+            'success'
+          );
+        } else {
+          showToast('Incoming transfer declined', 'info');
+        }
+        return { ok: true, status: data.status };
+      }
+      if (res.status === 404 || res.status === 409 || res.status === 410) {
+        setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
+      }
+      const errMsg = data.error || 'Failed to submit transfer decision';
+      return { ok: false, error: errMsg };
+    } catch {
+      return { ok: false, error: 'Network error while submitting transfer decision' };
+    }
+  }, [showToast]);
+
   // Kick/Disconnect participant from room (Host-only)
   const kickDevice = useCallback(async (deviceId: string): Promise<boolean> => {
     try {
@@ -1658,6 +1758,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     isRinging,
     ringSource,
     recentUploadedFiles,
+    pendingTransferReviews,
+    respondToTransferReview,
     activeToast,
     sendClipboard,
     clearClipboard,

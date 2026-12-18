@@ -184,6 +184,7 @@ function createInfoRouter(options) {
         allowChat: true,
         allowClipboard: true,
         collisionPolicy: 'auto_suffix',
+        requireReceiveReview: false,
       },
       officeSecurity: {
         enabled: isSecEnabled,
