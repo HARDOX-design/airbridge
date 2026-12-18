@@ -18,7 +18,7 @@ const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore, detectCaseInsensitiveFilesystem } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
-const { resolveUploadTarget, isSafeVaultPath, canonicalizeVaultPath, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   BOOT_HOST_SECRET,
@@ -312,68 +312,81 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Configure multer for file uploads
 const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    let rawRel = file.originalname || '';
-    const pathsArray = getCachedUploadPaths(req);
-    if (pathsArray) {
-      if (req._fileIndex === undefined) req._fileIndex = 0;
-      if (pathsArray[req._fileIndex]) {
-        rawRel = pathsArray[req._fileIndex];
-      }
-    }
-    const normalizedRaw = rawRel
-      ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
-      : '';
-    const target = resolveUploadTarget(UPLOADS_DIR, rawRel);
-    file._cleanRelPath = target.cleanRel;
-
+  destination: async function (req, file, cb) {
+    let targetDir;
     try {
+      const fileIndex = req._fileIndex || 0;
+      req._fileIndex = fileIndex + 1;
+      let rawRel = file.originalname || '';
+      const pathsArray = getCachedUploadPaths(req);
+      if (pathsArray && pathsArray[fileIndex]) {
+        rawRel = pathsArray[fileIndex];
+      }
+      const normalizedRaw = rawRel
+        ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
+        : '';
+      const target = resolveUploadTarget(UPLOADS_DIR, rawRel);
+      file._cleanRelPath = target.cleanRel;
+
       if (hasHiddenPathSegment(normalizedRaw) || hasHiddenPathSegment(target.cleanRel)) {
         const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
         err.status = 403;
         return cb(err);
       }
-      if (!isSafeVaultPath(UPLOADS_DIR, path.join(target.targetDir, target.fileName))) {
+      if (!(await isSafeVaultPathAsync(UPLOADS_DIR, path.join(target.targetDir, target.fileName)))) {
         const err = new Error('Access denied: symbolic links are not allowed');
         err.status = 403;
         return cb(err);
       }
-      if (!fs.existsSync(target.targetDir)) {
-        fs.mkdirSync(target.targetDir, { recursive: true });
-      }
-      cb(null, target.targetDir);
+      await fs.promises.mkdir(target.targetDir, { recursive: true });
+      targetDir = target.targetDir;
     } catch (err) {
-      cb(err, UPLOADS_DIR);
+      return cb(err);
     }
+    cb(null, targetDir);
   },
-  filename: function (req, file, cb) {
-    const target = resolveUploadTarget(UPLOADS_DIR, file._cleanRelPath || file.originalname || 'file');
-    const targetDir = target.targetDir;
+  filename: async function (req, file, cb) {
+    let finalName;
+    try {
+      const target = resolveUploadTarget(UPLOADS_DIR, file._cleanRelPath || file.originalname || 'file');
+      const targetDir = target.targetDir;
 
-    let finalName = target.fileName;
-    const destPath = path.join(targetDir, finalName);
-    if (!target.isNested) {
-      if (fs.existsSync(destPath)) {
-        const ext = path.extname(finalName);
-        const base = path.basename(finalName, ext);
-        finalName = `${base}_${Date.now()}${ext}`;
+      finalName = target.fileName;
+      const destPath = path.join(targetDir, finalName);
+      let destExists = false;
+      try {
+        await fs.promises.access(destPath);
+        destExists = true;
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') {
+          return cb(err);
+        }
       }
-    } else if (fs.existsSync(destPath)) {
-      const canonical = canonicalizeVaultPath(UPLOADS_DIR, destPath);
-      if (!canonical.ok) {
-        const err = new Error('Access denied: symbolic links are not allowed');
-        err.status = 403;
-        return cb(err);
+
+      if (!target.isNested) {
+        if (destExists) {
+          const ext = path.extname(finalName);
+          const base = path.basename(finalName, ext);
+          finalName = `${base}_${Date.now()}${ext}`;
+        }
+      } else if (destExists) {
+        const canonical = await canonicalizeVaultPathAsync(UPLOADS_DIR, destPath);
+        if (!canonical.ok) {
+          const err = new Error('Access denied: symbolic links are not allowed');
+          err.status = 403;
+          return cb(err);
+        }
+        const relFromUploads = canonical.relFromUploads || path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
+        const access = isClientPermittedForFile(req, stateStore, relFromUploads);
+        if (!access.permitted) {
+          const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
+          err.status = 403;
+          return cb(err);
+        }
       }
-      const relFromUploads = canonical.relFromUploads || path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
-      const access = isClientPermittedForFile(req, stateStore, relFromUploads);
-      if (!access.permitted) {
-        const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
-        err.status = 403;
-        return cb(err);
-      }
+    } catch (err) {
+      return cb(err);
     }
-    req._fileIndex = (req._fileIndex || 0) + 1;
     cb(null, finalName);
   },
 });

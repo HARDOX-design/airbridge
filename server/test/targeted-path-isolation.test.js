@@ -410,6 +410,8 @@ describe('Targeted File Vault-Relative Path Isolation', () => {
     const origRealpathNative = fs.realpath.native;
     const origPromisesLstat = fs.promises.lstat;
     const origPromisesStat = fs.promises.stat;
+    const origPromisesAccess = fs.promises.access;
+    const origPromisesMkdir = fs.promises.mkdir;
     const origPromisesReaddir = fs.promises.readdir;
     const origPromisesRm = fs.promises.rm;
     const origCreateReadStream = fs.createReadStream;
@@ -459,6 +461,8 @@ describe('Targeted File Vault-Relative Path Isolation', () => {
     fs.realpath.native = (p, ...rest) => origRealpathNative(resolveCaseInsensitiveOnDisk(p), ...rest);
     fs.promises.lstat = (p, ...rest) => origPromisesLstat(resolveCaseInsensitiveOnDisk(p), ...rest);
     fs.promises.stat = (p, ...rest) => origPromisesStat(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.promises.access = (p, ...rest) => origPromisesAccess(resolveCaseInsensitiveOnDisk(p), ...rest);
+    fs.promises.mkdir = (p, ...rest) => origPromisesMkdir(resolveCaseInsensitiveOnDisk(p, { allowMissingLeaf: true }), ...rest);
     fs.promises.readdir = (p, ...rest) => origPromisesReaddir(resolveCaseInsensitiveOnDisk(p), ...rest);
     fs.promises.rm = (p, ...rest) => origPromisesRm(resolveCaseInsensitiveOnDisk(p), ...rest);
     fs.createReadStream = (p, ...rest) => origCreateReadStream(resolveCaseInsensitiveOnDisk(p), ...rest);
@@ -590,6 +594,8 @@ describe('Targeted File Vault-Relative Path Isolation', () => {
       fs.realpath.native = origRealpathNative;
       fs.promises.lstat = origPromisesLstat;
       fs.promises.stat = origPromisesStat;
+      fs.promises.access = origPromisesAccess;
+      fs.promises.mkdir = origPromisesMkdir;
       fs.promises.readdir = origPromisesReaddir;
       fs.promises.rm = origPromisesRm;
       fs.createReadStream = origCreateReadStream;
