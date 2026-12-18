@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Volume2, Bell, Globe, Trash2, Check, Copy } from 'lucide-react';
+import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
@@ -17,6 +17,7 @@ interface PeerChatProps {
   onSendMessage: (text: string) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
+  onOpenPairing?: () => void;
   onClearChat?: () => Promise<boolean> | void;
   isHost?: boolean;
   showToast: (msg: string) => void;
@@ -36,6 +37,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   onSendMessage,
   onPasteFiles,
   onRingDevice,
+  onOpenPairing,
   onClearChat,
   isHost: isHostProp,
   showToast,
@@ -71,12 +73,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages]);
 
+  const otherDevices = devices.filter((d) => d.id !== myDeviceId);
   const peerDevice =
-    devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== deviceName.toLowerCase()) || null;
+    otherDevices.find((d) => d.name.toLowerCase() !== deviceName.toLowerCase()) || otherDevices[0] || null;
 
   const isPeerOnline = !!peerDevice;
-  const peerOs = peerDevice?.os || (isMac || isWindows ? 'Android' : hostLabel);
-  const peerDisplayName = peerDevice ? peerDevice.name : isMac || isWindows ? 'Peer Device' : `${hostLabel} Host`;
+  const hasMobilePeer = otherDevices.some((d) => d.os === 'Android' || d.os === 'iOS');
+  const peerOs = peerDevice?.os || (isHost ? 'Android' : hostLabel);
+  const peerDisplayName = peerDevice ? peerDevice.name : 'No peer connected';
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -125,7 +129,27 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   };
 
   return (
-    <div className="max-w-3xl mx-auto w-full">
+    <div className="max-w-3xl mx-auto w-full space-y-3">
+      {!isPeerOnline && onOpenPairing && (
+        <div
+          className="ab-card-flush px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+          role="region"
+          aria-label="Pair a device to chat"
+        >
+          <p className="text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
+            No other devices are connected yet. Pair a device to start a live LAN chat.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenPairing}
+            className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0"
+          >
+            <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Pair a device</span>
+          </button>
+        </div>
+      )}
+
       <div className="ab-card overflow-hidden flex flex-col h-[calc(100dvh-185px)] sm:h-[68dvh] min-h-[360px] max-h-[680px]">
         {/* Clean Minimal Chat Header */}
         <div
@@ -153,26 +177,30 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 {peerDisplayName}
               </h1>
               <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
-                {isPeerOnline ? 'Online · Direct LAN' : 'Waiting for peer'}
+                {isPeerOnline ? 'Online · Direct LAN' : 'Pair a device to start chatting'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isMac || isWindows ? (
+            {isHost || isMac || isWindows ? (
               <button
+                type="button"
                 onClick={() => onRingDevice('android')}
+                disabled={!hasMobilePeer}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-                title="Ring paired phones"
+                title={hasMobilePeer ? 'Ring paired phones' : 'Pair an Android or iOS device to ring'}
               >
                 <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
                 <span className="hidden sm:inline">Ring</span>
               </button>
             ) : (
               <button
+                type="button"
                 onClick={() => onRingDevice('mac')}
+                disabled={!isPeerOnline}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-                title={`Ping ${hostLabel}`}
+                title={isPeerOnline ? `Ping ${hostLabel}` : 'Waiting for host connection'}
               >
                 <Bell className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
                 <span className="hidden sm:inline">Ping</span>
@@ -206,21 +234,38 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 Direct LAN Chat
               </p>
               <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                Send notes, passwords, or links directly to {peerDisplayName}.
+                {isPeerOnline
+                  ? `Send notes, passwords, or links directly to ${peerDisplayName}.`
+                  : 'Pair another device on the same Wi-Fi to send notes, passwords, or links instantly.'}
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <button
-                  onClick={() => setInputText('Hello from ' + deviceName)}
-                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                >
-                  Say Hello
-                </button>
-                <button
-                  onClick={() => setInputText('https://')}
-                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                >
-                  Share Link
-                </button>
+                {!isPeerOnline && onOpenPairing ? (
+                  <button
+                    type="button"
+                    onClick={onOpenPairing}
+                    className="ab-btn ab-btn-primary h-8 px-3.5 text-xs"
+                  >
+                    <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Pair a device</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setInputText('Hello from ' + deviceName)}
+                      className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                    >
+                      Say Hello
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInputText('https://')}
+                      className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                    >
+                      Share Link
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           ) : (

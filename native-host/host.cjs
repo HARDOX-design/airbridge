@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 
@@ -110,13 +110,13 @@ function readConfig() {
       !config || config.serviceLabel !== SERVICE_LABEL ||
       typeof config.projectDir !== 'string' || !path.isAbsolute(config.projectDir) ||
       typeof config.nodePath !== 'string' || !path.isAbsolute(config.nodePath) ||
-      config.servicePlist !== expectedPlist ||
+      (process.platform === 'darwin' && config.servicePlist !== expectedPlist) ||
       typeof config.extensionOrigin !== 'string' ||
       !/^chrome-extension:\/\/[a-p]{32}\/$/.test(config.extensionOrigin)
     ) throw new Error('Invalid config');
-    fs.accessSync(config.nodePath, fs.constants.X_OK);
+    fs.accessSync(config.nodePath, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);
     if (!fs.statSync(path.join(config.projectDir, 'server', 'index.js')).isFile()) throw new Error('Missing server');
-    if (!fs.statSync(config.servicePlist).isFile()) throw new Error('Missing service');
+    if (process.platform === 'darwin' && !fs.statSync(config.servicePlist).isFile()) throw new Error('Missing service');
   } catch {
     throw new Error('AirBridge helper setup is incomplete. Run the AirBridge extension setup again.');
   } finally {
@@ -180,12 +180,51 @@ async function getServerStatus(deadline = Date.now() + DEADLINE_MS) {
   return { running: state === 'ready' };
 }
 
+function getPidFile(config) {
+  return typeof config.pidFile === 'string' && path.isAbsolute(config.pidFile)
+    ? config.pidFile
+    : path.join(__dirname, 'server.pid');
+}
+
+function readManagedPid(pidFile) {
+  try {
+    const parsed = Number.parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 async function stopServer(deadline = Date.now() + DEADLINE_MS) {
+  const config = readConfig();
+
   if (process.platform !== 'darwin' || typeof process.getuid !== 'function') {
-    throw new Error('Automatic AirBridge control currently requires the macOS helper.');
+    const state = await probeAirBridge(deadline);
+    if (state === 'occupied') {
+      throw new Error('Port 5050 is being used by another app or an unresponsive service.');
+    }
+    const pidFile = getPidFile(config);
+    const pid = readManagedPid(pidFile);
+    if (state === 'ready' && !pid) {
+      throw new Error('AirBridge was started outside the extension. Stop it from the terminal or app that started it.');
+    }
+    if (pid) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch { /* Process may have already exited. */ }
+      fs.rmSync(pidFile, { force: true });
+    }
+    while (Date.now() < deadline) {
+      const currentState = await probeAirBridge(deadline);
+      if (currentState === 'absent') return { running: false };
+      if (currentState === 'occupied') {
+        throw new Error('Port 5050 is now being used by another app.');
+      }
+      await delay(Math.min(200, Math.max(1, deadline - Date.now())));
+    }
+    throw new Error('AirBridge did not stop before the timeout.');
   }
 
-  const config = readConfig();
   await validateService(config, deadline);
   const domain = `gui/${process.getuid()}`;
   const target = `${domain}/${SERVICE_LABEL}`;
@@ -222,10 +261,45 @@ async function stopServer(deadline = Date.now() + DEADLINE_MS) {
 }
 
 async function ensureServer(deadline = Date.now() + DEADLINE_MS) {
-  if (process.platform !== 'darwin' || typeof process.getuid !== 'function') {
-    throw new Error('Automatic AirBridge startup currently requires the macOS helper.');
-  }
   const config = readConfig();
+
+  if (process.platform !== 'darwin' || typeof process.getuid !== 'function') {
+    const initialState = await probeAirBridge(deadline);
+    if (initialState === 'ready') return;
+    if (initialState === 'occupied') {
+      throw new Error('Port 5050 is being used by another app or an unresponsive service. Close that app and try again.');
+    }
+    const extensionId = config.extensionOrigin.replace(/^chrome-extension:\/\/|\/$/g, '');
+    const serverPath = path.join(config.projectDir, 'server', 'index.js');
+    const child = spawn(config.nodePath, [serverPath], {
+      cwd: config.projectDir,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PORT: '5050',
+        AUTO_OPEN: 'false',
+        AIRBRIDGE_EXTENSION_ID: extensionId,
+      },
+    });
+    child.unref();
+    if (child.pid) {
+      try {
+        fs.writeFileSync(getPidFile(config), `${child.pid}\n`, { mode: 0o600 });
+      } catch { /* Non-fatal if pid file cannot be written. */ }
+    }
+    while (true) {
+      checkDeadline(deadline);
+      const state = await probeAirBridge(deadline);
+      if (state === 'ready') return;
+      if (state === 'occupied') {
+        throw new Error('Port 5050 is being used by another app or an unresponsive service. Close that app and try again.');
+      }
+      await delay(Math.min(200, Math.max(1, deadline - Date.now())));
+    }
+  }
+
   await validateService(config, deadline);
   const domain = `gui/${process.getuid()}`;
   const target = `${domain}/${SERVICE_LABEL}`;

@@ -1,0 +1,280 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import { ArrowRight, Check, Copy, RefreshCw, Wifi } from 'lucide-react';
+import type { ServerInfo } from '../hooks/useWebSocket';
+import { copyToClipboard } from '../utils/clipboard';
+import { getAuthHeaders } from '../utils/device';
+import { serverOrigin, serverUrl } from '../utils/serverUrl';
+
+interface FirstRunPairingStageProps {
+  serverInfo: ServerInfo | null;
+  officeSecurityEnabled?: boolean;
+  officePin?: string;
+  onSkipToDropzone: () => void;
+  showToast?: (message: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+}
+
+export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
+  serverInfo,
+  officeSecurityEnabled = false,
+  officePin = '',
+  onSkipToDropzone,
+  showToast,
+}) => {
+  const [copied, setCopied] = useState(false);
+  const [selectedIp, setSelectedIp] = useState<string>('');
+  const [joinTicket, setJoinTicket] = useState<string>('');
+  const [loadingTicket, setLoadingTicket] = useState(false);
+
+  const isHost = Boolean(serverInfo?.isHost);
+
+  const refreshJoinTicket = useCallback(async () => {
+    if (!officeSecurityEnabled || !isHost) {
+      setJoinTicket('');
+      return;
+    }
+    setLoadingTicket(true);
+    try {
+      const res = await fetch(serverUrl('/api/office/join-ticket'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      });
+      if (!res.ok) {
+        setJoinTicket('');
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      setJoinTicket(typeof data?.ticket === 'string' ? data.ticket : '');
+    } catch {
+      setJoinTicket('');
+    } finally {
+      setLoadingTicket(false);
+    }
+  }, [officeSecurityEnabled, isHost]);
+
+  useEffect(() => {
+    if (!officeSecurityEnabled || !isHost) {
+      setJoinTicket('');
+      return;
+    }
+    void refreshJoinTicket();
+  }, [officeSecurityEnabled, isHost, officePin, refreshJoinTicket]);
+
+  const activeIp =
+    selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
+      ? selectedIp
+      : serverInfo?.primaryIp;
+
+  const baseUrl = serverInfo && activeIp
+    ? `http://${activeIp}:${serverInfo.port}`
+    : typeof window !== 'undefined'
+      ? serverOrigin()
+      : '';
+
+  const currentUrl =
+    officeSecurityEnabled && isHost && joinTicket
+      ? `${baseUrl}/?ticket=${encodeURIComponent(joinTicket)}`
+      : baseUrl;
+
+  const qrLabel = currentUrl
+    ? `QR code to connect to AirBridge at ${currentUrl}`
+    : 'QR code to connect to AirBridge';
+
+  const handleCopy = async () => {
+    if (!currentUrl) return;
+    const success = await copyToClipboard(currentUrl);
+    if (success) {
+      setCopied(true);
+      showToast?.('Pairing link copied', 'success');
+      setTimeout(() => setCopied(false), 1800);
+    } else {
+      showToast?.('Could not copy link', 'error');
+    }
+  };
+
+  return (
+    <section
+      aria-label="Pair your first device"
+      className="ab-card p-5 sm:p-7 transition-colors"
+    >
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-center">
+        {/* Left Column: QR Code, PIN Badge, LAN URL & IP Selector */}
+        <div className="md:col-span-5 flex flex-col items-center justify-center gap-3">
+          <div className="p-3 bg-white rounded-xl border border-[#E2E8F0] shadow-sm">
+            <QRCodeSVG
+              value={currentUrl || 'http://localhost:5050'}
+              size={160}
+              level="H"
+              marginSize={2}
+              title={qrLabel}
+              aria-label={qrLabel}
+            />
+          </div>
+
+          {officeSecurityEnabled && officePin && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <span className="inline-flex items-center px-2.5 py-1 rounded-full ab-badge-success text-xs font-mono font-semibold tabular-nums">
+                ROOM PIN: {officePin}
+              </span>
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => void refreshJoinTicket()}
+                  disabled={loadingTicket}
+                  className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors"
+                  style={{
+                    background: 'var(--surface-alt)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-secondary)',
+                  }}
+                  title="Generate a fresh single-use 5-minute QR ticket"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingTicket ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>{joinTicket ? '5m QR' : 'New ticket'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-col items-center gap-2 w-full max-w-xs">
+            <div
+              className="w-full text-center px-3 py-1.5 rounded-full font-mono text-xs tabular-nums truncate select-all"
+              style={{
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+              title={currentUrl}
+            >
+              {baseUrl || 'Detecting local address...'}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCopy}
+              disabled={!currentUrl}
+              className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs rounded-full"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+                  <span style={{ color: 'var(--status-success-text)' }}>Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Copy link</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {serverInfo && serverInfo.allIps.length > 1 && (
+            <div className="w-full max-w-xs flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+              <Wifi className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <label htmlFor="first-run-ip-select" className="sr-only">
+                Network IP address
+              </label>
+              <select
+                id="first-run-ip-select"
+                value={selectedIp || serverInfo.primaryIp}
+                onChange={(e) => setSelectedIp(e.target.value)}
+                className="ab-input h-8 px-2.5 py-1 text-xs font-mono tabular-nums"
+              >
+                {serverInfo.allIps.map((ip) => (
+                  <option key={ip.address} value={ip.address}>
+                    {ip.address} ({ip.interface}){ip.isHotspot ? ' Hotspot' : ip.isWifi ? ' Wi-Fi' : ip.isEthernet ? ' USB/LAN' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {/* Right Column: Heading, 3-Step Checklist & Skip Toggle */}
+        <div className="md:col-span-7 flex flex-col justify-between gap-5">
+          <div className="space-y-1.5">
+            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              Pair your first device
+            </h1>
+            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+              No app install needed on Android, iOS, Windows, macOS, or Linux
+            </p>
+          </div>
+
+          <ol className="space-y-3">
+            <li className="flex items-start gap-3">
+              <span
+                className="w-6 h-6 rounded-full font-mono text-xs font-semibold flex items-center justify-center shrink-0 mt-0.5"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                1
+              </span>
+              <span className="text-sm pt-0.5" style={{ color: 'var(--text-primary)' }}>
+                Connect both devices to the same Wi-Fi
+              </span>
+            </li>
+            <li className="flex items-start gap-3">
+              <span
+                className="w-6 h-6 rounded-full font-mono text-xs font-semibold flex items-center justify-center shrink-0 mt-0.5"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                2
+              </span>
+              <span className="text-sm pt-0.5" style={{ color: 'var(--text-primary)' }}>
+                Scan the QR code or open the local address
+              </span>
+            </li>
+            <li className="flex items-start gap-3">
+              <span
+                className="w-6 h-6 rounded-full font-mono text-xs font-semibold flex items-center justify-center shrink-0 mt-0.5"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                3
+              </span>
+              <div className="flex items-center gap-2.5 pt-1">
+                <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
+                  <span
+                    className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75"
+                    style={{ background: 'var(--accent)' }}
+                  />
+                  <span
+                    className="relative inline-flex rounded-full h-2.5 w-2.5"
+                    style={{ background: 'var(--accent)' }}
+                  />
+                </span>
+                <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  Waiting for your first device to join...
+                </span>
+              </div>
+            </li>
+          </ol>
+
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={onSkipToDropzone}
+              className="apple-press inline-flex items-center gap-1.5 text-xs font-medium underline underline-offset-4 transition-colors"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <span>Skip to dropzone</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};

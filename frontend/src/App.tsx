@@ -6,6 +6,7 @@ import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header'
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
+import { FirstRunPairingStage } from './components/FirstRunPairingStage';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
   M3AirDropIcon,
@@ -115,6 +116,7 @@ const RoomDashboardApp: React.FC = () => {
   };
 
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
+  const [pairingStageDismissed, setPairingStageDismissed] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
   const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
@@ -621,6 +623,30 @@ const RoomDashboardApp: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
+  const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
+  const showFirstRunPairingStage = remoteDevices.length === 0 && !pairingStageDismissed && !isUploading;
+
+  const wasWaitingForFirstPeerRef = useRef(false);
+  useEffect(() => {
+    if (isConnected && remoteDevices.length === 0) {
+      wasWaitingForFirstPeerRef.current = true;
+      return;
+    }
+    if (remoteDevices.length > 0 && wasWaitingForFirstPeerRef.current) {
+      wasWaitingForFirstPeerRef.current = false;
+      const joinedPeer = remoteDevices[0];
+      const msg =
+        remoteDevices.length === 1 && joinedPeer?.name
+          ? `${joinedPeer.name} connected, ready to transfer`
+          : `${remoteDevices.length} devices connected, ready to transfer`;
+      showToast(msg, 'success');
+    }
+  }, [isConnected, remoteDevices, showToast]);
+
+  const handleReopenPairingStage = () => {
+    setPairingStageDismissed(false);
+    handleTabChange('files');
+  };
 
   const {
     files: vaultFilesList,
@@ -921,38 +947,48 @@ const RoomDashboardApp: React.FC = () => {
             transition={{ duration: 0.14, ease: 'easeOut' }}
             className="space-y-8"
           >
-            <AirDropRadar
-              devices={cleanDevices}
-              myDeviceId={myDeviceId}
-              serverInfo={serverInfo}
-              isMac={isMac}
-              isAndroid={isAndroid}
-              isWindows={isWindows}
-              officeSecurityEnabled={officeSecurityEnabled}
-              officePin={officePin}
-              onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
-              deviceName={deviceName}
-              isUploading={isUploading}
-              uploadProgress={uploadProgress}
-              uploadProgressInfo={uploadProgressInfo}
-              lastUploadSummary={lastUploadSummary}
-              selectedTargetIds={selectedTargetIds}
-              onToggleTargetDevice={(id) =>
-                setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-              }
-              onClearTargetDevices={() => setSelectedTargetIds([])}
-              onOpenQR={() => setIsQrOpen(true)}
-              onRingDevice={ringDevice}
-              onDropFiles={handleGlobalUpload}
-              showToast={(message) => showToast(message, 'error')}
-              onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
-              compactStage={uiPrefs.compactStage}
-              uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
-              encryptEnabled={encryptEnabled}
-              encryptPassphrase={encryptPassphrase}
-              onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
-              onChangeEncryptPassphrase={setEncryptPassphrase}
-            />
+            {showFirstRunPairingStage ? (
+              <FirstRunPairingStage
+                serverInfo={serverInfo}
+                officeSecurityEnabled={officeSecurityEnabled}
+                officePin={officePin}
+                onSkipToDropzone={() => setPairingStageDismissed(true)}
+                showToast={showToast}
+              />
+            ) : (
+              <AirDropRadar
+                devices={cleanDevices}
+                myDeviceId={myDeviceId}
+                serverInfo={serverInfo}
+                isMac={isMac}
+                isAndroid={isAndroid}
+                isWindows={isWindows}
+                officeSecurityEnabled={officeSecurityEnabled}
+                officePin={officePin}
+                onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+                deviceName={deviceName}
+                isUploading={isUploading}
+                uploadProgress={uploadProgress}
+                uploadProgressInfo={uploadProgressInfo}
+                lastUploadSummary={lastUploadSummary}
+                selectedTargetIds={selectedTargetIds}
+                onToggleTargetDevice={(id) =>
+                  setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+                }
+                onClearTargetDevices={() => setSelectedTargetIds([])}
+                onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
+                onRingDevice={ringDevice}
+                onDropFiles={handleGlobalUpload}
+                showToast={(message) => showToast(message, 'error')}
+                onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
+                compactStage={uiPrefs.compactStage}
+                uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
+                encryptEnabled={encryptEnabled}
+                encryptPassphrase={encryptPassphrase}
+                onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
+                onChangeEncryptPassphrase={setEncryptPassphrase}
+              />
+            )}
 
             {/* Live Bidirectional Clipboard Strip */}
             {(serverInfo?.isHost || roomSettings.allowClipboard !== false) && (
@@ -1117,6 +1153,7 @@ const RoomDashboardApp: React.FC = () => {
                 onSendMessage={sendChatMessage}
                 onPasteFiles={handleClipboardFilePaste}
                 onRingDevice={ringDevice}
+                onOpenPairing={handleReopenPairingStage}
                 onClearChat={serverInfo?.isHost ? clearChat : undefined}
                 isHost={Boolean(serverInfo?.isHost)}
                 showToast={showToast}
@@ -1141,12 +1178,14 @@ const RoomDashboardApp: React.FC = () => {
             <Suspense fallback={null}>
               <DeviceRemoteTools
                 devices={cleanDevices}
+                myDeviceId={myDeviceId}
                 chatMessages={chatMessages}
                 serverInfo={serverInfo}
                 onRingPhone={() => ringDevice('android')}
                 onPingMac={pingMac}
                 onSendMessage={sendChatMessage}
                 onOpenChat={() => handleTabChange('chat')}
+                onOpenPairing={handleReopenPairingStage}
                 showToast={showToast}
               />
             </Suspense>

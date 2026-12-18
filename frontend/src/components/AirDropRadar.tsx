@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff } from 'lucide-react';
+import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import type { UploadProgressInfo } from '../utils/chunkedUpload';
 import { isWebCryptoAvailable } from '../utils/e2ee';
@@ -62,6 +62,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   selectedTargetIds = [],
   onToggleTargetDevice,
   onClearTargetDevices,
+  onOpenQR,
   onRingDevice,
   onDropFiles,
   showToast,
@@ -371,8 +372,25 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         </div>
       </div>
 
-      {/* Connected Peers Strip (only shown when nearby devices are online) */}
-      {otherDevices.length > 0 && (
+      {/* Connected Peers Strip (or compact Pair prompt when zero remote peers are online) */}
+      {otherDevices.length === 0 ? (
+        <div
+          className="mt-4 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+        >
+          <span style={{ color: 'var(--text-secondary)' }}>
+            No other devices connected yet. Pair a phone or laptop to beam files directly.
+          </span>
+          <button
+            type="button"
+            onClick={onOpenQR}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
+          >
+            <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Pair a device</span>
+          </button>
+        </div>
+      ) : (
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="ab-kicker flex items-center gap-1.5">

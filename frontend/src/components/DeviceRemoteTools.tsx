@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
-import { ExternalLink, Globe } from 'lucide-react';
+import { ExternalLink, Globe, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
@@ -9,6 +9,7 @@ import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 
 interface DeviceRemoteToolsProps {
   devices: ConnectedDevice[];
+  myDeviceId?: string;
   chatMessages: ChatMessage[];
   serverInfo?: ServerInfo | null;
   onRingPhone: () => void;
@@ -16,14 +17,17 @@ interface DeviceRemoteToolsProps {
   onSendMessage: (text: string) => void;
   showToast: (msg: string) => void;
   onOpenChat?: () => void;
+  onOpenPairing?: () => void;
 }
 
 export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   devices,
+  myDeviceId,
   serverInfo,
   onRingPhone,
   onPingMac,
   showToast,
+  onOpenPairing,
 }) => {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
@@ -74,6 +78,12 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   };
 
   const cleanDevices = deduplicateDevices(devices);
+  const otherDevices = myDeviceId
+    ? cleanDevices.filter((d) => d.id !== myDeviceId)
+    : cleanDevices;
+  const mobilePeers = otherDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
+  const hasRemotePeers = otherDevices.length > 0;
+  const hasMobilePeers = mobilePeers.length > 0;
   const displayDevices =
     cleanDevices.length > 0
       ? cleanDevices
@@ -90,6 +100,26 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
   return (
     <div className="max-w-3xl mx-auto w-full space-y-6">
+      {!hasRemotePeers && onOpenPairing && (
+        <div
+          className="ab-card-flush px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+          role="region"
+          aria-label="Pair a device for remote tools"
+        >
+          <p className="text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
+            No remote devices connected yet. Pair a phone or laptop to unlock Find Phone and remote tools.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenPairing}
+            className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0"
+          >
+            <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Pair a device</span>
+          </button>
+        </div>
+      )}
+
       {/* Connected Devices */}
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
@@ -148,13 +178,18 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                   Find Phone
                 </p>
                 <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                  Ring and vibrate connected mobile devices
+                  {hasMobilePeers
+                    ? 'Ring and vibrate connected mobile devices'
+                    : 'Connect an Android or iOS device to use Find Phone'}
                 </p>
               </div>
             </div>
 
             <button
+              type="button"
               onClick={triggerRingPhone}
+              disabled={!hasMobilePeers || isRingingLocal}
+              title={hasMobilePeers ? 'Ring paired phones' : 'Pair a mobile device first'}
               className={`shrink-0 ${
                 isRingingLocal
                   ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs'
