@@ -1,19 +1,32 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Download,
   Lock,
+  LockOpen,
   Clock,
+  Shield,
   ShieldAlert,
   Loader2,
   CheckCircle2,
   FolderArchive,
   FileText,
   Sparkles,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
+import {
+  buildHttpsSwitchUrl,
+  decryptBufferAesGcm,
+  isEncryptedPayloadFilename,
+  isWebCryptoAvailable,
+  readResponseWithProgress,
+  stripEncryptedExtension,
+  type DownloadProgress,
+} from '../utils/e2ee';
 
 interface ShareMeta {
   name: string;
@@ -25,6 +38,7 @@ interface ShareMeta {
   singleUse: boolean;
   downloadCount: number;
   verified: boolean;
+  httpsPort?: number | null;
 }
 
 type ShareErrorStatus = 'not_found' | 'revoked' | 'expired' | 'exhausted' | 'unavailable' | 'error';
@@ -68,13 +82,34 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [accessToken, setAccessToken] = useState('');
   const [verified, setVerified] = useState(false);
   const [downloadStarted, setDownloadStarted] = useState(false);
+  const [unlockedFilename, setUnlockedFilename] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+  const [showPassphrase, setShowPassphrase] = useState(false);
+  const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
+  const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
+  const [decryptError, setDecryptError] = useState('');
+  const cachedCiphertextRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+
+  const webCryptoReady = isWebCryptoAvailable();
+  const isEncrypted = Boolean(meta && !meta.isDirectory && isEncryptedPayloadFilename(meta.name));
+  const httpsSwitchUrl = buildHttpsSwitchUrl(meta?.httpsPort);
 
   const [prevToken, setPrevToken] = useState(token);
   if (token !== prevToken) {
     setPrevToken(token);
     setLoading(true);
     setErrorState(null);
+    setDownloadStarted(false);
+    setUnlockedFilename('');
+    setPassphrase('');
+    setDecryptError('');
+    setDecryptStage('idle');
+    setDecryptProgress(null);
   }
+
+  useEffect(() => {
+    cachedCiphertextRef.current = null;
+  }, [token]);
 
   useEffect(() => {
     let cancelled = false;
@@ -190,6 +225,86 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     linkEl.remove();
   };
 
+  const handleDecryptAndSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!meta) return;
+    if (!isWebCryptoAvailable()) {
+      setDecryptError('Private decryption requires a secure HTTPS connection.');
+      return;
+    }
+    if (!passphrase) {
+      setDecryptError('Enter the passphrase to unlock this file.');
+      return;
+    }
+
+    setDecryptError('');
+    try {
+      let cipherBytes = cachedCiphertextRef.current;
+
+      if (!cipherBytes) {
+        setDecryptStage('downloading');
+        setDecryptProgress({
+          loaded: 0,
+          total: meta.size || 0,
+          percent: meta.size > 0 ? 0 : null,
+        });
+
+        const res = await fetch(buildDownloadUrl(), {
+          credentials: 'same-origin',
+        });
+
+        if (res.status === 401) {
+          setVerified(false);
+          setPinError('PIN verification required');
+          return;
+        }
+
+        if (res.status === 410 || res.status === 404) {
+          const errBody = await res.json().catch(() => ({}));
+          setMeta(null);
+          setErrorState({
+            status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
+            message: errBody.error || 'This share link is no longer active',
+          });
+          return;
+        }
+
+        if (!res.ok) {
+          throw new Error(`Could not download encrypted file (${res.status})`);
+        }
+
+        cipherBytes = await readResponseWithProgress(res, meta.size, (progress) => {
+          setDecryptProgress(progress);
+        });
+        cachedCiphertextRef.current = cipherBytes;
+      }
+
+      setDecryptStage('decrypting');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const decrypted = await decryptBufferAesGcm(cipherBytes, passphrase, meta.name);
+      const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
+      const blobUrl = URL.createObjectURL(blob);
+
+      const linkEl = document.createElement('a');
+      linkEl.href = blobUrl;
+      linkEl.download = decrypted.name;
+      linkEl.style.display = 'none';
+      document.body.appendChild(linkEl);
+      linkEl.click();
+      linkEl.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+
+      setUnlockedFilename(decrypted.name);
+      setDownloadStarted(true);
+      setPassphrase('');
+    } catch (err) {
+      setDecryptError(err instanceof Error ? err.message : 'Incorrect passphrase. Please try again.');
+    } finally {
+      setDecryptStage('idle');
+    }
+  };
+
   const getErrorHeading = (status: ShareErrorStatus) => {
     switch (status) {
       case 'revoked':
@@ -264,7 +379,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           <>
             <div className="px-6 pt-6 pb-5 flex flex-col items-center text-center">
               <div
-                className="w-14 h-14 rounded-2xl flex items-center justify-center mb-4"
+                className="relative w-14 h-14 rounded-2xl flex items-center justify-center mb-4"
                 style={{
                   background: 'var(--surface-alt)',
                   border: '1px solid var(--border)',
@@ -273,19 +388,32 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 {meta.isDirectory ? (
                   <FolderArchive className="w-7 h-7 text-amber-500" />
                 ) : (
-                  <FileText className="w-7 h-7" style={{ color: 'var(--accent)' }} />
+                  <FileText className="w-7 h-7" style={{ color: isEncrypted ? 'var(--text-primary)' : 'var(--accent)' }} />
+                )}
+                {isEncrypted && (
+                  <span
+                    className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full flex items-center justify-center"
+                    style={{
+                      background: 'var(--btn-success-bg)',
+                      color: 'var(--btn-on-solid)',
+                      border: '2px solid var(--surface)',
+                    }}
+                    aria-hidden="true"
+                  >
+                    <Lock className="w-3 h-3" />
+                  </span>
                 )}
               </div>
 
               <h1 className="font-display text-lg font-semibold tracking-tight break-all">
-                {meta.name}
+                {isEncrypted ? stripEncryptedExtension(meta.name) : meta.name}
               </h1>
 
               <p
                 className="text-xs font-mono tabular-nums mt-1.5"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                {getFileExtensionLabel(meta.name, meta.isDirectory)} ·{' '}
+                {isEncrypted ? 'ENCRYPTED' : getFileExtensionLabel(meta.name, meta.isDirectory)} ·{' '}
                 {meta.isDirectory && meta.fileCount !== null ? `${meta.fileCount} items · ` : ''}
                 {formatByteCount(meta.size)}
               </p>
@@ -363,6 +491,169 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </p>
                   )}
                 </form>
+              ) : isEncrypted ? (
+                !webCryptoReady ? (
+                  <div className="flex flex-col gap-3 text-center">
+                    <div
+                      className="rounded-xl p-3.5 text-left text-xs space-y-1"
+                      style={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        Secure connection required to unlock
+                      </p>
+                      <p style={{ color: 'var(--text-secondary)' }}>
+                        {httpsSwitchUrl
+                          ? 'Switch to HTTPS so this file can be unlocked locally in your browser without sending your passphrase over the network.'
+                          : 'Browser decryption requires HTTPS, which is not enabled on this host.'}
+                      </p>
+                    </div>
+
+                    {httpsSwitchUrl && (
+                      <a
+                        href={httpsSwitchUrl}
+                        className="ab-btn ab-btn-success w-full h-11 text-sm"
+                      >
+                        <Lock className="w-4 h-4" />
+                        <span>Switch to HTTPS to decrypt</span>
+                      </a>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleDownload}
+                      className="text-xs font-medium hover:underline py-1"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Download encrypted file
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={(e) => void handleDecryptAndSave(e)} className="flex flex-col gap-3.5">
+                    <div className="flex flex-col gap-1.5">
+                      <label
+                        htmlFor="share-passphrase"
+                        className="text-xs font-semibold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        Enter passphrase to unlock
+                      </label>
+                      <div className="relative flex items-center">
+                        <input
+                          id="share-passphrase"
+                          type={showPassphrase ? 'text' : 'password'}
+                          value={passphrase}
+                          onChange={(e) => {
+                            setPassphrase(e.target.value);
+                            if (decryptError) setDecryptError('');
+                          }}
+                          placeholder="Enter passphrase"
+                          autoFocus
+                          disabled={decryptStage !== 'idle'}
+                          className="ab-input h-10 text-sm pr-10 w-full"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassphrase((p) => !p)}
+                          className="absolute right-3 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                          aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+                        >
+                          {showPassphrase ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {decryptStage !== 'idle' && (
+                      <div className="space-y-1.5" role="status" aria-live="polite">
+                        <div
+                          className="flex items-center justify-between text-[11px] font-mono tabular-nums"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          <span>
+                            {decryptStage === 'decrypting'
+                              ? 'Decrypting file...'
+                              : decryptProgress && decryptProgress.percent !== null
+                                ? `Downloading ${decryptProgress.percent}%`
+                                : 'Downloading...'}
+                          </span>
+                          {decryptStage === 'downloading' && decryptProgress && (
+                            <span>
+                              {decryptProgress.total > 0
+                                ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+                                : formatByteCount(decryptProgress.loaded)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface)' }}>
+                          <div
+                            className="h-full rounded-full transition-all duration-200"
+                            style={{
+                              background: 'var(--success)',
+                              width: decryptStage === 'decrypting' ? '100%' : `${decryptProgress?.percent ?? 15}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {decryptError && (
+                      <p
+                        role="alert"
+                        className="text-xs font-medium"
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        {decryptError}
+                      </p>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={decryptStage !== 'idle' || !passphrase}
+                      className="ab-btn ab-btn-success w-full h-11 text-sm"
+                    >
+                      {decryptStage !== 'idle' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <LockOpen className="w-4 h-4" />
+                      )}
+                      <span>
+                        {decryptStage === 'decrypting'
+                          ? 'Decrypting file...'
+                          : decryptStage === 'downloading'
+                            ? 'Downloading...'
+                            : 'Unlock & Save'}
+                      </span>
+                    </button>
+
+                    <p
+                      className="flex items-center justify-center gap-1.5 text-xs"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Shield className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+                      <span>Decrypted locally in your browser</span>
+                    </p>
+
+                    {downloadStarted && (
+                      <div
+                        className="flex items-center justify-center gap-1.5 text-xs font-medium"
+                        style={{ color: 'var(--status-success-text)' }}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>
+                          {unlockedFilename
+                            ? meta.singleUse
+                              ? `Unlocked & saved ${unlockedFilename} · This single-use link is now used`
+                              : `Unlocked & saved ${unlockedFilename}`
+                            : meta.singleUse
+                              ? 'Download started · This single-use link is now used'
+                              : 'Download started'}
+                        </span>
+                      </div>
+                    )}
+                  </form>
+                )
               ) : (
                 <div className="flex flex-col gap-3">
                   <button

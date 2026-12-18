@@ -553,11 +553,11 @@ const RoomDashboardApp: React.FC = () => {
 
     if (encryptEnabled) {
       if (!isWebCryptoAvailable()) {
-        showToast('AES-256-GCM encryption requires HTTPS or localhost. Switch QR/URL to HTTPS first.', 'error');
+        showToast('Private encryption requires a secure HTTPS connection. Switch to HTTPS first.', 'error');
         return;
       }
       if (!encryptPassphrase) {
-        showToast('Enter an encryption passphrase before uploading with E2EE ON.', 'error');
+        showToast('Enter a passphrase before uploading encrypted files.', 'error');
         return;
       }
     }
@@ -1214,6 +1214,7 @@ const RoomDashboardApp: React.FC = () => {
               onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
               mobileTurboParallel={mobileTurboParallel}
               onToggleMobileTurboParallel={toggleMobileTurboParallel}
+              encryptEnabled={encryptEnabled}
               showToast={showToast}
             />
           </motion.div>

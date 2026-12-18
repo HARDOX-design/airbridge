@@ -7,6 +7,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  MoreVertical,
   Search,
   X,
 } from 'lucide-react';
@@ -80,8 +81,27 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   onShareFile,
 }) => {
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
+  const [openEncryptedMenuKey, setOpenEncryptedMenuKey] = useState<string | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!openEncryptedMenuKey) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-folder-encrypted-menu]')) return;
+      setOpenEncryptedMenuKey(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpenEncryptedMenuKey(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openEncryptedMenuKey]);
 
   const onBackRef = useRef(onBack);
   const onUpdateFolderRef = useRef(onUpdateFolder);
@@ -333,22 +353,24 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
         </div>
       ) : (
         <div
-          className="rounded-2xl overflow-hidden divide-y"
+          className="rounded-2xl divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
           {filteredEntries.map((entry) => {
             const leafName = entry.name.split('/').pop() || entry.name;
+            const isEncrypted = isEncryptedPayloadFilename(leafName);
             const trackingKey = `${folder.name}/${entry.name}`;
             const canPreview = isPreviewableFile(leafName, false);
             const typeLabel = getFileTypeLabel(leafName);
             const activeEntryDownload = getActiveDownload(trackingKey);
             const isEntryDownloading = Boolean(activeEntryDownload);
             const timing = localDownloadTimings[trackingKey];
+            const isMenuOpen = openEncryptedMenuKey === entry.name;
 
             return (
               <div
                 key={entry.name}
-                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
                 style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
               >
                 <InteractiveSurface
@@ -358,18 +380,35 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 >
                   <div
                     className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                    style={{
+                      background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                      border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+                    }}
                   >
-                    <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    {isEncrypted ? (
+                      <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+                    ) : (
+                      <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                       {entry.name}
                     </span>
                     <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                      <span>{typeLabel}</span>
-                      <span>·</span>
-                      <span>{formatByteCount(entry.size)}</span>
+                      {isEncrypted ? (
+                        <>
+                          <span>{formatByteCount(entry.size)}</span>
+                          <span>·</span>
+                          <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>{typeLabel}</span>
+                          <span>·</span>
+                          <span>{formatByteCount(entry.size)}</span>
+                        </>
+                      )}
                       {timing && (
                         <>
                           <span>·</span>
@@ -395,15 +434,31 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       <Eye className="w-4 h-4" />
                     </button>
                   )}
-                  {isEncryptedPayloadFilename(leafName) && (
+                  {isEncrypted ? (
                     <button
                       type="button"
                       onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
                       className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                      title="Decrypt encrypted file locally in browser"
+                      title="Unlock and save decrypted file"
                     >
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Decrypt</span>
+                      <span>Decrypt &amp; Save</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
+                      disabled={isEntryDownloading}
+                      className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
+                    >
+                      {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>
+                        {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
+                          ? `${Math.round(activeEntryDownload.percent)}%`
+                          : isEntryDownloading
+                            ? 'Queued'
+                            : 'Save'}
+                      </span>
                     </button>
                   )}
                   {onShareFile && (
@@ -425,21 +480,47 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       <Link2 className="w-4 h-4" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                    disabled={isEntryDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
-                  >
-                    {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>
-                      {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
-                        ? `${Math.round(activeEntryDownload.percent)}%`
-                        : isEntryDownloading
-                          ? 'Queued'
-                          : 'Save'}
-                    </span>
-                  </button>
+                  {isEncrypted && (
+                    <div className="relative" data-folder-encrypted-menu>
+                      <button
+                        type="button"
+                        onClick={() => setOpenEncryptedMenuKey(isMenuOpen ? null : entry.name)}
+                        className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title="More options"
+                        aria-label={`More options for ${leafName}`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+                      {isMenuOpen && (
+                        <div
+                          role="menu"
+                          className="absolute right-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
+                          style={{
+                            background: 'var(--surface)',
+                            border: '1px solid var(--border)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={isEntryDownloading}
+                            onClick={() => {
+                              setOpenEncryptedMenuKey(null);
+                              onDownload(entry.path, leafName, entry.size, trackingKey);
+                            }}
+                            className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-50"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                            <span>Download encrypted file</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );

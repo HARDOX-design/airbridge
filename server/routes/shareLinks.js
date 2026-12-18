@@ -351,7 +351,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
   return router;
 }
 
-function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveScopedFile, streamScopedFolderZip, getDirectoryStatsAsync }) {
+function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveScopedFile, streamScopedFolderZip, getDirectoryStatsAsync, getHttpsPort }) {
   const router = express.Router();
 
   const verifyPinLimiter = rateLimit({
@@ -435,6 +435,10 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveSco
     const clientIp = getNormalizedRemoteAddress(req);
     const pinAccess = extractSharePinAccess(req, link.id);
     const verified = !link.requirePin || verifySharePinAccessToken(pinAccess, link.id, clientIp);
+    const rawHttpsPort = typeof getHttpsPort === 'function' ? Number(getHttpsPort(req)) : null;
+    const httpsPort = Number.isInteger(rawHttpsPort) && rawHttpsPort > 0 && rawHttpsPort <= 65535
+      ? rawHttpsPort
+      : null;
 
     return res.json({
       name: link.name,
@@ -446,6 +450,7 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveSco
       singleUse: link.singleUse,
       downloadCount: link.downloadCount,
       verified,
+      ...(httpsPort ? { httpsPort } : {}),
     });
   });
 

@@ -7,6 +7,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
+import { isEncryptedPayloadFilename } from '../utils/e2ee';
 
 export interface ShareLinkTarget {
   relPath: string;
@@ -57,11 +58,15 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   showToast,
 }) => {
   const titleId = useId();
+  const hasHttps = Boolean(serverInfo?.httpsPort);
+  const isEncryptedTarget = Boolean(target && !target.isDirectory && isEncryptedPayloadFilename(target.name));
   const [link, setLink] = useState<ShareLinkRecord | null>(null);
   const [expiresIn, setExpiresIn] = useState<ExpiryOption>('1h');
   const [requirePin, setRequirePin] = useState(false);
   const [singleUse, setSingleUse] = useState(false);
-  const [protocol, setProtocol] = useState<'http' | 'https'>('http');
+  const [protocol, setProtocol] = useState<'http' | 'https'>(() =>
+    isEncryptedTarget && hasHttps ? 'https' : 'http'
+  );
   const [isLoading, setIsLoading] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
@@ -69,7 +74,6 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [copied, setCopied] = useState(false);
   const activeLinkIdRef = useRef<string | null>(null);
 
-  const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && protocol === 'https';
 
   const baseOrigin = serverInfo
@@ -125,6 +129,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setCopied(false);
       setIsLoading(false);
     } else {
+      setProtocol(isEncryptedTarget && hasHttps ? 'https' : 'http');
       setIsLoading(true);
       setError('');
       setCopied(false);
@@ -388,6 +393,24 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             className="w-full px-3 py-2 rounded-lg text-xs bg-rose-500/10 border border-rose-500/25 text-ab-statusDanger"
           >
             {error}
+          </div>
+        )}
+
+        {isEncryptedTarget && (
+          <div
+            className="w-full px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 text-xs"
+            style={{
+              background: 'rgba(16, 185, 129, 0.08)',
+              border: '1px solid rgba(16, 185, 129, 0.25)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--success)' }} />
+            <span>
+              {hasHttps
+                ? 'Encrypted file · Share the passphrase separately so your recipient can unlock it in their browser.'
+                : 'Encrypted file · Share the passphrase separately. Enable HTTPS on this host so recipients can unlock it in their browser.'}
+            </span>
           </div>
         )}
 

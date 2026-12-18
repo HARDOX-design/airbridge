@@ -1439,4 +1439,52 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     assert.equal(getShareLinkById(childLink.id).revoked, true);
     assert.equal(getShareLinkById(siblingLink.id).revoked, false);
   });
+
+  it('includes httpsPort in /api/share/:token/meta only when HTTPS is configured', async () => {
+    const express = require('express');
+    const { createShareLinksPublicRouter } = require('../routes/shareLinks');
+    const { createShareLink } = require('../security/shareLinks');
+
+    fs.writeFileSync(path.join(UPLOADS_DIR, 'Quarterly-Budget.pdf.abenc'), 'ABENC1-ciphertext');
+    const created = createShareLink({
+      relPath: 'Quarterly-Budget.pdf.abenc',
+      name: 'Quarterly-Budget.pdf.abenc',
+      isDirectory: false,
+      size: 17,
+      expiresIn: '1h',
+      requirePin: false,
+      singleUse: false,
+    });
+
+    let configuredHttpsPort = 5443;
+    const customApp = express();
+    customApp.use(
+      '/api/share',
+      createShareLinksPublicRouter({
+        UPLOADS_DIR,
+        serveScopedFile: (_req, res) => res.status(200).send('ok'),
+        streamScopedFolderZip: (_req, res) => res.status(200).send('ok'),
+        getHttpsPort: () => configuredHttpsPort,
+      })
+    );
+
+    const customServer = http.createServer(customApp);
+    await new Promise((resolve) => customServer.listen(0, '127.0.0.1', resolve));
+    const customUrl = `http://127.0.0.1:${customServer.address().port}`;
+    try {
+      const withHttpsRes = await fetch(`${customUrl}/api/share/${encodeURIComponent(created.token)}/meta`);
+      assert.equal(withHttpsRes.status, 200);
+      const withHttpsMeta = await withHttpsRes.json();
+      assert.equal(withHttpsMeta.name, 'Quarterly-Budget.pdf.abenc');
+      assert.equal(withHttpsMeta.httpsPort, 5443);
+
+      configuredHttpsPort = null;
+      const withoutHttpsRes = await fetch(`${customUrl}/api/share/${encodeURIComponent(created.token)}/meta`);
+      assert.equal(withoutHttpsRes.status, 200);
+      const withoutHttpsMeta = await withoutHttpsRes.json();
+      assert.equal(withoutHttpsMeta.httpsPort, undefined);
+    } finally {
+      await new Promise((resolve) => customServer.close(resolve));
+    }
+  });
 });

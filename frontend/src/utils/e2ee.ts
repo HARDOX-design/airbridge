@@ -5,6 +5,12 @@ const HEADER_BYTES = ABENC_MAGIC.length + SALT_BYTES + IV_BYTES; // 34 bytes
 const GCM_TAG_BYTES = 16;
 const PBKDF2_ITERATIONS = 310000;
 
+export interface DownloadProgress {
+  loaded: number;
+  total: number;
+  percent: number | null;
+}
+
 export function isWebCryptoAvailable(): boolean {
   return Boolean(
     typeof crypto !== 'undefined' &&
@@ -52,13 +58,107 @@ async function buildPlaintextFrame(
   return plaintextFrame;
 }
 
+export function stripEncryptedExtension(filename: string): string {
+  const trimmed = String(filename || '').trim();
+  if (trimmed.toLowerCase().endsWith('.abenc') && trimmed.length > 6) {
+    return trimmed.slice(0, -6);
+  }
+  return trimmed;
+}
+
+export function buildHttpsSwitchUrl(
+  httpsPort?: number | null,
+  loc?: Pick<Location, 'hostname' | 'pathname' | 'search' | 'hash'>
+): string | null {
+  const port = Number(httpsPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  const targetLoc = loc || (typeof window !== 'undefined' ? window.location : null);
+  if (!targetLoc || !targetLoc.hostname) {
+    return null;
+  }
+  const rawHost = targetLoc.hostname;
+  const formattedHost =
+    rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+  const pathname = targetLoc.pathname || '/';
+  const search = targetLoc.search || '';
+  const hash = targetLoc.hash || '';
+  return `https://${formattedHost}:${port}${pathname}${search}${hash}`;
+}
+
+export async function readResponseWithProgress(
+  response: Response,
+  fallbackTotalBytes?: number,
+  onProgress?: (progress: DownloadProgress) => void
+): Promise<Uint8Array<ArrayBuffer>> {
+  const headerLen = Number(response.headers.get('content-length'));
+  const total =
+    Number.isFinite(headerLen) && headerLen > 0
+      ? headerLen
+      : Number.isFinite(fallbackTotalBytes) && (fallbackTotalBytes as number) > 0
+        ? (fallbackTotalBytes as number)
+        : 0;
+
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    const finalTotal = total || buf.byteLength;
+    onProgress?.({
+      loaded: buf.byteLength,
+      total: finalTotal,
+      percent: finalTotal > 0 ? 100 : null,
+    });
+    return buf;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+
+  onProgress?.({
+    loaded: 0,
+    total,
+    percent: total > 0 ? 0 : null,
+  });
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress?.({
+        loaded,
+        total,
+        percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null,
+      });
+    }
+  }
+
+  const merged = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  const finalTotal = total || loaded;
+  onProgress?.({
+    loaded,
+    total: finalTotal,
+    percent: finalTotal > 0 ? 100 : null,
+  });
+
+  return merged;
+}
+
 async function deriveAesGcmKey(
   passphrase: string,
   salt: Uint8Array,
   usage: KeyUsage[]
 ): Promise<CryptoKey> {
   if (!isWebCryptoAvailable()) {
-    throw new Error('Web Crypto API requires HTTPS or localhost');
+    throw new Error('Private encryption requires HTTPS or localhost');
   }
   const encoder = new TextEncoder();
   const baseKey = await crypto.subtle.importKey(
@@ -91,10 +191,10 @@ async function deriveAesGcmKey(
 export async function encryptFileAesGcm(file: File, passphrase: string): Promise<File> {
   const cleanPass = passphrase;
   if (!cleanPass) {
-    throw new Error('Passphrase is required for E2EE encryption');
+    throw new Error('Enter a passphrase to encrypt this file');
   }
   if (!isWebCryptoAvailable()) {
-    throw new Error('Client-side encryption requires HTTPS or localhost');
+    throw new Error('Private encryption requires HTTPS or localhost');
   }
 
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));

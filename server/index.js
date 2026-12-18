@@ -1369,6 +1369,7 @@ app.use('/api/share', createShareLinksPublicRouter({
   serveScopedFile: filesRouter.serveScopedFile,
   streamScopedFolderZip: filesRouter.streamScopedFolderZip,
   getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
+  getHttpsPort: (req) => getActiveOriginPorts(req).httpsPort,
 }));
 
 // Authenticated share-via-link management routes
