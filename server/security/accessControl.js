@@ -4,6 +4,10 @@ const {
   isHostRequest,
 } = require('./networkOrigin');
 const {
+  BOOT_HOST_SECRET,
+  getCookie,
+  verifySessionToken,
+  extractVerifiedDeviceToken,
   verifyPinTimingSafe,
   extractVerifiedSession,
   verifyDownloadToken,
@@ -11,11 +15,11 @@ const {
   isCurrentSession,
 } = require('./session');
 const {
+  isDeviceIdBoundToOtherIp,
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
   getClientDeviceId,
-  isDeviceIdBoundToOtherIp,
 } = require('./deviceRegistry');
 
 /**
@@ -162,8 +166,93 @@ function isClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGra
   return { permitted: true, targetInfo, targetKey: resolvedKey };
 }
 
+/**
+ * Pure WebSocket request auth resolver shared by upgrade and connection stages.
+ * Parses query params, resolves host/session/PIN/device-binding status, and never
+ * mutates PIN lockout counters.
+ */
+function resolveWsRequestAuth(req, state, deps = {}) {
+  const checkHostRequest = deps.isHostRequest || isHostRequest;
+  const checkSessionToken = deps.verifySessionToken || verifySessionToken;
+  const checkPinTimingSafe = deps.verifyPinTimingSafe || verifyPinTimingSafe;
+  const checkDeviceBound = deps.isDeviceIdBoundToOtherIp || isDeviceIdBoundToOtherIp;
+
+  const remoteIp = getNormalizedRemoteAddress(req) || 'local';
+
+  let queryId = null;
+  let queryName = null;
+  let queryPin = null;
+  let queryHostToken = null;
+  let querySimulatePeer = null;
+  try {
+    const urlObj = new URL(req && req.url ? req.url : '/', 'http://localhost');
+    queryId = urlObj.searchParams.get('id');
+    queryName = urlObj.searchParams.get('name');
+    queryPin = urlObj.searchParams.get('pin');
+    queryHostToken = urlObj.searchParams.get('hostToken');
+    querySimulatePeer = urlObj.searchParams.get('simulatePeer');
+  } catch (_) {}
+
+  const cleanQueryId = queryId ? (String(queryId).trim() || null) : null;
+  const isSimulatedPeer =
+    Boolean(req && req.headers && req.headers['x-airbridge-simulated-peer']) ||
+    querySimulatePeer === '1';
+  const isHost =
+    !isSimulatedPeer &&
+    ((Boolean(queryHostToken) && checkPinTimingSafe(queryHostToken, BOOT_HOST_SECRET)) ||
+      checkHostRequest(req));
+
+  const sessionCookie = getCookie(req && req.headers ? req.headers.cookie : null, 'airbridge_session');
+  const rawSession = checkSessionToken(sessionCookie);
+  const wsSession =
+    rawSession && rawSession.sub === 'office_user' && isCurrentSession(rawSession)
+      ? rawSession
+      : null;
+  const hasCookieAuth = Boolean(wsSession);
+
+  const deviceIdentity = wsSession && wsSession.deviceId ? null : extractVerifiedDeviceToken(req);
+  const verifiedDeviceId =
+    wsSession && wsSession.deviceId
+      ? String(wsSession.deviceId).trim()
+      : deviceIdentity && deviceIdentity.deviceId
+        ? String(deviceIdentity.deviceId).trim()
+        : null;
+
+  const officeEnabled = Boolean(state && state.officeSecurity && state.officeSecurity.enabled);
+  const hasValidQueryPin = Boolean(
+    officeEnabled &&
+      !isHost &&
+      !hasCookieAuth &&
+      queryPin !== null &&
+      queryPin !== '' &&
+      checkPinTimingSafe(queryPin, state.officeSecurity.pin)
+  );
+
+  const isDeviceBoundToOtherIp = Boolean(
+    !isHost &&
+      !verifiedDeviceId &&
+      cleanQueryId &&
+      checkDeviceBound(cleanQueryId, remoteIp)
+  );
+
+  return {
+    remoteIp,
+    cleanQueryId,
+    queryName,
+    queryPin,
+    isSimulatedPeer,
+    isHost,
+    wsSession,
+    hasCookieAuth,
+    hasValidQueryPin,
+    isDeviceBoundToOtherIp,
+    verifiedDeviceId,
+  };
+}
+
 module.exports = {
   isAuthorizedRequest,
   createRequireOfficeAuth,
   isClientPermittedForFile,
+  resolveWsRequestAuth,
 };

@@ -29,10 +29,10 @@ const {
   extractVerifiedDeviceToken,
   setDeviceIdentityCookie,
   isHostRequest,
+  resolveWsRequestAuth,
   setAllowedOriginPorts,
   isAllowedBrowserOrigin,
   createRequireOfficeAuth,
-  getCookie,
   verifySessionToken,
   getNormalizedRemoteAddress,
   getPinLockoutInfo,
@@ -714,40 +714,16 @@ function handleUpgradeRequest(req, socket, head) {
     return;
   }
 
-  let queryId = null;
-  let queryName = null;
-  let queryPin = null;
-  let queryHostToken = null;
-  let querySimulatePeer = null;
-  try {
-    const urlObj = new URL(req.url, 'http://localhost');
-    queryId = urlObj.searchParams.get('id');
-    queryName = urlObj.searchParams.get('name');
-    queryPin = urlObj.searchParams.get('pin');
-    queryHostToken = urlObj.searchParams.get('hostToken');
-    querySimulatePeer = urlObj.searchParams.get('simulatePeer');
-  } catch (_) {}
-
-  const cleanQueryId = queryId ? String(queryId).trim() : null;
-  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || querySimulatePeer === '1';
-  const isHost = !isSimulatedPeer && (verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
-
-  const upgradeSessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
-  const rawUpgradeSession = verifySessionToken(upgradeSessionCookie);
-  const validUpgradeSession = (rawUpgradeSession && rawUpgradeSession.sub === 'office_user' && isCurrentSession(rawUpgradeSession))
-    ? rawUpgradeSession
-    : null;
-  const upgradeDeviceIdentity = extractVerifiedDeviceToken(req);
-  const verifiedUpgradeDeviceId =
-    (validUpgradeSession && validUpgradeSession.deviceId)
-      ? String(validUpgradeSession.deviceId).trim()
-      : (upgradeDeviceIdentity && upgradeDeviceIdentity.deviceId)
-        ? String(upgradeDeviceIdentity.deviceId).trim()
-        : null;
-
   const state = stateStore.getState();
-  if (state.officeSecurity?.enabled && !isHost) {
-    const lockout = getPinLockoutInfo(remoteIp);
+  const authInfo = resolveWsRequestAuth(req, state, {
+    isHostRequest,
+    verifySessionToken,
+    verifyPinTimingSafe,
+    isDeviceIdBoundToOtherIp,
+  });
+
+  if (state.officeSecurity?.enabled && !authInfo.isHost) {
+    const lockout = getPinLockoutInfo(authInfo.remoteIp);
     if (lockout.locked) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
       socket.destroy();
@@ -755,24 +731,13 @@ function handleUpgradeRequest(req, socket, head) {
     }
   }
 
-  const verifiedSession = validUpgradeSession;
-  const wsSession = verifiedSession;
-
-  let hasPinAuth = isHost || !state.officeSecurity?.enabled;
-  if (state.officeSecurity?.enabled) {
-    if (!hasPinAuth && wsSession) {
+  let hasPinAuth = authInfo.isHost || !state.officeSecurity?.enabled || authInfo.hasCookieAuth;
+  if (state.officeSecurity?.enabled && !hasPinAuth) {
+    if (authInfo.hasValidQueryPin) {
+      resetPinAttempts(authInfo.remoteIp);
       hasPinAuth = true;
-    }
-
-    if (!hasPinAuth) {
-      if (queryPin !== null && queryPin !== '') {
-        if (verifyPinTimingSafe(queryPin, state.officeSecurity.pin)) {
-          resetPinAttempts(remoteIp);
-          hasPinAuth = true;
-        } else {
-          recordFailedPinAttempt(remoteIp);
-        }
-      }
+    } else if (authInfo.queryPin !== null && authInfo.queryPin !== '') {
+      recordFailedPinAttempt(authInfo.remoteIp);
     }
 
     if (!hasPinAuth) {
@@ -782,18 +747,18 @@ function handleUpgradeRequest(req, socket, head) {
     }
   }
 
-  if (!isHost && !verifiedUpgradeDeviceId && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, remoteIp)) {
+  if (authInfo.isDeviceBoundToOtherIp) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
   }
 
-  if (!isHost) {
-    const regRate = checkAndRecordDeviceRegistrationRate(remoteIp, verifiedUpgradeDeviceId);
+  if (!authInfo.isHost) {
+    const regRate = checkAndRecordDeviceRegistrationRate(authInfo.remoteIp, authInfo.verifiedDeviceId);
     if (!regRate.allowed) {
       recordSecurityEvent('ws_device_reg_rate_limited', {
-        ip: remoteIp,
-        detail: `Rate-limited new WebSocket deviceId registrations from ${remoteIp}`,
+        ip: authInfo.remoteIp,
+        detail: `Rate-limited new WebSocket deviceId registrations from ${authInfo.remoteIp}`,
       });
       const retryAfter = Number.isInteger(regRate.retryAfterSeconds) ? regRate.retryAfterSeconds : 60;
       socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${retryAfter}\r\nConnection: close\r\n\r\n`);
@@ -802,21 +767,15 @@ function handleUpgradeRequest(req, socket, head) {
     }
   }
 
-  if (!isHost && !verifiedUpgradeDeviceId) {
+  if (!authInfo.isHost && !authInfo.verifiedDeviceId) {
     const freshDeviceId = generateDeviceId();
     req._issuedDeviceId = freshDeviceId;
     req._issuedDeviceToken = issueDeviceToken(freshDeviceId);
   }
 
   const wsAuthContext = {
-    remoteIp,
-    cleanQueryId,
-    queryName,
-    isSimulatedPeer,
-    isHost,
-    wsSession,
+    ...authInfo,
     hasPinAuth,
-    verifiedUpgradeDeviceId,
     issuedDeviceId: req._issuedDeviceId || null,
   };
 
@@ -829,10 +788,15 @@ server.on('upgrade', handleUpgradeRequest);
 
 // WebSocket connection handling
 wss.on('connection', (ws, req, wsAuthContext) => {
-  if (!wsAuthContext || typeof wsAuthContext !== 'object') {
-    ws.close(1008, 'Missing authentication context');
-    return;
-  }
+  const state = stateStore.getState();
+  const authInfo = (wsAuthContext && typeof wsAuthContext === 'object')
+    ? wsAuthContext
+    : resolveWsRequestAuth(req, state, {
+        isHostRequest,
+        verifySessionToken,
+        verifyPinTimingSafe,
+        isDeviceIdBoundToOtherIp,
+      });
 
   ws.isAlive = true;
   ws.on('pong', () => {
@@ -845,10 +809,15 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     queryName,
     isHost: isHostClient,
     wsSession,
-    hasPinAuth,
-    verifiedUpgradeDeviceId,
+    hasCookieAuth,
+    hasValidQueryPin,
+    isDeviceBoundToOtherIp,
+    verifiedDeviceId,
     issuedDeviceId,
-  } = wsAuthContext;
+  } = authInfo;
+  const hasPinAuth = typeof authInfo.hasPinAuth === 'boolean'
+    ? authInfo.hasPinAuth
+    : (isHostClient || !state.officeSecurity?.enabled || hasCookieAuth || hasValidQueryPin);
 
   const userAgent = req.headers['user-agent'] || '';
   const isAndroid = /android/i.test(userAgent);
@@ -871,20 +840,14 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   else if (isIos) defaultClientName = /ipad/i.test(userAgent) ? 'iPad' : 'iPhone';
   else if (isLinuxClient) defaultClientName = 'Linux PC';
 
-  const wsDeviceIdentity = verifiedUpgradeDeviceId ? null : extractVerifiedDeviceToken(req);
-  const resolvedVerifiedDeviceId =
-    verifiedUpgradeDeviceId ||
-    (wsDeviceIdentity && wsDeviceIdentity.deviceId ? String(wsDeviceIdentity.deviceId).trim() : null);
   const clientId = isHostClient
-    ? (resolvedVerifiedDeviceId || cleanQueryId || generateDeviceId())
-    : (resolvedVerifiedDeviceId || issuedDeviceId || generateDeviceId());
+    ? (verifiedDeviceId || cleanQueryId || generateDeviceId())
+    : (verifiedDeviceId || issuedDeviceId || generateDeviceId());
   const clientName = queryName || defaultClientName;
   ws.remoteIp = ip;
-
-  const state = stateStore.getState();
   ws.session = wsSession;
 
-  if (!isHostClient && !resolvedVerifiedDeviceId && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, ip)) {
+  if (isDeviceBoundToOtherIp) {
     try {
       ws.send(JSON.stringify({
         type: 'device_id_conflict',
