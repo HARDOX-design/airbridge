@@ -1,5 +1,5 @@
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useId, useRef } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -28,6 +28,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
+import { useTabList } from '../hooks/useTabList';
 import type { ToastInfo } from './DynamicIsland';
 import {
   M3AirDropIcon,
@@ -91,6 +92,9 @@ interface HeaderProps {
   onShowToast?: (msg: string, type?: ToastInfo['type']) => void;
 }
 
+const ISLAND_TAB_IDS = ['overview', 'room', 'customize'] as const;
+type IslandTabId = (typeof ISLAND_TAB_IDS)[number];
+
 export const Header: React.FC<HeaderProps> = ({
   isConnected,
   connectionState,
@@ -130,7 +134,7 @@ export const Header: React.FC<HeaderProps> = ({
   onShowToast,
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
-  const [islandTab, setIslandTab] = useState<'overview' | 'room' | 'customize'>('overview');
+  const [islandTab, setIslandTab] = useState<IslandTabId>('overview');
   const [isEditingName, setIsEditingName] = useState(false);
   const [tempName, setTempName] = useState(deviceName);
   const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
@@ -144,30 +148,23 @@ export const Header: React.FC<HeaderProps> = ({
   const idPrefix = useId();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
-  const islandTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const islandTabs = [
+  const islandTabs: readonly { id: IslandTabId; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: 'Overview', icon: <Users className="w-3 h-3 shrink-0" /> },
     { id: 'room', label: 'Room & Limit', icon: <Sliders className="w-3 h-3 shrink-0" /> },
     { id: 'customize', label: 'Customize', icon: <Sparkles className="w-3 h-3 shrink-0" /> },
-  ] as const;
+  ];
 
-  const handleIslandTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-    let nextIndex: number | null = null;
-    if (e.key === 'ArrowRight') {
-      nextIndex = (currentIndex + 1) % islandTabs.length;
-    } else if (e.key === 'ArrowLeft') {
-      nextIndex = (currentIndex - 1 + islandTabs.length) % islandTabs.length;
-    } else if (e.key === 'Home') {
-      nextIndex = 0;
-    } else if (e.key === 'End') {
-      nextIndex = islandTabs.length - 1;
-    }
-    if (nextIndex !== null) {
-      e.preventDefault();
-      setIslandTab(islandTabs[nextIndex].id);
-      islandTabRefs.current[nextIndex]?.focus();
-    }
-  };
+  const {
+    getTabListProps: getIslandTabListProps,
+    getTabProps: getIslandTabProps,
+    getTabPanelProps: getIslandTabPanelProps,
+  } = useTabList<IslandTabId>({
+    tabs: ISLAND_TAB_IDS,
+    activeTab: islandTab,
+    onChange: setIslandTab,
+    label: 'Dynamic Island sections',
+    panelMode: 'per-tab',
+  });
 
   const isDark = theme === 'dark';
   const isHost = Boolean(serverInfo?.isHost);
@@ -661,26 +658,15 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
-                      role="tablist"
-                      aria-label="Dynamic Island sections"
+                      {...getIslandTabListProps()}
                       className={`flex items-center gap-0.5 sm:gap-1 p-0.5 rounded-full border overflow-x-auto scrollbar-none max-w-full ${islandSoftBg} ${islandBorder}`}
                     >
-                      {islandTabs.map((t, idx) => {
+                      {islandTabs.map((t) => {
                         const active = islandTab === t.id;
                         return (
                           <button
                             key={t.id}
-                            ref={(el) => {
-                              islandTabRefs.current[idx] = el;
-                            }}
-                            id={`${idPrefix}-island-tab-${t.id}`}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            aria-controls={`${idPrefix}-island-panel-${t.id}`}
-                            tabIndex={active ? 0 : -1}
-                            onClick={() => setIslandTab(t.id)}
-                            onKeyDown={(e) => handleIslandTabKeyDown(e, idx)}
+                            {...getIslandTabProps(t.id)}
                             className={`ab-focus-inset relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
                               active
                                 ? isDark
@@ -739,9 +725,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* TAB 1: OVERVIEW */}
                   {islandTab === 'overview' && (
                     <motion.div
-                      id={`${idPrefix}-island-panel-overview`}
-                      role="tabpanel"
-                      aria-labelledby={`${idPrefix}-island-tab-overview`}
+                      {...getIslandTabPanelProps('overview')}
                       key="island-tab-overview"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
@@ -1044,9 +1028,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* TAB 2: ROOM & LIMIT */}
                   {islandTab === 'room' && (
                     <motion.div
-                      id={`${idPrefix}-island-panel-room`}
-                      role="tabpanel"
-                      aria-labelledby={`${idPrefix}-island-tab-room`}
+                      {...getIslandTabPanelProps('room')}
                       key="island-tab-room"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
@@ -1253,9 +1235,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* TAB 3: CUSTOMIZE */}
                   {islandTab === 'customize' && (
                     <motion.div
-                      id={`${idPrefix}-island-panel-customize`}
-                      role="tabpanel"
-                      aria-labelledby={`${idPrefix}-island-tab-customize`}
+                      {...getIslandTabPanelProps('customize')}
                       key="island-tab-customize"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}

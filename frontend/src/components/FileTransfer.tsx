@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useId, useRef, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useRef, useEffect, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -32,6 +32,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
+import { useTabList } from '../hooks/useTabList';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
@@ -689,37 +690,40 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
   const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
 
-  const idPrefix = useId();
-  const filterTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const filterTabs: { id: FilterCategory; label: string }[] = [
     { id: 'all', label: `All (${allFiles.length})` },
     ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
     ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
     ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
   ];
-  const activeFilterTabId: FilterCategory = filterTabs.some((t) => t.id === activeCategory)
+  const hasFolders = folderCount > 0;
+  const hasMedia = mediaCount > 0;
+  const hasDocs = docCount > 0;
+  const filterTabIds = useMemo<FilterCategory[]>(
+    () => [
+      'all',
+      ...(hasFolders ? (['folders'] as const) : []),
+      ...(hasMedia ? (['media'] as const) : []),
+      ...(hasDocs ? (['docs'] as const) : []),
+    ],
+    [hasFolders, hasMedia, hasDocs]
+  );
+  const activeFilterTabId: FilterCategory = filterTabIds.includes(activeCategory)
     ? activeCategory
     : 'all';
-  const vaultPanelId = `${idPrefix}-vault-panel`;
   const hasFilterTabs = !activeOpenedFolder && allFiles.length > 0;
 
-  const handleFilterTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-    let nextIndex: number | null = null;
-    if (e.key === 'ArrowRight') {
-      nextIndex = (currentIndex + 1) % filterTabs.length;
-    } else if (e.key === 'ArrowLeft') {
-      nextIndex = (currentIndex - 1 + filterTabs.length) % filterTabs.length;
-    } else if (e.key === 'Home') {
-      nextIndex = 0;
-    } else if (e.key === 'End') {
-      nextIndex = filterTabs.length - 1;
-    }
-    if (nextIndex !== null) {
-      e.preventDefault();
-      setActiveCategory(filterTabs[nextIndex].id);
-      filterTabRefs.current[nextIndex]?.focus();
-    }
-  };
+  const {
+    getTabListProps: getFilterTabListProps,
+    getTabProps: getFilterTabProps,
+    getTabPanelProps: getFilterTabPanelProps,
+  } = useTabList<FilterCategory>({
+    tabs: filterTabIds,
+    activeTab: activeFilterTabId,
+    onChange: setActiveCategory,
+    label: 'Filter shared files',
+    panelMode: 'shared',
+  });
 
   const vaultPathLabel = (serverInfo?.downloadsDir || '~/Downloads/AirBridge')
     .replace(/^\/Users\/[^/]+/, '~')
@@ -965,27 +969,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {hasFilterTabs && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
-            role="tablist"
-            aria-label="Filter shared files"
+            {...getFilterTabListProps()}
             className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
             style={{ borderColor: 'var(--border)' }}
           >
-            {filterTabs.map((tab, idx) => {
+            {filterTabs.map((tab) => {
               const active = activeFilterTabId === tab.id;
               return (
                 <button
                   key={tab.id}
-                  ref={(el) => {
-                    filterTabRefs.current[idx] = el;
-                  }}
-                  id={`${idPrefix}-vault-tab-${tab.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-controls={vaultPanelId}
-                  tabIndex={active ? 0 : -1}
-                  onClick={() => setActiveCategory(tab.id)}
-                  onKeyDown={(e) => handleFilterTabKeyDown(e, idx)}
+                  {...getFilterTabProps(tab.id)}
                   className="relative pb-2 text-xs transition-colors shrink-0"
                   style={{
                     color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
@@ -1188,9 +1181,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </Suspense>
       ) : filteredFiles.length === 0 ? (
         <div
-          id={hasFilterTabs ? vaultPanelId : undefined}
-          role={hasFilterTabs ? 'tabpanel' : undefined}
-          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
           className="py-10 text-center rounded-2xl"
           style={{ border: '1px solid var(--border)' }}
         >
@@ -1203,9 +1194,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       ) : viewMode === 'table' ? (
         <div
-          id={hasFilterTabs ? vaultPanelId : undefined}
-          role={hasFilterTabs ? 'tabpanel' : undefined}
-          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
           className="rounded-2xl divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
@@ -1590,9 +1579,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       ) : (
         <div
-          id={hasFilterTabs ? vaultPanelId : undefined}
-          role={hasFilterTabs ? 'tabpanel' : undefined}
-          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
           className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
         >
           {filteredFiles.map((file) => {

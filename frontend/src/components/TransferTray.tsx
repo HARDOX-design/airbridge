@@ -125,52 +125,50 @@ export const TransferTray: React.FC = () => {
             onClick={() => setIsCollapsed((prev) => !prev)}
             aria-expanded={!isCollapsed}
             aria-controls="transfer-tray-list"
-            className="flex items-center gap-2 min-w-0 flex-1 text-left"
+            className="flex items-center justify-between gap-2 min-w-0 flex-1 text-left rounded-lg"
           >
-            {inFlightCount > 0 ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-            ) : failedCount > 0 ? (
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-danger-text)' }} aria-hidden="true" />
-            ) : (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-            )}
-            <span className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-              {headline}
-            </span>
-            {inFlightCount > 0 && failedCount > 0 && (
-              <span
-                className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
-                style={{
-                  background: 'rgba(244, 63, 94, 0.12)',
-                  color: 'var(--status-danger-text)',
-                }}
-              >
-                {failedCount} failed
+            <span className="flex items-center gap-2 min-w-0 flex-1">
+              {inFlightCount > 0 ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              ) : failedCount > 0 ? (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-danger-text)' }} aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+              )}
+              <span className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                {headline}
               </span>
-            )}
-          </button>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {hasClearable && (
-              <button
-                type="button"
-                onClick={clearCompleted}
-                className="text-[11px] font-medium px-2 py-1 rounded-lg transition-colors hover:underline"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                Clear completed
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setIsCollapsed((prev) => !prev)}
-              aria-label={isCollapsed ? 'Expand transfer tray' : 'Collapse transfer tray'}
-              className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors"
+              {inFlightCount > 0 && failedCount > 0 && (
+                <span
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                  style={{
+                    background: 'rgba(244, 63, 94, 0.12)',
+                    color: 'var(--status-danger-text)',
+                  }}
+                >
+                  {failedCount} failed
+                </span>
+              )}
+            </span>
+            <span
+              className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors"
               style={{ color: 'var(--text-secondary)' }}
+              aria-hidden="true"
             >
               {isCollapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </span>
+          </button>
+
+          {hasClearable && (
+            <button
+              type="button"
+              onClick={clearCompleted}
+              className="text-[11px] font-medium px-2 py-1 rounded-lg transition-colors hover:underline shrink-0"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              Clear completed
             </button>
-          </div>
+          )}
         </div>
 
         {/* Tray Body */}

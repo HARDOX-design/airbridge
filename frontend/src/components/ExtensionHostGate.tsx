@@ -10,6 +10,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { AirBridgeEmblem } from './AirBridgeLogo';
+import { useTabList } from '../hooks/useTabList';
 import { useTheme } from '../hooks/useTheme';
 import { useAnnouncer } from '../hooks/useAnnouncer';
 import { copyToClipboard } from '../utils/clipboard';
@@ -27,6 +28,7 @@ type StartupIssue = 'setup' | 'start' | 'timeout' | 'disabled';
 type StartupResult = { ready: true } | { ready: false; issue: StartupIssue; message?: string };
 type SetupPath = 'host' | 'join';
 type DesktopOs = 'macos' | 'windows' | 'linux';
+const SETUP_PATH_TABS: readonly SetupPath[] = ['host', 'join'];
 
 let startupPromise: Promise<StartupResult> | undefined;
 
@@ -189,6 +191,18 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
   const [lanHostInput, setLanHostInput] = useState('');
   const [lanHostError, setLanHostError] = useState('');
 
+  const {
+    getTabListProps: getSetupTabListProps,
+    getTabProps: getSetupTabProps,
+    getTabPanelProps: getSetupTabPanelProps,
+  } = useTabList<SetupPath>({
+    tabs: SETUP_PATH_TABS,
+    activeTab: setupPath,
+    onChange: setSetupPath,
+    label: 'Setup mode',
+    panelMode: 'per-tab',
+  });
+
   useEffect(() => {
     let active = true;
     void getStartup().then(result => { if (active) setState(result); });
@@ -282,12 +296,9 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
             {needsSetup ? (
               <div className="space-y-4">
                 {/* Two-path selector */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="tablist" aria-label="Setup mode">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" {...getSetupTabListProps()}>
                   <button
-                    type="button"
-                    role="tab"
-                    aria-selected={setupPath === 'host'}
-                    onClick={() => setSetupPath('host')}
+                    {...getSetupTabProps('host')}
                     className="apple-press text-left p-3.5 rounded-xl border transition-colors"
                     style={{
                       background: setupPath === 'host' ? 'var(--accent-soft)' : 'var(--surface-alt)',
@@ -304,10 +315,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                   </button>
 
                   <button
-                    type="button"
-                    role="tab"
-                    aria-selected={setupPath === 'join'}
-                    onClick={() => setSetupPath('join')}
+                    {...getSetupTabProps('join')}
                     className="apple-press text-left p-3.5 rounded-xl border transition-colors"
                     style={{
                       background: setupPath === 'join' ? 'var(--accent-soft)' : 'var(--surface-alt)',
@@ -325,7 +333,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                 </div>
 
                 {setupPath === 'host' ? (
-                  <div className="space-y-4">
+                  <div {...getSetupTabPanelProps('host')} className="space-y-4">
                     {/* OS Switcher */}
                     <div
                       className="inline-flex items-center p-1 rounded-xl gap-1"
@@ -394,7 +402,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                     </button>
                   </div>
                 ) : (
-                  <form onSubmit={handleOpenLanHost} className="space-y-3">
+                  <form {...getSetupTabPanelProps('join')} onSubmit={handleOpenLanHost} className="space-y-3">
                     <div className="space-y-1.5">
                       <label htmlFor="lan-host-url" className="block text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
                         Host AirBridge URL on Wi-Fi
