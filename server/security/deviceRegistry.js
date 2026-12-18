@@ -191,6 +191,7 @@ function getPinLockoutInfo(ip) {
   return { locked: false, remainingAttempts: Math.max(0, 5 - record.failedAttempts) };
 }
 
+// Per-request memoization cache so repeated targeted permission checks resolve deviceId once per request.
 const clientDeviceIdCache = new WeakMap();
 
 /**
