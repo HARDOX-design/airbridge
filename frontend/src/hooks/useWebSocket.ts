@@ -809,6 +809,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'share_links_updated': {
+              window.dispatchEvent(
+                new CustomEvent('airbridge_share_links_updated', {
+                  detail: {
+                    action: typeof data.action === 'string' ? data.action : undefined,
+                    id: typeof data.id === 'string' ? data.id : undefined,
+                    path: typeof data.path === 'string' ? data.path : undefined,
+                    downloadCount: typeof data.downloadCount === 'number' ? data.downloadCount : undefined,
+                  },
+                })
+              );
+              break;
+            }
+
             case 'file_deleted': {
               const deletedFilename = data.filename;
               if (deletedFilename) {

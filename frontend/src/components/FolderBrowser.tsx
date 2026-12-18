@@ -14,6 +14,7 @@ import {
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TransferTimingRecord } from './FileTransfer';
 import type { ShareLinkTarget } from './ShareLinkModal';
+import { normalizeShareRelPath } from '../hooks/useShareLinks';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { isPreviewableFile } from '../utils/filePreview';
@@ -65,6 +66,7 @@ interface FolderBrowserProps {
   onPreviewFile: (file: VaultFileItem) => void;
   onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
   onShareFile?: (target: ShareLinkTarget) => void;
+  activeLinkPaths?: Set<string>;
 }
 
 const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
@@ -79,6 +81,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   onPreviewFile,
   onDecryptFile,
   onShareFile,
+  activeLinkPaths,
 }) => {
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const [openEncryptedMenuKey, setOpenEncryptedMenuKey] = useState<string | null>(null);
@@ -461,25 +464,46 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       </span>
                     </button>
                   )}
-                  {onShareFile && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onShareFile({
-                          relPath: `${folder.name}/${entry.name}`.replace(/\/+/g, '/'),
-                          name: leafName,
-                          size: entry.size,
-                          isDirectory: false,
-                        })
-                      }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${leafName} via Link`}
-                    >
-                      <Link2 className="w-4 h-4" />
-                    </button>
-                  )}
+                  {onShareFile && (() => {
+                    const entryRelPath = normalizeShareRelPath(`${folder.name}/${entry.name}`);
+                    const hasActiveLink = Boolean(activeLinkPaths?.has(entryRelPath));
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onShareFile({
+                            relPath: entryRelPath,
+                            name: leafName,
+                            size: entry.size,
+                            isDirectory: false,
+                          })
+                        }
+                        className="apple-press relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                        style={
+                          hasActiveLink
+                            ? {
+                                background: 'var(--accent-soft)',
+                                color: 'var(--accent)',
+                              }
+                            : { color: 'var(--text-secondary)' }
+                        }
+                        title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
+                        aria-label={
+                          hasActiveLink
+                            ? `Manage active share link for ${leafName}`
+                            : `Share ${leafName} via Link`
+                        }
+                      >
+                        <Link2 className="w-4 h-4" />
+                        {hasActiveLink && (
+                          <span
+                            className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })()}
                   {isEncrypted && (
                     <div className="relative" data-folder-encrypted-menu>
                       <button

@@ -69,6 +69,7 @@ const {
   createShareLinksManagementRouter,
   createShareLinksPublicRouter,
 } = require('./routes/shareLinks');
+const { setShareLinksChangeListener } = require('./security/shareLinks');
 
 const PORT = process.env.PORT || 5050;
 const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
@@ -285,12 +286,12 @@ app.use(createCorsMiddleware(getActiveOriginPorts));
 // Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
 app.use(applySecurityHeaders);
 
-// Performance: Selective compression skipping binary transfer and files endpoints
+// Performance: Selective compression skipping binary transfer, files, and SSE endpoints
 if (compression) {
   app.use(compression({
     filter: (req, res) => {
       const url = req.originalUrl || req.url || '';
-      if (url.includes('/api/files') || url.includes('/api/download') || url.includes('/api/upload')) {
+      if (url.includes('/api/files') || url.includes('/api/download') || url.includes('/api/upload') || url.includes('/events')) {
         return false;
       }
       return compression.filter(req, res);
@@ -1360,6 +1361,11 @@ const filesRouter = createFilesRouter({
   isWindows,
   isLinux,
   stateStore,
+});
+
+// Broadcast share-link lifecycle updates over the authenticated room WebSocket
+setShareLinksChangeListener((event) => {
+  broadcast(event);
 });
 
 // Public scoped share-via-link routes (strictly outside requireOfficeAuth; never mint office_user sessions)

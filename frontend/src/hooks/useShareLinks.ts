@@ -1,0 +1,147 @@
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { getAuthHeaders } from '../utils/device';
+import { serverUrl } from '../utils/serverUrl';
+
+export interface ShareLinkRecord {
+  id: string;
+  token: string;
+  sharePath: string;
+  path: string;
+  name: string;
+  isDirectory: boolean;
+  size: number;
+  fileCount: number | null;
+  createdAt: number;
+  expiresAt: number;
+  expiresIn: string;
+  requirePin: boolean;
+  pin: string | null;
+  singleUse: boolean;
+  downloadCount: number;
+  revoked: boolean;
+}
+
+export function normalizeShareRelPath(relPath: string): string {
+  return relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+}
+
+export function formatShareCountdown(expiresAt: number, nowMs: number): string {
+  const diffMs = expiresAt - nowMs;
+  if (diffMs <= 0) return 'Expired';
+  const totalSeconds = Math.ceil(diffMs / 1000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const totalMinutes = Math.ceil(diffMs / 60000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+async function fetchShareLinksList(signal?: AbortSignal): Promise<ShareLinkRecord[] | null> {
+  try {
+    const res = await fetch(serverUrl('/api/share-links'), {
+      headers: getAuthHeaders({ Accept: 'application/json' }),
+      signal,
+    });
+    if (!res.ok || signal?.aborted) return null;
+    const data = (await res.json()) as { links?: ShareLinkRecord[] };
+    return Array.isArray(data.links) ? data.links : null;
+  } catch (err: unknown) {
+    if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+      return null;
+    }
+    return null;
+  }
+}
+
+export function useShareLinks(enabled = true) {
+  const [links, setLinks] = useState<ShareLinkRecord[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const refresh = useCallback(async () => {
+    if (!enabled) return;
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const next = await fetchShareLinksList(controller.signal);
+      if (next && !controller.signal.aborted) {
+        setLinks(next);
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const initialController = new AbortController();
+    void fetchShareLinksList(initialController.signal).then((next) => {
+      if (next && !initialController.signal.aborted) {
+        setLinks(next);
+      }
+    });
+
+    const handleSync = () => {
+      void refresh();
+    };
+
+    window.addEventListener('airbridge_share_links_updated', handleSync);
+    window.addEventListener('airbridge_file_deleted', handleSync);
+    return () => {
+      initialController.abort();
+      window.removeEventListener('airbridge_share_links_updated', handleSync);
+      window.removeEventListener('airbridge_file_deleted', handleSync);
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+    };
+  }, [enabled, refresh]);
+
+  const revokeLink = useCallback(async (id: string): Promise<boolean> => {
+    try {
+      const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok) return false;
+      setLinks((prev) => prev.filter((item) => item.id !== id));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const linksByPath = useMemo(() => {
+    const map = new Map<string, ShareLinkRecord[]>();
+    for (const item of links) {
+      const key = normalizeShareRelPath(item.path);
+      const list = map.get(key);
+      if (list) {
+        list.push(item);
+      } else {
+        map.set(key, [item]);
+      }
+    }
+    return map;
+  }, [links]);
+
+  const activeLinkPaths = useMemo(() => new Set(linksByPath.keys()), [linksByPath]);
+
+  return {
+    links,
+    linksByPath,
+    activeLinkPaths,
+    refresh,
+    revokeLink,
+  };
+}

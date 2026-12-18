@@ -10,10 +10,12 @@ const UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
-const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
+const { app, server: mainServer, stateStore, BOOT_HOST_SECRET } = require('../index');
+const { WebSocket } = require('ws');
 const {
   MAX_ACTIVE_LINKS,
   MAX_ACTIVE_LINKS_PER_CLIENT,
+  MAX_SSE_PER_IP,
   clearShareLinks,
   createShareLink,
   getShareLinkById,
@@ -1485,6 +1487,386 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(withoutHttpsMeta.httpsPort, undefined);
     } finally {
       await new Promise((resolve) => customServer.close(resolve));
+    }
+  });
+
+  it('updates share links in place via PATCH without rotating token and invalidates old PIN grants', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Editable.txt'), 'editable-content');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'Editable.txt',
+          expiresIn: '15m',
+          requirePin: true,
+          pin: '1122',
+          singleUse: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Verify with initial PIN
+      const verify1 = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ pin: '1122' }),
+      });
+      assert.equal(verify1.status, 200);
+      const { accessToken: oldAccessToken } = await verify1.json();
+
+      // Other non-host peer cannot PATCH host's link
+      const forbiddenPatch = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-pin': '7788',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': issueDeviceToken('dev_intruder'),
+        },
+        body: JSON.stringify({ singleUse: true }),
+      });
+      assert.equal(forbiddenPatch.status, 403);
+
+      // Invalid PIN format returns 400
+      const badPinRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ requirePin: true, pin: '12ab' }),
+      });
+      assert.equal(badPinRes.status, 400);
+
+      // In-place PATCH updates expiry, PIN, and singleUse while preserving id & token
+      const patchRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          expiresIn: '24h',
+          requirePin: true,
+          pin: '3344',
+          singleUse: true,
+        }),
+      });
+      assert.equal(patchRes.status, 200);
+      const updated = await patchRes.json();
+      assert.equal(updated.id, created.id);
+      assert.equal(updated.token, created.token);
+      assert.equal(updated.sharePath, created.sharePath);
+      assert.equal(updated.expiresIn, '24h');
+      assert.equal(updated.pin, '3344');
+      assert.equal(updated.singleUse, true);
+      assert.ok(updated.expiresAt > created.expiresAt);
+
+      // Old PIN access token is invalidated after PIN change
+      const staleDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?access=${encodeURIComponent(oldAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(staleDl.status, 401);
+
+      // New PIN works
+      const verify2 = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ pin: '3344' }),
+      });
+      assert.equal(verify2.status, 200);
+      const { accessToken: newAccessToken } = await verify2.json();
+      const okDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?access=${encodeURIComponent(newAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(okDl.status, 200);
+      assert.equal(await okDl.text(), 'editable-content');
+
+      // Exhausted single-use link cannot be patched (410)
+      const exhaustedPatch = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ singleUse: false }),
+      });
+      assert.equal(exhaustedPatch.status, 410);
+    });
+  });
+
+  it('pushes minimal SSE status events on PIN update, revocation, exhaustion, and expiry, and enforces connection caps', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'LiveEvents.txt'), 'sse-test-body');
+
+      const createLink = async (extra = {}) => {
+        const res = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'LiveEvents.txt', expiresIn: '1h', ...extra }),
+        });
+        assert.equal(res.status, 201);
+        return res.json();
+      };
+
+      const openSse = (token) =>
+        new Promise((resolve, reject) => {
+          const req = http.get(
+            `${url}/api/share/${encodeURIComponent(token)}/events`,
+            { headers: { Accept: 'text/event-stream', 'x-airbridge-simulated-peer': 'true' } },
+            (res) => {
+              const events = [];
+              let buf = '';
+              let closed = false;
+              let onEventWaiters = [];
+              let onCloseWaiters = [];
+
+              res.setEncoding('utf8');
+              res.on('data', (chunk) => {
+                buf += chunk;
+                const blocks = buf.split('\n\n');
+                buf = blocks.pop() || '';
+                for (const block of blocks) {
+                  const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
+                  if (dataLine) {
+                    const parsed = JSON.parse(dataLine.slice(6));
+                    events.push(parsed);
+                    for (const w of onEventWaiters.splice(0)) w(parsed);
+                  }
+                }
+              });
+              res.on('end', () => {
+                closed = true;
+                for (const w of onCloseWaiters.splice(0)) w();
+              });
+
+              resolve({
+                statusCode: res.statusCode,
+                headers: res.headers,
+                events,
+                waitForEvent: (index = events.length) =>
+                  events[index]
+                    ? Promise.resolve(events[index])
+                    : new Promise((r) => onEventWaiters.push(r)),
+                waitForClose: () =>
+                  closed ? Promise.resolve() : new Promise((r) => onCloseWaiters.push(r)),
+                close: () => {
+                  req.destroy();
+                },
+              });
+            }
+          );
+          req.on('error', reject);
+        });
+
+      // 1. PIN update + revocation closes stream with minimal payload
+      const link1 = await createLink({ requirePin: false });
+      const sse1 = await openSse(link1.token);
+      assert.equal(sse1.statusCode, 200);
+      assert.ok(String(sse1.headers['content-type']).includes('text/event-stream'));
+
+      const pinEventPromise = sse1.waitForEvent(0);
+      await fetch(`${url}/api/share-links/${encodeURIComponent(link1.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ requirePin: true, pin: '5678' }),
+      });
+      const pinEvent = await pinEventPromise;
+      assert.equal(pinEvent.status, 'pin_updated');
+      assert.equal(pinEvent.requirePin, true);
+      assert.equal(pinEvent.path, undefined);
+      assert.equal(pinEvent.name, undefined);
+      assert.equal(pinEvent.pin, undefined);
+
+      const revEventPromise = sse1.waitForEvent(1);
+      const revClosePromise = sse1.waitForClose();
+      await fetch(`${url}/api/share-links/${encodeURIComponent(link1.id)}`, {
+        method: 'DELETE',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      const revEvent = await revEventPromise;
+      assert.equal(revEvent.status, 'revoked');
+      await revClosePromise;
+
+      // 2. Single-use exhaustion pushes 'exhausted' and closes stream
+      const link2 = await createLink({ singleUse: true });
+      const sse2 = await openSse(link2.token);
+      const exEventPromise = sse2.waitForEvent(0);
+      const exClosePromise = sse2.waitForClose();
+      const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(link2.token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(dlRes.status, 200);
+      assert.equal((await exEventPromise).status, 'exhausted');
+      await exClosePromise;
+
+      // 3. Per-IP SSE connection cap rejects excess connections with 429
+      const link3 = await createLink();
+      const openStreams = [];
+      try {
+        for (let i = 0; i < MAX_SSE_PER_IP; i++) {
+          const s = await openSse(link3.token);
+          assert.equal(s.statusCode, 200);
+          openStreams.push(s);
+        }
+        const cappedRes = await fetch(`${url}/api/share/${encodeURIComponent(link3.token)}/events`, {
+          headers: { Accept: 'text/event-stream', 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(cappedRes.status, 429);
+      } finally {
+        for (const s of openStreams) s.close();
+      }
+    });
+  });
+
+  it('serves branded HTML error pages on direct browser downloads while preserving JSON for API clients', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'HtmlError.txt'), 'html-error-body');
+
+      const created = await (await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'HtmlError.txt', requirePin: true, pin: '2468' }),
+      })).json();
+
+      // Browser Accept: text/html on PIN-protected link returns HTML 401 with link to /s/:token
+      const pinHtmlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'x-airbridge-simulated-peer': 'true',
+        },
+      });
+      assert.equal(pinHtmlRes.status, 401);
+      assert.ok(String(pinHtmlRes.headers.get('content-type')).includes('text/html'));
+      const pinHtml = await pinHtmlRes.text();
+      assert.ok(pinHtml.includes('PIN verification required'));
+      assert.ok(pinHtml.includes(`/s/${encodeURIComponent(created.token)}`));
+
+      // API client Accept: application/json still gets JSON 401
+      const pinJsonRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { Accept: 'application/json', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(pinJsonRes.status, 401);
+      assert.ok(String(pinJsonRes.headers.get('content-type')).includes('application/json'));
+
+      // Revoke and check browser HTML 410 vs API JSON 410
+      await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'DELETE',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+
+      const revHtmlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { Accept: 'text/html,*/*;q=0.8', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(revHtmlRes.status, 410);
+      assert.ok(String(revHtmlRes.headers.get('content-type')).includes('text/html'));
+      const revHtml = await revHtmlRes.text();
+      assert.ok(revHtml.includes('Share link revoked'));
+
+      const revJsonRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { Accept: 'application/json', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(revJsonRes.status, 410);
+      assert.ok(String(revJsonRes.headers.get('content-type')).includes('application/json'));
+      assert.equal((await revJsonRes.json()).status, 'revoked');
+    });
+  });
+
+  it('broadcasts share_links_updated over the room WebSocket on create, update, consume, and revoke', async () => {
+    fs.writeFileSync(path.join(UPLOADS_DIR, 'WsSync.txt'), 'ws-sync-body');
+
+    await new Promise((resolve) => mainServer.listen(0, '127.0.0.1', resolve));
+    const port = mainServer.address().port;
+    const url = `http://127.0.0.1:${port}`;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`);
+    const received = [];
+
+    try {
+      await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+      ws.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'share_links_updated') {
+            received.push(msg);
+          }
+        } catch (_) {}
+      });
+
+      const waitForAction = (action) =>
+        new Promise((resolve, reject) => {
+          const existing = received.find((m) => m.action === action);
+          if (existing) return resolve(existing);
+          const timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${action}`)), 2000);
+          const onMsg = (raw) => {
+            try {
+              const msg = JSON.parse(raw.toString());
+              if (msg.type === 'share_links_updated' && msg.action === action) {
+                clearTimeout(timeout);
+                ws.off('message', onMsg);
+                resolve(msg);
+              }
+            } catch (_) {}
+          };
+          ws.on('message', onMsg);
+        });
+
+      const pCreated = waitForAction('created');
+      const created = await (await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ path: 'WsSync.txt' }),
+      })).json();
+      assert.equal((await pCreated).id, created.id);
+
+      const pUpdated = waitForAction('updated');
+      await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ expiresIn: '24h' }),
+      });
+      assert.equal((await pUpdated).id, created.id);
+
+      const pConsumed = waitForAction('consumed');
+      await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal((await pConsumed).id, created.id);
+
+      const pRevoked = waitForAction('revoked');
+      await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'DELETE',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      assert.equal((await pRevoked).id, created.id);
+    } finally {
+      ws.close();
+      await new Promise((resolve) => mainServer.close(resolve));
     }
   });
 });

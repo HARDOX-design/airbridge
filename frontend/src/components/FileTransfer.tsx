@@ -36,9 +36,11 @@ import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal } from './FilePreviewModal';
 import { isPreviewableFile } from '../utils/filePreview';
 import type { ShareLinkTarget } from './ShareLinkModal';
+import { useShareLinks, normalizeShareRelPath } from '../hooks/useShareLinks';
 
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
+const ActiveLinksDrawer = lazy(() => import('./ActiveLinksDrawer').then((m) => ({ default: m.ActiveLinksDrawer })));
 import { InteractiveSurface } from './InteractiveSurface';
 import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
 import {
@@ -111,6 +113,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   showToast,
 }) => {
   const { enqueueDownload, getActiveDownloadForKey } = useTransferManager();
+  const { links: activeShareLinks, activeLinkPaths, revokeLink } = useShareLinks();
+  const [isActiveLinksOpen, setIsActiveLinksOpen] = useState(false);
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [localDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
@@ -593,6 +597,35 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setIsActiveLinksOpen((prev) => !prev)}
+            aria-expanded={isActiveLinksOpen}
+            className="apple-press inline-flex items-center gap-2 h-8 px-3 rounded-full text-xs font-semibold transition-colors"
+            style={
+              activeShareLinks.length > 0 || isActiveLinksOpen
+                ? {
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                    border: '1px solid var(--accent)',
+                  }
+                : {
+                    background: 'var(--surface-alt)',
+                    color: 'var(--text-secondary)',
+                    border: '1px solid var(--border)',
+                  }
+            }
+            title="Manage active share links"
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                activeShareLinks.length > 0 ? 'bg-emerald-500' : 'bg-zinc-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Active Links ({activeShareLinks.length})</span>
+          </button>
+
           {(isMac || isWindows || serverInfo?.isWindows) && (
             <button
               onClick={() => handleOpenInFinder()}
@@ -906,6 +939,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onPreviewFile={setPreviewFile}
             onDecryptFile={openDecryptModal}
             onShareFile={(target) => setShareTarget(target)}
+            activeLinkPaths={activeLinkPaths}
           />
         </Suspense>
       ) : filteredFiles.length === 0 ? (
@@ -1104,24 +1138,46 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShareTarget({
-                          relPath: file.name,
-                          name: file.name,
-                          size: file.size,
-                          isDirectory,
-                          fileCount: file.fileCount,
-                        })
-                      }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${file.name} via Link`}
-                    >
-                      <Link2 className="w-4 h-4" />
-                    </button>
+                    {(() => {
+                      const hasActiveLink = activeLinkPaths.has(normalizeShareRelPath(file.name));
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShareTarget({
+                              relPath: file.name,
+                              name: file.name,
+                              size: file.size,
+                              isDirectory,
+                              fileCount: file.fileCount,
+                            })
+                          }
+                          className="apple-press relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                          style={
+                            hasActiveLink
+                              ? {
+                                  background: 'var(--accent-soft)',
+                                  color: 'var(--accent)',
+                                }
+                              : { color: 'var(--text-secondary)' }
+                          }
+                          title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
+                          aria-label={
+                            hasActiveLink
+                              ? `Manage active share link for ${file.name}`
+                              : `Share ${file.name} via Link`
+                          }
+                        >
+                          <Link2 className="w-4 h-4" />
+                          {hasActiveLink && (
+                            <span
+                              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      );
+                    })()}
 
                     {isEncrypted && (
                       <div className="relative" data-encrypted-menu>
@@ -1441,24 +1497,46 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         <Eye className="w-4 h-4" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShareTarget({
-                          relPath: file.name,
-                          name: file.name,
-                          size: file.size,
-                          isDirectory,
-                          fileCount: file.fileCount,
-                        })
-                      }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${file.name} via Link`}
-                    >
-                      <Link2 className="w-4 h-4" />
-                    </button>
+                    {(() => {
+                      const hasActiveLink = activeLinkPaths.has(normalizeShareRelPath(file.name));
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShareTarget({
+                              relPath: file.name,
+                              name: file.name,
+                              size: file.size,
+                              isDirectory,
+                              fileCount: file.fileCount,
+                            })
+                          }
+                          className="apple-press relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                          style={
+                            hasActiveLink
+                              ? {
+                                  background: 'var(--accent-soft)',
+                                  color: 'var(--accent)',
+                                }
+                              : { color: 'var(--text-secondary)' }
+                          }
+                          title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
+                          aria-label={
+                            hasActiveLink
+                              ? `Manage active share link for ${file.name}`
+                              : `Share ${file.name} via Link`
+                          }
+                        >
+                          <Link2 className="w-4 h-4" />
+                          {hasActiveLink && (
+                            <span
+                              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      );
+                    })()}
                     <button
                       onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
@@ -1493,6 +1571,27 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           />
         </Suspense>
       )}
+
+      <Suspense fallback={null}>
+        <ActiveLinksDrawer
+          isOpen={isActiveLinksOpen}
+          onClose={() => setIsActiveLinksOpen(false)}
+          links={activeShareLinks}
+          serverInfo={serverInfo}
+          onEditLink={(item) => {
+            setIsActiveLinksOpen(false);
+            setShareTarget({
+              relPath: item.path,
+              name: item.name,
+              size: item.size,
+              isDirectory: item.isDirectory,
+              fileCount: item.fileCount ?? undefined,
+            });
+          }}
+          onRevokeLink={revokeLink}
+          showToast={showToast}
+        />
+      </Suspense>
 
       <ConfirmModal
         isOpen={!!deleteTarget}

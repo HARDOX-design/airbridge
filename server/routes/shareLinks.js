@@ -19,6 +19,7 @@ const {
 const {
   normalizeCanonicalRelPath,
   createShareLink,
+  updateShareLink,
   resolveShareToken,
   verifyShareLinkPin,
   issueSharePinAccessToken,
@@ -27,6 +28,10 @@ const {
   revokeShareLink,
   listShareLinks,
   serializeShareLinkForOwner,
+  emitShareLinksChanged,
+  subscribeShareLinkSse,
+  notifyShareLinkSubscribers,
+  writeSseStatusEvent,
 } = require('../security/shareLinks');
 
 function isRestrictedTargetedMeta(targetInfo) {
@@ -35,6 +40,192 @@ function isRestrictedTargetedMeta(targetInfo) {
   const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
   const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
   return hasRecipients || hasMaxDownloads || hasExpiresAt;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function wantsHtmlResponse(req) {
+  if (!req || req.method !== 'GET') return false;
+  const accept = String(req.headers?.accept || '').toLowerCase();
+  return accept.includes('text/html');
+}
+
+function getShareErrorHeading(status) {
+  switch (status) {
+    case 'revoked':
+      return 'Share link revoked';
+    case 'expired':
+      return 'Share link expired';
+    case 'exhausted':
+      return 'Download limit reached';
+    case 'unavailable':
+      return 'Item no longer available';
+    case 'pin_required':
+      return 'PIN verification required';
+    case 'not_found':
+      return 'Share link not found';
+    default:
+      return 'Unable to download item';
+  }
+}
+
+function renderShareErrorHtml({ status, message, token }) {
+  const heading = getShareErrorHeading(status);
+  const rawMessage = String(message || 'This share link is no longer active').replace(/\.+$/, '');
+  const guidance = status === 'pin_required'
+    ? 'Open the share page to enter the 4-digit PIN and start your download.'
+    : 'Ask the sender to generate a new share link if you still need this item.';
+  const actionMarkup = status === 'pin_required' && token
+    ? `<a class="btn" href="/s/${encodeURIComponent(token)}">Enter PIN to download</a>`
+    : '';
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(heading)} - AirBridge</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f9f9fb;
+    --card: #ffffff;
+    --border: #e5e7eb;
+    --text: #111827;
+    --muted: #4b5563;
+    --danger-bg: rgba(225, 29, 72, 0.08);
+    --danger-border: rgba(225, 29, 72, 0.22);
+    --danger-text: #be123c;
+    --btn-bg: #111827;
+    --btn-text: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111113;
+      --card: #18181b;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --danger-bg: rgba(244, 63, 94, 0.12);
+      --danger-border: rgba(244, 63, 94, 0.28);
+      --danger-text: #fb7185;
+      --btn-bg: #fafafa;
+      --btn-text: #111113;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 20px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 9999px;
+    background: var(--btn-bg);
+    color: var(--btn-text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 36px 24px;
+    text-align: center;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+  }
+  .icon {
+    width: 48px;
+    height: 48px;
+    margin: 0 auto 16px;
+    border-radius: 14px;
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: var(--danger-text);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  h1 {
+    margin: 0 0 10px;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  p {
+    margin: 0 auto;
+    max-width: 320px;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--muted);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 20px;
+    padding: 10px 18px;
+    border-radius: 10px;
+    background: var(--btn-bg);
+    color: var(--btn-text);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .footer {
+    margin-top: 18px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+    </span>
+    <span>AirBridge</span>
+  </div>
+  <main class="card" role="main">
+    <div class="icon" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+    </div>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(rawMessage)}. ${escapeHtml(guidance)}</p>
+    ${actionMarkup}
+  </main>
+  <p class="footer">Direct local network transfer</p>
+</body>
+</html>`;
 }
 
 async function resolveDirectoryStatsAsync(
@@ -315,6 +506,13 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
       detail: `Created scoped share link for ${resolved.relPath.slice(0, 80)}`,
     });
 
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'created',
+      id: link.id,
+      path: link.relPath,
+    });
+
     return res.status(201).json(serializeShareLinkForOwner(link));
   });
 
@@ -327,6 +525,70 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
 
     const links = listShareLinks({ relPath: filterPath, isHost, deviceId });
     return res.json({ links });
+  });
+
+  // Update a share link in place without rotating its token
+  router.patch('/:id', (req, res) => {
+    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    const deviceId = getClientDeviceId(req);
+    const body = req.body || {};
+
+    const result = updateShareLink(
+      req.params.id,
+      {
+        expiresIn: body.expiresIn,
+        requirePin: body.requirePin,
+        pin: body.pin,
+        regeneratePin: Boolean(body.regeneratePin),
+        singleUse: body.singleUse,
+      },
+      { isHost, deviceId }
+    );
+
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+
+    const { link, pinChanged, expiryChanged, singleUseChanged } = result;
+
+    recordSecurityEvent('share_link_updated', {
+      ip: getNormalizedRemoteAddress(req),
+      detail: `Updated scoped share link ${link.id}`,
+    });
+
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'updated',
+      id: link.id,
+      path: link.relPath,
+    });
+
+    if (pinChanged) {
+      notifyShareLinkSubscribers(
+        link.id,
+        {
+          status: 'pin_updated',
+          requirePin: Boolean(link.requirePin),
+          expiresAt: link.expiresAt,
+          singleUse: Boolean(link.singleUse),
+        },
+        { nextExpiresAt: expiryChanged ? link.expiresAt : null }
+      );
+    } else if (expiryChanged || singleUseChanged) {
+      notifyShareLinkSubscribers(
+        link.id,
+        {
+          status: 'updated',
+          requirePin: Boolean(link.requirePin),
+          expiresAt: link.expiresAt,
+          singleUse: Boolean(link.singleUse),
+        },
+        { nextExpiresAt: expiryChanged ? link.expiresAt : null }
+      );
+    }
+
+    return res.json(serializeShareLinkForOwner(link));
   });
 
   // Revoke a share link by ID
@@ -345,6 +607,13 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
       detail: `Revoked scoped share link ${result.link.id}`,
     });
 
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'revoked',
+      id: result.link.id,
+      path: result.link.relPath,
+    });
+
     return res.json({ success: true, id: result.link.id });
   });
 
@@ -353,10 +622,13 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore, getDirector
 
 function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveScopedFile, streamScopedFolderZip, getDirectoryStatsAsync, getHttpsPort }) {
   const router = express.Router();
+  const verifyPinStore = new rateLimit.MemoryStore();
+  createShareLinkRateLimitStores.add(verifyPinStore);
 
   const verifyPinLimiter = rateLimit({
     windowMs: 60 * 1000,
     limit: 20,
+    store: verifyPinStore,
     standardHeaders: true,
     legacyHeaders: false,
     validate: { trustProxy: false },
@@ -434,7 +706,7 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveSco
 
     const clientIp = getNormalizedRemoteAddress(req);
     const pinAccess = extractSharePinAccess(req, link.id);
-    const verified = !link.requirePin || verifySharePinAccessToken(pinAccess, link.id, clientIp);
+    const verified = !link.requirePin || verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion);
     const rawHttpsPort = typeof getHttpsPort === 'function' ? Number(getHttpsPort(req)) : null;
     const httpsPort = Number.isInteger(rawHttpsPort) && rawHttpsPort > 0 && rawHttpsPort <= 65535
       ? rawHttpsPort
@@ -452,6 +724,67 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveSco
       verified,
       ...(httpsPort ? { httpsPort } : {}),
     });
+  });
+
+  // Public SSE endpoint pushing minimal lifecycle status updates to open guest pages
+  router.get('/:token/events', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    const acceptsSse = String(req.headers?.accept || '').toLowerCase().includes('text/event-stream');
+
+    const resolvedToken = resolveShareToken(req.params.token);
+    if (!resolvedToken.ok) {
+      if (resolvedToken.httpStatus === 410 && acceptsSse) {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        writeSseStatusEvent(res, { status: resolvedToken.status });
+        return res.end();
+      }
+      return res.status(resolvedToken.httpStatus).json({
+        error: resolvedToken.error,
+        status: resolvedToken.status,
+      });
+    }
+
+    const { link } = resolvedToken;
+    const live = await validateLiveTarget(link, req);
+    if (!live.ok) {
+      if (acceptsSse) {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        writeSseStatusEvent(res, { status: live.status });
+        return res.end();
+      }
+      return res.status(live.httpStatus).json({
+        error: live.error,
+        status: live.status,
+      });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    const sub = subscribeShareLinkSse(link, clientIp, res);
+    if (!sub.ok) {
+      return res.status(sub.status).json({ error: sub.error });
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+    if (typeof res.flush === 'function') {
+      res.flush();
+    }
+
+    const cleanup = () => sub.unsubscribe();
+    req.on('close', cleanup);
+    res.on('close', cleanup);
   });
 
   // Public PIN verification endpoint with per-IP, per-link rate limiting & lockout matching office.js
@@ -522,6 +855,32 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveSco
     });
   });
 
+  const sendDownloadError = (req, res, { httpStatus, status, error, requirePin = false }) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    if (wantsHtmlResponse(req)) {
+      return res
+        .status(httpStatus)
+        .type('html')
+        .send(
+          renderShareErrorHtml({
+            status: requirePin ? 'pin_required' : status,
+            message: error,
+            token: req.params.token,
+          })
+        );
+    }
+    if (requirePin) {
+      return res.status(httpStatus).json({
+        error,
+        requirePin: true,
+      });
+    }
+    return res.status(httpStatus).json({
+      error,
+      status,
+    });
+  };
+
   // Public scoped download endpoint (reuses ranged file streamer & folder ZIP streamer)
   const handleScopedDownload = async (req, res) => {
     const resolvedToken = resolveShareToken(req.params.token, {
@@ -529,36 +888,62 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveSco
       req,
     });
     if (!resolvedToken.ok) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
+      return sendDownloadError(req, res, {
+        httpStatus: resolvedToken.httpStatus,
         status: resolvedToken.status,
+        error: resolvedToken.error,
       });
     }
 
     const { link } = resolvedToken;
     const live = await validateLiveTarget(link, req);
     if (!live.ok) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-      return res.status(live.httpStatus).json({
-        error: live.error,
+      return sendDownloadError(req, res, {
+        httpStatus: live.httpStatus,
         status: live.status,
+        error: live.error,
       });
     }
 
     if (link.requirePin) {
       const clientIp = getNormalizedRemoteAddress(req);
       const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp)) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-        return res.status(401).json({
+      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
+        return sendDownloadError(req, res, {
+          httpStatus: 401,
+          status: 'pin_required',
           error: 'PIN verification required',
           requirePin: true,
         });
       }
     }
 
-    const onConsumeDownload = (request, rangeInfo) => consumeShareDownload(request, link, rangeInfo);
+    const onConsumeDownload = (request, rangeInfo) => {
+      const allowed = consumeShareDownload(request, link, rangeInfo);
+      if (!allowed) {
+        if (wantsHtmlResponse(request)) {
+          sendDownloadError(request, res, {
+            httpStatus: 410,
+            status: 'exhausted',
+            error: 'This single-use share link has already been downloaded',
+          });
+        }
+        return false;
+      }
+      if (request && request.method !== 'HEAD') {
+        emitShareLinksChanged({
+          type: 'share_links_updated',
+          action: 'consumed',
+          id: link.id,
+          path: link.relPath,
+          downloadCount: link.downloadCount,
+        });
+        if (link.singleUse && link.downloadCount >= 1) {
+          notifyShareLinkSubscribers(link.id, { status: 'exhausted' }, { close: true });
+        }
+      }
+      return true;
+    };
 
     if (link.isDirectory) {
       return streamScopedFolderZip(req, res, live.resolved.fullPath, link.name, { onConsumeDownload });

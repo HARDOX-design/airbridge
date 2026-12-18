@@ -2319,6 +2319,7 @@ function createFilesRouter(options) {
       if (typeof onConsumeDownload === 'function') {
         const allowed = onConsumeDownload(req, parsedRange);
         if (allowed === false) {
+          if (res.headersSent) return;
           return res.status(410).json({ error: 'This single-use share link has already been downloaded', status: 'exhausted' });
         }
       } else if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, parsedRange)) {
@@ -2559,6 +2560,7 @@ function createFilesRouter(options) {
       if (typeof onConsumeDownload === 'function') {
         const allowed = onConsumeDownload(req, rangeInfo);
         if (allowed === false) {
+          if (res.headersSent) return;
           return res.status(410).json({ error: 'This single-use share link has already been downloaded', status: 'exhausted' });
         }
       } else if (permitted !== null && req.method !== 'HEAD') {
