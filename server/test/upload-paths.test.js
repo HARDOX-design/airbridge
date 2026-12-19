@@ -11,6 +11,7 @@ const {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  validateFilenameSegment,
 } = require('../lib/uploadPaths');
 
 const VAULT = path.resolve('/tmp/airbridge-test-vault');
@@ -533,6 +534,91 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       assert.equal(missingRes.relFromUploads, 'a/b/c/does-not-exist.txt');
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('validateFilenameSegment', () => {
+  it('accepts valid filenames including interior dots, spaces, unicode, and 255-character names', () => {
+    const validNames = [
+      'report.pdf',
+      'archive.tar.gz',
+      'Q4 Roadmap (final).docx',
+      'resume_2026-v2.txt',
+      '日本語ファイル.png',
+      'console.log',
+      'aux_file.txt',
+      'a'.repeat(255),
+    ];
+    for (const name of validNames) {
+      const res = validateFilenameSegment(name);
+      assert.deepEqual(res, { ok: true, name }, `Expected ${JSON.stringify(name)} to be valid`);
+    }
+  });
+
+  it('trims surrounding whitespace only when trim option is enabled', () => {
+    const untrimmedTrailingSpace = validateFilenameSegment('report.txt ');
+    assert.equal(untrimmedTrailingSpace.ok, false);
+
+    const trimmed = validateFilenameSegment('  report.txt  ', { trim: true });
+    assert.deepEqual(trimmed, { ok: true, name: 'report.txt' });
+
+    const trimmedTrailingDot = validateFilenameSegment('  report.txt.  ', { trim: true });
+    assert.equal(trimmedTrailingDot.ok, false);
+  });
+
+  it('rejects non-string, empty, and whitespace-only inputs', () => {
+    for (const bad of [null, undefined, 123, {}, [], '', '   ', '\t\n']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(typeof res.error, 'string');
+    }
+  });
+
+  it('rejects segments longer than 255 characters', () => {
+    const res = validateFilenameSegment('a'.repeat(256));
+    assert.equal(res.ok, false);
+  });
+
+  it('rejects path separators by default and honors rejectPathSeparators: false', () => {
+    for (const bad of ['sub/file.txt', 'sub\\file.txt', 'bad\0file.txt']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
+
+    const allowedSlash = validateFilenameSegment('sub/file.txt', { rejectPathSeparators: false });
+    assert.deepEqual(allowedSlash, { ok: true, name: 'sub/file.txt' });
+
+    // NUL is still rejected by ASCII control-character validation even when path separators are allowed
+    const stillRejectsNul = validateFilenameSegment('bad\0file.txt', { rejectPathSeparators: false });
+    assert.equal(stillRejectsNul.ok, false);
+  });
+
+  it('rejects ASCII control characters', () => {
+    for (const bad of ['bad\x00.txt', 'bad\x07.txt', 'bad\n.txt', 'bad\r.txt', 'bad\x1f.txt', 'bad\x7f.txt']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
+  });
+
+  it('rejects dot-prefixed names including . and ..', () => {
+    for (const bad of ['.', '..', '.env', '.gitignore', ' .secret']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
+  });
+
+  it('rejects trailing dots and spaces', () => {
+    for (const bad of ['file.', 'file.txt.', 'file ', 'file. ']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
+  });
+
+  it('rejects Windows reserved device names case-insensitively with or without extensions', () => {
+    for (const bad of ['CON', 'con', 'prn.txt', 'AUX.log', 'nul', 'COM1', 'com9.pdf', 'LPT1', 'lpt9.tar.gz']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
     }
   });
 });

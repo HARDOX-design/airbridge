@@ -451,6 +451,15 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       });
       assert.equal(sepRes.status, 400);
 
+      for (const badName of ['', '   ', 'a'.repeat(256), 'bad\x07name.txt', 'draft.', 'CON.txt', 'nul']) {
+        const badRes = await fetch(`${baseUrl}/api/files/rename`, {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ path: 'draft.txt', newName: badName }),
+        });
+        assert.equal(badRes.status, 400, `Expected 400 for rename newName=${JSON.stringify(badName)}`);
+      }
+
       const travRes = await fetch(`${baseUrl}/api/files/rename`, {
         method: 'POST',
         headers: hostHeaders({ 'Content-Type': 'application/json' }),
