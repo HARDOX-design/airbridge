@@ -4,11 +4,16 @@
 const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
-const { ensureServerRunning } = require('./lib/serverControl');
+const { ensureServerRunning, isLoopbackHost } = require('./lib/serverControl');
 const { collectUploadItems, uploadItems } = require('./lib/upload');
+const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
 const { readStdinText, pushClipboardText } = require('./lib/clipboard');
 const { sendDesktopNotification } = require('./lib/notify');
-const { installContextMenu, uninstallContextMenu } = require('./lib/contextMenu');
+const {
+  installContextMenu,
+  uninstallContextMenu,
+  getContextMenuStatus,
+} = require('./lib/contextMenu');
 
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes || 0} B`;
@@ -50,6 +55,53 @@ async function runCli(argv, io = {}) {
   }
 
   try {
+    if (parsed.command === 'context-menu') {
+      const action = parsed.contextMenuAction || 'status';
+      if (action === 'on' || action === 'enable' || action === 'install') {
+        const result = await installContextMenu({
+          platform: parsed.platform || undefined,
+          homeDir: io.homeDir || undefined,
+          appDataDir: io.appDataDir || undefined,
+          execFileImpl: io.execFileImpl || undefined,
+        });
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else {
+          stdout.write(`Installed ${result.label}:\n  ${result.path}\n`);
+        }
+        return 0;
+      }
+      if (action === 'off' || action === 'disable' || action === 'uninstall') {
+        const result = await uninstallContextMenu({
+          platform: parsed.platform || undefined,
+          homeDir: io.homeDir || undefined,
+          appDataDir: io.appDataDir || undefined,
+          execFileImpl: io.execFileImpl || undefined,
+        });
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else if (result.removed) {
+          stdout.write(`Removed context menu action:\n  ${result.path}\n`);
+        } else {
+          stdout.write(`No context menu action found at:\n  ${result.path}\n`);
+        }
+        return 0;
+      }
+      const status = await getContextMenuStatus({
+        platform: parsed.platform || undefined,
+        homeDir: io.homeDir || undefined,
+        appDataDir: io.appDataDir || undefined,
+      });
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+      } else {
+        stdout.write(
+          `Context menu (${status.platform}): ${status.installed ? 'enabled' : 'disabled'}\n  ${status.path}\n`
+        );
+      }
+      return 0;
+    }
+
     if (parsed.command === 'install-context-menu') {
       const result = await installContextMenu({
         platform: parsed.platform || undefined,
@@ -118,7 +170,10 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'send') {
-      const { items, skippedHidden } = await collectUploadItems(parsed.paths, cwd);
+      if (!Array.isArray(parsed.paths) || parsed.paths.length === 0) {
+        throw new Error('At least one file or folder path is required.');
+      }
+
       const serverState = await ensureServerRunning({
         baseUrl: parsed.baseUrl,
         host: parsed.host,
@@ -128,13 +183,47 @@ async function runCli(argv, io = {}) {
         env,
       });
 
-      const response = await uploadItems({
-        baseUrl: parsed.baseUrl,
-        items,
-        recipients: parsed.recipients,
-        sender: parsed.sender || undefined,
-        pin: parsed.pin,
-      });
+      const resolvedPaths = parsed.paths.map((rawPath) => path.resolve(cwd, rawPath));
+      const hostToken = isLoopbackHost(parsed.host)
+        ? readHostRuntimeToken(parsed.port, env)
+        : null;
+
+      let response = null;
+      let skippedHidden = [];
+
+      if (hostToken) {
+        try {
+          response = await stageLocalPaths({
+            baseUrl: parsed.baseUrl,
+            paths: resolvedPaths,
+            hostToken,
+            recipients: parsed.recipients,
+            sender: parsed.sender || undefined,
+          });
+          skippedHidden = Array.isArray(response && response.skippedHidden)
+            ? response.skippedHidden
+            : [];
+        } catch (stageErr) {
+          // Only fall back to multipart HTTP upload if the token file is stale (from a previous boot)
+          if (stageErr && stageErr.statusCode === 403 && /verified host token/i.test(stageErr.message)) {
+            response = null;
+          } else {
+            throw stageErr;
+          }
+        }
+      }
+
+      if (!response) {
+        const collected = await collectUploadItems(parsed.paths, cwd);
+        skippedHidden = collected.skippedHidden;
+        response = await uploadItems({
+          baseUrl: parsed.baseUrl,
+          items: collected.items,
+          recipients: parsed.recipients,
+          sender: parsed.sender || undefined,
+          pin: parsed.pin,
+        });
+      }
 
       const uploaded = Array.isArray(response && response.files) ? response.files : [];
       const totalBytes = uploaded.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
@@ -149,7 +238,8 @@ async function runCli(argv, io = {}) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
         }
-        stdout.write(`Uploaded ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${parsed.baseUrl}:\n`);
+        const verb = response && response.staged ? 'Staged' : 'Uploaded';
+        stdout.write(`${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${parsed.baseUrl}:\n`);
         for (const file of uploaded) {
           stdout.write(`  - ${file.relativePath || file.name} (${formatBytes(file.size)})\n`);
         }

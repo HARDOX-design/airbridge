@@ -3,9 +3,15 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
 
 const ACTION_NAME = 'Send with AirBridge';
 const SUPPORTED_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
+const WINDOWS_REGISTRY_KEYS = [
+  'HKCU\\Software\\Classes\\*\\shell\\SendWithAirBridge',
+  'HKCU\\Software\\Classes\\Directory\\shell\\SendWithAirBridge',
+];
+const THUNAR_ACTION_UID = 'airbridge-send';
 
 function escapeXml(value) {
   return String(value)
@@ -20,8 +26,27 @@ function escapePosixSingleQuoted(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+function escapeDesktopExecArg(value) {
+  const escaped = String(value).replace(/([\\"`$])/g, '\\$1');
+  return `"${escaped}"`;
+}
+
 function escapeVbsString(value) {
   return String(value).replace(/"/g, '""');
+}
+
+function runExecFile(execFileImpl, command, args) {
+  return new Promise((resolve, reject) => {
+    execFileImpl(command, args, { windowsHide: true, timeout: 10000 }, (err, stdout, stderr) => {
+      if (err) {
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+  });
 }
 
 function resolveTarget(options = {}) {
@@ -58,17 +83,36 @@ function resolveTarget(options = {}) {
       platform,
       targetDir: sendToDir,
       targetPath: launcherPath,
+      registryKeys: [...WINDOWS_REGISTRY_KEYS],
       nodePath,
       cliPath,
     };
   }
 
-  const scriptsDir = path.join(homeDir, '.local', 'share', 'nautilus', 'scripts');
+  const xdgDataHome = options.xdgDataHome
+    || (options.homeDir ? path.join(homeDir, '.local', 'share') : (process.env.XDG_DATA_HOME || path.join(homeDir, '.local', 'share')));
+  const xdgConfigHome = options.xdgConfigHome
+    || (options.homeDir ? path.join(homeDir, '.config') : (process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config')));
+
+  const scriptsDir = path.join(xdgDataHome, 'nautilus', 'scripts');
   const scriptPath = path.join(scriptsDir, ACTION_NAME);
+  const desktopAppsDir = path.join(xdgDataHome, 'applications');
+  const desktopFilePath = path.join(desktopAppsDir, 'airbridge-send.desktop');
+  const dolphinMenusDir = path.join(xdgDataHome, 'kio', 'servicemenus');
+  const dolphinServiceMenuPath = path.join(dolphinMenusDir, 'airbridge-send.desktop');
+  const thunarConfigDir = path.join(xdgConfigHome, 'Thunar');
+  const thunarUcaPath = path.join(thunarConfigDir, 'uca.xml');
+
   return {
     platform,
     targetDir: scriptsDir,
     targetPath: scriptPath,
+    desktopAppsDir,
+    desktopFilePath,
+    dolphinMenusDir,
+    dolphinServiceMenuPath,
+    thunarConfigDir,
+    thunarUcaPath,
     nodePath,
     cliPath,
   };
@@ -243,6 +287,10 @@ function buildWindowsSendToVbs(nodePath, cliPath) {
   ].join('\r\n');
 }
 
+function buildWindowsRegistryCommand(launcherPath) {
+  return `wscript.exe //nologo "${launcherPath}" "%1"`;
+}
+
 function buildLinuxNautilusScript(nodePath, cliPath) {
   return [
     '#!/usr/bin/env sh',
@@ -260,6 +308,155 @@ function buildLinuxNautilusScript(nodePath, cliPath) {
     'fi',
     '',
   ].join('\n');
+}
+
+function buildLinuxDesktopEntry(nodePath, cliPath) {
+  const execLine = `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)} send --notify -- %F`;
+  return [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Version=1.0',
+    `Name=${ACTION_NAME}`,
+    'Comment=Send selected files or folders to nearby devices with AirBridge',
+    `Exec=${execLine}`,
+    'Terminal=false',
+    'NoDisplay=true',
+    'Categories=Network;FileTransfer;',
+    'MimeType=application/octet-stream;inode/directory;',
+    '',
+  ].join('\n');
+}
+
+function buildLinuxDolphinServiceMenu(nodePath, cliPath) {
+  const execLine = `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)} send --notify -- %F`;
+  return [
+    '[Desktop Entry]',
+    'Type=Service',
+    'MimeType=all/all;inode/directory;',
+    'Actions=SendWithAirBridge;',
+    'X-KDE-Priority=TopLevel',
+    '',
+    '[Desktop Action SendWithAirBridge]',
+    `Name=${ACTION_NAME}`,
+    'Icon=document-send',
+    `Exec=${execLine}`,
+    '',
+  ].join('\n');
+}
+
+function buildLinuxThunarActionXml(nodePath, cliPath) {
+  const command = `${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- %F`;
+  return [
+    '  <action>',
+    '    <icon>document-send</icon>',
+    `    <name>${escapeXml(ACTION_NAME)}</name>',`.replace("',", ''),
+    `    <unique-id>${THUNAR_ACTION_UID}</unique-id>`,
+    '    <command>' + escapeXml(command) + '</command>',
+    '    <description>Send selected files or folders with AirBridge</description>',
+    '    <patterns>*</patterns>',
+    '    <directories/>',
+    '    <audio-files/>',
+    '    <image-files/>',
+    '    <other-files/>',
+    '    <text-files/>',
+    '    <video-files/>',
+    '  </action>',
+  ].join('\n');
+}
+
+function removeAirBridgeFromThunarXml(xmlText) {
+  const marker = `<unique-id>${THUNAR_ACTION_UID}</unique-id>`;
+  let current = String(xmlText || '');
+  while (true) {
+    const uidIdx = current.indexOf(marker);
+    if (uidIdx === -1) break;
+    const actionStart = current.lastIndexOf('<action>', uidIdx);
+    const actionEndTag = '</action>';
+    const actionEnd = current.indexOf(actionEndTag, uidIdx);
+    if (actionStart === -1 || actionEnd === -1) break;
+    const lineStart = current.lastIndexOf('\n', actionStart);
+    const cutStart = lineStart === -1 ? actionStart : lineStart;
+    const cutEnd = actionEnd + actionEndTag.length;
+    current = current.slice(0, cutStart) + current.slice(cutEnd);
+  }
+  return current;
+}
+
+async function upsertLinuxThunarAction(ucaPath, nodePath, cliPath) {
+  const actionBlock = buildLinuxThunarActionXml(nodePath, cliPath);
+  let existing = null;
+  try {
+    existing = await fs.promises.readFile(ucaPath, 'utf8');
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  let nextXml;
+  if (existing && existing.includes('</actions>')) {
+    const cleaned = removeAirBridgeFromThunarXml(existing);
+    const closeIdx = cleaned.lastIndexOf('</actions>');
+    const before = cleaned.slice(0, closeIdx).replace(/\s*$/, '');
+    const after = cleaned.slice(closeIdx);
+    nextXml = `${before}\n${actionBlock}\n${after}`;
+  } else {
+    nextXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<actions>',
+      actionBlock,
+      '</actions>',
+      '',
+    ].join('\n');
+  }
+
+  await fs.promises.mkdir(path.dirname(ucaPath), { recursive: true });
+  await fs.promises.writeFile(ucaPath, nextXml, 'utf8');
+}
+
+async function removeLinuxThunarAction(ucaPath) {
+  let existing = null;
+  try {
+    existing = await fs.promises.readFile(ucaPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return false;
+    }
+    throw err;
+  }
+
+  if (!existing.includes(`<unique-id>${THUNAR_ACTION_UID}</unique-id>`)) {
+    return false;
+  }
+
+  const cleaned = removeAirBridgeFromThunarXml(existing);
+  if (!cleaned.includes('<action>')) {
+    await fs.promises.rm(ucaPath, { force: true });
+  } else {
+    await fs.promises.writeFile(ucaPath, cleaned, 'utf8');
+  }
+  return true;
+}
+
+async function registerWindowsRegistryVerbs(target, execFileImpl) {
+  const commandValue = buildWindowsRegistryCommand(target.targetPath);
+  for (const key of target.registryKeys) {
+    await runExecFile(execFileImpl, 'reg.exe', ['add', key, '/ve', '/d', ACTION_NAME, '/f']);
+    await runExecFile(execFileImpl, 'reg.exe', ['add', `${key}\\command`, '/ve', '/d', commandValue, '/f']);
+  }
+}
+
+async function unregisterWindowsRegistryVerbs(target, execFileImpl) {
+  let removedAny = false;
+  for (const key of target.registryKeys) {
+    try {
+      await runExecFile(execFileImpl, 'reg.exe', ['delete', key, '/f']);
+      removedAny = true;
+    } catch {
+      // Key may already be absent; ignore cleanly
+    }
+  }
+  return removedAny;
 }
 
 async function installContextMenu(options = {}) {
@@ -282,6 +479,7 @@ async function installContextMenu(options = {}) {
       installed: true,
       platform: target.platform,
       path: target.targetPath,
+      paths: [target.targetPath],
       label: 'macOS Finder Quick Action',
     };
   }
@@ -293,11 +491,22 @@ async function installContextMenu(options = {}) {
       buildWindowsSendToVbs(target.nodePath, target.cliPath),
       'utf8'
     );
+
+    const shouldRunRegistry = process.platform === 'win32' || typeof options.execFileImpl === 'function';
+    let registryApplied = false;
+    if (shouldRunRegistry) {
+      await registerWindowsRegistryVerbs(target, options.execFileImpl || execFile);
+      registryApplied = true;
+    }
+
     return {
       installed: true,
       platform: target.platform,
       path: target.targetPath,
-      label: 'Windows Explorer SendTo launcher',
+      paths: [target.targetPath],
+      registryKeys: target.registryKeys,
+      registryApplied,
+      label: 'Windows Explorer context menu (HKCU) & SendTo launcher',
     };
   }
 
@@ -308,30 +517,163 @@ async function installContextMenu(options = {}) {
     { encoding: 'utf8', mode: 0o755 }
   );
   await fs.promises.chmod(target.targetPath, 0o755);
+
+  await fs.promises.mkdir(target.desktopAppsDir, { recursive: true });
+  await fs.promises.writeFile(
+    target.desktopFilePath,
+    buildLinuxDesktopEntry(target.nodePath, target.cliPath),
+    'utf8'
+  );
+
+  await fs.promises.mkdir(target.dolphinMenusDir, { recursive: true });
+  await fs.promises.writeFile(
+    target.dolphinServiceMenuPath,
+    buildLinuxDolphinServiceMenu(target.nodePath, target.cliPath),
+    'utf8'
+  );
+
+  await upsertLinuxThunarAction(target.thunarUcaPath, target.nodePath, target.cliPath);
+
   return {
     installed: true,
     platform: target.platform,
     path: target.targetPath,
-    label: 'Linux Nautilus script',
+    paths: [
+      target.targetPath,
+      target.desktopFilePath,
+      target.dolphinServiceMenuPath,
+      target.thunarUcaPath,
+    ],
+    label: 'Linux file-manager actions (Nautilus, Dolphin, Thunar, .desktop)',
   };
+}
+
+async function removeIfExists(filePath) {
+  try {
+    await fs.promises.lstat(filePath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    throw err;
+  }
+  await fs.promises.rm(filePath, { recursive: true, force: true });
+  return true;
 }
 
 async function uninstallContextMenu(options = {}) {
   const target = resolveTarget(options);
-  const existed = fs.existsSync(target.targetPath);
-  if (existed) {
-    await fs.promises.rm(target.targetPath, { recursive: true, force: true });
+
+  if (target.platform === 'darwin') {
+    const removed = await removeIfExists(target.targetPath);
+    return {
+      removed,
+      platform: target.platform,
+      path: target.targetPath,
+      paths: [target.targetPath],
+    };
   }
+
+  if (target.platform === 'win32') {
+    const removedLauncher = await removeIfExists(target.targetPath);
+    const shouldRunRegistry = process.platform === 'win32' || typeof options.execFileImpl === 'function';
+    let removedRegistry = false;
+    if (shouldRunRegistry) {
+      removedRegistry = await unregisterWindowsRegistryVerbs(target, options.execFileImpl || execFile);
+    }
+    return {
+      removed: removedLauncher || removedRegistry,
+      platform: target.platform,
+      path: target.targetPath,
+      paths: [target.targetPath],
+      registryKeys: target.registryKeys,
+      registryRemoved: removedRegistry,
+    };
+  }
+
+  const removedNautilus = await removeIfExists(target.targetPath);
+  const removedDesktop = await removeIfExists(target.desktopFilePath);
+  const removedDolphin = await removeIfExists(target.dolphinServiceMenuPath);
+  const removedThunar = await removeLinuxThunarAction(target.thunarUcaPath);
+
   return {
-    removed: existed,
+    removed: removedNautilus || removedDesktop || removedDolphin || removedThunar,
     platform: target.platform,
     path: target.targetPath,
+    paths: [
+      target.targetPath,
+      target.desktopFilePath,
+      target.dolphinServiceMenuPath,
+      target.thunarUcaPath,
+    ],
+  };
+}
+
+async function pathExists(filePath) {
+  try {
+    await fs.promises.lstat(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function getContextMenuStatus(options = {}) {
+  const target = resolveTarget(options);
+
+  if (target.platform === 'darwin') {
+    const installed = await pathExists(target.targetPath);
+    return {
+      installed,
+      platform: target.platform,
+      path: target.targetPath,
+      paths: [target.targetPath],
+    };
+  }
+
+  if (target.platform === 'win32') {
+    const installed = await pathExists(target.targetPath);
+    return {
+      installed,
+      platform: target.platform,
+      path: target.targetPath,
+      paths: [target.targetPath],
+      registryKeys: target.registryKeys,
+    };
+  }
+
+  const hasNautilus = await pathExists(target.targetPath);
+  const hasDesktop = await pathExists(target.desktopFilePath);
+  const hasDolphin = await pathExists(target.dolphinServiceMenuPath);
+  let hasThunar = false;
+  try {
+    const raw = await fs.promises.readFile(target.thunarUcaPath, 'utf8');
+    hasThunar = raw.includes(`<unique-id>${THUNAR_ACTION_UID}</unique-id>`);
+  } catch {}
+
+  return {
+    installed: hasNautilus || hasDesktop || hasDolphin || hasThunar,
+    platform: target.platform,
+    path: target.targetPath,
+    paths: [
+      target.targetPath,
+      target.desktopFilePath,
+      target.dolphinServiceMenuPath,
+      target.thunarUcaPath,
+    ],
+    details: {
+      nautilus: hasNautilus,
+      desktop: hasDesktop,
+      dolphin: hasDolphin,
+      thunar: hasThunar,
+    },
   };
 }
 
 module.exports = {
   ACTION_NAME,
+  WINDOWS_REGISTRY_KEYS,
+  THUNAR_ACTION_UID,
   resolveTarget,
   installContextMenu,
   uninstallContextMenu,
+  getContextMenuStatus,
 };

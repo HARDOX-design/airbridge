@@ -10,7 +10,7 @@ if /I "%~1"=="--help" (
     echo Usage: install-service-windows.bat [--no-context-menu]
     echo.
     echo Options:
-    echo   --no-context-menu  Skip registering the Windows Explorer SendTo action
+    echo   --no-context-menu  Skip registering the Windows Explorer context menu (HKCU) and SendTo action
     exit /b 0
 )
 shift
@@ -55,12 +55,12 @@ if "%INSTALL_CONTEXT_MENU%"=="1" (
     if exist "%SCRIPT_DIR%bin\airbridge.js" (
         node "%SCRIPT_DIR%bin\airbridge.js" install-context-menu
         if %ERRORLEVEL% neq 0 (
-            echo [WARN] Could not register Explorer SendTo action. You can retry with:
+            echo [WARN] Could not register Explorer context menu. You can retry with:
             echo   node "%SCRIPT_DIR%bin\airbridge.js" install-context-menu
         )
     )
 ) else (
-    echo [*] Skipped Windows Explorer SendTo registration (--no-context-menu).
+    echo [*] Skipped Windows Explorer context menu registration (--no-context-menu).
 )
 echo.
 echo AirBridge will now start automatically in the background whenever Windows boots.

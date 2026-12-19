@@ -1,0 +1,110 @@
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const HOST_TOKEN_PREFIX = 'host-token-';
+const HOST_TOKEN_SUFFIX = '.json';
+
+function normalizePortNumber(port) {
+  const num = Number(port);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) {
+    return null;
+  }
+  return num;
+}
+
+function getHostTokenFilePath(appDataDir, port) {
+  const safePort = normalizePortNumber(port);
+  if (!appDataDir || !safePort) return null;
+  const resolvedDir = path.resolve(appDataDir);
+  const filePath = path.resolve(resolvedDir, `${HOST_TOKEN_PREFIX}${safePort}${HOST_TOKEN_SUFFIX}`);
+  if (!filePath.startsWith(resolvedDir + path.sep)) {
+    return null;
+  }
+  return filePath;
+}
+
+function writeHostRuntimeToken({ appDataDir, port, token, pid = process.pid }) {
+  const filePath = getHostTokenFilePath(appDataDir, port);
+  if (!filePath || typeof token !== 'string' || !token) {
+    return null;
+  }
+
+  const resolvedDir = path.resolve(appDataDir);
+  fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(resolvedDir, 0o700);
+  } catch (_) {}
+
+  const payload = JSON.stringify({
+    version: 1,
+    pid,
+    port: normalizePortNumber(port),
+    token,
+    updatedAt: Date.now(),
+  }) + '\n';
+
+  const tmpPath = path.resolve(
+    resolvedDir,
+    `.host-token-${normalizePortNumber(port)}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`
+  );
+  if (!tmpPath.startsWith(resolvedDir + path.sep)) {
+    return null;
+  }
+
+  let fd = null;
+  try {
+    fd = fs.openSync(tmpPath, 'wx', 0o600);
+    fs.writeFileSync(fd, payload, 'utf8');
+    try {
+      fs.fchmodSync(fd, 0o600);
+    } catch (_) {}
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+
+  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch (_) {}
+  return filePath;
+}
+
+function removeHostRuntimeToken({ appDataDir, port, pid = process.pid }) {
+  const filePath = getHostTokenFilePath(appDataDir, port);
+  if (!filePath) return false;
+
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const raw = fs.readFileSync(fd, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.pid !== undefined && parsed.pid !== pid) {
+      return false;
+    }
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return false;
+    }
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+
+  try {
+    fs.unlinkSync(filePath);
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    return false;
+  }
+}
+
+module.exports = {
+  getHostTokenFilePath,
+  writeHostRuntimeToken,
+  removeHostRuntimeToken,
+};

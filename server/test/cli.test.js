@@ -394,3 +394,114 @@ describe('CLI end-to-end transfers and auto-start', () => {
     }
   });
 });
+
+describe('Native OS shell handlers & CLI toggle', () => {
+  it('registers and removes Windows HKCU Explorer verbs only (never HKLM)', async () => {
+    const fakeAppData = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'win-hkcu-'));
+    const calls = [];
+    const execFileImpl = (cmd, args, _opts, cb) => {
+      calls.push({ cmd, args });
+      cb(null, '', '');
+    };
+
+    const installed = await installContextMenu({
+      platform: 'win32',
+      appDataDir: fakeAppData,
+      nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      cliPath: 'C:\\Users\\demo\\airbridge\\bin\\airbridge.js',
+      execFileImpl,
+    });
+
+    assert.equal(installed.installed, true);
+    assert.equal(installed.registryApplied, true);
+    assert.deepEqual(installed.registryKeys, [
+      'HKCU\\Software\\Classes\\*\\shell\\SendWithAirBridge',
+      'HKCU\\Software\\Classes\\Directory\\shell\\SendWithAirBridge',
+    ]);
+    assert.equal(calls.length, 4);
+    assert.ok(calls.every((c) => c.cmd === 'reg.exe' && c.args[0] === 'add'));
+    assert.ok(calls.every((c) => c.args[1].startsWith('HKCU\\')));
+    assert.ok(calls.every((c) => !c.args[1].startsWith('HKLM\\')));
+
+    calls.length = 0;
+    const removed = await uninstallContextMenu({
+      platform: 'win32',
+      appDataDir: fakeAppData,
+      execFileImpl,
+    });
+    assert.equal(removed.removed, true);
+    assert.equal(removed.registryRemoved, true);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((c) => c.cmd === 'reg.exe' && c.args[0] === 'delete' && c.args[1].startsWith('HKCU\\')));
+  });
+
+  it('installs and removes Linux .desktop, Dolphin service menu, and Thunar custom action while preserving existing Thunar actions', async () => {
+    const fakeHome = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'linux-full-'));
+    const thunarDir = path.join(fakeHome, '.config', 'Thunar');
+    const ucaPath = path.join(thunarDir, 'uca.xml');
+    fs.mkdirSync(thunarDir, { recursive: true });
+    fs.writeFileSync(
+      ucaPath,
+      '<?xml version="1.0" encoding="UTF-8"?>\n<actions>\n  <action>\n    <name>Open Terminal</name>\n    <unique-id>user-term-1</unique-id>\n  </action>\n</actions>\n',
+      'utf8'
+    );
+
+    const installed = await installContextMenu({
+      platform: 'linux',
+      homeDir: fakeHome,
+      nodePath: '/usr/bin/node',
+      cliPath: '/home/demo/airbridge/bin/airbridge.js',
+    });
+
+    assert.equal(installed.installed, true);
+    const desktopPath = path.join(fakeHome, '.local', 'share', 'applications', 'airbridge-send.desktop');
+    const dolphinPath = path.join(fakeHome, '.local', 'share', 'kio', 'servicemenus', 'airbridge-send.desktop');
+
+    const desktopContent = fs.readFileSync(desktopPath, 'utf8');
+    assert.ok(desktopContent.includes('Name=Send with AirBridge'));
+    assert.ok(desktopContent.includes('send --notify -- %F'));
+
+    const dolphinContent = fs.readFileSync(dolphinPath, 'utf8');
+    assert.ok(dolphinContent.includes('Type=Service'));
+    assert.ok(dolphinContent.includes('[Desktop Action SendWithAirBridge]'));
+
+    const ucaInstalled = fs.readFileSync(ucaPath, 'utf8');
+    assert.ok(ucaInstalled.includes('<unique-id>user-term-1</unique-id>'));
+    assert.ok(ucaInstalled.includes('<unique-id>airbridge-send</unique-id>'));
+
+    const removed = await uninstallContextMenu({ platform: 'linux', homeDir: fakeHome });
+    assert.equal(removed.removed, true);
+    assert.equal(fs.existsSync(desktopPath), false);
+    assert.equal(fs.existsSync(dolphinPath), false);
+
+    const ucaAfter = fs.readFileSync(ucaPath, 'utf8');
+    assert.ok(ucaAfter.includes('<unique-id>user-term-1</unique-id>'));
+    assert.equal(ucaAfter.includes('<unique-id>airbridge-send</unique-id>'), false);
+  });
+
+  it('supports CLI context-menu on/status/off toggle subcommands', async () => {
+    const fakeHome = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'toggle-home-'));
+    const runToggle = async (args) => {
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(args, { stdout: out, stderr: err, homeDir: fakeHome });
+      return { code, out: out.getText(), err: err.getText() };
+    };
+
+    const onRes = await runToggle(['context-menu', 'on', '--platform', 'linux', '--json']);
+    assert.equal(onRes.code, 0, onRes.err);
+    assert.equal(JSON.parse(onRes.out).installed, true);
+
+    const statusOn = await runToggle(['context-menu', 'status', '--platform', 'linux', '--json']);
+    assert.equal(statusOn.code, 0, statusOn.err);
+    assert.equal(JSON.parse(statusOn.out).installed, true);
+
+    const offRes = await runToggle(['context-menu', 'off', '--platform', 'linux', '--json']);
+    assert.equal(offRes.code, 0, offRes.err);
+    assert.equal(JSON.parse(offRes.out).removed, true);
+
+    const statusOff = await runToggle(['context-menu', 'status', '--platform', 'linux', '--json']);
+    assert.equal(statusOff.code, 0, statusOff.err);
+    assert.equal(JSON.parse(statusOff.out).installed, false);
+  });
+});

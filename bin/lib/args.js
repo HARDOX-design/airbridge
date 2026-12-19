@@ -6,6 +6,7 @@ const DEFAULT_PORT = 5050;
 const COMMANDS = new Set([
   'send',
   'clipboard',
+  'context-menu',
   'install-context-menu',
   'uninstall-context-menu',
 ]);
@@ -36,6 +37,7 @@ function getHelpText() {
     '  airbridge [send] [options] <file-or-folder...>',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
+    '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
     '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
     '',
@@ -64,6 +66,7 @@ function parseArgs(argv, env = process.env) {
 
   const parsed = {
     command: null,
+    contextMenuAction: null,
     paths: [],
     text: null,
     readStdin: false,
@@ -246,6 +249,15 @@ function parseArgs(argv, env = process.env) {
 
     if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
       parsed.command = arg;
+      continue;
+    }
+
+    if (parsed.command === 'context-menu' && parsed.contextMenuAction === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      if (!['on', 'enable', 'install', 'off', 'disable', 'uninstall', 'status'].includes(normalized)) {
+        throw new Error(`Invalid context-menu action "${arg}". Expected one of: on, off, status.`);
+      }
+      parsed.contextMenuAction = normalized;
       continue;
     }
 

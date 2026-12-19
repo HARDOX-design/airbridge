@@ -70,6 +70,11 @@ const { createOfficeRouter } = require('./routes/office');
 const { createChatRouter } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
+const { createHostStageRouter } = require('./routes/hostStage');
+const {
+  writeHostRuntimeToken,
+  removeHostRuntimeToken,
+} = require('./security/hostRuntimeToken');
 const {
   createShareLinksManagementRouter,
   createShareLinksPublicRouter,
@@ -1507,6 +1512,17 @@ app.use('/api/share-links', requireOfficeAuth, createShareLinksManagementRouter(
   getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
 }));
 
+// Host-only local staging routes (strictly gated by BOOT_HOST_SECRET via isHostRequest(req, true))
+app.use('/api/host', createHostStageRouter({
+  getUploadsDir,
+  stateStore,
+  hasSufficientDiskSpace: filesRouter.hasSufficientDiskSpace,
+  invalidateCache: filesRouter.invalidateCache,
+  broadcastFilesUploaded,
+  parseTargetedOptions: filesRouter.parseTargetedOptions,
+  getDefaultSenderName: () => getSanitizedHostname(),
+}));
+
 app.use('/api', requireOfficeAuth, filesRouter);
 
 // Serve frontend in production (static build)
@@ -1557,6 +1573,9 @@ function gracefulShutdown(exitCode = 1) {
   }, 3000).unref();
 
   const flushAndExit = () => {
+    try {
+      removeHostRuntimeToken({ appDataDir: stateStore.appDataDir, port: activeHttpPort, pid: process.pid });
+    } catch (_) {}
     Promise.resolve()
       .then(() => stateStore.flush())
       .catch((err) => {
@@ -1636,11 +1655,35 @@ function failToStart(err) {
   process.exit(1);
 }
 
+let writtenRuntimeTokenPort = null;
+
 server.on('listening', () => {
   const addr = server.address();
   if (addr && typeof addr === 'object' && addr.port) {
     activeHttpPort = addr.port;
     setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+    try {
+      writeHostRuntimeToken({
+        appDataDir: stateStore.appDataDir,
+        port: activeHttpPort,
+        token: BOOT_HOST_SECRET,
+        pid: process.pid,
+      });
+      writtenRuntimeTokenPort = activeHttpPort;
+    } catch (_) {}
+  }
+});
+
+server.on('close', () => {
+  if (writtenRuntimeTokenPort !== null) {
+    try {
+      removeHostRuntimeToken({
+        appDataDir: stateStore.appDataDir,
+        port: writtenRuntimeTokenPort,
+        pid: process.pid,
+      });
+    } catch (_) {}
+    writtenRuntimeTokenPort = null;
   }
 });
 
