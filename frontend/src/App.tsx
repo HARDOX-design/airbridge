@@ -95,6 +95,7 @@ const RoomDashboardApp: React.FC = () => {
     ringSource,
     recentUploadedFiles,
     pendingTransferReviews,
+    previewTransferReview,
     respondToTransferReview,
     activeToast,
     sendClipboard,
@@ -1448,6 +1449,8 @@ const RoomDashboardApp: React.FC = () => {
           <IncomingTransferModal
             key={pendingTransferReviews[0].sessionId}
             session={pendingTransferReviews[0]}
+            queueCount={pendingTransferReviews.length}
+            onPreview={previewTransferReview}
             onRespond={respondToTransferReview}
           />
         )}

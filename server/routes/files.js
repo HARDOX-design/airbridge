@@ -848,6 +848,41 @@ function createFilesRouter(options) {
     }
   });
 
+  // Strictly host-only collision preview endpoint for pending incoming transfer reviews
+  router.post('/upload-preflight/:sessionId/preview', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({ error: 'Only the host machine can preview incoming transfer collisions' });
+    }
+    try {
+      const sessionId = String(req.params.sessionId || '').trim();
+      if (!sessionId) {
+        return res.status(400).json({ error: 'Missing sessionId' });
+      }
+      const body = req.body || {};
+      const destinationOverride = typeof body.destinationOverride === 'string'
+        ? body.destinationOverride.trim()
+        : null;
+
+      const result = await uploadPreflightManager.previewPreflightSession({
+        sessionId,
+        destinationOverride,
+        renames: body.renames,
+      });
+
+      if (!result.ok) {
+        return res.status(result.status || 400).json({ error: result.error });
+      }
+
+      return res.json({
+        success: true,
+        ...result,
+      });
+    } catch (err) {
+      console.error('Error in /api/upload-preflight/:sessionId/preview:', err);
+      return res.status(500).json({ error: 'Failed to preview transfer collisions' });
+    }
+  });
+
   // Strictly host-only decision endpoint for pending incoming transfer reviews
   router.post('/upload-preflight/:sessionId/decision', async (req, res) => {
     if (!isHostRequest(req, true)) {

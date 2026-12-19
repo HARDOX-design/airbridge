@@ -93,6 +93,19 @@ export interface TransferReviewDecisionPayload {
   conflictActions?: Record<string, PreflightConflictAction>;
 }
 
+export interface TransferReviewPreviewPayload {
+  destinationOverride?: string | null;
+  renames?: Record<string, string>;
+}
+
+export interface TransferReviewPreviewResult {
+  ok: boolean;
+  destinationDisplay?: string;
+  collisionCount?: number;
+  files?: IncomingTransferReviewFile[];
+  error?: string;
+}
+
 export interface RoomSettings {
   roomName: string;
   maxParticipants: number;
@@ -1635,6 +1648,36 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return () => clearTimeout(timer);
   }, [pendingTransferReviews]);
 
+  // Host live collision preview for a pending incoming transfer review
+  const previewTransferReview = useCallback(async (
+    sessionId: string,
+    payload: TransferReviewPreviewPayload
+  ): Promise<TransferReviewPreviewResult> => {
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/preview`), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        return {
+          ok: true,
+          destinationDisplay: data.destinationDisplay,
+          collisionCount: data.collisionCount,
+          files: Array.isArray(data.files) ? data.files : undefined,
+        };
+      }
+      if (res.status === 404 || res.status === 409 || res.status === 410) {
+        setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
+      }
+      return { ok: false, error: data.error || 'Failed to check file conflicts' };
+    } catch {
+      return { ok: false, error: 'Network error while checking file conflicts' };
+    }
+  }, []);
+
   // Host decision for an incoming transfer preflight review
   const respondToTransferReview = useCallback(async (
     sessionId: string,
@@ -1764,6 +1807,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     ringSource,
     recentUploadedFiles,
     pendingTransferReviews,
+    previewTransferReview,
     respondToTransferReview,
     activeToast,
     sendClipboard,

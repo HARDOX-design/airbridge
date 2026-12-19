@@ -370,4 +370,117 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       manager.dispose();
     }
   });
+
+  it('previews live collisions on rename and folder override while keeping the session pending', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+    const uploadsDir = serverModule.UPLOADS_DIR;
+    const altDir = path.join(TEST_ROOT_DIR, 'preview_override_dir');
+    const hiddenDir = path.join(TEST_ROOT_DIR, '.hidden_preview_dir');
+    fs.mkdirSync(altDir, { recursive: true });
+    fs.mkdirSync(hiddenDir, { recursive: true });
+
+    // Default uploadsDir has preview_conflict.txt; altDir has preview_other.txt instead
+    fs.writeFileSync(path.join(uploadsDir, 'preview_conflict.txt'), 'existing_default');
+    fs.writeFileSync(path.join(altDir, 'preview_other.txt'), 'existing_alt');
+
+    try {
+      const preRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_preview_1', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          sender: 'MacBook Pro',
+          files: [
+            { relativePath: 'preview_conflict.txt', size: 120 },
+            { relativePath: 'preview_other.txt', size: 240 },
+          ],
+        }),
+      });
+      assert.equal(preRes.status, 200);
+      const preData = await preRes.json();
+      assert.equal(preData.status, 'pending');
+      assert.equal(preData.collisionCount, 1);
+      const sessionId = preData.sessionId;
+
+      // Non-host peer is forbidden from calling preview
+      const peerPreview = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
+        method: 'POST',
+        headers: peerHeaders('dev_preview_1', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({}),
+      });
+      assert.equal(peerPreview.status, 403);
+
+      // Renaming colliding file clears the collision in default directory
+      const renamePreviewRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          renames: { 'preview_conflict.txt': 'preview_conflict_v2.txt' },
+        }),
+      });
+      assert.equal(renamePreviewRes.status, 200);
+      const renamePreview = await renamePreviewRes.json();
+      assert.equal(renamePreview.success, true);
+      assert.equal(renamePreview.collisionCount, 0);
+      assert.equal(renamePreview.files.find((f) => f.relativePath === 'preview_conflict.txt').hasCollision, false);
+      assert.equal(renamePreview.files.find((f) => f.relativePath === 'preview_other.txt').hasCollision, false);
+
+      // Overriding save folder to altDir flips collision to preview_other.txt
+      const folderPreviewRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          destinationOverride: altDir,
+          renames: {},
+        }),
+      });
+      assert.equal(folderPreviewRes.status, 200);
+      const folderPreview = await folderPreviewRes.json();
+      assert.equal(folderPreview.success, true);
+      assert.equal(folderPreview.collisionCount, 1);
+      assert.equal(folderPreview.files.find((f) => f.relativePath === 'preview_conflict.txt').hasCollision, false);
+      assert.equal(folderPreview.files.find((f) => f.relativePath === 'preview_other.txt').hasCollision, true);
+
+      // Invalid destination override and invalid rename return 400 without resolving the session
+      const badFolderRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ destinationOverride: hiddenDir }),
+      });
+      assert.equal(badFolderRes.status, 400);
+
+      const badRenameRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ renames: { 'preview_conflict.txt': '../escape.txt' } }),
+      });
+      assert.equal(badRenameRes.status, 400);
+
+      // Session is still pending and can be approved
+      const statusBeforeApprove = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/status`, {
+        headers: peerHeaders('dev_preview_1'),
+      });
+      assert.equal(statusBeforeApprove.status, 200);
+      const statusData = await statusBeforeApprove.json();
+      assert.equal(statusData.status, 'pending');
+
+      const approveRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ approved: true, destinationOverride: altDir }),
+      });
+      assert.equal(approveRes.status, 200);
+
+      // Previewing an already-approved session returns 409
+      const afterApprovePreview = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({}),
+      });
+      assert.equal(afterApprovePreview.status, 409);
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
 });
