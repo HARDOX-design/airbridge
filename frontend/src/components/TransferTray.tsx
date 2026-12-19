@@ -12,12 +12,15 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  Lock,
   RotateCcw,
+  Share2,
   Slash,
   X,
 } from 'lucide-react';
 import { useTransferManager } from '../hooks/useTransferManager';
-import type { TransferJob } from '../utils/transferManager';
+import type { TransferEncryptedSource, TransferJob } from '../utils/transferManager';
+import { isMobileDevice } from '../utils/download';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 
 function getStatusBadge(job: TransferJob): {
@@ -71,7 +74,15 @@ function getStatusBadge(job: TransferJob): {
   }
 }
 
-export const TransferTray: React.FC = () => {
+interface TransferTrayProps {
+  onUnlockEncryptedDownload?: (target: TransferEncryptedSource) => void;
+  showToast?: (msg: string) => void;
+}
+
+export const TransferTray: React.FC<TransferTrayProps> = ({
+  onUnlockEncryptedDownload,
+  showToast,
+}) => {
   const {
     jobs,
     activeCount,
@@ -79,6 +90,7 @@ export const TransferTray: React.FC = () => {
     failedCount,
     cancelTransfer,
     retryTransfer,
+    redownloadTransfer,
     dismissTransfer,
     clearCompleted,
   } = useTransferManager();
@@ -86,6 +98,34 @@ export const TransferTray: React.FC = () => {
   const [isCollapsed, setIsCollapsed] = useState(false);
 
   if (jobs.length === 0) return null;
+
+  const canMobileShare =
+    isMobileDevice() &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function';
+
+  const handleShareJobBlob = async (job: TransferJob) => {
+    if (!job.blobUrl || typeof navigator === 'undefined' || typeof navigator.share !== 'function') return;
+    try {
+      const resp = await fetch(job.blobUrl);
+      const blob = await resp.blob();
+      const shareFile = new File([blob], job.label, {
+        type: job.mimeType || blob.type || 'application/octet-stream',
+      });
+      if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [shareFile] })) {
+        showToast?.('Use Save to store directly in Downloads');
+        return;
+      }
+      await navigator.share({
+        files: [shareFile],
+        title: job.label,
+      });
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        showToast?.('Could not open share sheet');
+      }
+    }
+  };
 
   const inFlightCount = activeCount + queuedCount;
   const hasClearable = jobs.some(
@@ -283,11 +323,25 @@ export const TransferTray: React.FC = () => {
                               </p>
                             )}
 
-                            {job.status === 'completed' && (
+                            {job.status === 'completed' && job.kind === 'download' && (
+                              <>
+                                {job.blobUrl && job.isEncryptedSource && (
+                                  <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
+                                    unlocked from vault
+                                  </p>
+                                )}
+                                {!job.blobUrl && job.blobUrlExpired && (
+                                  <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
+                                    link expired after 2 minutes
+                                  </p>
+                                )}
+                              </>
+                            )}
+
+                            {job.status === 'completed' && job.kind === 'upload' && (
                               <p className="text-[11px] mt-0.5 font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
                                 {job.durationMs ? `in ${formatDurationMs(job.durationMs)}` : 'Done'}
                                 {job.avgSpeedMBs && job.avgSpeedMBs > 0 ? ` · ${job.avgSpeedMBs} MB/s` : ''}
-                                {job.kind === 'download' && job.saveHint ? ` · ${job.saveHint}` : ''}
                               </p>
                             )}
 
@@ -338,22 +392,68 @@ export const TransferTray: React.FC = () => {
                             </button>
                           )}
                           {job.status === 'completed' && job.blobUrl && (
-                            <a
-                              href={job.blobUrl}
-                              download={job.label}
-                              className="ab-btn ab-btn-ghost h-6 px-2 text-[11px]"
-                              title="Save downloaded file again"
-                            >
-                              <Download className="w-3 h-3" aria-hidden="true" />
-                              <span>Save</span>
-                            </a>
+                            <>
+                              <a
+                                href={job.blobUrl}
+                                download={job.label}
+                                className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
+                                title="Save downloaded file again"
+                              >
+                                <Download className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>Save</span>
+                              </a>
+                              {canMobileShare && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleShareJobBlob(job)}
+                                  aria-label={`Share ${job.label}`}
+                                  className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
+                                  title="Share downloaded file"
+                                >
+                                  <Share2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>Share</span>
+                                </button>
+                              )}
+                            </>
                           )}
+                          {job.status === 'completed' &&
+                            job.kind === 'download' &&
+                            !job.blobUrl &&
+                            job.isEncryptedSource &&
+                            job.encryptedSource &&
+                            onUnlockEncryptedDownload && (
+                              <button
+                                type="button"
+                                onClick={() => onUnlockEncryptedDownload(job.encryptedSource!)}
+                                aria-label={`Unlock ${job.label} again`}
+                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
+                                title="Reopen passphrase dialog to unlock this file again"
+                              >
+                                <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>Unlock again</span>
+                              </button>
+                            )}
+                          {job.status === 'completed' &&
+                            job.kind === 'download' &&
+                            !job.blobUrl &&
+                            !job.isEncryptedSource &&
+                            job.canRedownload && (
+                              <button
+                                type="button"
+                                onClick={() => redownloadTransfer(job.id)}
+                                aria-label={`Download ${job.label} again`}
+                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
+                                title="Start a fresh download"
+                              >
+                                <span>Download again</span>
+                              </button>
+                            )}
                           {!isRunning && (
                             <button
                               type="button"
                               onClick={() => dismissTransfer(job.id)}
                               aria-label={`Dismiss ${job.label}`}
-                              className="w-6 h-6 rounded-md flex items-center justify-center transition-colors"
+                              className="w-6 h-6 rounded-md flex items-center justify-center transition-colors shrink-0"
                               style={{ color: 'var(--text-tertiary)' }}
                               title="Dismiss"
                             >
@@ -362,6 +462,14 @@ export const TransferTray: React.FC = () => {
                           )}
                         </div>
                       </div>
+
+                      {job.status === 'completed' && job.kind === 'download' && (
+                        <p className="text-[11px] font-mono tabular-nums truncate pl-8" style={{ color: 'var(--text-tertiary)' }}>
+                          {job.durationMs ? `in ${formatDurationMs(job.durationMs)}` : 'Done'}
+                          {job.avgSpeedMBs && job.avgSpeedMBs > 0 ? ` · ${job.avgSpeedMBs} MB/s` : ''}
+                          {job.saveHint ? ` · ${job.saveHint}` : ''}
+                        </p>
+                      )}
 
                       {/* Progress Bar for active transfers */}
                       {job.status === 'active' && (
