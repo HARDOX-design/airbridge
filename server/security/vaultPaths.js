@@ -21,18 +21,48 @@ function isSafeVaultPath(root, target, fsImpl = fs) {
   return true;
 }
 
-async function isSafeVaultPathAsync(root, target, fsImpl = fs) {
+async function isSafeVaultPathAsync(root, target, fsImplOrOptions = fs) {
+  let fsImpl = fs;
+  let verifiedDirs = null;
+  if (fsImplOrOptions instanceof Set) {
+    verifiedDirs = fsImplOrOptions;
+  } else if (fsImplOrOptions && typeof fsImplOrOptions === 'object') {
+    if (fsImplOrOptions.promises && typeof fsImplOrOptions.promises.lstat === 'function') {
+      fsImpl = fsImplOrOptions;
+    } else {
+      if (fsImplOrOptions.fsImpl) {
+        fsImpl = fsImplOrOptions.fsImpl;
+      }
+      if (fsImplOrOptions.verifiedDirs instanceof Set) {
+        verifiedDirs = fsImplOrOptions.verifiedDirs;
+      }
+    }
+  }
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const relative = path.relative(base, resolved);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+  const segments = relative ? relative.split(path.sep).filter(Boolean) : [];
   let current = base;
-  for (const part of relative.split(path.sep).filter(Boolean)) {
-    current = path.join(current, part);
+  for (let i = 0; i < segments.length; i++) {
+    current = path.join(current, segments[i]);
+    const isLast = i === segments.length - 1;
+    if (verifiedDirs && verifiedDirs.has(current)) {
+      continue;
+    }
     try {
-      if ((await fsImpl.promises.lstat(current)).isSymbolicLink()) return false;
+      const st = verifiedDirs && !isLast
+        ? await lstatAncestorDeduped(current, fsImpl, verifiedDirs)
+        : await fsImpl.promises.lstat(current);
+      if (st.isSymbolicLink()) return false;
+      if (verifiedDirs) {
+        const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : !isLast;
+        if (isDir) {
+          verifiedDirs.add(current);
+        }
+      }
     } catch (err) {
-      if (err.code === 'ENOENT') return true;
+      if (err && err.code === 'ENOENT') return true;
       return false;
     }
   }
