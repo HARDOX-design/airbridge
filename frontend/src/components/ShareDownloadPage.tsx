@@ -1070,14 +1070,22 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 </form>
               ) : pendingApproval ? (
                 <div className="py-4 flex flex-col items-center text-center gap-3">
-                  <Loader2 className="w-7 h-7 animate-spin text-blue-500" />
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Waiting for host approval…
-                    </p>
-                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {pendingApproval.action === 'upload' ? 'Uploading' : 'Downloading'}: {pendingApproval.label}
-                    </p>
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    data-testid="share-pending-approval-status"
+                    className="flex flex-col items-center text-center gap-3"
+                  >
+                    <Loader2 className="w-7 h-7 animate-spin text-blue-500" aria-hidden="true" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        Waiting for host approval…
+                      </p>
+                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {pendingApproval.action === 'upload' ? 'Uploading' : 'Downloading'}: {pendingApproval.label}
+                      </p>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1214,18 +1222,28 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </p>
                   )}
 
-                  {uploadDoneCount !== null && (
-                    <div
-                      className="flex items-center justify-center gap-1.5 text-xs font-medium"
-                      style={{ color: 'var(--status-success-text)' }}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>
-                        Uploaded {uploadDoneCount} {uploadDoneCount === 1 ? 'file' : 'files'} to host vault
-                        {meta.singleUse ? ' · Single-use link completed' : ''}
-                      </span>
-                    </div>
-                  )}
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className={
+                      uploadDoneCount !== null
+                        ? 'flex items-center justify-center gap-1.5 text-xs font-medium'
+                        : 'sr-only'
+                    }
+                    style={uploadDoneCount !== null ? { color: 'var(--status-success-text)' } : undefined}
+                    data-testid="share-upload-status"
+                  >
+                    {uploadDoneCount !== null ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          Uploaded {uploadDoneCount} {uploadDoneCount === 1 ? 'file' : 'files'} to host vault
+                          {meta.singleUse ? ' · Single-use link completed' : ''}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
               ) : isEncrypted ? (
                 !webCryptoReady ? (

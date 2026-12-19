@@ -2003,12 +2003,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 placeholder="~/Downloads/AirBridge"
                 autoFocus
                 disabled={isSavingFolder}
+                aria-invalid={Boolean(folderError)}
+                aria-describedby={folderError ? 'vault-folder-error' : undefined}
                 className="ab-input h-9 text-xs font-mono w-full"
               />
             </div>
 
             {folderError && (
-              <p data-testid="vault-folder-error" className="text-xs text-rose-500 font-medium">
+              <p
+                id="vault-folder-error"
+                role="alert"
+                data-testid="vault-folder-error"
+                className="text-xs text-rose-500 font-medium"
+              >
                 {folderError}
               </p>
             )}
