@@ -36,3 +36,7 @@ export const LiveAnnouncerContext = createContext<LiveAnnouncerContextValue>(def
 export function useAnnouncer(): LiveAnnouncerContextValue {
   return useContext(LiveAnnouncerContext);
 }
+
+export function useHasLiveAnnouncer(): boolean {
+  return useContext(LiveAnnouncerContext) !== defaultContextValue;
+}
