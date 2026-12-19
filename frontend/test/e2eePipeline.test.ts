@@ -114,6 +114,7 @@ describe('E2EE zero-copy buffers and pipelined upload slots', () => {
   const originalDocument = (globalThis as any).document;
   const originalNavigator = (globalThis as any).navigator;
   const originalXHR = (globalThis as any).XMLHttpRequest;
+  const originalFetch = globalThis.fetch;
 
   before(async () => {
     vite = await createServer({
@@ -157,6 +158,19 @@ describe('E2EE zero-copy buffers and pipelined upload slots', () => {
       addEventListener() {},
       removeEventListener() {},
     };
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/upload-preflight')) {
+        return new Response(JSON.stringify({ status: 'approved' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
   });
 
   afterEach(() => {
@@ -184,6 +198,7 @@ describe('E2EE zero-copy buffers and pipelined upload slots', () => {
     } else {
       (globalThis as any).XMLHttpRequest = originalXHR;
     }
+    globalThis.fetch = originalFetch;
   });
 
   it('maintains byte-for-byte ABENC1 wire compatibility with legacy encrypt/decrypt and zero-copy views', async () => {
