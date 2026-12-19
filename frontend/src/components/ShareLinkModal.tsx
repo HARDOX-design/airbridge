@@ -621,7 +621,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       value={shareUrl}
                       size={144}
                       level="M"
-                      includeMargin={false}
+                      marginSize={0}
                       title={qrLabel}
                       aria-label={qrLabel}
                     />
