@@ -9,6 +9,10 @@ import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import {
+  createShareLinkSyncController,
+  mergeShareLinkRecord,
+} from '../utils/shareLinkSync';
 
 export interface ShareLinkTarget {
   relPath: string;
@@ -249,36 +253,32 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     };
   }, [configKey, resolvedConfig, reloadNonce, syncFromLink]);
 
-  // Poll live incoming guest requests while the modal has an active link
+  // Sync live incoming guest requests and link updates via WebSocket push with guarded fallback polling
   const activeLinkId = link?.id ?? null;
+  const activeLinkAutoAccept = Boolean(link?.autoAccept);
   useEffect(() => {
     if (!activeLinkId) return;
-    let cancelled = false;
 
-    const pollLink = async () => {
-      try {
-        const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(activeLinkId)}`), {
+    const syncController = createShareLinkSyncController({
+      activeLinkId,
+      autoAccept: activeLinkAutoAccept,
+      fetchLink: async (linkId, signal) => {
+        const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(linkId)}`), {
           headers: getAuthHeaders({ Accept: 'application/json' }),
+          signal,
         });
-        if (!res.ok) return;
-        const fresh = (await res.json()) as ShareLinkRecord;
-        if (!cancelled) {
-          setLink(fresh);
-        }
-      } catch {
-        // Ignore transient polling failures
-      }
-    };
-
-    const timer = setInterval(() => {
-      void pollLink();
-    }, 1500);
+        if (!res.ok || signal.aborted) return null;
+        return (await res.json()) as ShareLinkRecord;
+      },
+      onLink: (fresh) => {
+        setLink((prev) => mergeShareLinkRecord(prev, fresh));
+      },
+    });
 
     return () => {
-      cancelled = true;
-      clearInterval(timer);
+      syncController.dispose();
     };
-  }, [activeLinkId]);
+  }, [activeLinkId, activeLinkAutoAccept]);
 
   const handleCreateLink = useCallback(async () => {
     if (!resolvedConfig) return;
