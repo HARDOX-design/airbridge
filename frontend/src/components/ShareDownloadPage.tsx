@@ -12,8 +12,6 @@ import {
   FolderArchive,
   FileText,
   Sparkles,
-  Eye,
-  EyeOff,
   RotateCw,
   X,
   Files,
@@ -21,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { AirBridgeEmblem } from './AirBridgeLogo';
+import { PassphraseInput } from './PassphraseInput';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import {
@@ -123,7 +122,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [downloadStarted, setDownloadStarted] = useState<string | null>(null);
   const [unlockedFilename, setUnlockedFilename] = useState('');
   const [passphrase, setPassphrase] = useState('');
-  const [showPassphrase, setShowPassphrase] = useState(false);
   const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
   const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
   const [decryptError, setDecryptError] = useState('');
@@ -259,6 +257,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           requirePin?: boolean;
           expiresAt?: number;
           singleUse?: boolean;
+          autoAccept?: boolean;
         };
         const status = payload.status;
         if (status === 'revoked') {
@@ -294,6 +293,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   requirePin: nextRequirePin,
                   expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : prev.expiresAt,
                   singleUse: typeof payload.singleUse === 'boolean' ? payload.singleUse : prev.singleUse,
+                  autoAccept: typeof payload.autoAccept === 'boolean' ? payload.autoAccept : prev.autoAccept,
                 }
               : prev
           );
@@ -314,6 +314,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : prev.expiresAt,
                   singleUse: typeof payload.singleUse === 'boolean' ? payload.singleUse : prev.singleUse,
                   requirePin: typeof payload.requirePin === 'boolean' ? payload.requirePin : prev.requirePin,
+                  autoAccept: typeof payload.autoAccept === 'boolean' ? payload.autoAccept : prev.autoAccept,
                 }
               : prev
           );
@@ -507,7 +508,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const pendingDecryptPassphraseRef = useRef('');
 
-  const handleDecryptAndSave = async (e: React.FormEvent) => {
+  const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!meta) return;
     if (!isWebCryptoAvailable()) {
@@ -642,7 +643,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     };
   }, [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
 
-  const handleVerifyPin = async (e: React.FormEvent) => {
+  const handleVerifyPin = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const cleaned = pinInput.trim();
     if (!cleaned) {
@@ -1070,14 +1071,22 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 </form>
               ) : pendingApproval ? (
                 <div className="py-4 flex flex-col items-center text-center gap-3">
-                  <Loader2 className="w-7 h-7 animate-spin text-blue-500" />
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Waiting for host approval…
-                    </p>
-                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {pendingApproval.action === 'upload' ? 'Uploading' : 'Downloading'}: {pendingApproval.label}
-                    </p>
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    data-testid="share-pending-approval-status"
+                    className="flex flex-col items-center text-center gap-3"
+                  >
+                    <Loader2 className="w-7 h-7 animate-spin text-blue-500" aria-hidden="true" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        Waiting for host approval…
+                      </p>
+                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {pendingApproval.action === 'upload' ? 'Uploading' : 'Downloading'}: {pendingApproval.label}
+                      </p>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1214,18 +1223,28 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </p>
                   )}
 
-                  {uploadDoneCount !== null && (
-                    <div
-                      className="flex items-center justify-center gap-1.5 text-xs font-medium"
-                      style={{ color: 'var(--status-success-text)' }}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>
-                        Uploaded {uploadDoneCount} {uploadDoneCount === 1 ? 'file' : 'files'} to host vault
-                        {meta.singleUse ? ' · Single-use link completed' : ''}
-                      </span>
-                    </div>
-                  )}
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className={
+                      uploadDoneCount !== null
+                        ? 'flex items-center justify-center gap-1.5 text-xs font-medium'
+                        : 'sr-only'
+                    }
+                    style={uploadDoneCount !== null ? { color: 'var(--status-success-text)' } : undefined}
+                    data-testid="share-upload-status"
+                  >
+                    {uploadDoneCount !== null ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          Uploaded {uploadDoneCount} {uploadDoneCount === 1 ? 'file' : 'files'} to host vault
+                          {meta.singleUse ? ' · Single-use link completed' : ''}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
               ) : isEncrypted ? (
                 !webCryptoReady ? (
@@ -1287,29 +1306,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       >
                         Enter passphrase to unlock
                       </label>
-                      <div className="relative flex items-center">
-                        <input
-                          id="share-passphrase"
-                          type={showPassphrase ? 'text' : 'password'}
-                          value={passphrase}
-                          onChange={(e) => {
-                            setPassphrase(e.target.value);
-                            if (decryptError) setDecryptError('');
-                          }}
-                          placeholder="Enter passphrase"
-                          autoFocus
-                          disabled={decryptStage !== 'idle' || isRequestingAccess}
-                          className="ab-input h-10 text-sm pr-10 w-full"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassphrase((p) => !p)}
-                          className="absolute right-3 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                          aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
-                        >
-                          {showPassphrase ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
+                      <PassphraseInput
+                        id="share-passphrase"
+                        size="lg"
+                        value={passphrase}
+                        onChange={(e) => {
+                          setPassphrase(e.target.value);
+                          if (decryptError) setDecryptError('');
+                        }}
+                        placeholder="Enter passphrase"
+                        autoFocus
+                        disabled={decryptStage !== 'idle' || isRequestingAccess}
+                      />
                     </div>
 
                     {decryptStage !== 'idle' && (

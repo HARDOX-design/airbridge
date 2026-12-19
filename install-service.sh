@@ -26,7 +26,7 @@ LOG_DIR="$HOME/Library/Logs/AirBridge"
 mkdir -p "$LOG_DIR"
 chmod 700 "$LOG_DIR"
 
-NODE_BIN=$(which node || echo "/opt/homebrew/bin/node")
+NODE_BIN=$(command -v node || echo "/opt/homebrew/bin/node")
 
 cat <<EOF > ~/Library/LaunchAgents/com.airbridge.server.plist
 <?xml version="1.0" encoding="UTF-8"?>

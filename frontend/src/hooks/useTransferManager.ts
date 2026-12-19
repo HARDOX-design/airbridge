@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import type {
   TransferBatchZipInput,
+  TransferCompletedDownloadInput,
   TransferDownloadInput,
   TransferJob,
   TransferManagerCallbacks,
@@ -12,8 +13,12 @@ export interface TransferManagerContextValue extends TransferManagerSnapshot {
   enqueueUpload: (input: TransferUploadInput) => string;
   enqueueDownload: (input: TransferDownloadInput) => string;
   enqueueBatchZipDownload: (input: TransferBatchZipInput) => string;
+  recordCompletedDownload: (input: TransferCompletedDownloadInput) => string;
+  pauseTransfer: (id: string) => void;
+  resumeTransfer: (id: string) => void;
   cancelTransfer: (id: string) => void;
   retryTransfer: (id: string) => void;
+  redownloadTransfer: (id: string) => void;
   dismissTransfer: (id: string) => void;
   clearCompleted: () => void;
   setCallbacks: (callbacks: TransferManagerCallbacks) => void;

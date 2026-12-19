@@ -491,5 +491,628 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       manager.clearCompleted();
       assert.equal(manager.getSnapshot().jobs.length, 0);
     });
+
+    it('honors mobileTurboParallel=false on Android HTTPS and runs parallel when true', async () => {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+          platform: 'Linux armv8l',
+          maxTouchPoints: 5,
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      const createdBlobUrls: string[] = [];
+      let clickedHref = '';
+      (globalThis as any).window = {
+        location: {
+          origin: 'https://192.168.1.50:5443',
+          hostname: '192.168.1.50',
+          protocol: 'https:',
+          pathname: '/',
+        },
+        URL: {
+          createObjectURL: () => {
+            const url = `blob:https://192.168.1.50:5443/android-${createdBlobUrls.length + 1}`;
+            createdBlobUrls.push(url);
+            return url;
+          },
+          revokeObjectURL: () => {},
+        },
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      (globalThis as any).document.createElement = () => ({
+        href: '',
+        download: '',
+        rel: '',
+        style: {},
+        click() {
+          clickedHref = this.href;
+        },
+      });
+
+      let rangeFetchCount = 0;
+      const FILE_SIZE = 4 * 1024 * 1024;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/office/download-token')) {
+          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        }
+        rangeFetchCount++;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '');
+        const start = match ? Number(match[1]) : 0;
+        const end = match ? Number(match[2]) : FILE_SIZE - 1;
+        const buf = new Uint8Array(end - start + 1);
+        return {
+          ok: true,
+          status: 206,
+          headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}` }),
+          body: null,
+          arrayBuffer: async () => buf.buffer,
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      // Browser download mode (mobileTurboParallel: false) on HTTPS must use native download
+      const nativeResult = await downloadMod.downloadFileSafely(
+        '/api/files/clip.mp4',
+        'clip.mp4',
+        FILE_SIZE,
+        undefined,
+        undefined,
+        { mobileTurboParallel: false }
+      );
+      assert.equal(nativeResult.ok, true);
+      assert.equal(nativeResult.status, 'started_native');
+      assert.equal(nativeResult.mode, 'native');
+      assert.equal(rangeFetchCount, 0, 'Must NOT fetch parallel ranges when mobileTurboParallel is false on HTTPS');
+      assert.ok(clickedHref.includes('/api/files/clip.mp4'));
+
+      // Fast downloads mode (mobileTurboParallel: true) on HTTPS uses parallel download
+      const parallelResult = await downloadMod.downloadFileSafely(
+        '/api/files/clip.mp4',
+        'clip.mp4',
+        FILE_SIZE,
+        undefined,
+        undefined,
+        { mobileTurboParallel: true, deferBlobRevocation: true }
+      );
+      assert.equal(parallelResult.ok, true);
+      assert.equal(parallelResult.status, 'saved');
+      assert.equal(parallelResult.mode, 'parallel');
+      assert.ok(rangeFetchCount >= 1, 'Expected parallel range fetches when mobileTurboParallel is true on HTTPS');
+      assert.equal(parallelResult.blobUrl, createdBlobUrls[0]);
+    });
+
+    it('clears job.blobUrl and revokes object URL when TTL expires, and supports redownloadTransfer', async () => {
+      const revoked: string[] = [];
+      let downloadCall = 0;
+
+      const manager = managerMod.createTransferManager({
+        blobUrlTtlMs: 35,
+        revokeObjectUrl: (url) => revoked.push(url),
+        downloadFn: async (_path, _filename, _size, _onProgress, _onComplete, options) => {
+          assert.equal(options?.deferBlobRevocation, true);
+          downloadCall++;
+          return {
+            ok: true,
+            status: 'saved',
+            mode: 'parallel',
+            durationMs: 25,
+            avgSpeedMBs: 12.5,
+            blobUrl: `blob:test/file-${downloadCall}`,
+            mimeType: 'video/mp4',
+          };
+        },
+      });
+
+      const id = manager.enqueueDownload({ path: '/api/files/video.mp4', filename: 'video.mp4' });
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'completed');
+
+      let job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.blobUrl, 'blob:test/file-1');
+      assert.equal(job.blobUrlExpired, false);
+      assert.equal(job.canRedownload, true);
+
+      // Wait for expiry timer to fire
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === undefined);
+      job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.blobUrl, undefined);
+      assert.equal(job.blobUrlExpired, true);
+      assert.deepEqual(revoked, ['blob:test/file-1']);
+
+      // Re-downloading creates a fresh blob URL
+      manager.redownloadTransfer(id);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === 'blob:test/file-2');
+      job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.blobUrlExpired, false);
+
+      // Clean up timer by dismissing
+      manager.dismissTransfer(id);
+      assert.deepEqual(revoked, ['blob:test/file-1', 'blob:test/file-2']);
+    });
+
+    it('immediately revokes active blob URLs on dismissTransfer and clearCompleted', async () => {
+      const revoked: string[] = [];
+      let seq = 0;
+
+      const manager = managerMod.createTransferManager({
+        blobUrlTtlMs: 60_000,
+        revokeObjectUrl: (url) => revoked.push(url),
+        downloadFn: async () => {
+          seq++;
+          return {
+            ok: true,
+            status: 'saved',
+            mode: 'parallel',
+            durationMs: 10,
+            blobUrl: `blob:test/item-${seq}`,
+          };
+        },
+      });
+
+      const id1 = manager.enqueueDownload({ path: '/api/files/one.bin', filename: 'one.bin' });
+      const id2 = manager.enqueueDownload({ path: '/api/files/two.bin', filename: 'two.bin' });
+      await waitFor(() => manager.getSnapshot().completedCount === 2);
+
+      manager.dismissTransfer(id1);
+      assert.deepEqual(revoked, ['blob:test/item-1']);
+
+      manager.clearCompleted();
+      assert.deepEqual(revoked, ['blob:test/item-1', 'blob:test/item-2']);
+      assert.equal(manager.getSnapshot().jobs.length, 0);
+      assert.ok(id2);
+    });
+
+    it('records completed decrypted downloads with encryptedSource and refuses direct redownloadTransfer', async () => {
+      const revoked: string[] = [];
+      let downloadFnCalled = false;
+
+      const manager = managerMod.createTransferManager({
+        blobUrlTtlMs: 35,
+        revokeObjectUrl: (url) => revoked.push(url),
+        downloadFn: async () => {
+          downloadFnCalled = true;
+          return { ok: true, status: 'saved', mode: 'parallel' };
+        },
+      });
+
+      const id = manager.recordCompletedDownload({
+        filename: 'report-q4.pdf',
+        totalBytes: 14_200_000,
+        durationMs: 1400,
+        blobUrl: 'blob:test/decrypted-report',
+        mimeType: 'application/pdf',
+        saveHint: 'Browser Downloads folder',
+        isEncryptedSource: true,
+        encryptedSource: {
+          path: '/api/files/report-q4.pdf.abenc',
+          name: 'report-q4.pdf.abenc',
+          size: 14_200_128,
+        },
+      });
+
+      let job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.status, 'completed');
+      assert.equal(job.label, 'report-q4.pdf');
+      assert.equal(job.blobUrl, 'blob:test/decrypted-report');
+      assert.equal(job.isEncryptedSource, true);
+      assert.equal(job.canRedownload, false);
+      assert.deepEqual(job.encryptedSource, {
+        path: '/api/files/report-q4.pdf.abenc',
+        name: 'report-q4.pdf.abenc',
+        size: 14_200_128,
+      });
+
+      // Wait for expiry
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === undefined);
+      job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.blobUrlExpired, true);
+      assert.deepEqual(revoked, ['blob:test/decrypted-report']);
+
+      // redownloadTransfer must never directly download raw .abenc ciphertext
+      manager.redownloadTransfer(id);
+      await delay(20);
+      assert.equal(downloadFnCalled, false);
+    });
+  });
+
+  describe('resumable chunked uploads, pause/resume, offline/online auto-recovery, and E2EE caching', () => {
+    it('computes deterministic fileIds matching STRICT_FILE_ID_RE and isolates E2EE nonces', () => {
+      const strictRe = /^[a-zA-Z0-9_-]{4,128}$/;
+      const baseParams = {
+        deviceId: 'dev_abc1234567',
+        sender: 'MacBook',
+        relativePath: 'Videos/4K_Wedding.mov',
+        fileSize: 100 * 1024 * 1024,
+        lastModified: 1700000000000,
+        chunkSize: 8 * 1024 * 1024,
+      };
+      const id1 = uploadMod.generateTransferFileId(baseParams);
+      const id2 = uploadMod.generateTransferFileId({ ...baseParams });
+      assert.equal(id1, id2, 'Identical inputs must produce identical deterministic fileId');
+      assert.match(id1, strictRe, 'fileId must match STRICT_FILE_ID_RE');
+
+      const diffSize = uploadMod.generateTransferFileId({ ...baseParams, fileSize: baseParams.fileSize + 1 });
+      const diffPath = uploadMod.generateTransferFileId({ ...baseParams, relativePath: 'Videos/Other.mov' });
+      const diffMod = uploadMod.generateTransferFileId({ ...baseParams, lastModified: baseParams.lastModified + 1000 });
+      const diffChunk = uploadMod.generateTransferFileId({ ...baseParams, chunkSize: 16 * 1024 * 1024 });
+      const e2eeNonceA = uploadMod.generateTransferFileId({ ...baseParams, encryptionSessionNonce: 'aaaa1111bbbb2222' });
+      const e2eeNonceB = uploadMod.generateTransferFileId({ ...baseParams, encryptionSessionNonce: 'cccc3333dddd4444' });
+
+      assert.notEqual(id1, diffSize);
+      assert.notEqual(id1, diffPath);
+      assert.notEqual(id1, diffMod);
+      assert.notEqual(id1, diffChunk);
+      assert.notEqual(id1, e2eeNonceA);
+      assert.notEqual(e2eeNonceA, e2eeNonceB);
+      assert.match(e2eeNonceA, strictRe);
+    });
+
+    it('queries /status before uploading, skips persisted chunks, and starts progress from saved percentage', async () => {
+      const uploadedChunkIndices: number[] = [];
+      let statusRequested = false;
+
+      // 20 MB file -> 5 chunks of 4 MB each
+      const fileSize = 20 * 1024 * 1024;
+      const chunkSize = uploadMod.getOptimalChunkSize(fileSize);
+      const totalChunks = Math.ceil(fileSize / chunkSize);
+      assert.equal(totalChunks, 5);
+
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/upload-preflight')) {
+          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+        }
+        if (url.includes('/api/upload-parallel/') && url.endsWith('/status')) {
+          statusRequested = true;
+          return new Response(
+            JSON.stringify({
+              exists: true,
+              completed: false,
+              receivedChunks: [0, 1, 2],
+              totalChunks,
+              chunkSize,
+              fileSize,
+              paused: true,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch;
+
+      class MockResumeXHR {
+        upload: Record<string, any> = {
+          onprogress: null,
+          addEventListener() {},
+          removeEventListener() {},
+        };
+        status = 200;
+        responseText = '';
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        addEventListener() {}
+        removeEventListener() {}
+        open() {}
+        setRequestHeader() {}
+        send(body: FormData) {
+          const idx = Number(body.get('chunkIndex'));
+          uploadedChunkIndices.push(idx);
+          setTimeout(() => {
+            const isLast = uploadedChunkIndices.length === 2;
+            this.status = 200;
+            this.responseText = JSON.stringify(
+              isLast
+                ? { success: true, completed: true, file: { name: 'big.bin', size: fileSize } }
+                : { success: true, completed: false, chunkIndex: idx }
+            );
+            this.onload?.();
+          }, 5);
+        }
+        abort() {
+          this.onabort?.();
+        }
+      }
+      (globalThis as any).XMLHttpRequest = MockResumeXHR;
+
+      const file = new File([new Uint8Array(fileSize)], 'big.bin', { lastModified: 1700000001000 });
+      const progressPercents: number[] = [];
+
+      const result = await uploadMod.uploadFilesSmartly(
+        [{ file, relativePath: 'big.bin' }],
+        'TestMac',
+        (info) => progressPercents.push(info.percent)
+      );
+
+      assert.equal(statusRequested, true, 'Expected status endpoint to be queried');
+      assert.equal(result.ok, true);
+      assert.equal(result.status, 'completed');
+      assert.deepEqual(uploadedChunkIndices.sort((a, b) => a - b), [3, 4], 'Must skip chunks 0, 1, 2 and upload only 3 and 4');
+      assert.ok(progressPercents[0] >= 60, `Expected initial resumed progress >= 60%, got ${progressPercents[0]}%`);
+    });
+
+    it('separates pause abort from cancel abort: calls /pause and NEVER /abort on pause', async () => {
+      const calls: Array<{ url: string; method: string }> = [];
+
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        calls.push({ url, method: init?.method || 'GET' });
+        if (url.includes('/api/upload-preflight')) {
+          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+        }
+        if (url.includes('/status')) {
+          return new Response(JSON.stringify({ exists: false, completed: false, receivedChunks: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true, paused: true }), { status: 200 });
+      }) as typeof fetch;
+
+      class HangingXHR {
+        upload: Record<string, any> = { addEventListener() {}, removeEventListener() {} };
+        status = 0;
+        responseText = '';
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        addEventListener() {}
+        removeEventListener() {}
+        open() {}
+        setRequestHeader() {}
+        send() {}
+        abort() {
+          this.onabort?.();
+        }
+      }
+      (globalThis as any).XMLHttpRequest = HangingXHR;
+
+      const file = new File([new Uint8Array(20 * 1024 * 1024)], 'pause-me.bin');
+      const controller = new AbortController();
+      const promise = uploadMod.uploadFilesSmartly(
+        [{ file, relativePath: 'pause-me.bin' }],
+        'TestMac',
+        undefined,
+        { signal: controller.signal }
+      );
+
+      await delay(30);
+      controller.abort('pause');
+
+      const result = await promise;
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'paused');
+      await waitFor(() => calls.some((c) => c.url.includes('/pause')));
+      assert.equal(calls.some((c) => c.url.includes('/api/upload-parallel/abort')), false, 'Pause must NEVER call /abort');
+    });
+
+    it('preserves progress on pause/resume, aborts server .part on cancel-while-paused, and auto-pauses/resumes on offline/online', async () => {
+      const listeners = new Map<string, Set<() => void>>();
+      (globalThis as any).window.addEventListener = (evt: string, fn: () => void) => {
+        if (!listeners.has(evt)) listeners.set(evt, new Set());
+        listeners.get(evt)!.add(fn);
+      };
+      (globalThis as any).window.removeEventListener = (evt: string, fn: () => void) => {
+        listeners.get(evt)?.delete(fn);
+      };
+      const fireWindowEvent = (evt: string) => {
+        for (const fn of listeners.get(evt) || []) fn();
+      };
+
+      const abortRequests: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/upload-parallel/abort')) {
+          abortRequests.push(String(init?.body || ''));
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as typeof fetch;
+
+      let uploadAttempt = 0;
+      const seenPercentsOnStart: number[] = [];
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (_items, _sender, onProgress, options) => {
+          uploadAttempt++;
+          options?.onChunkedFileId?.('chunk_tracked_123456');
+          return await new Promise((resolve) => {
+            if (uploadAttempt === 1) {
+              onProgress?.({
+                percent: 50,
+                currentFileName: 'big.mov',
+                fileIndex: 1,
+                totalFiles: 1,
+                loadedBytes: 10 * 1024 * 1024,
+                totalBytes: 20 * 1024 * 1024,
+                speedMBs: 40,
+              });
+            } else {
+              // On resume, complete immediately
+              onProgress?.({
+                percent: 100,
+                currentFileName: 'Complete',
+                fileIndex: 1,
+                totalFiles: 1,
+                loadedBytes: 20 * 1024 * 1024,
+                totalBytes: 20 * 1024 * 1024,
+                speedMBs: 50,
+              });
+              resolve({
+                ok: true,
+                status: 'completed',
+                durationMs: 100,
+                totalBytes: 20 * 1024 * 1024,
+                avgSpeedMBs: 50,
+                uploadedCount: 1,
+                failedItems: [],
+                failures: [],
+              });
+              return;
+            }
+            options?.signal?.addEventListener(
+              'abort',
+              () => {
+                resolve({
+                  ok: false,
+                  status: options?.isPaused?.() ? 'paused' : 'cancelled',
+                  durationMs: 50,
+                  totalBytes: 10 * 1024 * 1024,
+                  avgSpeedMBs: 40,
+                  uploadedCount: 0,
+                  failedItems: [],
+                  failures: [],
+                });
+              },
+              { once: true }
+            );
+          });
+        },
+      });
+
+      const bigFile = new File([new Uint8Array(20 * 1024 * 1024)], 'big.mov');
+      const smallFile = new File([new Uint8Array(1024)], 'small.txt');
+
+      // Small file should not be pausable
+      const smallId = manager.enqueueUpload({
+        items: [{ file: smallFile, relativePath: 'small.txt' }],
+        sender: 'MacBook',
+      });
+      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === smallId)?.canPause, false);
+
+      // Large file should be pausable
+      uploadAttempt = 0;
+      const bigId = manager.enqueueUpload({
+        items: [{ file: bigFile, relativePath: 'big.mov' }],
+        sender: 'MacBook',
+      });
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === bigId)?.percent === 50);
+      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === bigId)?.canPause, true);
+
+      // Simulate offline -> auto-pauses active chunked upload preserving 50%
+      fireWindowEvent('offline');
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === bigId)?.status === 'paused');
+      const pausedJob = manager.getSnapshot().jobs.find((j) => j.id === bigId)!;
+      assert.equal(pausedJob.percent, 50);
+      assert.equal(pausedJob.pausedReason, 'offline');
+      assert.equal(manager.getSnapshot().pausedCount, 1);
+
+      // Simulate online -> auto-resumes offline-paused upload without resetting percent to 0
+      manager.subscribe(() => {
+        const j = manager.getSnapshot().jobs.find((x) => x.id === bigId);
+        if (j?.status === 'active') seenPercentsOnStart.push(j.percent);
+      });
+      fireWindowEvent('online');
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === bigId)?.status === 'completed');
+      assert.ok(seenPercentsOnStart.every((p) => p >= 50), `Resume must never reset percent to 0, saw: ${seenPercentsOnStart}`);
+
+      // Manual pause + cancel while paused must call /api/upload-parallel/abort
+      uploadAttempt = 0;
+      const cancelWhilePausedId = manager.enqueueUpload({
+        items: [{ file: bigFile, relativePath: 'big2.mov' }],
+        sender: 'MacBook',
+      });
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)?.percent === 50);
+      manager.pauseTransfer(cancelWhilePausedId);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)?.status === 'paused');
+      assert.equal(abortRequests.length, 0, 'Pause must not trigger server abort');
+
+      // Online event must NOT auto-resume a manually paused upload
+      fireWindowEvent('online');
+      await delay(30);
+      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)?.status, 'paused');
+
+      // Cancel while paused triggers server abort for tracked fileId
+      manager.cancelTransfer(cancelWhilePausedId);
+      await waitFor(() => abortRequests.length === 1);
+      assert.equal(JSON.parse(abortRequests[0]).fileId, 'chunk_tracked_123456');
+      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)?.status, 'cancelled');
+
+      manager.destroy();
+    });
+
+    it('retains prepared encrypted File in memory across in-session pause/resume for chunked E2EE uploads', async () => {
+      let encryptCalls = 0;
+      const seenFileIds: string[] = [];
+
+      const mockEncrypt = async (file: File): Promise<File> => {
+        encryptCalls++;
+        return new File([new Uint8Array(file.size)], `${file.name}.abenc`, { lastModified: file.lastModified });
+      };
+
+      let shouldHang = true;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/upload-preflight')) {
+          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+        }
+        if (url.includes('/status')) {
+          return new Response(JSON.stringify({ exists: false, completed: false, receivedChunks: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as typeof fetch;
+
+      class E2eeMockXHR {
+        upload: Record<string, any> = { addEventListener() {}, removeEventListener() {} };
+        status = 200;
+        responseText = '';
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        addEventListener() {}
+        removeEventListener() {}
+        open() {}
+        setRequestHeader() {}
+        send(body: FormData) {
+          const fid = String(body.get('fileId') || '');
+          if (fid) seenFileIds.push(fid);
+          if (shouldHang) return;
+          const idx = Number(body.get('chunkIndex'));
+          const total = Number(body.get('totalChunks'));
+          const fileSize = Number(body.get('fileSize'));
+          setTimeout(() => {
+            this.status = 200;
+            this.responseText = JSON.stringify(
+              idx === total - 1
+                ? { success: true, completed: true, file: { name: 'secret.bin.abenc', size: fileSize } }
+                : { success: true, completed: false, chunkIndex: idx }
+            );
+            this.onload?.();
+          }, 5);
+        }
+        abort() {
+          this.onabort?.();
+        }
+      }
+      (globalThis as any).XMLHttpRequest = E2eeMockXHR;
+
+      const manager = managerMod.createTransferManager();
+      const bigSecret = new File([new Uint8Array(18 * 1024 * 1024)], 'secret.bin', { lastModified: 1700000005000 });
+      const jobId = manager.enqueueUpload({
+        items: [{ file: bigSecret, relativePath: 'secret.bin' }],
+        sender: 'MacBook',
+        options: {
+          e2ee: {
+            passphrase: 'strong-passphrase',
+            encryptFile: mockEncrypt,
+          },
+        },
+      });
+
+      await waitFor(() => seenFileIds.length > 0);
+      assert.equal(encryptCalls, 1);
+      const firstFileId = seenFileIds[0];
+
+      manager.pauseTransfer(jobId);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'paused');
+
+      shouldHang = false;
+      manager.resumeTransfer(jobId);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+
+      assert.equal(encryptCalls, 1, 'In-session pause/resume must reuse cached encrypted file without re-encrypting');
+      assert.ok(seenFileIds.every((id) => id === firstFileId), 'Resumed E2EE upload must keep the exact same fileId');
+      manager.destroy();
+    });
   });
 });

@@ -33,6 +33,26 @@ import { ShareDownloadPage } from '/src/components/ShareDownloadPage.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { FolderBrowser } from '/src/components/FolderBrowser.tsx';
 import { ExtensionHostGate } from '/src/components/ExtensionHostGate.tsx';
+import { FileTransfer } from '/src/components/FileTransfer.tsx';
+import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
+import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
+
+const MOCK_TRANSFER_MANAGER = {
+  jobs: [],
+  activeCount: 0,
+  queuedCount: 0,
+  completedCount: 0,
+  failedCount: 0,
+  enqueueUpload: () => 'job-1',
+  enqueueDownload: () => 'job-1',
+  enqueueBatchZipDownload: () => 'job-1',
+  cancelTransfer: () => {},
+  retryTransfer: () => {},
+  dismissTransfer: () => {},
+  clearCompleted: () => {},
+  setCallbacks: () => {},
+  getActiveDownloadForKey: () => undefined,
+};
 
 function ColocatedLiveRegionsHarness() {
   const params = new URLSearchParams(window.location.search);
@@ -68,8 +88,8 @@ function ColocatedLiveRegionsHarness() {
     return React.createElement(ShareDownloadPage, { token });
   }
 
-  if (flow === 'share-link') {
-    return React.createElement(
+  if (flow === 'share-link' || flow === 'share-link-with-provider') {
+    const content = React.createElement(
       'main',
       { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
       React.createElement(ShareLinkModal, {
@@ -86,6 +106,50 @@ function ColocatedLiveRegionsHarness() {
           httpsPort: null,
         },
       })
+    );
+    if (flow === 'share-link-with-provider') {
+      return React.createElement(LiveAnnouncerProvider, null, content);
+    }
+    return content;
+  }
+
+  if (flow === 'file-transfer') {
+    return React.createElement(
+      TransferManagerContext.Provider,
+      { value: MOCK_TRANSFER_MANAGER },
+      React.createElement(
+        'main',
+        { className: 'min-h-screen p-6 max-w-4xl mx-auto', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+        React.createElement('h1', { className: 'sr-only' }, 'Shared Vault'),
+        React.createElement(FileTransfer, {
+          isMac: true,
+          serverInfo: {
+            primaryIp: '192.168.1.42',
+            port: 5050,
+            httpsPort: null,
+            isMac: true,
+            isWindows: false,
+            isLinux: false,
+            isHost: true,
+            downloadsDir: '/tmp/airbridge-vault',
+            allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+          },
+          files: [],
+          onOptimisticRemove: () => {},
+          onRefreshFiles: () => {},
+          autoReceiveDrops: false,
+          onToggleAutoReceiveDrops: () => {},
+          mobileTurboParallel: false,
+          onToggleMobileTurboParallel: () => {},
+          showToast: () => {},
+          onUpdateVaultDestination: async (destination) => {
+            if (destination.includes('invalid')) {
+              return { ok: false, error: 'Directory does not exist or is not writable' };
+            }
+            return { ok: true, downloadsDir: destination };
+          },
+        })
+      )
     );
   }
 
@@ -394,6 +458,124 @@ async function testShareDownloadPage(browser, baseUrl) {
   }
 }
 
+async function testShareDownloadPendingAndReceive(browser, baseUrl) {
+  console.log('Testing ShareDownloadPage pending approval & receive-mode upload (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    let approvalReleased = false;
+    await page.route('**/api/share/tok-receive/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'Guest Dropbox',
+          isDirectory: false,
+          isBundle: false,
+          size: 0,
+          fileCount: null,
+          items: [],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          singleUse: true,
+          autoAccept: false,
+          downloadCount: 0,
+          uploadCount: 0,
+          verified: true,
+        }),
+      });
+    });
+
+    await page.route('**/api/share/tok-receive/events**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: ': connected\n\n',
+      });
+    });
+
+    await page.route('**/api/share/tok-receive/request-access', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ requestId: 'req-upload-1', status: 'pending' }),
+      });
+    });
+
+    await page.route('**/api/share/tok-receive/request-status/req-upload-1', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(
+          approvalReleased
+            ? { status: 'approved', approvalToken: 'appr-upload-1' }
+            : { status: 'pending' }
+        ),
+      });
+    });
+
+    await page.route('**/api/share/tok-receive/upload', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ uploadedCount: 1 }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-receive`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    // Pre-mounted receive-mode upload status region exists empty and visually hidden before upload
+    const uploadStatusSelector = '[data-testid="share-upload-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    await page.waitForSelector(uploadStatusSelector, { state: 'attached' });
+    assert.equal(await page.locator(uploadStatusSelector).count(), 1);
+    assert.equal(((await page.locator(uploadStatusSelector).textContent()) || '').trim(), '');
+    const initialUploadClass = (await page.locator(uploadStatusSelector).getAttribute('class')) || '';
+    assert.ok(initialUploadClass.includes('sr-only'), 'Pre-mounted upload status should be sr-only while idle');
+
+    // Select a file and request host approval
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('hello airbridge'),
+    });
+    const sendBtn = page.getByRole('button', { name: /Send 1 file/i });
+    await sendBtn.waitFor({ state: 'visible' });
+    await sendBtn.click();
+
+    // Pending approval view exposes role="status" aria-live="polite" aria-atomic="true" and hides Loader2
+    const pendingStatusSelector = '[data-testid="share-pending-approval-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const pendingStatus = page.locator(pendingStatusSelector);
+    await pendingStatus.waitFor({ state: 'visible' });
+    const pendingText = (await pendingStatus.textContent()) || '';
+    assert.match(pendingText, /Waiting for host approval/);
+    assert.match(pendingText, /Uploading: notes\.txt/);
+    assert.equal(await pendingStatus.locator('svg').getAttribute('aria-hidden'), 'true');
+    await maybeScreenshot(page, 'a11y-share-download-pending-approval.png');
+    await runAxeAudit(page, 'ShareDownloadPage (pendingApproval)');
+
+    // Approve request and verify receive-mode upload completion live region populates
+    approvalReleased = true;
+    const uploadDoneText = await waitForStatusText(page, uploadStatusSelector, 'Uploaded 1 file to host vault');
+    assert.match(uploadDoneText, /Uploaded 1 file to host vault/);
+    assert.match(uploadDoneText, /Single-use link completed/);
+    assert.equal(await page.locator(uploadStatusSelector).locator('svg').getAttribute('aria-hidden'), 'true');
+    const doneUploadClass = (await page.locator(uploadStatusSelector).getAttribute('class')) || '';
+    assert.ok(!doneUploadClass.includes('sr-only'), 'Upload status should become visible once upload finishes');
+    await maybeScreenshot(page, 'a11y-share-download-receive-complete.png');
+    await runAxeAudit(page, 'ShareDownloadPage (receive upload complete)');
+
+    console.log('  [PASS] ShareDownloadPage (pending approval & receive upload)');
+  } finally {
+    await context.close();
+  }
+}
+
 async function testShareLinkModal(browser, baseUrl) {
   console.log('Testing ShareLinkModal (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
@@ -471,6 +653,11 @@ async function testShareLinkModal(browser, baseUrl) {
     assert.equal(await page.locator(pinStatusSelector).count(), 1);
     assert.equal(((await page.locator(pinStatusSelector).textContent()) || '').trim(), '');
 
+    // Pre-mounted role="status" element exists in the Incoming Requests section before any request arrives
+    const requestsStatusSelector = '[data-testid="share-link-requests-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    assert.equal(await page.locator(requestsStatusSelector).count(), 1);
+    assert.equal(((await page.locator(requestsStatusSelector).textContent()) || '').trim(), '');
+
     await createBtn.click();
 
     const pinSwitch = page.getByRole('switch', { name: 'Require 4-digit PIN' });
@@ -493,7 +680,219 @@ async function testShareLinkModal(browser, baseUrl) {
     const disabledText = await waitForStatusText(page, pinStatusSelector, 'PIN protection disabled');
     assert.equal(disabledText, 'PIN protection disabled');
 
+    // Track mutations on the colocated incoming-requests status region across polls
+    await page.evaluate((sel) => {
+      window.__requestStatusMutations = 0;
+      const target = document.querySelector(sel);
+      if (!target) return;
+      const observer = new MutationObserver(() => {
+        window.__requestStatusMutations += 1;
+      });
+      observer.observe(target, { childList: true, characterData: true, subtree: true });
+    }, requestsStatusSelector);
+
+    let pollCountWithRequest = 0;
+    await page.route('**/api/share-links/*', async (route) => {
+      if (route.request().method() === 'GET' && currentLink) {
+        pollCountWithRequest += 1;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(currentLink),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    currentLink = {
+      ...currentLink,
+      pendingRequests: [
+        {
+          id: 'req-guest-1',
+          deviceLabel: 'Pixel 9',
+          action: 'download',
+          itemIndex: null,
+          summary: 'quarterly-report.pdf',
+          status: 'pending',
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 120000,
+        },
+      ],
+    };
+
+    await page.evaluate((linkId) => {
+      window.dispatchEvent(new CustomEvent('airbridge_share_links_updated', { detail: { id: linkId } }));
+    }, currentLink.id);
+
+    const reqAnnouncement = await waitForStatusText(page, requestsStatusSelector, 'Pixel 9', 6000);
+    assert.match(reqAnnouncement, /New download request from Pixel 9 for quarterly-report\.pdf/);
+    await maybeScreenshot(page, 'a11y-share-link-modal-incoming-request.png');
+    await runAxeAudit(page, 'ShareLinkModal (incoming request)');
+
+    // Trigger at least 2 more refreshes with unchanged request IDs and confirm no duplicate announcement
+    const targetPollCount = pollCountWithRequest + 2;
+    await page.waitForFunction(() => true);
+    const deadline = Date.now() + 6000;
+    while (pollCountWithRequest < targetPollCount && Date.now() < deadline) {
+      await page.evaluate((linkId) => {
+        window.dispatchEvent(new CustomEvent('airbridge_share_links_updated', { detail: { id: linkId } }));
+      }, currentLink.id);
+      await page.waitForTimeout(200);
+    }
+    assert.ok(pollCountWithRequest >= targetPollCount, 'Expected subsequent refreshes to execute');
+    const mutationCount = await page.evaluate(() => window.__requestStatusMutations);
+    assert.equal(mutationCount, 1, 'Expected incoming request to announce once and stay silent on unchanged polls');
+
     console.log('  [PASS] ShareLinkModal');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testShareLinkModalWithProvider(browser, baseUrl) {
+  console.log('Testing ShareLinkModal incoming request announcement (with LiveAnnouncerProvider)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    let currentLink = {
+      id: 'link-prov-1',
+      token: 'tok-prov-1',
+      sharePath: '/s/tok-prov-1',
+      mode: 'send',
+      path: 'quarterly-report.pdf',
+      items: [],
+      isBundle: false,
+      dropFolder: null,
+      name: 'quarterly-report.pdf',
+      isDirectory: false,
+      size: 245760,
+      fileCount: null,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 3600000,
+      expiresIn: '1h',
+      requirePin: false,
+      pin: null,
+      singleUse: false,
+      autoAccept: false,
+      downloadCount: 0,
+      uploadCount: 0,
+      revoked: false,
+      pendingRequests: [],
+    };
+
+    await page.route('**/api/share-links**', async (route) => {
+      const req = route.request();
+      const pathname = new URL(req.url()).pathname;
+      if (req.method() === 'GET') {
+        if (pathname !== '/api/share-links') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(currentLink),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ links: [currentLink] }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(currentLink) });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-link-with-provider`);
+
+    const providerPoliteSelector = '[data-testid="live-announcer-polite"]';
+    const colocatedRequestsSelector = '[data-testid="share-link-requests-status"]';
+    await page.waitForSelector(providerPoliteSelector, { state: 'attached' });
+    await page.waitForSelector(colocatedRequestsSelector, { state: 'attached' });
+
+    // Deliver a new incoming request via poll
+    currentLink = {
+      ...currentLink,
+      pendingRequests: [
+        {
+          id: 'req-prov-1',
+          deviceLabel: 'iPad Air',
+          action: 'upload',
+          itemIndex: null,
+          summary: '2 files',
+          status: 'pending',
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 120000,
+        },
+      ],
+    };
+
+    await page.evaluate((linkId) => {
+      window.dispatchEvent(new CustomEvent('airbridge_share_links_updated', { detail: { id: linkId } }));
+    }, currentLink.id);
+
+    const announced = await waitForStatusText(page, providerPoliteSelector, 'iPad Air', 6000);
+    assert.match(announced, /New upload request from iPad Air for 2 files/);
+    const colocatedText = ((await page.locator(colocatedRequestsSelector).textContent()) || '').trim();
+    assert.equal(colocatedText, '', 'Colocated status region must stay empty when LiveAnnouncerProvider is active');
+    await runAxeAudit(page, 'ShareLinkModal (with LiveAnnouncerProvider)');
+
+    console.log('  [PASS] ShareLinkModal (with LiveAnnouncerProvider)');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testFileTransferSaveFolderError(browser, baseUrl) {
+  console.log('Testing FileTransfer save-folder validation error binding (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    await page.route('**/api/share-links**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ links: [] }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=file-transfer`);
+
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    const folderPill = page.locator('[data-testid="vault-folder-pill"]');
+    await folderPill.waitFor({ state: 'visible' });
+    await folderPill.click();
+
+    const folderInput = page.locator('#vault-folder-path-input');
+    await folderInput.waitFor({ state: 'visible' });
+
+    // Initial state: valid and no aria-describedby
+    assert.equal(await folderInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await folderInput.getAttribute('aria-describedby'), null);
+    assert.equal(await page.locator('#vault-folder-error').count(), 0);
+
+    // Submit an invalid directory path
+    await folderInput.fill('/tmp/invalid-vault-dir');
+    await page.getByRole('button', { name: 'Save Folder' }).click();
+
+    const errorEl = page.locator('#vault-folder-error[role="alert"][data-testid="vault-folder-error"]');
+    await errorEl.waitFor({ state: 'visible' });
+    assert.equal((await errorEl.textContent())?.trim(), 'Directory does not exist or is not writable');
+    assert.equal(await folderInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(await folderInput.getAttribute('aria-describedby'), 'vault-folder-error');
+    await maybeScreenshot(page, 'a11y-file-transfer-folder-error.png');
+    await runAxeAudit(page, 'FileTransfer (save-folder error)');
+
+    // Editing the input clears the error, resets aria-invalid="false", and removes aria-describedby
+    await folderInput.fill('/tmp/airbridge-vault-next');
+    await page.waitForFunction(() => !document.querySelector('#vault-folder-error'));
+    assert.equal(await folderInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await folderInput.getAttribute('aria-describedby'), null);
+    await runAxeAudit(page, 'FileTransfer (save-folder error cleared)');
+
+    console.log('  [PASS] FileTransfer (save-folder error binding)');
   } finally {
     await context.close();
   }
@@ -650,7 +1049,10 @@ async function main() {
   try {
     await testNetworkTroubleshooterModal(browser, baseUrl);
     await testShareDownloadPage(browser, baseUrl);
+    await testShareDownloadPendingAndReceive(browser, baseUrl);
     await testShareLinkModal(browser, baseUrl);
+    await testShareLinkModalWithProvider(browser, baseUrl);
+    await testFileTransferSaveFolderError(browser, baseUrl);
     await testFolderBrowser(browser, baseUrl);
     await testExtensionHostGate(browser, baseUrl);
   } finally {
@@ -658,7 +1060,7 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 5 standalone colocated status live region flows passed.');
+  console.log('\nAll 8 colocated live region and error binding flows passed.');
 }
 
 main().catch((err) => {

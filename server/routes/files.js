@@ -10,12 +10,17 @@ const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { normalizeCollisionPolicy, placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
-const { createUploadPreflightManager } = require('../lib/uploadPreflight');
+const {
+  createUploadPreflightManager,
+  getPreflightRequester,
+  verifyUploadPreflightRequest,
+} = require('../lib/uploadPreflight');
 const {
   isSafeVaultPathAsync,
   realpathNativeAsync,
   canonicalizeVaultPathAsync,
   hasHiddenPathSegment,
+  validateFilenameSegment,
 } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isRestrictedTargetedMeta, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
 const { invalidateShareLinksForPath } = require('../security/shareLinks');
@@ -42,6 +47,8 @@ const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '
 const DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL = 64;
 const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
+const DEFAULT_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+const DEFAULT_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS = 30 * 1000; // 30 seconds
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 2000;
 const DEFAULT_MAX_ABORTED_TRANSFERS = 1000;
@@ -750,25 +757,6 @@ function createFilesRouter(options) {
     return checkClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant);
   }
 
-  function getPreflightRequester(req) {
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    return {
-      clientIp: getNormalizedRemoteAddress(req),
-      deviceId: getClientDeviceId(req),
-      isHost: isHostRequest(req) && !isSimulatedPeer,
-    };
-  }
-
-  function extractPreflightToken(req) {
-    if (req.headers && req.headers['x-airbridge-preflight-token']) {
-      return String(req.headers['x-airbridge-preflight-token']).trim();
-    }
-    if (req.body && typeof req.body.preflightToken === 'string') {
-      return req.body.preflightToken.trim();
-    }
-    return '';
-  }
-
   // Two-phase upload preflight: checks root & nested collisions and triggers host review when needed
   router.post('/upload-preflight', checkUploadAllowedMiddleware, async (req, res) => {
     try {
@@ -848,6 +836,41 @@ function createFilesRouter(options) {
     }
   });
 
+  // Strictly host-only collision preview endpoint for pending incoming transfer reviews
+  router.post('/upload-preflight/:sessionId/preview', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({ error: 'Only the host machine can preview incoming transfer collisions' });
+    }
+    try {
+      const sessionId = String(req.params.sessionId || '').trim();
+      if (!sessionId) {
+        return res.status(400).json({ error: 'Missing sessionId' });
+      }
+      const body = req.body || {};
+      const destinationOverride = typeof body.destinationOverride === 'string'
+        ? body.destinationOverride.trim()
+        : null;
+
+      const result = await uploadPreflightManager.previewPreflightSession({
+        sessionId,
+        destinationOverride,
+        renames: body.renames,
+      });
+
+      if (!result.ok) {
+        return res.status(result.status || 400).json({ error: result.error });
+      }
+
+      return res.json({
+        success: true,
+        ...result,
+      });
+    } catch (err) {
+      console.error('Error in /api/upload-preflight/:sessionId/preview:', err);
+      return res.status(500).json({ error: 'Failed to preview transfer collisions' });
+    }
+  });
+
   // Strictly host-only decision endpoint for pending incoming transfer reviews
   router.post('/upload-preflight/:sessionId/decision', async (req, res) => {
     if (!isHostRequest(req, true)) {
@@ -896,7 +919,7 @@ function createFilesRouter(options) {
 
   // Upload endpoint (supports targeted recipient list, ephemeral limits, and collisionPolicy)
   router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), async (req, res) => {
-    if (!req.files || req.files.length === 0) {
+    if (!Array.isArray(req.files) || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 
@@ -918,11 +941,99 @@ function createFilesRouter(options) {
       return res.status(507).json({ error: 'Insufficient disk space on host storage' });
     }
 
+    let expectedSha256s = null;
+    if (req.body && req.body.expectedSha256s !== undefined && req.body.expectedSha256s !== '') {
+      let parsedSha256s = null;
+      try {
+        parsedSha256s = typeof req.body.expectedSha256s === 'string'
+          ? JSON.parse(req.body.expectedSha256s)
+          : req.body.expectedSha256s;
+      } catch (_) {
+        parsedSha256s = null;
+      }
+      if (!Array.isArray(parsedSha256s)) {
+        await Promise.all(req.files.map(async (f) => {
+          if (!f || !f.path) return;
+          const resolvedPath = path.resolve(f.path);
+          const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
+          const fRoot = path.resolve(fMeta?.uploadsRoot || activeUploadsDir);
+          const skipEntry = metaMap ? metaMap.get(f.filename) : null;
+          if (skipEntry && skipEntry.skipped) {
+            if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
+              await fs.promises.unlink(resolvedPath).catch(() => {});
+            }
+          } else if (resolvedPath.startsWith(fRoot + path.sep)) {
+            await fs.promises.unlink(resolvedPath).catch(() => {});
+          }
+        }));
+        return res.status(400).json({ error: 'Invalid expectedSha256s format' });
+      }
+      expectedSha256s = parsedSha256s;
+    }
+
+    if (expectedSha256s) {
+      let checksumFailed = false;
+      for (let i = 0; i < req.files.length; i++) {
+        const file = req.files[i];
+        if (!file || !file.path) continue;
+        const skipEntry = metaMap ? metaMap.get(file.filename) : null;
+        if (skipEntry && skipEntry.skipped) continue;
+
+        const rawExpected = i < expectedSha256s.length ? expectedSha256s[i] : null;
+        const expected = typeof rawExpected === 'string' ? rawExpected.trim() : '';
+        if (!expected) continue;
+
+        const resolvedFilePath = path.resolve(file.path);
+        const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
+        const fileUploadsRoot = path.resolve(fileMeta?.uploadsRoot || activeUploadsDir);
+        if (!resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
+          checksumFailed = true;
+          break;
+        }
+        const actualSha256 = await computeFileSha256(resolvedFilePath);
+        if (actualSha256.toLowerCase() !== expected.toLowerCase()) {
+          checksumFailed = true;
+          break;
+        }
+      }
+
+      if (checksumFailed) {
+        await Promise.all(req.files.map(async (f) => {
+          if (!f || !f.path) return;
+          const resolvedPath = path.resolve(f.path);
+          const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
+          const fRoot = path.resolve(fMeta?.uploadsRoot || activeUploadsDir);
+          const skipEntry = metaMap ? metaMap.get(f.filename) : null;
+          if (skipEntry && skipEntry.skipped) {
+            if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
+              await fs.promises.unlink(resolvedPath).catch(() => {});
+            }
+          } else if (resolvedPath.startsWith(fRoot + path.sep)) {
+            await fs.promises.unlink(resolvedPath).catch(() => {});
+          }
+        }));
+        return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
+      }
+    }
+
     const targetedMeta = parseTargetedOptions(req.body);
     const uploadedFiles = [];
     const skippedFiles = [];
+    const rootContextByPath = new Map();
+    const getRootContext = (rootDir) => {
+      const resolvedRoot = path.resolve(rootDir);
+      let ctx = rootContextByPath.get(resolvedRoot);
+      if (!ctx) {
+        ctx = {
+          realRootPromise: resolveVaultRealRootAsync(resolvedRoot).catch(() => null),
+          verifiedDirs: new Set(),
+        };
+        rootContextByPath.set(resolvedRoot, ctx);
+      }
+      return ctx;
+    };
 
-    for (const file of req.files) {
+    const processedFiles = await mapWithConcurrency(req.files, BATCH_FS_CONCURRENCY, async (file) => {
       const resolvedFilePath = path.resolve(file.path);
       const skipEntry = metaMap ? metaMap.get(file.filename) : null;
       if (skipEntry && skipEntry.skipped) {
@@ -930,25 +1041,48 @@ function createFilesRouter(options) {
           await fs.promises.unlink(resolvedFilePath).catch(() => {});
         }
         const existingRel = skipEntry.existingRelPath || file.originalname;
-        skippedFiles.push({
-          name: skipEntry.existingFileName || path.basename(existingRel),
-          originalName: file.originalname,
-          relativePath: existingRel,
+        return {
           skipped: true,
-          collisionAction: 'skip',
-        });
-        continue;
+          record: {
+            name: skipEntry.existingFileName || path.basename(existingRel),
+            originalName: file.originalname,
+            relativePath: existingRel,
+            skipped: true,
+            collisionAction: 'skip',
+          },
+        };
       }
 
       const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
-      const fileUploadsRoot = fileMeta?.uploadsRoot || activeUploadsDir;
-      const canonical = await canonicalizeVaultPathAsync(fileUploadsRoot, resolvedFilePath);
+      const fileUploadsRoot = path.resolve(fileMeta?.uploadsRoot || activeUploadsDir);
+      const rootCtx = getRootContext(fileUploadsRoot);
+      const realRoot = await rootCtx.realRootPromise;
+      const canonical = await canonicalizeVaultPathAsync(fileUploadsRoot, resolvedFilePath, {
+        realRoot,
+        verifiedDirs: rootCtx.verifiedDirs,
+      });
       const relFromUploads = (canonical.ok && canonical.relFromUploads)
         ? canonical.relFromUploads
         : path.relative(fileUploadsRoot, resolvedFilePath).replace(/\\/g, '/');
       const isInsideFolder = relFromUploads.includes('/');
       const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
 
+      return {
+        skipped: false,
+        relFromUploads,
+        file,
+        fileMeta,
+        topFolder,
+      };
+    });
+
+    for (const item of processedFiles) {
+      if (item.skipped) {
+        skippedFiles.push(item.record);
+        continue;
+      }
+
+      const { file, fileMeta, relFromUploads, topFolder } = item;
       if (targetedMeta && stateStore.setTargetedFile) {
         const clonedMeta = {
           recipientIds: [...targetedMeta.recipientIds],
@@ -1014,6 +1148,16 @@ function createFilesRouter(options) {
     options.parallelTransferIdleTimeoutMs,
     'AIRBRIDGE_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS',
     DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS
+  );
+  const parallelTransferPausedTimeoutMs = resolvePositiveInt(
+    options.parallelTransferPausedTimeoutMs,
+    'AIRBRIDGE_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS',
+    DEFAULT_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS
+  );
+  const parallelTransferCleanupIntervalMs = resolvePositiveInt(
+    options.parallelTransferCleanupIntervalMs,
+    'AIRBRIDGE_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS',
+    DEFAULT_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS
   );
   const newTransferRateWindowMs = resolvePositiveInt(
     options.newTransferRateWindowMs,
@@ -1149,7 +1293,8 @@ function createFilesRouter(options) {
       if (now - t.abortedAt > ABORTED_TRANSFER_TTL_MS) abortedTransfers.delete(id);
     }
     for (const [id, t] of activeTransfers.entries()) {
-      if (now - t.lastActivity > parallelTransferIdleTimeoutMs && t.activeWrites === 0) {
+      const idleLimit = t.paused ? parallelTransferPausedTimeoutMs : parallelTransferIdleTimeoutMs;
+      if (now - t.lastActivity > idleLimit && t.activeWrites === 0) {
         activeTransfers.delete(id);
         fs.promises.unlink(t.partPath).catch(() => {});
       }
@@ -1157,7 +1302,7 @@ function createFilesRouter(options) {
     for (const ip of Array.from(newTransferTimestampsByIp.keys())) {
       pruneNewTransferTimestamps(ip, now);
     }
-  }, 30000).unref?.();
+  }, parallelTransferCleanupIntervalMs).unref?.();
 
   const STRICT_FILE_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 
@@ -1450,25 +1595,19 @@ function createFilesRouter(options) {
       let effectiveRelInput = requestedRelativePath;
       let preflightCollisionPolicy = null;
 
-      const requireReceiveReview = Boolean(stateStore.getState()?.roomSettings?.requireReceiveReview);
-      const verified = uploadPreflightManager.verifyTransferToken(
-        extractPreflightToken(req),
-        getPreflightRequester(req),
-        { required: requireReceiveReview }
-      );
-      if (!verified.ok) {
-        throw createHttpError(verified.status || 403, verified.error || 'Invalid preflight transfer token');
+      const preflight = verifyUploadPreflightRequest({
+        req,
+        uploadPreflightManager,
+        stateStore,
+        rawRelPath: requestedRelativePath,
+      });
+      if (!preflight.ok) {
+        throw createHttpError(preflight.status, preflight.error);
       }
-      if (verified.session) {
-        const fallbackPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
-        const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
-          verified.session,
-          requestedRelativePath,
-          fallbackPolicy
-        );
-        ROOT = path.resolve(approvedFile.uploadsRoot);
-        effectiveRelInput = approvedFile.relativePath;
-        preflightCollisionPolicy = approvedFile.policy;
+      if (preflight.approvedFile) {
+        ROOT = path.resolve(preflight.approvedFile.uploadsRoot);
+        effectiveRelInput = preflight.approvedFile.relativePath;
+        preflightCollisionPolicy = preflight.approvedFile.policy;
       }
 
       const cleanRel = path.normalize(effectiveRelInput).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
@@ -1560,6 +1699,8 @@ function createFilesRouter(options) {
         activeWrites: 0,
         finalizing: false,
         aborted: false,
+        paused: false,
+        pausedAt: null,
         lastActivity: now,
       };
       activeTransfers.set(safeFileId, created);
@@ -1690,6 +1831,8 @@ function createFilesRouter(options) {
             let oversized = false;
 
             transfer.activeWrites++;
+            transfer.paused = false;
+            transfer.pausedAt = null;
             transfer.lastActivity = Date.now();
             try {
               if (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) {
@@ -2014,6 +2157,8 @@ function createFilesRouter(options) {
 
       transfer.received.add(cIndex);
       if (isLegacyFinalChunk) transfer.expectedSize = position + req.file.size;
+      transfer.paused = false;
+      transfer.pausedAt = null;
       transfer.lastActivity = Date.now();
 
       if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing) {
@@ -2052,6 +2197,15 @@ function createFilesRouter(options) {
               await fs.promises.unlink(partPath).catch(() => {});
               return res.status(403).json({ error: access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file' });
             }
+          }
+        }
+
+        if (transfer.expectedSha256) {
+          const actualSha256 = await computeFileSha256(partPath);
+          if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
+            activeTransfers.delete(safeFileId);
+            await fs.promises.unlink(partPath).catch(() => {});
+            return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
           }
         }
 
@@ -2104,15 +2258,6 @@ function createFilesRouter(options) {
             skipped: true,
             file: skippedFileInfo,
           });
-        }
-
-        if (transfer.expectedSha256) {
-          const actualSha256 = await computeFileSha256(finalDest);
-          if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
-            await fs.promises.unlink(finalDest).catch(() => {});
-            activeTransfers.delete(safeFileId);
-            return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
-          }
         }
 
         const stats = await fs.promises.stat(finalDest);
@@ -2258,6 +2403,165 @@ function createFilesRouter(options) {
       removedCount,
     });
   }
+
+  router.get('/upload-parallel/:fileId/status', checkUploadAllowedMiddleware, (req, res) => {
+    const safeFileId = validateStrictFileId(req.params.fileId);
+    if (!safeFileId) {
+      return res.status(400).json({ error: 'Invalid fileId format' });
+    }
+
+    const active = activeTransfers.get(safeFileId);
+    if (active) {
+      if (!isTransferOwner(active, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+        return res.status(200).json({
+          exists: false,
+          completed: false,
+          aborted: true,
+          receivedChunks: [],
+          totalChunks: 0,
+          chunkSize: 0,
+          fileSize: null,
+          paused: false,
+        });
+      }
+      const receivedChunks = Array.from(active.received).sort((a, b) => a - b);
+      return res.status(200).json({
+        exists: true,
+        completed: false,
+        aborted: false,
+        receivedChunks,
+        totalChunks: active.totalChunks,
+        chunkSize: active.chunkSize,
+        fileSize: active.fileSize,
+        paused: Boolean(active.paused),
+        pausedAt: active.pausedAt || null,
+      });
+    }
+
+    const pendingInit = inflightTransferInits.get(safeFileId);
+    if (pendingInit) {
+      if (!isTransferOwner(pendingInit, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      return res.status(200).json({
+        exists: true,
+        completed: false,
+        aborted: Boolean(pendingInit.aborted),
+        receivedChunks: [],
+        totalChunks: 0,
+        chunkSize: 0,
+        fileSize: null,
+        paused: false,
+      });
+    }
+
+    const completed = completedTransfers.get(safeFileId);
+    if (completed) {
+      if (!isTransferOwner(completed, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      const receivedChunks = Array.from({ length: completed.totalChunks }, (_, idx) => idx);
+      return res.status(200).json({
+        exists: true,
+        completed: true,
+        aborted: false,
+        receivedChunks,
+        totalChunks: completed.totalChunks,
+        chunkSize: completed.chunkSize,
+        fileSize: completed.fileSize,
+        paused: false,
+        file: completed.file,
+      });
+    }
+
+    if (isAbortedForRequest(safeFileId, req)) {
+      return res.status(200).json({
+        exists: false,
+        completed: false,
+        aborted: true,
+        receivedChunks: [],
+        totalChunks: 0,
+        chunkSize: 0,
+        fileSize: null,
+        paused: false,
+      });
+    }
+
+    return res.status(200).json({
+      exists: false,
+      completed: false,
+      aborted: false,
+      receivedChunks: [],
+      totalChunks: 0,
+      chunkSize: 0,
+      fileSize: null,
+      paused: false,
+    });
+  });
+
+  router.post('/upload-parallel/:fileId/pause', checkUploadAllowedMiddleware, (req, res) => {
+    const safeFileId = validateStrictFileId(req.params.fileId);
+    if (!safeFileId) {
+      return res.status(400).json({ error: 'Invalid fileId format' });
+    }
+
+    const active = activeTransfers.get(safeFileId);
+    if (active) {
+      if (!isTransferOwner(active, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+        return res.status(410).json({ error: 'Upload was cancelled' });
+      }
+      const now = Date.now();
+      active.paused = true;
+      active.pausedAt = now;
+      active.lastActivity = now;
+      return res.status(200).json({
+        success: true,
+        paused: true,
+        pausedAt: now,
+        ttlMs: parallelTransferPausedTimeoutMs,
+        receivedChunks: Array.from(active.received).sort((a, b) => a - b),
+        totalChunks: active.totalChunks,
+      });
+    }
+
+    const pendingInit = inflightTransferInits.get(safeFileId);
+    if (pendingInit) {
+      if (!isTransferOwner(pendingInit, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      return res.status(200).json({
+        success: true,
+        paused: true,
+        ttlMs: parallelTransferPausedTimeoutMs,
+        receivedChunks: [],
+        totalChunks: 0,
+      });
+    }
+
+    const completed = completedTransfers.get(safeFileId);
+    if (completed) {
+      if (!isTransferOwner(completed, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      return res.status(200).json({
+        success: true,
+        paused: false,
+        alreadyCompleted: true,
+      });
+    }
+
+    if (isAbortedForRequest(safeFileId, req)) {
+      return res.status(410).json({ error: 'Upload was cancelled' });
+    }
+
+    return res.status(404).json({ error: 'Active transfer not found' });
+  });
 
   router.post('/upload-parallel/abort', checkUploadAllowedMiddleware, async (req, res) => {
     const rawFileId = req.body?.fileId;
@@ -3733,37 +4037,6 @@ function createFilesRouter(options) {
     });
   });
 
-  const WINDOWS_RESERVED_RENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
-
-  function validateRenameLeafName(rawName) {
-    if (typeof rawName !== 'string') {
-      return { ok: false, error: 'New name is required' };
-    }
-    const trimmed = rawName.trim();
-    if (!trimmed) {
-      return { ok: false, error: 'New name cannot be empty' };
-    }
-    if (trimmed.length > 255) {
-      return { ok: false, error: 'New name is too long' };
-    }
-    if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
-      return { ok: false, error: 'New name cannot contain path separators' };
-    }
-    if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
-      return { ok: false, error: 'New name contains invalid control characters' };
-    }
-    if (trimmed === '.' || trimmed === '..' || trimmed.startsWith('.')) {
-      return { ok: false, error: 'Hidden dot-prefixed names are not allowed' };
-    }
-    if (trimmed.endsWith('.') || trimmed.endsWith(' ')) {
-      return { ok: false, error: 'Name cannot end with a dot or space' };
-    }
-    if (WINDOWS_RESERVED_RENAME_RE.test(trimmed)) {
-      return { ok: false, error: 'Name is reserved by the operating system' };
-    }
-    return { ok: true, name: trimmed };
-  }
-
   // Inline rename for root files, root folders, and nested folder items
   router.post('/files/rename', async (req, res) => {
     try {
@@ -3783,7 +4056,7 @@ function createFilesRouter(options) {
         return res.status(403).json({ error: 'Access denied: Invalid path' });
       }
 
-      const nameCheck = validateRenameLeafName(body.newName);
+      const nameCheck = validateFilenameSegment(body.newName, { trim: true });
       if (!nameCheck.ok) {
         return res.status(400).json({ error: nameCheck.error });
       }

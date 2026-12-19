@@ -11,6 +11,11 @@ process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 const { getHostTokenFilePath } = require('../security/hostRuntimeToken');
+const {
+  createShareLink,
+  getShareLinkById,
+  clearShareLinks,
+} = require('../security/shareLinks');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -311,5 +316,355 @@ describe('POST /api/host/stage security & local staging', () => {
       if (err && err.code === 'ENOENT') existsAfterClose = false;
     }
     assert.equal(existsAfterClose, false);
+  });
+
+  it('resolves concurrent duplicate collisions deterministically across auto_suffix, skip, and overwrite and preserves output order', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+
+    const batchRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'concurrent-collisions-'));
+    const dirA = path.join(batchRoot, 'a');
+    const dirB = path.join(batchRoot, 'b');
+    const dirC = path.join(batchRoot, 'c');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+    fs.mkdirSync(dirC, { recursive: true });
+
+    const autoA = path.join(dirA, 'dup-auto.txt');
+    const autoB = path.join(dirB, 'dup-auto.txt');
+    const autoC = path.join(dirC, 'dup-auto.txt');
+    fs.writeFileSync(autoA, 'auto-A');
+    fs.writeFileSync(autoB, 'auto-B');
+    fs.writeFileSync(autoC, 'auto-C');
+
+    const skipA = path.join(dirA, 'dup-skip.txt');
+    const skipB = path.join(dirB, 'dup-skip.txt');
+    const skipC = path.join(dirC, 'dup-skip.txt');
+    fs.writeFileSync(skipA, 'skip-A');
+    fs.writeFileSync(skipB, 'skip-B');
+    fs.writeFileSync(skipC, 'skip-C');
+
+    const overA = path.join(dirA, 'dup-over.txt');
+    const overB = path.join(dirB, 'dup-over.txt');
+    const overC = path.join(dirC, 'dup-over.txt');
+    fs.writeFileSync(overA, 'over-A');
+    fs.writeFileSync(overB, 'over-B');
+    fs.writeFileSync(overC, 'over-C');
+
+    // Nested tree to verify deterministic pre-order DFS ordering of files and skippedHidden
+    const treeRoot = path.join(batchRoot, 'ordered_tree');
+    fs.mkdirSync(path.join(treeRoot, 'alpha', 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(treeRoot, 'beta'), { recursive: true });
+    fs.writeFileSync(path.join(treeRoot, '.root-hidden'), 'h0');
+    fs.writeFileSync(path.join(treeRoot, 'alpha', '.a-hidden'), 'h1');
+    fs.writeFileSync(path.join(treeRoot, 'alpha', 'a1.txt'), 'a1');
+    fs.writeFileSync(path.join(treeRoot, 'alpha', 'sub', 's1.txt'), 's1');
+    fs.writeFileSync(path.join(treeRoot, 'alpha', 'sub', 's2.txt'), 's2');
+    fs.writeFileSync(path.join(treeRoot, 'beta', '.b-hidden'), 'h2');
+    fs.writeFileSync(path.join(treeRoot, 'beta', 'b1.txt'), 'b1');
+    fs.writeFileSync(path.join(treeRoot, 'z-last.txt'), 'z');
+
+    try {
+      // 1. auto_suffix: 3 duplicate names in one batch get deterministic sequential suffixes
+      stateStore.getState().roomSettings.collisionPolicy = 'auto_suffix';
+      const autoRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [autoA, autoB, autoC] }),
+      });
+      assert.equal(autoRes.status, 200);
+      const autoData = await autoRes.json();
+      assert.deepEqual(
+        autoData.files.map((f) => f.name),
+        ['dup-auto.txt', 'dup-auto (2).txt', 'dup-auto (3).txt']
+      );
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-auto.txt'), 'utf8'), 'auto-A');
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-auto (2).txt'), 'utf8'), 'auto-B');
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-auto (3).txt'), 'utf8'), 'auto-C');
+
+      // Second batch continues numbering deterministically from existing files on disk
+      const autoRes2 = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [autoA, autoB] }),
+      });
+      assert.equal(autoRes2.status, 200);
+      const autoData2 = await autoRes2.json();
+      assert.deepEqual(
+        autoData2.files.map((f) => f.name),
+        ['dup-auto (4).txt', 'dup-auto (5).txt']
+      );
+
+      // 2. skip: first file succeeds, subsequent duplicates in the same batch are skipped
+      stateStore.getState().roomSettings.collisionPolicy = 'skip';
+      const skipRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [skipA, skipB, skipC] }),
+      });
+      assert.equal(skipRes.status, 200);
+      const skipData = await skipRes.json();
+      assert.equal(skipData.files.length, 1);
+      assert.equal(skipData.files[0].name, 'dup-skip.txt');
+      assert.equal(skipData.skippedFiles.length, 2);
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-skip.txt'), 'utf8'), 'skip-A');
+
+      // 3. overwrite: serialized per destination path so last duplicate wins deterministically
+      stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
+      const overRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [overA, overB, overC] }),
+      });
+      assert.equal(overRes.status, 200);
+      const overData = await overRes.json();
+      assert.equal(overData.files.length, 3);
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-over.txt'), 'utf8'), 'over-C');
+
+      // 4. Deterministic pre-order DFS ordering of files and skippedHidden
+      const treeRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [treeRoot] }),
+      });
+      assert.equal(treeRes.status, 200);
+      const treeData = await treeRes.json();
+      assert.deepEqual(
+        treeData.files.map((f) => f.relativePath),
+        [
+          'ordered_tree/alpha/a1.txt',
+          'ordered_tree/alpha/sub/s1.txt',
+          'ordered_tree/alpha/sub/s2.txt',
+          'ordered_tree/beta/b1.txt',
+          'ordered_tree/z-last.txt',
+        ]
+      );
+      assert.deepEqual(treeData.skippedHidden, [
+        'ordered_tree/.root-hidden',
+        'ordered_tree/alpha/.a-hidden',
+        'ordered_tree/beta/.b-hidden',
+      ]);
+    } finally {
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('rejects symlinks planted at suffixed collision candidates and nested destination directories during concurrent staging', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+
+    const symRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'concurrent-symlink-'));
+    const outsideDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'outside-target-'));
+
+    try {
+      // 1. Symlink planted at auto_suffix candidate "sym_cand (2).txt"
+      stateStore.getState().roomSettings.collisionPolicy = 'auto_suffix';
+      fs.writeFileSync(path.join(uploadsDir, 'sym_cand.txt'), 'existing');
+      const outsideFile = path.join(outsideDir, 'escaped.txt');
+      fs.writeFileSync(outsideFile, 'do-not-touch');
+      fs.symlinkSync(outsideFile, path.join(uploadsDir, 'sym_cand (2).txt'));
+
+      const srcCand = path.join(symRoot, 'sym_cand.txt');
+      fs.writeFileSync(srcCand, 'new-content');
+
+      const candRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [srcCand] }),
+      });
+      assert.equal(candRes.status, 403);
+      assert.equal(fs.readFileSync(outsideFile, 'utf8'), 'do-not-touch');
+
+      // 2. Symlink planted at nested destination folder during a multi-file concurrent batch
+      const nestedVaultDir = path.join(uploadsDir, 'multi_sym');
+      fs.mkdirSync(nestedVaultDir, { recursive: true });
+      fs.symlinkSync(outsideDir, path.join(nestedVaultDir, 'escaped_sub'));
+
+      const srcMulti = path.join(symRoot, 'multi_sym');
+      fs.mkdirSync(path.join(srcMulti, 'ok_sub'), { recursive: true });
+      fs.mkdirSync(path.join(srcMulti, 'escaped_sub'), { recursive: true });
+      for (let i = 0; i < 20; i++) {
+        fs.writeFileSync(path.join(srcMulti, 'ok_sub', `ok_${i}.txt`), `ok-${i}`);
+        fs.writeFileSync(path.join(srcMulti, 'escaped_sub', `bad_${i}.txt`), `bad-${i}`);
+      }
+
+      const nestedSymRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [srcMulti] }),
+      });
+      assert.equal(nestedSymRes.status, 403);
+      // Verify no staged files leaked into outsideDir
+      const outsideEntries = fs.readdirSync(outsideDir);
+      assert.deepEqual(outsideEntries, ['escaped.txt']);
+    } finally {
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('invalidates affected share links in a single batched pass after targeted staging and emits one update notification', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+
+    const batchRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'targeted-batch-'));
+    const targetDir = path.join(batchRoot, 'targeted_batch');
+    fs.mkdirSync(path.join(targetDir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(targetDir, 'alpha.txt'), 'alpha');
+    fs.writeFileSync(path.join(targetDir, 'sub', 'beta.txt'), 'beta');
+    fs.writeFileSync(path.join(targetDir, 'gamma.txt'), 'gamma');
+    fs.writeFileSync(path.join(targetDir, 'delta.txt'), 'delta');
+
+    clearShareLinks();
+    let ws = null;
+
+    try {
+      stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
+
+      const linkAlpha = createShareLink({
+        relPath: 'targeted_batch/alpha.txt',
+        name: 'alpha.txt',
+        isDirectory: false,
+        size: 5,
+        fileCount: 1,
+        expiresIn: '1h',
+        createdBy: { deviceId: 'host', name: 'Host', isHost: true },
+      });
+
+      const linkBeta = createShareLink({
+        relPath: 'targeted_batch/sub/beta.txt',
+        name: 'beta.txt',
+        isDirectory: false,
+        size: 4,
+        fileCount: 1,
+        expiresIn: '1h',
+        createdBy: { deviceId: 'host', name: 'Host', isHost: true },
+      });
+
+      const linkBundle = createShareLink({
+        items: [
+          { relPath: 'targeted_batch/gamma.txt', name: 'gamma.txt', isDirectory: false, size: 5, fileCount: 1 },
+          { relPath: 'unrelated/keep.txt', name: 'keep.txt', isDirectory: false, size: 4, fileCount: 1 },
+        ],
+        name: 'Mixed Bundle',
+        isDirectory: false,
+        size: 9,
+        fileCount: 2,
+        expiresIn: '1h',
+        createdBy: { deviceId: 'host', name: 'Host', isHost: true },
+      });
+
+      const linkUnrelated = createShareLink({
+        relPath: 'unrelated/stay.txt',
+        name: 'stay.txt',
+        isDirectory: false,
+        size: 4,
+        fileCount: 1,
+        expiresIn: '1h',
+        createdBy: { deviceId: 'host', name: 'Host', isHost: true },
+      });
+
+      const linkReceive = createShareLink({
+        mode: 'receive',
+        name: 'Drop Box',
+        dropFolder: 'Drops',
+        expiresIn: '1h',
+        createdBy: { deviceId: 'host', name: 'Host', isHost: true },
+      });
+
+      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=host_observer&name=Host`);
+      await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+
+      const invalidatedEvents = [];
+      ws.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString('utf8'));
+          if (msg.type === 'share_links_updated' && msg.action === 'invalidated') {
+            invalidatedEvents.push(msg);
+          }
+        } catch (_) {}
+      });
+
+      const res = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [targetDir],
+          recipients: ['peer_target'],
+        }),
+      });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.files.length, 4);
+      assert.ok(data.files.every((f) => f.targeted === true));
+
+      // Wait briefly for WebSocket broadcast delivery
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      assert.equal(getShareLinkById(linkAlpha.id).revoked, true);
+      assert.equal(getShareLinkById(linkAlpha.id).revokedReason, 'target_removed');
+      assert.equal(getShareLinkById(linkBeta.id).revoked, true);
+      assert.equal(getShareLinkById(linkBundle.id).revoked, true);
+      assert.equal(getShareLinkById(linkUnrelated.id).revoked, false);
+      assert.equal(getShareLinkById(linkReceive.id).revoked, false);
+
+      assert.equal(
+        invalidatedEvents.length,
+        1,
+        `Expected a single batched share_links_updated notification, got ${invalidatedEvents.length}`
+      );
+    } finally {
+      clearShareLinks();
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

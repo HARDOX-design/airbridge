@@ -11,6 +11,7 @@ const {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  validateFilenameSegment,
 } = require('../lib/uploadPaths');
 
 const VAULT = path.resolve('/tmp/airbridge-test-vault');
@@ -132,6 +133,74 @@ describe('isSafeVaultPathAsync', () => {
       if (symlinkCreated) {
         assert.equal(await isSafeVaultPathAsync(vaultDir, linkPath), false);
         assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(linkPath, 'secret.txt')), false);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates ancestor lstat calls with verifiedDirs while preserving fsImpl compatibility and rejecting symlinks', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-safe-dedup-'));
+    const vaultDir = path.join(tmpRoot, 'vault');
+    const outsideDir = path.join(tmpRoot, 'outside');
+    const nestedDir = path.join(vaultDir, 'a', 'b', 'c');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret');
+
+    const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt'].map((name) => {
+      const full = path.join(nestedDir, name);
+      fs.writeFileSync(full, `body-${name}`);
+      return full;
+    });
+
+    try {
+      const verifiedDirs = new Set();
+      let lstatCalls = 0;
+      const instrumentedFs = {
+        promises: {
+          lstat: async (p) => {
+            lstatCalls += 1;
+            return fs.promises.lstat(p);
+          },
+        },
+      };
+
+      // Concurrent checks of 4 depth-4 files sharing 3 ancestor directories
+      const results = await Promise.all(
+        files.map((file) => isSafeVaultPathAsync(vaultDir, file, { fsImpl: instrumentedFs, verifiedDirs }))
+      );
+      assert.deepEqual(results, [true, true, true, true]);
+      // 3 shared ancestor dirs + 4 leaf files = 7 lstat calls (never 4 * 4 = 16)
+      assert.equal(lstatCalls, 7);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a')), true);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a', 'b')), true);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a', 'b', 'c')), true);
+      assert.equal(verifiedDirs.has(files[0]), false);
+
+      // Direct Set as 3rd argument is also accepted
+      assert.equal(await isSafeVaultPathAsync(vaultDir, files[0], verifiedDirs), true);
+
+      // Legacy 3rd-argument fsImpl remains backward-compatible
+      lstatCalls = 0;
+      assert.equal(await isSafeVaultPathAsync(vaultDir, files[0], instrumentedFs), true);
+      assert.equal(lstatCalls, 4);
+
+      // Symlinked leaf under already-verified ancestors and symlinked dir are both rejected
+      let symlinkCreated = true;
+      const leafSym = path.join(nestedDir, 'sym-leaf.txt');
+      const dirSym = path.join(vaultDir, 'sym-dir');
+      try {
+        fs.symlinkSync(path.join(outsideDir, 'secret.txt'), leafSym, 'file');
+        fs.symlinkSync(outsideDir, dirSym, 'dir');
+      } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+        else throw err;
+      }
+      if (symlinkCreated) {
+        assert.equal(await isSafeVaultPathAsync(vaultDir, leafSym, { fsImpl: instrumentedFs, verifiedDirs }), false);
+        assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(dirSym, 'secret.txt'), { fsImpl: instrumentedFs, verifiedDirs }), false);
+        assert.equal(verifiedDirs.has(dirSym), false);
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -533,6 +602,91 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       assert.equal(missingRes.relFromUploads, 'a/b/c/does-not-exist.txt');
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('validateFilenameSegment', () => {
+  it('accepts valid filenames including interior dots, spaces, unicode, and 255-character names', () => {
+    const validNames = [
+      'report.pdf',
+      'archive.tar.gz',
+      'Q4 Roadmap (final).docx',
+      'resume_2026-v2.txt',
+      '日本語ファイル.png',
+      'console.log',
+      'aux_file.txt',
+      'a'.repeat(255),
+    ];
+    for (const name of validNames) {
+      const res = validateFilenameSegment(name);
+      assert.deepEqual(res, { ok: true, name }, `Expected ${JSON.stringify(name)} to be valid`);
+    }
+  });
+
+  it('trims surrounding whitespace only when trim option is enabled', () => {
+    const untrimmedTrailingSpace = validateFilenameSegment('report.txt ');
+    assert.equal(untrimmedTrailingSpace.ok, false);
+
+    const trimmed = validateFilenameSegment('  report.txt  ', { trim: true });
+    assert.deepEqual(trimmed, { ok: true, name: 'report.txt' });
+
+    const trimmedTrailingDot = validateFilenameSegment('  report.txt.  ', { trim: true });
+    assert.equal(trimmedTrailingDot.ok, false);
+  });
+
+  it('rejects non-string, empty, and whitespace-only inputs', () => {
+    for (const bad of [null, undefined, 123, {}, [], '', '   ', '\t\n']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(typeof res.error, 'string');
+    }
+  });
+
+  it('rejects segments longer than 255 characters', () => {
+    const res = validateFilenameSegment('a'.repeat(256));
+    assert.equal(res.ok, false);
+  });
+
+  it('rejects path separators by default and honors rejectPathSeparators: false', () => {
+    for (const bad of ['sub/file.txt', 'sub\\file.txt', 'bad\0file.txt']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
+
+    const allowedSlash = validateFilenameSegment('sub/file.txt', { rejectPathSeparators: false });
+    assert.deepEqual(allowedSlash, { ok: true, name: 'sub/file.txt' });
+
+    // NUL is still rejected by ASCII control-character validation even when path separators are allowed
+    const stillRejectsNul = validateFilenameSegment('bad\0file.txt', { rejectPathSeparators: false });
+    assert.equal(stillRejectsNul.ok, false);
+  });
+
+  it('rejects ASCII control characters', () => {
+    for (const bad of ['bad\x00.txt', 'bad\x07.txt', 'bad\n.txt', 'bad\r.txt', 'bad\x1f.txt', 'bad\x7f.txt']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
+  });
+
+  it('rejects dot-prefixed names including . and ..', () => {
+    for (const bad of ['.', '..', '.env', '.gitignore', ' .secret']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
+  });
+
+  it('rejects trailing dots and spaces', () => {
+    for (const bad of ['file.', 'file.txt.', 'file ', 'file. ']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
+  });
+
+  it('rejects Windows reserved device names case-insensitively with or without extensions', () => {
+    for (const bad of ['CON', 'con', 'prn.txt', 'AUX.log', 'nul', 'COM1', 'com9.pdf', 'LPT1', 'lpt9.tar.gz']) {
+      const res = validateFilenameSegment(bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
     }
   });
 });

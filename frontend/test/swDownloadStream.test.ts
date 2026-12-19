@@ -63,9 +63,13 @@ describe('Service Worker parallel range download streaming', () => {
     }
   });
 
-  it('assembles out-of-order 6x range slices in exact byte order via MessagePort and writes to OS downloads', async () => {
-    const TOTAL_SIZE = 72 * 1024 * 1024; // 72 MiB -> 9 slices of 8 MiB
-    const SLICE_SIZE = 8 * 1024 * 1024;
+  function setupSwStreamEnv(options: {
+    userAgent?: string;
+    platform?: string;
+    maxTouchPoints?: number;
+    startDelayMs?: number;
+    cancelDelayMs?: number;
+  } = {}) {
     const receivedChunks: Uint8Array[] = [];
     let clickedHref = '';
     let swEnded = false;
@@ -93,9 +97,11 @@ describe('Service Worker parallel range download streaming', () => {
 
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-        platform: 'MacIntel',
-        maxTouchPoints: 0,
+        userAgent:
+          options.userAgent ??
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: options.platform ?? 'MacIntel',
+        maxTouchPoints: options.maxTouchPoints ?? 0,
         serviceWorker: { controller: controllerStub },
       },
       configurable: true,
@@ -129,12 +135,44 @@ describe('Service Worker parallel range download streaming', () => {
         appendChild(el: { src?: string }) {
           if (el.src && el.src.startsWith('/sw-download/')) {
             clickedHref = el.src;
-            queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+            if (options.cancelDelayMs !== undefined) {
+              setTimeout(() => {
+                swPort?.postMessage({ type: 'cancel' });
+                swPort?.close();
+              }, options.cancelDelayMs);
+            } else if (options.startDelayMs !== undefined && options.startDelayMs > 0) {
+              setTimeout(() => {
+                swPort?.postMessage({ type: 'start' });
+              }, options.startDelayMs);
+            } else {
+              queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+            }
           }
         },
         removeChild() {},
       },
     };
+
+    return {
+      receivedChunks,
+      getClickedHref: () => clickedHref,
+      isSwEnded: () => swEnded,
+      getSwPort: () => swPort,
+      closePort: () => {
+        try {
+          if (swPort) {
+            swPort.onmessage = null;
+            swPort.close();
+          }
+        } catch {}
+      },
+    };
+  }
+
+  it('assembles out-of-order 6x range slices in exact byte order via MessagePort and writes to OS downloads', async () => {
+    const TOTAL_SIZE = 72 * 1024 * 1024; // 72 MiB -> 9 slices of 8 MiB
+    const SLICE_SIZE = 8 * 1024 * 1024;
+    const env = setupSwStreamEnv();
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -159,78 +197,196 @@ describe('Service Worker parallel range download streaming', () => {
       } as unknown as Response;
     }) as typeof fetch;
 
+    const startedAt = performance.now();
     const result = await downloadMod.downloadFileSafely('/api/files/big-video.mp4', 'big-video.mp4', TOTAL_SIZE);
+    const elapsedMs = performance.now() - startedAt;
 
     assert.equal(result.ok, true);
     assert.equal(result.status, 'saved');
     assert.equal(result.mode, 'parallel');
-    assert.equal(swEnded, true);
-    assert.match(clickedHref, /^\/sw-download\/[^/]+\/big-video\.mp4$/);
-    assert.equal(receivedChunks.length, 9);
+    assert.equal(env.isSwEnded(), true);
+    assert.ok(elapsedMs < 1000, `Expected fast completion well below 3000ms swDone stall, took ${elapsedMs.toFixed(1)}ms`);
+    assert.match(env.getClickedHref(), /^\/sw-download\/[^/]+\/big-video\.mp4$/);
+    assert.equal(env.receivedChunks.length, 9);
     for (let i = 0; i < 9; i++) {
-      assert.equal(receivedChunks[i].byteLength, SLICE_SIZE);
-      assert.equal(receivedChunks[i][0], (i + 17) & 0xff);
-      assert.equal(receivedChunks[i][receivedChunks[i].byteLength - 1], (i + 17) & 0xff);
+      assert.equal(env.receivedChunks[i].byteLength, SLICE_SIZE);
+      assert.equal(env.receivedChunks[i][0], (i + 17) & 0xff);
+      assert.equal(env.receivedChunks[i][env.receivedChunks[i].byteLength - 1], (i + 17) & 0xff);
+    }
+  });
+
+  it('completes desktop >= 80 MiB (10 ranges) out-of-order stream exceeding maxReorderWindow without deadlock', async () => {
+    const TOTAL_SIZE = 80 * 1024 * 1024; // 80 MiB -> 10 slices of 8 MiB (> desktop maxReorderWindow = 8)
+    const SLICE_SIZE = 8 * 1024 * 1024;
+    const env = setupSwStreamEnv();
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const sliceIndex = Math.floor(start / SLICE_SIZE);
+      // Stall slice 0 so slices 1..7 complete and workers 8 & 9 block in beforeRangeFetch
+      await delay(sliceIndex === 0 ? 40 : 2);
+      const buf = new Uint8Array(end - start + 1);
+      const marker = (sliceIndex + 31) & 0xff;
+      buf[0] = marker;
+      buf[buf.byteLength - 1] = marker;
+      return {
+        ok: true,
+        status: 206,
+        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+        body: null,
+        arrayBuffer: async () => buf.buffer,
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const startedAt = performance.now();
+    const result = await downloadMod.downloadFileSafely('/api/files/desktop-80mb.mp4', 'desktop-80mb.mp4', TOTAL_SIZE);
+    const elapsedMs = performance.now() - startedAt;
+
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 'saved');
+    assert.equal(result.mode, 'parallel');
+    assert.equal(env.isSwEnded(), true);
+    assert.ok(elapsedMs < 500, `Expected desktop 80 MiB transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`);
+    assert.equal(env.receivedChunks.length, 10);
+    for (let i = 0; i < 10; i++) {
+      assert.equal(env.receivedChunks[i].byteLength, SLICE_SIZE);
+      assert.equal(env.receivedChunks[i][0], (i + 31) & 0xff);
+      assert.equal(env.receivedChunks[i][env.receivedChunks[i].byteLength - 1], (i + 31) & 0xff);
+    }
+  });
+
+  it('completes when Service Worker start event arrives after range fetches queue waiters', async () => {
+    const TOTAL_SIZE = 72 * 1024 * 1024; // 72 MiB -> 9 slices of 8 MiB
+    const SLICE_SIZE = 8 * 1024 * 1024;
+    const env = setupSwStreamEnv({ startDelayMs: 45 });
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const sliceIndex = Math.floor(start / SLICE_SIZE);
+      await delay(2);
+      const buf = new Uint8Array(end - start + 1);
+      const marker = (sliceIndex + 53) & 0xff;
+      buf[0] = marker;
+      buf[buf.byteLength - 1] = marker;
+      return {
+        ok: true,
+        status: 206,
+        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+        body: null,
+        arrayBuffer: async () => buf.buffer,
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const startedAt = performance.now();
+    const result = await downloadMod.downloadFileSafely('/api/files/delayed-start.mp4', 'delayed-start.mp4', TOTAL_SIZE);
+    const elapsedMs = performance.now() - startedAt;
+
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 'saved');
+    assert.equal(result.mode, 'parallel');
+    assert.equal(env.isSwEnded(), true);
+    assert.ok(elapsedMs < 500, `Expected delayed-start transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`);
+    assert.equal(env.receivedChunks.length, 9);
+    for (let i = 0; i < 9; i++) {
+      assert.equal(env.receivedChunks[i].byteLength, SLICE_SIZE);
+      assert.equal(env.receivedChunks[i][0], (i + 53) & 0xff);
+      assert.equal(env.receivedChunks[i][env.receivedChunks[i].byteLength - 1], (i + 53) & 0xff);
+    }
+  });
+
+  it('completes mobile >= 12 MiB (6 ranges) out-of-order stream exceeding mobile maxReorderWindow without deadlock', async () => {
+    const TOTAL_SIZE = 12 * 1024 * 1024; // 12 MiB -> 6 slices of 2 MiB (> mobile maxReorderWindow = 4)
+    const SLICE_SIZE = 2 * 1024 * 1024;
+    const env = setupSwStreamEnv({
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+    });
+
+    const mobileVite = await createServer({
+      root: new URL('..', import.meta.url).pathname,
+      server: { middlewareMode: true, hmr: false },
+      appType: 'custom',
+      logLevel: 'silent',
+    });
+
+    try {
+      const mobileDownloadMod = (await mobileVite.ssrLoadModule(
+        '/src/utils/download.ts'
+      )) as typeof import('../src/utils/download.ts');
+      assert.equal(mobileDownloadMod.isMobileDevice(), true);
+
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/office/download-token')) {
+          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        }
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+        const start = Number(match[1]);
+        const end = Number(match[2]);
+        const sliceIndex = Math.floor(start / SLICE_SIZE);
+        // Stall slice 0 so slices 1..3 finish and workers 4 & 5 block in beforeRangeFetch
+        await delay(sliceIndex === 0 ? 40 : 2);
+        const buf = new Uint8Array(end - start + 1);
+        const marker = (sliceIndex + 71) & 0xff;
+        buf[0] = marker;
+        buf[buf.byteLength - 1] = marker;
+        return {
+          ok: true,
+          status: 206,
+          headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+          body: null,
+          arrayBuffer: async () => buf.buffer,
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      const startedAt = performance.now();
+      const result = await mobileDownloadMod.downloadFileSafely(
+        '/api/files/mobile-12mb.mp4',
+        'mobile-12mb.mp4',
+        TOTAL_SIZE,
+        undefined,
+        undefined,
+        { mobileTurboParallel: true }
+      );
+      const elapsedMs = performance.now() - startedAt;
+
+      assert.equal(result.ok, true);
+      assert.equal(result.status, 'saved');
+      assert.equal(result.mode, 'parallel');
+      assert.equal(env.isSwEnded(), true);
+      assert.ok(elapsedMs < 500, `Expected mobile 12 MiB transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`);
+      assert.equal(env.receivedChunks.length, 6);
+      for (let i = 0; i < 6; i++) {
+        assert.equal(env.receivedChunks[i].byteLength, SLICE_SIZE);
+        assert.equal(env.receivedChunks[i][0], (i + 71) & 0xff);
+        assert.equal(env.receivedChunks[i][env.receivedChunks[i].byteLength - 1], (i + 71) & 0xff);
+      }
+    } finally {
+      await mobileVite.close();
     }
   });
 
   it('aborts in-flight range fetches immediately when the OS Downloads manager cancels the SW stream', async () => {
     const TOTAL_SIZE = 72 * 1024 * 1024;
-    let swPort: MessagePort | null = null;
     let abortedFetchCount = 0;
-
-    Object.defineProperty(globalThis, 'navigator', {
-      value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
-        platform: 'MacIntel',
-        maxTouchPoints: 0,
-        serviceWorker: {
-          controller: {
-            postMessage(msg: any, transfer?: Transferable[]) {
-              swPort = transfer?.[0] as MessagePort;
-              queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
-            },
-          },
-        },
-      },
-      configurable: true,
-      writable: true,
-    });
-
-    (globalThis as any).window = {
-      location: { origin: 'https://192.168.1.50:5443', protocol: 'https:' },
-      addEventListener() {},
-      removeEventListener() {},
-      URL: globalThis.URL,
-    };
-    (globalThis as any).document = {
-      visibilityState: 'visible',
-      addEventListener() {},
-      removeEventListener() {},
-      createElement(tag: string) {
-        return {
-          tagName: tag.toUpperCase(),
-          src: '',
-          href: '',
-          download: '',
-          tabIndex: 0,
-          style: {},
-          setAttribute() {},
-          remove() {},
-          click() {},
-        };
-      },
-      body: {
-        appendChild(el: { src?: string }) {
-          if (el.src && el.src.startsWith('/sw-download/')) {
-            setTimeout(() => {
-              swPort?.postMessage({ type: 'cancel' });
-            }, 25);
-          }
-        },
-        removeChild() {},
-      },
-    };
+    setupSwStreamEnv({ cancelDelayMs: 25 });
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -253,5 +409,71 @@ describe('Service Worker parallel range download streaming', () => {
     assert.equal(result.ok, false);
     assert.equal(result.status, 'cancelled');
     assert.ok(abortedFetchCount >= 1, 'Expected active range fetches to abort on SW stream cancel');
+  });
+
+  it('releases pending beforeRangeFetch waiters cleanly when aborted via external AbortSignal', async () => {
+    const TOTAL_SIZE = 80 * 1024 * 1024; // 10 slices of 8 MiB -> workers 8 & 9 wait in beforeRangeFetch
+    const SLICE_SIZE = 8 * 1024 * 1024;
+    const env = setupSwStreamEnv();
+    const abortController = new AbortController();
+    let stalledSlice0Aborted = false;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const sliceIndex = Math.floor(start / SLICE_SIZE);
+      if (sliceIndex === 0) {
+        return await new Promise<Response>((_resolve, reject) => {
+          const onAbort = () => {
+            stalledSlice0Aborted = true;
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          init?.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      // Slices 1..7 complete quickly so workers advance to slices 8 & 9 and block in beforeRangeFetch
+      await delay(2);
+      const buf = new Uint8Array(end - start + 1);
+      const marker = (sliceIndex + 1) & 0xff;
+      buf[0] = marker;
+      buf[buf.byteLength - 1] = marker;
+      return {
+        ok: true,
+        status: 206,
+        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+        body: null,
+        arrayBuffer: async () => buf.buffer,
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const abortTimer = setTimeout(() => abortController.abort(), 35);
+    const startedAt = performance.now();
+    try {
+      const result = await downloadMod.downloadFileSafely(
+        '/api/files/abort-waiters.mp4',
+        'abort-waiters.mp4',
+        TOTAL_SIZE,
+        undefined,
+        undefined,
+        { signal: abortController.signal }
+      );
+      const elapsedMs = performance.now() - startedAt;
+
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'cancelled');
+      assert.equal(stalledSlice0Aborted, true);
+      assert.ok(elapsedMs < 500, `Expected abort to release pending waiters promptly, took ${elapsedMs.toFixed(1)}ms`);
+    } finally {
+      clearTimeout(abortTimer);
+      env.closePort();
+    }
   });
 });

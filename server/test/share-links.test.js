@@ -46,6 +46,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     state.officeSecurity.enabled = true;
     state.officeSecurity.pin = '7788';
     state.officeSecurity.requireApproval = false;
+    state.roomSettings.allowUploads = true;
+    state.roomSettings.requireReceiveReview = false;
     state.targetedFiles = {};
     stateStore.targetedFiles.clear();
   });
@@ -2228,5 +2230,561 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       ws.close();
       await new Promise((resolve) => mainServer.close(resolve));
     }
+  });
+
+  it('enforces roomSettings.allowUploads on receive link creation, updates, and uploads even when toggled after link creation', async () => {
+    await withServer(async (url) => {
+      const state = stateStore.getState();
+      state.officeSecurity.enabled = false;
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'ReadOnlySend.txt'), 'send-still-works');
+
+      const peerId = 'dev_peer_readonly_check';
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-simulated-peer': 'true',
+        'x-airbridge-device-token': issueDeviceToken(peerId),
+      };
+
+      // 1. Peer creates a receive link while allowUploads is true (autoAccept: false so we can also test PATCH)
+      const preCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'pre-existing-drop', autoAccept: false }),
+      });
+      assert.equal(preCreateRes.status, 201);
+      const preExistingLink = await preCreateRes.json();
+
+      // Host also creates an autoAccept receive link while allowUploads is true
+      const hostCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ mode: 'receive', name: 'host-drop', autoAccept: true }),
+      });
+      assert.equal(hostCreateRes.status, 201);
+      const hostLink = await hostCreateRes.json();
+
+      // 2. Host disables uploads (read-only room)
+      const settingsRes = await fetch(`${url}/api/office/room-settings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ allowUploads: false, requireReceiveReview: false }),
+      });
+      assert.equal(settingsRes.status, 200);
+
+      // 3. Non-host peer cannot create a new receive link under allowUploads: false
+      const blockedCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'canary-drop', autoAccept: true }),
+      });
+      assert.equal(blockedCreateRes.status, 403);
+
+      // Send-mode share links are unaffected by allowUploads: false
+      const sendCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'send', path: 'ReadOnlySend.txt' }),
+      });
+      assert.equal(sendCreateRes.status, 201);
+
+      // 4. Non-host peer cannot toggle autoAccept: true on an existing receive link under allowUploads: false
+      const blockedPatchRes = await fetch(`${url}/api/share-links/${encodeURIComponent(preExistingLink.id)}`, {
+        method: 'PATCH',
+        headers: peerHeaders,
+        body: JSON.stringify({ autoAccept: true }),
+      });
+      assert.equal(blockedPatchRes.status, 403);
+
+      // 5. Public request-access and upload on pre-existing receive links are rejected with 403 and write no files
+      for (const link of [preExistingLink, hostLink]) {
+        const reqAccessRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/request-access`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({ fileNames: ['canary.txt'], totalSize: 12 }),
+        });
+        assert.equal(reqAccessRes.status, 403);
+
+        const uploadForm = new FormData();
+        uploadForm.append('files', new Blob(['canary-payload'], { type: 'text/plain' }), 'canary.txt');
+        const uploadRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: uploadForm,
+        });
+        assert.equal(uploadRes.status, 403);
+
+        const dropDir = path.join(UPLOADS_DIR, link.dropFolder);
+        assert.equal(fs.existsSync(dropDir), false, `No drop folder should be created for ${link.id} when uploads are disabled`);
+      }
+    });
+  });
+
+  it('deduplicates ancestor lstat and root realpath syscalls for multi-file and nested folder bundles while preserving item order', async () => {
+    await withServer(async (url) => {
+      const nestedDir = path.join(UPLOADS_DIR, 'dedup-bundle', 'lvl2', 'lvl3');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      const bundlePaths = [];
+      for (let i = 0; i < 20; i++) {
+        const name = `item_${String(i).padStart(2, '0')}.txt`;
+        fs.writeFileSync(path.join(nestedDir, name), `bundle-data-${i}`);
+        bundlePaths.push(`dedup-bundle/lvl2/lvl3/${name}`);
+      }
+
+      // Include a duplicate entry to confirm deterministic deduplication and ordering
+      const requestPaths = [...bundlePaths, bundlePaths[3]];
+
+      const origLstat = fs.promises.lstat;
+      const origRealpath = fs.promises.realpath;
+      const origRealpathNative = fs.realpath.native;
+      let lstatCount = 0;
+      let realpathCount = 0;
+
+      fs.promises.lstat = async (...args) => {
+        lstatCount += 1;
+        return origLstat.apply(fs.promises, args);
+      };
+      fs.promises.realpath = async (...args) => {
+        realpathCount += 1;
+        return origRealpath.apply(fs.promises, args);
+      };
+      fs.realpath.native = (...args) => {
+        realpathCount += 1;
+        return origRealpathNative.apply(fs.realpath, args);
+      };
+
+      try {
+        // 1. POST /api/share-links
+        lstatCount = 0;
+        realpathCount = 0;
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths: requestPaths, expiresIn: '1h', autoAccept: true }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = await createRes.json();
+        assert.equal(created.items.length, 20);
+        assert.deepEqual(
+          created.items.map((item) => item.name),
+          bundlePaths.map((p) => path.basename(p))
+        );
+        // 3 shared ancestor dirs + 21 leaf checks (20 unique + 1 dup) = 24 lstats (vs 105 serial)
+        assert.ok(lstatCount <= 26, `Expected deduplicated lstat count <= 26 on create, got ${lstatCount}`);
+        // 1 root realpath + 21 leaf realpaths = 22 realpaths (vs 42 serial)
+        assert.ok(realpathCount <= 24, `Expected deduplicated realpath count <= 24 on create, got ${realpathCount}`);
+
+        // 2. GET /api/share/:token/meta
+        lstatCount = 0;
+        realpathCount = 0;
+        const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(metaRes.status, 200);
+        const meta = await metaRes.json();
+        assert.equal(meta.items.length, 20);
+        assert.deepEqual(
+          meta.items.map((item) => item.name),
+          bundlePaths.map((p) => path.basename(p))
+        );
+        // 3 shared ancestor dirs + 20 leaf files = 23 lstats (vs 100 serial)
+        assert.equal(lstatCount, 23);
+        // 1 root realpath + 20 leaf realpaths = 21 realpaths (vs 40 serial)
+        assert.equal(realpathCount, 21);
+
+        // 3. Nested folder bundle download reuses verifiedDirs and bounded concurrency
+        const folderBundlePaths = [];
+        for (let f = 0; f < 2; f++) {
+          const folderRel = `dedup-folders/folder_${f}`;
+          folderBundlePaths.push(folderRel);
+          const subDir = path.join(UPLOADS_DIR, folderRel, 'inner', 'deep');
+          fs.mkdirSync(subDir, { recursive: true });
+          for (let j = 0; j < 10; j++) {
+            fs.writeFileSync(path.join(subDir, `nested_${j}.txt`), `nested-${f}-${j}`);
+          }
+        }
+
+        const folderCreateRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths: folderBundlePaths, expiresIn: '1h', autoAccept: true }),
+        });
+        assert.equal(folderCreateRes.status, 201);
+        const folderLink = await folderCreateRes.json();
+
+        // Warm directory stats cache via /meta
+        const warmMeta = await fetch(`${url}/api/share/${encodeURIComponent(folderLink.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(warmMeta.status, 200);
+
+        lstatCount = 0;
+        realpathCount = 0;
+        const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(folderLink.token)}/download`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(dlRes.status, 200);
+        const zipBuf = Buffer.from(await dlRes.arrayBuffer());
+        assert.ok(zipBuf.length > 0);
+        // 20 nested leaf files + 7 unique dirs = 27 lstats (vs 106+ unoptimized)
+        assert.ok(lstatCount <= 35, `Expected deduplicated folder bundle download lstats <= 35, got ${lstatCount}`);
+        assert.equal(realpathCount, 3);
+      } finally {
+        fs.promises.lstat = origLstat;
+        fs.promises.realpath = origRealpath;
+        fs.realpath.native = origRealpathNative;
+      }
+    });
+  });
+
+  it('enforces roomSettings.requireReceiveReview on receive link creation, updates, approval decisions, and uploads', async () => {
+    await withServer(async (url) => {
+      const state = stateStore.getState();
+      state.officeSecurity.enabled = false;
+
+      const peerId = 'dev_peer_review_check';
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-simulated-peer': 'true',
+        'x-airbridge-device-token': issueDeviceToken(peerId),
+      };
+      const hostHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+
+      // 1. Peer creates a receive link with autoAccept: true BEFORE requireReceiveReview is turned on
+      const preLinkRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'pre-review-drop', autoAccept: true }),
+      });
+      assert.equal(preLinkRes.status, 201);
+      const preLink = await preLinkRes.json();
+      assert.equal(preLink.autoAccept, true);
+
+      // Obtain an auto-accepted approval token before requireReceiveReview is enabled
+      const preTokenRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/request-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ fileNames: ['pre-token.txt'], totalSize: 10 }),
+      });
+      assert.equal(preTokenRes.status, 200);
+      const preTokenBody = await preTokenRes.json();
+      assert.equal(preTokenBody.status, 'approved');
+      assert.ok(preTokenBody.approvalToken);
+
+      // 2. Host enables requireReceiveReview: true
+      const settingsRes = await fetch(`${url}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({ allowUploads: true, requireReceiveReview: true }),
+      });
+      assert.equal(settingsRes.status, 200);
+
+      // 3. Non-host peer explicitly requesting autoAccept: true is rejected with 403
+      const blockedAutoAcceptRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'blocked-auto', autoAccept: true }),
+      });
+      assert.equal(blockedAutoAcceptRes.status, 403);
+
+      // Non-host peer omitting autoAccept gets autoAccept forced to false
+      const forcedFalseRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'review-drop' }),
+      });
+      assert.equal(forcedFalseRes.status, 201);
+      const forcedFalseLink = await forcedFalseRes.json();
+      assert.equal(forcedFalseLink.autoAccept, false);
+
+      // Non-host peer cannot toggle autoAccept: true via PATCH
+      const blockedPatchRes = await fetch(`${url}/api/share-links/${encodeURIComponent(forcedFalseLink.id)}`, {
+        method: 'PATCH',
+        headers: peerHeaders,
+        body: JSON.stringify({ autoAccept: true }),
+      });
+      assert.equal(blockedPatchRes.status, 403);
+
+      // 4. Pre-existing autoAccept: true link now reports autoAccept: false in meta and blocks direct or non-host-approved uploads
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(metaRes.status, 200);
+      assert.equal((await metaRes.json()).autoAccept, false);
+
+      const directForm = new FormData();
+      directForm.append('files', new Blob(['direct-bypass'], { type: 'text/plain' }), 'direct.txt');
+      const directUploadRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+        body: directForm,
+      });
+      assert.equal(directUploadRes.status, 403);
+
+      const staleTokenForm = new FormData();
+      staleTokenForm.append('files', new Blob(['stale-token'], { type: 'text/plain' }), 'stale.txt');
+      const staleTokenRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/upload`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-share-approval': preTokenBody.approvalToken,
+        },
+        body: staleTokenForm,
+      });
+      assert.equal(staleTokenRes.status, 403);
+      assert.equal(fs.existsSync(path.join(UPLOADS_DIR, preLink.dropFolder)), false);
+
+      // 5. Requesting access on the pre-existing link stays pending (202), cannot be self-approved by non-host creator, and succeeds after host approval
+      const pendingReqRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/request-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ fileNames: ['approved.txt'], totalSize: 16 }),
+      });
+      assert.equal(pendingReqRes.status, 202);
+      const pendingReq = await pendingReqRes.json();
+      assert.equal(pendingReq.status, 'pending');
+
+      // Non-host creator cannot self-approve under requireReceiveReview: true
+      const peerApproveRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(preLink.id)}/requests/${encodeURIComponent(pendingReq.requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ decision: 'accept' }),
+        }
+      );
+      assert.equal(peerApproveRes.status, 403);
+
+      // Host approves the pending request
+      const hostApproveRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(preLink.id)}/requests/${encodeURIComponent(pendingReq.requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({ decision: 'accept' }),
+        }
+      );
+      assert.equal(hostApproveRes.status, 200);
+
+      const statusRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(preLink.token)}/request-status/${encodeURIComponent(pendingReq.requestId)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(statusRes.status, 200);
+      const statusBody = await statusRes.json();
+      assert.equal(statusBody.status, 'approved');
+      assert.ok(statusBody.approvalToken);
+
+      // Upload now succeeds with the host-issued approval token
+      const approvedForm = new FormData();
+      approvedForm.append('files', new Blob(['approved-payload'], { type: 'text/plain' }), 'approved.txt');
+      const approvedUploadRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/upload`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-share-approval': statusBody.approvalToken,
+        },
+        body: approvedForm,
+      });
+      assert.equal(approvedUploadRes.status, 201);
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, preLink.dropFolder, 'approved.txt'), 'utf8'),
+        'approved-payload'
+      );
+    });
+  });
+
+  it('rejects symlinks under concurrent bundle validation on creation and between requests with single revocation', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-share-sym-outside-'));
+    const outsideSecret = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideSecret, 'top-secret');
+
+    try {
+      await withServer(async (url) => {
+        const bundleDir = path.join(UPLOADS_DIR, 'sym-concurrent', 'sub');
+        fs.mkdirSync(bundleDir, { recursive: true });
+        const paths = [];
+        for (let i = 0; i < 20; i++) {
+          const name = `f_${String(i).padStart(2, '0')}.txt`;
+          fs.writeFileSync(path.join(bundleDir, name), `safe-${i}`);
+          paths.push(`sym-concurrent/sub/${name}`);
+        }
+
+        const badSymPath = path.join(bundleDir, 'injected_link.txt');
+        let symlinkCreated = true;
+        try {
+          fs.symlinkSync(outsideSecret, badSymPath, 'file');
+        } catch (err) {
+          if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+          else throw err;
+        }
+        if (!symlinkCreated) return;
+
+        // 1. Symlink present during concurrent POST /api/share-links validation
+        clearSecurityEvents();
+        const blockedCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            paths: [...paths.slice(0, 10), 'sym-concurrent/sub/injected_link.txt', ...paths.slice(10)],
+            expiresIn: '1h',
+          }),
+        });
+        assert.equal(blockedCreate.status, 403);
+        const blockedBody = await blockedCreate.json();
+        assert.equal(blockedBody.error, 'Forbidden: symbolic links are not allowed');
+        const createSymEvents = getSecurityEvents().filter((e) => e.type === 'symlink_blocked');
+        assert.equal(createSymEvents.length, 1);
+
+        // 2. Valid bundle created, accessed once, then a target is swapped with a symlink before next request
+        const validCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths, expiresIn: '1h' }),
+        });
+        assert.equal(validCreate.status, 201);
+        const link = await validCreate.json();
+
+        const firstMeta = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(firstMeta.status, 200);
+
+        // Swap item 12 with a symlink between requests
+        const targetToSwap = path.join(bundleDir, 'f_12.txt');
+        fs.unlinkSync(targetToSwap);
+        fs.symlinkSync(outsideSecret, targetToSwap, 'file');
+
+        clearSecurityEvents();
+        const nextMeta = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(nextMeta.status, 410);
+        const nextBody = await nextMeta.json();
+        assert.equal(nextBody.status, 'unavailable');
+
+        const liveSymEvents = getSecurityEvents().filter((e) => e.type === 'symlink_blocked');
+        assert.equal(liveSymEvents.length, 1);
+        assert.equal(getShareLinkById(link.id).revoked, true);
+      });
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('includes autoAccept in updated and pin_updated SSE status events', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'AutoAcceptSse.txt'), 'autoAccept sse test');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'AutoAcceptSse.txt', autoAccept: false, requirePin: false }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.autoAccept, false);
+
+      const sse = await new Promise((resolve, reject) => {
+        const req = http.get(
+          `${url}/api/share/${encodeURIComponent(created.token)}/events`,
+          { headers: { Accept: 'text/event-stream', 'x-airbridge-simulated-peer': 'true' } },
+          (res) => {
+            const events = [];
+            let buf = '';
+            const waiters = [];
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              buf += chunk;
+              const blocks = buf.split('\n\n');
+              buf = blocks.pop() || '';
+              for (const block of blocks) {
+                const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
+                if (dataLine) {
+                  const parsed = JSON.parse(dataLine.slice(6));
+                  events.push(parsed);
+                  for (const w of waiters.splice(0)) w(parsed);
+                }
+              }
+            });
+            resolve({
+              waitForEvent: (index) =>
+                events[index]
+                  ? Promise.resolve(events[index])
+                  : new Promise((r) => waiters.push(r)),
+              close: () => req.destroy(),
+            });
+          }
+        );
+        req.on('error', reject);
+      });
+
+      try {
+        // 1. Toggle autoAccept ON -> status: 'updated' with autoAccept: true
+        const updatedPromise = sse.waitForEvent(0);
+        const patchOnRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ autoAccept: true }),
+        });
+        assert.equal(patchOnRes.status, 200);
+        const updatedEv = await updatedPromise;
+        assert.equal(updatedEv.status, 'updated');
+        assert.equal(updatedEv.autoAccept, true);
+
+        // 2. Toggle autoAccept OFF alongside a PIN update -> status: 'pin_updated' with autoAccept: false
+        const pinUpdatedPromise = sse.waitForEvent(1);
+        const patchPinRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ requirePin: true, pin: '4321', autoAccept: false }),
+        });
+        assert.equal(patchPinRes.status, 200);
+        const pinUpdatedEv = await pinUpdatedPromise;
+        assert.equal(pinUpdatedEv.status, 'pin_updated');
+        assert.equal(pinUpdatedEv.requirePin, true);
+        assert.equal(pinUpdatedEv.autoAccept, false);
+      } finally {
+        sse.close();
+      }
+    });
   });
 });

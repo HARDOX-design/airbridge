@@ -55,6 +55,7 @@ import {
   formatPairingQrLabel,
 } from '../utils/pairing';
 import { formatSecondsCompact } from '../utils/formatDuration';
+import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
 
 interface HeaderProps {
   isConnected: boolean;
@@ -209,7 +210,7 @@ export const Header: React.FC<HeaderProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [isExpanded]);
 
-  const handleSaveName = (e: React.FormEvent) => {
+  const handleSaveName = (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (tempName.trim()) {
       onUpdateName(tempName.trim());
@@ -228,7 +229,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const handleSaveRoomName = async (e: React.FormEvent) => {
+  const handleSaveRoomName = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const clean = tempRoomName.trim();
     if (!clean) return;
@@ -1244,7 +1245,7 @@ export const Header: React.FC<HeaderProps> = ({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         <motion.button
                           type="button"
                           whileTap={{ scale: 0.97 }}
@@ -1283,6 +1284,44 @@ export const Header: React.FC<HeaderProps> = ({
                             </span>
                           </motion.button>
                         ))}
+
+                        <motion.button
+                          type="button"
+                          role="switch"
+                          aria-checked={uiPrefs.desktopNotificationsEnabled}
+                          whileTap={{ scale: 0.97 }}
+                          onClick={async () => {
+                            if (uiPrefs.desktopNotificationsEnabled) {
+                              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
+                              return;
+                            }
+                            const permission = await requestDesktopNotificationPermission();
+                            if (permission === 'granted') {
+                              onUpdateUiPrefs({ desktopNotificationsEnabled: true });
+                            } else if (permission === 'denied') {
+                              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
+                              onShowToast?.('Desktop alerts are blocked in browser settings', 'warning');
+                            } else if (permission === 'unsupported') {
+                              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
+                              onShowToast?.('Desktop alerts are not supported on this browser or origin', 'warning');
+                            } else {
+                              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
+                              onShowToast?.('Desktop alert permission was not granted', 'info');
+                            }
+                          }}
+                          className={`p-2.5 rounded-xl border text-left transition-colors ${
+                            uiPrefs.desktopNotificationsEnabled
+                              ? isDark
+                                ? 'bg-white/[0.08] border-white/20'
+                                : 'bg-black/[0.06] border-black/15'
+                              : `${islandCard} ${islandMuted}`
+                          }`}
+                        >
+                          <span className="text-[11px] font-semibold block">Desktop Alerts</span>
+                          <span className={`text-[10px] font-mono ${uiPrefs.desktopNotificationsEnabled ? islandMuted : ''}`}>
+                            {uiPrefs.desktopNotificationsEnabled ? 'On' : 'Off'}
+                          </span>
+                        </motion.button>
                       </div>
                     </motion.div>
                   )}

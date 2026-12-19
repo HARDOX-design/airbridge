@@ -18,12 +18,9 @@ import {
   Square,
   Eye,
   FolderOpen,
-  Share2,
   Zap,
-  CheckCircle2,
   X,
   Lock,
-  EyeOff,
   Link2,
   Folder,
   SquarePen,
@@ -39,9 +36,16 @@ import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
+import { PassphraseInput } from './PassphraseInput';
 import { isPreviewableFile } from '../utils/filePreview';
+import { classifyVaultFile } from '../utils/fileClassification';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
-import { useShareLinks, normalizeShareRelPath } from '../hooks/useShareLinks';
+import {
+  useShareLinks,
+  normalizeShareRelPath,
+  countPendingShareRequests,
+  type ShareLinkRecord,
+} from '../hooks/useShareLinks';
 
 const FilePreviewModal = lazy(() => import('./FilePreviewModal').then((m) => ({ default: m.FilePreviewModal })));
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
@@ -69,8 +73,9 @@ import {
   getMobileSaveHint,
   isIosDevice,
   isMobileDevice,
-  type DownloadStats,
+  supportsServiceWorkerStream,
 } from '../utils/download';
+import type { TransferEncryptedSource } from '../utils/transferManager';
 import { useTransferManager } from '../hooks/useTransferManager';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 
@@ -94,9 +99,21 @@ interface FileTransferProps {
   onToggleMobileTurboParallel: () => void;
   encryptEnabled?: boolean;
   showToast: (msg: string) => void;
+  decryptTarget?: TransferEncryptedSource | null;
+  onDecryptTargetChange?: (target: TransferEncryptedSource | null) => void;
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
+  shareLinks?: ShareLinkRecord[];
+  activeLinkPaths?: Set<string>;
+  onRevokeShareLink?: (id: string) => Promise<boolean>;
+  onDecideShareRequest?: (
+    linkId: string,
+    requestId: string,
+    decision: 'accept' | 'decline'
+  ) => Promise<boolean>;
+  decidingShareRequestId?: string | null;
+  onActiveShareModalLinkChange?: (linkId: string | null) => void;
 }
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
@@ -117,12 +134,38 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onToggleMobileTurboParallel,
   encryptEnabled = false,
   showToast,
+  decryptTarget: controlledDecryptTarget,
+  onDecryptTargetChange,
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
+  shareLinks: liftedShareLinks,
+  activeLinkPaths: liftedActiveLinkPaths,
+  onRevokeShareLink: liftedRevokeShareLink,
+  onDecideShareRequest: liftedDecideShareRequest,
+  decidingShareRequestId = null,
+  onActiveShareModalLinkChange,
 }) => {
-  const { enqueueDownload, getActiveDownloadForKey } = useTransferManager();
-  const { links: activeShareLinks, activeLinkPaths, revokeLink } = useShareLinks();
+  const { enqueueDownload, recordCompletedDownload, getActiveDownloadForKey } = useTransferManager();
+  const localShareLinks = useShareLinks(liftedShareLinks === undefined);
+  const activeShareLinks = liftedShareLinks ?? localShareLinks.links;
+  const activeLinkPaths = liftedActiveLinkPaths ?? localShareLinks.activeLinkPaths;
+  const revokeLink = liftedRevokeShareLink ?? localShareLinks.revokeLink;
+  const decideShareRequest =
+    liftedDecideShareRequest ??
+    (async (linkId: string, requestId: string, decision: 'accept' | 'decline') => {
+      const res = await localShareLinks.decideRequest(linkId, requestId, decision);
+      if (res.ok) {
+        showToast(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
+      } else {
+        showToast(res.error || 'Could not process guest request');
+      }
+      return res.ok;
+    });
+  const pendingShareRequestCount = useMemo(
+    () => countPendingShareRequests(activeShareLinks),
+    [activeShareLinks]
+  );
   const [isActiveLinksOpen, setIsActiveLinksOpen] = useState(false);
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [localDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
@@ -138,21 +181,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const isMobile = isMobileDevice();
   const isIos = isIosDevice();
   const mobileSaveHint = getMobileSaveHint();
-  const [lastDownload, setLastDownload] = useState<{
-    filename: string;
-    trackingKey?: string;
-    path: string;
-    size?: number;
-    mode: DownloadStats['mode'];
-    durationMs?: number;
-    avgSpeedMBs?: number;
-    blobUrl?: string;
-    mimeType?: string;
-    saveHint: string;
-  } | null>(null);
   const [openedFolder, setOpenedFolder] = useState<OpenedFolderState | null>(null);
   const [loadingFolderName, setLoadingFolderName] = useState<string | null>(null);
-  const [decryptTarget, setDecryptTarget] = useState<{ path: string; name: string; size?: number } | null>(null);
+  const [localDecryptTarget, setLocalDecryptTarget] = useState<TransferEncryptedSource | null>(null);
+  const decryptTarget =
+    onDecryptTargetChange !== undefined ? (controlledDecryptTarget ?? null) : localDecryptTarget;
+  const setDecryptTarget = (target: TransferEncryptedSource | null) => {
+    if (onDecryptTargetChange) {
+      onDecryptTargetChange(target);
+    } else {
+      setLocalDecryptTarget(target);
+    }
+  };
   const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
 
   const openSingleShareModal = (item: ShareLinkTarget) => {
@@ -173,7 +213,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     setShareModalConfig({ mode: 'send', items: selectedItems });
   };
   const [decryptPassphrase, setDecryptPassphrase] = useState('');
-  const [showDecryptPass, setShowDecryptPass] = useState(false);
   const [isDecrypting, setIsDecrypting] = useState(false);
   const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
   const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
@@ -226,7 +265,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     setShowFolderModal(true);
   };
 
-  const handleSaveVaultFolder = async (e: React.FormEvent) => {
+  const handleSaveVaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!onUpdateVaultDestination) return;
     const trimmed = folderInput.trim();
@@ -418,14 +457,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       ? openedFolder
       : null;
 
-  React.useEffect(() => {
-    if (!lastDownload?.blobUrl) return;
-    const timer = setTimeout(() => {
-      setLastDownload((prev) => (prev && prev.blobUrl === lastDownload.blobUrl ? { ...prev, blobUrl: undefined } : prev));
-    }, 115000);
-    return () => clearTimeout(timer);
-  }, [lastDownload?.blobUrl]);
-
   const handleOpenFolder = async (folder: VaultFileItem) => {
     if (!folder.isDirectory) return;
     setLoadingFolderName(folder.name);
@@ -464,29 +495,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const handleShareDownloadedBlob = async () => {
-    if (!lastDownload?.blobUrl || typeof navigator === 'undefined' || typeof navigator.share !== 'function') return;
-    try {
-      const resp = await fetch(lastDownload.blobUrl);
-      const blob = await resp.blob();
-      const shareFile = new File([blob], lastDownload.filename, {
-        type: lastDownload.mimeType || blob.type || 'application/octet-stream',
-      });
-      if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [shareFile] })) {
-        showToast('Use Save File to store directly in Downloads');
-        return;
-      }
-      await navigator.share({
-        files: [shareFile],
-        title: lastDownload.filename,
-      });
-    } catch (err: any) {
-      if (err?.name !== 'AbortError') {
-        showToast('Could not open share sheet');
-      }
-    }
-  };
-
   const handleSafeDownload = (
     url: string,
     filename: string,
@@ -502,7 +510,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     });
   };
 
-  const handleDecryptAndSave = async (e: React.FormEvent) => {
+  const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!decryptTarget) return;
     if (!isWebCryptoAvailable()) {
@@ -560,15 +568,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       document.body.removeChild(anchor);
 
       const durationMs = Math.max(1, Math.round(performance.now() - startedAt));
-      setLastDownload({
+      recordCompletedDownload({
         filename: decrypted.name,
-        path: decryptTarget.path,
-        size: decrypted.bytes.byteLength,
-        mode: 'parallel',
+        totalBytes: decrypted.bytes.byteLength,
         durationMs,
+        mode: 'parallel',
         blobUrl,
         mimeType: decrypted.mimeType,
         saveHint: isMobile ? mobileSaveHint : 'Browser Downloads folder',
+        isEncryptedSource: true,
+        encryptedSource: {
+          path: decryptTarget.path,
+          name: decryptTarget.name,
+          size: decryptTarget.size,
+        },
       });
       showToast(`Unlocked & saved ${decrypted.name}`);
       decryptCacheRef.current = null;
@@ -585,21 +598,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
-    if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
-    const ext = name.split('.').pop()?.toLowerCase();
-    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '')) {
-      return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: ext?.toUpperCase() || 'IMG', type: 'media' };
+    const classification = classifyVaultFile(name, isDirectory);
+    switch (classification.kind) {
+      case 'folder':
+        return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: classification.label, type: classification.type };
+      case 'image':
+        return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: classification.label, type: classification.type };
+      case 'video':
+        return { icon: <Film className="w-4 h-4 text-blue-500" />, label: classification.label, type: classification.type };
+      case 'audio':
+        return { icon: <Music className="w-4 h-4 text-amber-500" />, label: classification.label, type: classification.type };
+      case 'package':
+        return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: classification.label, type: classification.type };
+      default:
+        return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: classification.label, type: classification.type };
     }
-    if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext || '')) {
-      return { icon: <Film className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'VID', type: 'media' };
-    }
-    if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext || '')) {
-      return { icon: <Music className="w-4 h-4 text-amber-500" />, label: ext?.toUpperCase() || 'AUDIO', type: 'media' };
-    }
-    if (['apk'].includes(ext || '')) {
-      return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: 'APK', type: 'docs' };
-    }
-    return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'FILE', type: 'docs' };
   };
 
   const filteredFiles = useMemo(() => {
@@ -749,6 +762,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               aria-hidden="true"
             />
             <span>Active Links ({activeShareLinks.length})</span>
+            {pendingShareRequestCount > 0 && (
+              <span
+                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none"
+                style={{
+                  background: 'rgba(245, 158, 11, 0.16)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  color: 'var(--status-warning-text)',
+                }}
+              >
+                {pendingShareRequestCount} pending
+              </span>
+            )}
           </button>
 
           {serverInfo?.isHost && onUpdateRoomSettings && (
@@ -836,19 +861,33 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             <span>{autoReceiveDrops ? 'Auto-Save ON' : 'Auto-Save OFF'}</span>
           </button>
 
-          {isMobile && !isIos && (
-            <button
-              type="button"
-              onClick={onToggleMobileTurboParallel}
-              aria-pressed={mobileTurboParallel}
-              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-              style={mobileTurboParallel ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : undefined}
-              title="Toggle 4-channel parallel chunk acceleration on Android (files <= 128 MB)"
-            >
-              <Zap className="w-3.5 h-3.5 shrink-0" />
-              <span>{mobileTurboParallel ? 'Turbo 4x ON' : 'OS Direct'}</span>
-            </button>
-          )}
+          {isMobile && !isIos && (() => {
+            const canSwStream = supportsServiceWorkerStream();
+            const modeTooltip = canSwStream
+              ? 'Switch between fast parallel downloads (streamed via Service Worker) and your browser download manager'
+              : 'Switch between fast parallel downloads (up to 128 MB) and your browser download manager';
+            return (
+              <button
+                type="button"
+                onClick={onToggleMobileTurboParallel}
+                aria-pressed={mobileTurboParallel}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full"
+                style={
+                  mobileTurboParallel
+                    ? {
+                        background: 'var(--accent-soft)',
+                        borderColor: 'var(--accent)',
+                        color: 'var(--accent)',
+                      }
+                    : undefined
+                }
+                title={modeTooltip}
+              >
+                <Zap className="w-3.5 h-3.5 shrink-0" />
+                <span>{mobileTurboParallel ? 'Fast downloads' : 'Browser download'}</span>
+              </button>
+            );
+          })()}
 
           {!activeOpenedFolder && allFiles.length > 0 && (
             <div
@@ -994,67 +1033,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </motion.div>
       )}
       </AnimatePresence>
-
-      {/* Mobile / Latest Download Save Location & Manual Action Card */}
-      {lastDownload && (isMobile || lastDownload.blobUrl) && (
-        <div
-          className="mb-3 p-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-        >
-          <div className="flex items-start gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <p className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                {lastDownload.mode === 'native' ? 'Downloading' : 'Ready / Saved'}: {lastDownload.filename}
-                {lastDownload.avgSpeedMBs ? ` (${lastDownload.avgSpeedMBs} MB/s)` : ''}
-              </p>
-              <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                Location: {lastDownload.saveHint}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-            {lastDownload.blobUrl && (
-              <a
-                href={lastDownload.blobUrl}
-                download={lastDownload.filename}
-                className="ab-btn ab-btn-primary h-7 px-2.5 text-xs"
-              >
-                <Download className="w-3 h-3" />
-                <span>Save File</span>
-              </a>
-            )}
-            {lastDownload.blobUrl && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
-              <button
-                type="button"
-                onClick={handleShareDownloadedBlob}
-                className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs"
-              >
-                <Share2 className="w-3 h-3" />
-                <span>Share / Photos</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleSafeDownload(lastDownload.path, lastDownload.filename, lastDownload.size, lastDownload.trackingKey)}
-              className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs"
-            >
-              <Download className="w-3 h-3" />
-              <span>Again</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setLastDownload(null)}
-              className="w-7 h-7 rounded-lg flex items-center justify-center"
-              style={{ color: 'var(--text-tertiary)' }}
-              aria-label="Dismiss save notice"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* HTTP Speed Tip for Mobile HTTPS (encryption-aware) */}
       {typeof window !== 'undefined' &&
@@ -1727,7 +1705,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <Suspense fallback={null}>
           <ShareLinkModal
             config={shareModalConfig}
-            onClose={() => setShareModalConfig(null)}
+            onClose={() => {
+              setShareModalConfig(null);
+              onActiveShareModalLinkChange?.(null);
+            }}
+            onActiveLinkChange={onActiveShareModalLinkChange}
             serverInfo={serverInfo}
             showToast={showToast}
           />
@@ -1766,6 +1748,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             }
           }}
           onRevokeLink={revokeLink}
+          onDecideRequest={decideShareRequest}
+          decidingRequestId={decidingShareRequestId}
           showToast={showToast}
         />
       </Suspense>
@@ -1862,26 +1846,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </div>
           ) : (
             <form onSubmit={handleDecryptAndSave} className="space-y-3">
-              <div className="relative flex items-center">
-                <input
-                  type={showDecryptPass ? 'text' : 'password'}
-                  value={decryptPassphrase}
-                  onChange={(e) => setDecryptPassphrase(e.target.value)}
-                  placeholder="Enter a passphrase"
-                  aria-label="Decryption passphrase"
-                  autoFocus
-                  disabled={isDecrypting}
-                  className="ab-input h-9 text-xs pr-9 w-full"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowDecryptPass((p) => !p)}
-                  className="absolute right-2.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                  aria-label={showDecryptPass ? 'Hide passphrase' : 'Show passphrase'}
-                >
-                  {showDecryptPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
+              <PassphraseInput
+                size="md"
+                value={decryptPassphrase}
+                onChange={(e) => setDecryptPassphrase(e.target.value)}
+                placeholder="Enter a passphrase"
+                aria-label="Decryption passphrase"
+                autoFocus
+                disabled={isDecrypting}
+              />
 
               {isDecrypting && (
                 <div className="space-y-1.5" role="status" aria-live="polite">
@@ -2007,12 +1980,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 placeholder="~/Downloads/AirBridge"
                 autoFocus
                 disabled={isSavingFolder}
+                aria-invalid={Boolean(folderError)}
+                aria-describedby={folderError ? 'vault-folder-error' : undefined}
                 className="ab-input h-9 text-xs font-mono w-full"
               />
             </div>
 
             {folderError && (
-              <p data-testid="vault-folder-error" className="text-xs text-rose-500 font-medium">
+              <p
+                id="vault-folder-error"
+                role="alert"
+                data-testid="vault-folder-error"
+                className="text-xs text-ab-statusDanger font-medium"
+              >
                 {folderError}
               </p>
             )}

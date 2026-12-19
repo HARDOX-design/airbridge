@@ -217,7 +217,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
-  const handleSaveDefaultFolder = async (e: React.FormEvent) => {
+  const handleSaveDefaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
     const trimmed = defaultFolderInput.trim();

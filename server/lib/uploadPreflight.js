@@ -1,4 +1,3 @@
-const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {
@@ -9,15 +8,51 @@ const {
 const {
   resolveUploadTarget,
   hasHiddenPathSegment,
+  realpathNativeAsync,
   canonicalizeVaultPathAsync,
+  validateFilenameSegment,
 } = require('./uploadPaths');
+const { normalizeCollisionPolicy } = require('./collisionPolicy');
+const {
+  getNormalizedRemoteAddress,
+  getClientDeviceId,
+  isHostRequest,
+} = require('../middleware/auth');
 
 const DEFAULT_PENDING_TIMEOUT_MS = 60 * 1000; // 60 seconds
 const DEFAULT_APPROVED_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const DEFAULT_MAX_SESSIONS = 100;
 const MAX_MANIFEST_FILES = 5000;
+const PREFLIGHT_FS_CONCURRENCY = 16;
 const VALID_CONFLICT_ACTIONS = new Set(['keep_both', 'replace', 'skip']);
-const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  if (items.length === 0) return results;
+  const workerCount = Math.min(concurrency, items.length);
+  let nextIndex = 0;
+  const runners = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIndex;
+      if (idx >= items.length) break;
+      nextIndex = idx + 1;
+      results[idx] = await worker(items[idx]);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+async function resolveVaultRealRootAsync(rootDir) {
+  try {
+    return await realpathNativeAsync(rootDir);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+      return null;
+    }
+    throw err;
+  }
+}
 
 function resolvePositiveTimeout(optionVal, envName, fallback) {
   if (Number.isFinite(optionVal) && optionVal > 0) return Math.floor(optionVal);
@@ -75,9 +110,6 @@ function validatePreflightRename(originalRelPath, rawNewName) {
   if (trimmed.length > 512 || trimmed.includes('\0')) {
     return { ok: false, error: 'Invalid filename' };
   }
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
-    return { ok: false, error: 'Filename contains invalid control characters' };
-  }
   if (trimmed.includes('\\')) {
     return { ok: false, error: 'Filename cannot contain backslashes' };
   }
@@ -89,26 +121,15 @@ function validatePreflightRename(originalRelPath, rawNewName) {
       return { ok: false, error: 'Invalid relative path in rename' };
     }
   } else {
-    if (trimmed === '.' || trimmed === '..' || trimmed.startsWith('.')) {
-      return { ok: false, error: 'Hidden dot-prefixed names are not allowed' };
-    }
-    if (trimmed.endsWith('.') || trimmed.endsWith(' ')) {
-      return { ok: false, error: 'Filename cannot end with a dot or space' };
-    }
     const parentDir = path.posix.dirname(originalRelPath);
     candidateRel = parentDir && parentDir !== '.' ? `${parentDir}/${trimmed}` : trimmed;
   }
 
   const segments = candidateRel.split('/');
   for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
-      return { ok: false, error: 'Hidden dot-prefixed segments are not allowed' };
-    }
-    if (seg.length > 255 || seg.endsWith('.') || seg.endsWith(' ')) {
-      return { ok: false, error: 'Invalid filename segment' };
-    }
-    if (WINDOWS_RESERVED_NAME_RE.test(seg)) {
-      return { ok: false, error: 'Filename is reserved by the operating system' };
+    const segCheck = validateFilenameSegment(seg);
+    if (!segCheck.ok) {
+      return { ok: false, error: segCheck.error };
     }
   }
 
@@ -241,6 +262,110 @@ function createUploadPreflightManager(options = {}) {
     };
   }
 
+  async function evaluateManifestCollisions(destinationDir, entries) {
+    const uploadsRoot = path.resolve(destinationDir);
+    const preparedFiles = [];
+
+    for (const entry of entries) {
+      const effectiveRel = entry.effectiveRelativePath || entry.relativePath;
+      const target = resolveUploadTarget(uploadsRoot, effectiveRel);
+      const destPath = path.resolve(target.targetDir, target.fileName);
+      if (!destPath.startsWith(uploadsRoot + path.sep)) {
+        return { ok: false, status: 403, error: 'Access denied: Path traversal detected' };
+      }
+
+      preparedFiles.push({
+        relativePath: entry.relativePath,
+        effectiveRel,
+        name: entry.name,
+        size: entry.size,
+        destPath,
+      });
+    }
+
+    const realRoot = await resolveVaultRealRootAsync(uploadsRoot);
+    const verifiedDirs = new Set();
+    const canonicalResults = await mapWithConcurrency(
+      preparedFiles,
+      PREFLIGHT_FS_CONCURRENCY,
+      (entry) => canonicalizeVaultPathAsync(uploadsRoot, entry.destPath, {
+        realRoot,
+        verifiedDirs,
+      })
+    );
+
+    const evaluatedFiles = [];
+    const seenPaths = new Set();
+    let collisionCount = 0;
+
+    for (let i = 0; i < preparedFiles.length; i++) {
+      const entry = preparedFiles[i];
+      const canonical = canonicalResults[i];
+      if (!canonical || !canonical.ok) {
+        return { ok: false, status: 403, error: 'Access denied: symbolic links are not allowed' };
+      }
+
+      let hasCollision = Boolean(canonical.exists);
+
+      const dedupeKey = entry.effectiveRel.toLowerCase();
+      if (seenPaths.has(dedupeKey)) {
+        hasCollision = true;
+      }
+      seenPaths.add(dedupeKey);
+
+      if (hasCollision) collisionCount++;
+
+      evaluatedFiles.push({
+        relativePath: entry.relativePath,
+        name: entry.name,
+        size: entry.size,
+        hasCollision,
+      });
+    }
+
+    return {
+      ok: true,
+      uploadsRoot,
+      files: evaluatedFiles,
+      collisionCount,
+    };
+  }
+
+  async function parseSessionOverrideAndRenames(session, { destinationOverride = null, renames = null } = {}) {
+    let targetDir = session.defaultDestinationDir;
+    if (typeof destinationOverride === 'string' && destinationOverride.trim()) {
+      const check = await validateSessionDestinationOverride(destinationOverride);
+      if (!check.ok) {
+        return { ok: false, status: check.status || 400, error: check.error };
+      }
+      targetDir = check.dirPath;
+    }
+
+    const validRelPaths = new Set(session.files.map((f) => f.relativePath));
+    const parsedRenames = new Map();
+    if (renames && typeof renames === 'object' && !Array.isArray(renames)) {
+      for (const [origRel, nextName] of Object.entries(renames)) {
+        const cleanOrig = normalizeManifestRelativePath(origRel);
+        if (!cleanOrig || !validRelPaths.has(cleanOrig)) continue;
+        if (typeof nextName !== 'string' || !nextName.trim()) continue;
+        const validated = validatePreflightRename(cleanOrig, nextName);
+        if (!validated.ok) {
+          return { ok: false, status: 400, error: `Invalid rename for ${cleanOrig}: ${validated.error}` };
+        }
+        if (validated.relativePath !== cleanOrig) {
+          parsedRenames.set(cleanOrig, validated.relativePath);
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      destinationDir: targetDir,
+      destinationDisplay: sanitizeDisplayPath(targetDir),
+      parsedRenames,
+    };
+  }
+
   async function createPreflightSession({
     files,
     sender = 'Unknown Device',
@@ -263,11 +388,8 @@ function createUploadPreflightManager(options = {}) {
       return { ok: false, status: 500, error: 'Active save directory is unavailable' };
     }
 
-    const uploadsRoot = path.resolve(destinationDir);
-    const normalizedFiles = [];
-    const seenPaths = new Set();
+    const parsedEntries = [];
     let totalBytes = 0;
-    let collisionCount = 0;
 
     for (const rawItem of files) {
       if (!rawItem || typeof rawItem !== 'object') {
@@ -281,47 +403,24 @@ function createUploadPreflightManager(options = {}) {
         return { ok: false, status: 400, error: `Invalid or hidden file path: ${String(rawRel).slice(0, 80)}` };
       }
 
-      const target = resolveUploadTarget(uploadsRoot, cleanRel);
-      const destPath = path.resolve(target.targetDir, target.fileName);
-      if (!destPath.startsWith(uploadsRoot + path.sep)) {
-        return { ok: false, status: 403, error: 'Access denied: Path traversal detected' };
-      }
-
-      const canonical = await canonicalizeVaultPathAsync(uploadsRoot, destPath);
-      if (!canonical.ok) {
-        return { ok: false, status: 403, error: 'Access denied: symbolic links are not allowed' };
-      }
-
-      let hasCollision = Boolean(canonical.exists);
-      if (!hasCollision) {
-        try {
-          await fs.promises.access(destPath);
-          hasCollision = true;
-        } catch (err) {
-          if (err && err.code !== 'ENOENT') {
-            return { ok: false, status: 400, error: 'Failed to inspect destination path' };
-          }
-        }
-      }
-
-      const dedupeKey = cleanRel.toLowerCase();
-      if (seenPaths.has(dedupeKey)) {
-        hasCollision = true;
-      }
-      seenPaths.add(dedupeKey);
-
       const rawSize = Number(rawItem.size);
       const size = Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
       totalBytes += size;
-      if (hasCollision) collisionCount++;
 
-      normalizedFiles.push({
+      parsedEntries.push({
         relativePath: cleanRel,
+        effectiveRelativePath: cleanRel,
         name: path.posix.basename(cleanRel),
         size,
-        hasCollision,
       });
     }
+
+    const evaluated = await evaluateManifestCollisions(destinationDir, parsedEntries);
+    if (!evaluated.ok) {
+      return evaluated;
+    }
+
+    const { uploadsRoot, files: normalizedFiles, collisionCount } = evaluated;
 
     const now = Date.now();
     const sessionId = crypto.randomUUID();
@@ -408,6 +507,53 @@ function createUploadPreflightManager(options = {}) {
     };
   }
 
+  async function previewPreflightSession({
+    sessionId,
+    destinationOverride = null,
+    renames = null,
+  }) {
+    const session = sessionsById.get(sessionId);
+    if (!session) {
+      return { ok: false, status: 404, error: 'Preflight session not found' };
+    }
+    refreshExpiry(session);
+    if (session.status === 'expired') {
+      return { ok: false, status: 410, error: 'Preflight session has expired' };
+    }
+    if (session.status !== 'pending') {
+      return { ok: false, status: 409, error: `Preflight session is already ${session.status}` };
+    }
+
+    const parsed = await parseSessionOverrideAndRenames(session, {
+      destinationOverride,
+      renames,
+    });
+    if (!parsed.ok) {
+      return parsed;
+    }
+
+    const entries = session.files.map((file) => ({
+      relativePath: file.relativePath,
+      effectiveRelativePath: parsed.parsedRenames.get(file.relativePath) || file.relativePath,
+      name: file.name,
+      size: file.size,
+    }));
+
+    const evaluated = await evaluateManifestCollisions(parsed.destinationDir, entries);
+    if (!evaluated.ok) {
+      return evaluated;
+    }
+
+    return {
+      ok: true,
+      sessionId: session.sessionId,
+      destinationDisplay: parsed.destinationDisplay,
+      collisionCount: evaluated.collisionCount,
+      files: evaluated.files,
+      renames: Object.fromEntries(parsed.parsedRenames.entries()),
+    };
+  }
+
   async function resolvePreflightSession({
     sessionId,
     approved,
@@ -439,31 +585,17 @@ function createUploadPreflightManager(options = {}) {
       };
     }
 
-    let approvedDir = session.defaultDestinationDir;
-    if (typeof destinationOverride === 'string' && destinationOverride.trim()) {
-      const check = await validateSessionDestinationOverride(destinationOverride);
-      if (!check.ok) {
-        return { ok: false, status: check.status || 400, error: check.error };
-      }
-      approvedDir = check.dirPath;
+    const parsed = await parseSessionOverrideAndRenames(session, {
+      destinationOverride,
+      renames,
+    });
+    if (!parsed.ok) {
+      return parsed;
     }
 
+    const approvedDir = parsed.destinationDir;
+    const parsedRenames = parsed.parsedRenames;
     const validRelPaths = new Set(session.files.map((f) => f.relativePath));
-    const parsedRenames = new Map();
-    if (renames && typeof renames === 'object' && !Array.isArray(renames)) {
-      for (const [origRel, nextName] of Object.entries(renames)) {
-        const cleanOrig = normalizeManifestRelativePath(origRel);
-        if (!cleanOrig || !validRelPaths.has(cleanOrig)) continue;
-        if (typeof nextName !== 'string' || !nextName.trim()) continue;
-        const validated = validatePreflightRename(cleanOrig, nextName);
-        if (!validated.ok) {
-          return { ok: false, status: 400, error: `Invalid rename for ${cleanOrig}: ${validated.error}` };
-        }
-        if (validated.relativePath !== cleanOrig) {
-          parsedRenames.set(cleanOrig, validated.relativePath);
-        }
-      }
-    }
 
     const parsedConflictActions = new Map();
     if (conflictActions && typeof conflictActions === 'object' && !Array.isArray(conflictActions)) {
@@ -645,6 +777,7 @@ function createUploadPreflightManager(options = {}) {
 
   return {
     createPreflightSession,
+    previewPreflightSession,
     resolvePreflightSession,
     getSessionStatus,
     verifyTransferToken,
@@ -654,13 +787,70 @@ function createUploadPreflightManager(options = {}) {
   };
 }
 
+function extractPreflightToken(req) {
+  if (req && req.headers && req.headers['x-airbridge-preflight-token']) {
+    return String(req.headers['x-airbridge-preflight-token']).trim();
+  }
+  if (req && req.body && typeof req.body.preflightToken === 'string') {
+    return req.body.preflightToken.trim();
+  }
+  return '';
+}
+
+function getPreflightRequester(req) {
+  const isSimulatedPeer = Boolean(req && req.headers && req.headers['x-airbridge-simulated-peer']);
+  return {
+    clientIp: getNormalizedRemoteAddress(req),
+    deviceId: getClientDeviceId(req),
+    isHost: isHostRequest(req) && !isSimulatedPeer,
+  };
+}
+
+function verifyUploadPreflightRequest({
+  req,
+  uploadPreflightManager,
+  stateStore,
+  rawRelPath,
+}) {
+  const roomSettings = stateStore && typeof stateStore.getState === 'function'
+    ? stateStore.getState()?.roomSettings
+    : null;
+  const fallbackPolicy = normalizeCollisionPolicy(roomSettings?.collisionPolicy);
+  const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
+  const verified = uploadPreflightManager.verifyTransferToken(
+    extractPreflightToken(req),
+    getPreflightRequester(req),
+    { required: requireReceiveReview }
+  );
+  if (!verified.ok) {
+    return {
+      ok: false,
+      status: verified.status || 403,
+      error: verified.error || 'Invalid preflight transfer token',
+    };
+  }
+  const approvedFile = verified.session
+    ? uploadPreflightManager.resolveApprovedUploadFile(
+        verified.session,
+        rawRelPath,
+        fallbackPolicy
+      )
+    : null;
+  return {
+    ok: true,
+    session: verified.session || null,
+    approvedFile,
+    fallbackPolicy,
+    uploadsRoot: approvedFile ? path.resolve(approvedFile.uploadsRoot) : null,
+    relativePath: approvedFile ? approvedFile.relativePath : rawRelPath,
+    policy: approvedFile ? approvedFile.policy : fallbackPolicy,
+  };
+}
+
 module.exports = {
   createUploadPreflightManager,
-  validateSessionDestinationOverride,
+  extractPreflightToken,
+  getPreflightRequester,
+  verifyUploadPreflightRequest,
   validatePreflightRename,
-  normalizeManifestRelativePath,
-  conflictActionToCollisionPolicy,
-  VALID_CONFLICT_ACTIONS,
-  DEFAULT_PENDING_TIMEOUT_MS,
-  DEFAULT_APPROVED_TTL_MS,
 };

@@ -14,8 +14,6 @@ import {
   ChevronDown,
   Lock,
   Unlock,
-  Eye,
-  EyeOff,
 } from 'lucide-react';
 import { formatByteCount } from '../utils/formatDuration';
 import { isWebCryptoAvailable } from '../utils/e2ee';
@@ -26,6 +24,7 @@ import {
   type StagedItem,
 } from '../utils/stagingQueue';
 import { M3PhotosIcon } from './M3Icons';
+import { PassphraseInput } from './PassphraseInput';
 
 const EXPANDED_GROUP_PAGE_SIZE = 50;
 
@@ -137,7 +136,6 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   onClearAll,
   onSend,
 }) => {
-  const [showPassphrase, setShowPassphrase] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Map<string, number>>(() => new Map());
   const webCryptoReady = isWebCryptoAvailable();
@@ -421,25 +419,13 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           className="mb-4 p-3 rounded-xl space-y-1.5"
           style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
         >
-          <div className="relative flex items-center">
-            <input
-              type={showPassphrase ? 'text' : 'password'}
-              value={encryptPassphrase}
-              onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-              placeholder="Passphrase for AES-256-GCM encryption"
-              aria-label="Encryption passphrase"
-              className="ab-input h-8 text-xs pr-8 w-full"
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassphrase((p) => !p)}
-              className="absolute right-2"
-              style={{ color: 'var(--text-secondary)' }}
-              aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
-            >
-              {showPassphrase ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            </button>
-          </div>
+          <PassphraseInput
+            size="sm"
+            value={encryptPassphrase}
+            onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
+            placeholder="Passphrase for AES-256-GCM encryption"
+            aria-label="Encryption passphrase"
+          />
           <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
             {webCryptoReady
               ? 'Encrypted in-browser before leaving your device; the host never sees plaintext.'

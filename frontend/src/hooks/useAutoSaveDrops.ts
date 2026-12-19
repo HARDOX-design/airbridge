@@ -105,8 +105,8 @@ export function useAutoSaveDrops({
     } catch {}
     showToastRef.current(
       next
-        ? 'Turbo 4x ON: parallel chunked downloads enabled'
-        : 'Turbo OFF: OS single-stream download manager'
+        ? 'Fast downloads enabled: using parallel connections'
+        : 'Browser download enabled: using your browser download manager'
     );
   }, []);
 

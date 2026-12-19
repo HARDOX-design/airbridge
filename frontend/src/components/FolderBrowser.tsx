@@ -20,6 +20,7 @@ import { InteractiveSurface } from './InteractiveSurface';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { isPreviewableFile } from '../utils/filePreview';
+import { classifyVaultFile } from '../utils/fileClassification';
 import { getAuthHeaders } from '../utils/device';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
@@ -39,23 +40,6 @@ export interface OpenedFolderState {
   archivePath: string;
   totalBytes: number;
   files: VaultFileItem[];
-}
-
-function getFileTypeLabel(name: string): string {
-  const ext = name.split('.').pop()?.toLowerCase();
-  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '')) {
-    return ext?.toUpperCase() || 'IMG';
-  }
-  if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext || '')) {
-    return ext?.toUpperCase() || 'VID';
-  }
-  if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext || '')) {
-    return ext?.toUpperCase() || 'AUDIO';
-  }
-  if (ext === 'apk') {
-    return 'APK';
-  }
-  return ext?.toUpperCase() || 'FILE';
 }
 
 interface FolderBrowserProps {
@@ -416,7 +400,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             const isEncrypted = isEncryptedPayloadFilename(leafName);
             const trackingKey = `${folder.name}/${entry.name}`;
             const canPreview = isPreviewableFile(leafName, false);
-            const typeLabel = getFileTypeLabel(leafName);
+            const typeLabel = classifyVaultFile(leafName).label;
             const activeEntryDownload = getActiveDownload(trackingKey);
             const isEntryDownloading = Boolean(activeEntryDownload);
             const isEditingThis = renamingEntry === entry.name;

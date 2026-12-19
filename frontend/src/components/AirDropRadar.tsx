@@ -1,5 +1,5 @@
 import React, { useState, useRef, lazy, Suspense } from 'react';
-import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff, QrCode } from 'lucide-react';
+import { FolderUp, Upload, Clock, Lock, Unlock, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -14,6 +14,7 @@ import { InteractiveSurface } from './InteractiveSurface';
 const StagingQueueCard = lazy(() =>
   import('./StagingQueueCard').then((m) => ({ default: m.StagingQueueCard }))
 );
+import { PassphraseInput } from './PassphraseInput';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 
@@ -78,7 +79,6 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 }) => {
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
-  const [showPassphrase, setShowPassphrase] = useState(false);
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const encryptionActive = encryptEnabled && webCryptoReady;
@@ -293,24 +293,13 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   {encryptEnabled && (
                     webCryptoReady ? (
                       <div className="w-full max-w-xs sm:max-w-sm space-y-1.5">
-                        <div className="relative flex items-center">
-                          <input
-                            type={showPassphrase ? 'text' : 'password'}
-                            value={encryptPassphrase}
-                            onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-                            placeholder="Enter a passphrase"
-                            aria-label="Encryption passphrase"
-                            className="ab-input h-8 text-xs pr-8 w-full"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassphrase((p) => !p)}
-                            className="absolute right-2 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                            aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
-                          >
-                            {showPassphrase ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                          </button>
-                        </div>
+                        <PassphraseInput
+                          size="sm"
+                          value={encryptPassphrase}
+                          onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
+                          placeholder="Enter a passphrase"
+                          aria-label="Encryption passphrase"
+                        />
                         <p className="text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
                           Encrypted in your browser before upload. Share the passphrase separately with recipients.
                         </p>

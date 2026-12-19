@@ -8,6 +8,41 @@
     "react/purity": "error",
     "react-hooks/exhaustive-deps": "error",
     "react/set-state-in-effect": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
+    "react/only-export-components": ["warn", { "allowConstantExport": true }],
+    "typescript/no-restricted-types": [
+      "error",
+      {
+        "types": {
+          "FormEvent": {
+            "message": "FormEvent is deprecated in React 19. Use SubmitEvent<HTMLFormElement> for form submission handlers or SyntheticEvent for other form events.",
+            "suggest": ["SubmitEvent<HTMLFormElement>"]
+          },
+          "React.FormEvent": {
+            "message": "React.FormEvent is deprecated in React 19. Use React.SubmitEvent<HTMLFormElement> for form submission handlers or React.SyntheticEvent for other form events.",
+            "suggest": ["React.SubmitEvent<HTMLFormElement>"]
+          },
+          "FormEventHandler": {
+            "message": "FormEventHandler is deprecated in React 19. Use SubmitEventHandler<HTMLFormElement> for form submission handlers.",
+            "suggest": ["SubmitEventHandler<HTMLFormElement>"]
+          },
+          "React.FormEventHandler": {
+            "message": "React.FormEventHandler is deprecated in React 19. Use React.SubmitEventHandler<HTMLFormElement> for form submission handlers.",
+            "suggest": ["React.SubmitEventHandler<HTMLFormElement>"]
+          }
+        }
+      }
+    ],
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "react",
+            "importNames": ["FormEvent", "FormEventHandler"],
+            "message": "FormEvent and FormEventHandler are deprecated in React 19. Use SubmitEvent<HTMLFormElement> or SubmitEventHandler<HTMLFormElement> instead."
+          }
+        ]
+      }
+    ]
   }
 }
