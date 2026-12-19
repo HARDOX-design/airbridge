@@ -684,6 +684,4 @@ function createHostStageRouter(options) {
 
 module.exports = {
   createHostStageRouter,
-  MAX_STAGE_INPUT_PATHS,
-  MAX_STAGE_FILES,
 };
