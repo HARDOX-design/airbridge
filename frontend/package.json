@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",
-    "framer-motion": "^15.0.2",
+    "framer-motion": "^15.0.3",
     "lucide-react": "^1.89.0",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
