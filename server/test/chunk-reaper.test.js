@@ -3,18 +3,25 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { cleanupAbandonedChunks, computeFileSha256 } = require('../lib/chunkReaper');
 
 describe('Chunk Reaper & File Checksum Verification', () => {
-  it('computes accurate SHA-256 checksum for binary contents', async () => {
+  it('computes accurate SHA-256 checksum for binary contents and empty files', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-sha-'));
     const tempFile = path.join(tempDir, 'payload.bin');
-    fs.writeFileSync(tempFile, 'Hello AirBridge Secure Transfer!');
+    const payload = 'Hello AirBridge Secure Transfer!';
+    fs.writeFileSync(tempFile, payload);
 
     const hash = await computeFileSha256(tempFile);
-    // echo -n "Hello AirBridge Secure Transfer!" | shasum -a 256
-    assert.equal(typeof hash, 'string');
+    const expected = crypto.createHash('sha256').update(payload).digest('hex');
+    assert.equal(hash, expected);
     assert.equal(hash.length, 64);
+
+    const emptyFile = path.join(tempDir, 'empty.bin');
+    fs.writeFileSync(emptyFile, '');
+    const emptyHash = await computeFileSha256(emptyFile);
+    assert.equal(emptyHash, 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
 
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
