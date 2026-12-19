@@ -26,7 +26,7 @@ export function formatSecondsCompact(secs: number): string {
  * Formats byte counts cleanly for transfer summaries.
  */
 export function formatByteCount(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B';
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const k = 1024;
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));

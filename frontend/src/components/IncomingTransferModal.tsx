@@ -4,6 +4,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { serverUrl } from '../utils/serverUrl';
 import { getAuthHeaders } from '../utils/device';
+import { formatByteCount } from '../utils/formatDuration';
 import type {
   IncomingTransferReview,
   IncomingTransferReviewFile,
@@ -55,18 +56,6 @@ async function defaultPreviewTransferReview(
   }
 }
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx++;
-  }
-  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
-}
 
 function isImagePath(filePath: string): boolean {
   return /\.(png|jpe?g|gif|webp|avif|bmp|heic|svg)$/i.test(filePath);
@@ -347,7 +336,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
             )}
           </div>
           <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-400">
-            {files.length} {files.length === 1 ? 'file' : 'files'} · {formatBytes(session.totalBytes)}
+            {files.length} {files.length === 1 ? 'file' : 'files'} · {formatByteCount(session.totalBytes)}
             {isRechecking
               ? ' · Checking conflicts...'
               : collisionCount > 0
@@ -515,7 +504,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                   )}
 
                   <p className="mt-0.5 font-mono text-xs text-ab-textTertiary truncate">
-                    {renamedPath ? `${file.relativePath} · ${formatBytes(file.size)}` : formatBytes(file.size)}
+                    {renamedPath ? `${file.relativePath} · ${formatByteCount(file.size)}` : formatByteCount(file.size)}
                   </p>
                 </div>
               </div>
