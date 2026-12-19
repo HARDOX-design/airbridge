@@ -401,6 +401,16 @@ function extractShareApproval(req) {
   return '';
 }
 
+function getRoomUploadControls(stateStore) {
+  const settings = stateStore && typeof stateStore.getState === 'function'
+    ? stateStore.getState()?.roomSettings
+    : null;
+  return {
+    allowUploads: settings ? settings.allowUploads !== false : true,
+    requireReceiveReview: Boolean(settings && settings.requireReceiveReview),
+  };
+}
+
 function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateStore, getDirectoryStatsAsync }) {
   const router = express.Router();
   const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
@@ -461,6 +471,17 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateSto
     };
 
     if (mode === 'receive') {
+      const { allowUploads, requireReceiveReview } = getRoomUploadControls(stateStore);
+      if (!isHost && !allowUploads) {
+        return res.status(403).json({ error: 'File uploads are disabled by the room host' });
+      }
+      if (!isHost && requireReceiveReview && body.autoAccept === true) {
+        return res.status(403).json({
+          error: 'Host review is required for incoming uploads; auto-accept cannot be enabled',
+        });
+      }
+      const effectiveAutoAccept = !isHost && requireReceiveReview ? false : autoAccept;
+
       let link;
       try {
         link = createShareLink({
@@ -470,7 +491,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateSto
           requirePin,
           pin: customPin,
           singleUse: Boolean(body.singleUse),
-          autoAccept,
+          autoAccept: effectiveAutoAccept,
           createdBy: {
             isHost,
             deviceId: getClientDeviceId(req),
@@ -671,6 +692,21 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateSto
     const deviceId = getClientDeviceId(req);
     const body = req.body || {};
 
+    if (!isHost && body.autoAccept !== undefined && Boolean(body.autoAccept)) {
+      const existingLink = getShareLinkById(req.params.id);
+      if (existingLink && existingLink.mode === 'receive') {
+        const { allowUploads, requireReceiveReview } = getRoomUploadControls(stateStore);
+        if (!allowUploads) {
+          return res.status(403).json({ error: 'File uploads are disabled by the room host' });
+        }
+        if (requireReceiveReview) {
+          return res.status(403).json({
+            error: 'Host review is required for incoming uploads; auto-accept cannot be enabled',
+          });
+        }
+      }
+    }
+
     const result = updateShareLink(
       req.params.id,
       {
@@ -735,6 +771,22 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateSto
     const isHost = isHostRequest(req) && !isSimulatedPeer;
     const deviceId = getClientDeviceId(req);
     const decision = req.body && req.body.decision;
+    const normalizedDecision = String(decision || '').trim().toLowerCase();
+
+    if (!isHost && (normalizedDecision === 'accept' || normalizedDecision === 'approve')) {
+      const existingLink = getShareLinkById(req.params.id);
+      if (existingLink && existingLink.mode === 'receive') {
+        const { allowUploads, requireReceiveReview } = getRoomUploadControls(stateStore);
+        if (!allowUploads) {
+          return res.status(403).json({ error: 'File uploads are disabled by the room host' });
+        }
+        if (requireReceiveReview) {
+          return res.status(403).json({
+            error: 'Only the room host can approve incoming upload requests when receive review is required',
+          });
+        }
+      }
+    }
 
     const result = decideShareAccessRequest(req.params.id, req.params.requestId, decision, {
       isHost,
@@ -1119,6 +1171,7 @@ function createShareLinksPublicRouter({
       : null;
 
     if (link.mode === 'receive') {
+      const { requireReceiveReview } = getRoomUploadControls(stateStore);
       return res.json({
         mode: 'receive',
         name: link.name,
@@ -1130,7 +1183,7 @@ function createShareLinksPublicRouter({
         expiresAt: link.expiresAt,
         requirePin: link.requirePin,
         singleUse: link.singleUse,
-        autoAccept: Boolean(link.autoAccept),
+        autoAccept: Boolean(link.autoAccept) && !requireReceiveReview,
         downloadCount: 0,
         uploadCount: link.uploadCount || 0,
         verified,
@@ -1306,6 +1359,12 @@ function createShareLinksPublicRouter({
 
     const body = req.body || {};
     const action = link.mode === 'receive' ? 'upload' : 'download';
+    const roomControls = link.mode === 'receive'
+      ? getRoomUploadControls(stateStore)
+      : { allowUploads: true, requireReceiveReview: false };
+    if (link.mode === 'receive' && !roomControls.allowUploads) {
+      return res.status(403).json({ error: 'File uploads are disabled by the room host' });
+    }
     let itemIndex = null;
     let summary = '';
 
@@ -1351,6 +1410,7 @@ function createShareLinksPublicRouter({
       action,
       itemIndex,
       summary,
+      forceRequireApproval: link.mode === 'receive' && roomControls.requireReceiveReview,
     });
 
     if (!created.ok) {
@@ -1529,14 +1589,22 @@ function createShareLinksPublicRouter({
       return res.status(400).json({ error: 'This share link does not accept uploads' });
     }
 
+    const { allowUploads, requireReceiveReview } = getRoomUploadControls(stateStore);
+    if (!allowUploads) {
+      return res.status(403).json({ error: 'File uploads are disabled by the room host' });
+    }
+
     const clientIp = getNormalizedRemoteAddress(req);
     if (!verifySharePinOrRespond(req, res, link, clientIp)) {
       return;
     }
 
-    if (!link.autoAccept) {
+    const requireApproval = !link.autoAccept || requireReceiveReview;
+    if (requireApproval) {
       const approvalToken = extractShareApproval(req);
-      if (!verifyShareApprovalToken(approvalToken, link.id, clientIp, 'upload', null)) {
+      if (!verifyShareApprovalToken(approvalToken, link.id, clientIp, 'upload', null, {
+        requireHostApproval: requireReceiveReview,
+      })) {
         return res.status(403).json({
           error: 'Host approval required before uploading',
           requireApproval: true,

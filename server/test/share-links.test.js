@@ -46,6 +46,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     state.officeSecurity.enabled = true;
     state.officeSecurity.pin = '7788';
     state.officeSecurity.requireApproval = false;
+    state.roomSettings.allowUploads = true;
+    state.roomSettings.requireReceiveReview = false;
     state.targetedFiles = {};
     stateStore.targetedFiles.clear();
   });
@@ -2228,5 +2230,267 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       ws.close();
       await new Promise((resolve) => mainServer.close(resolve));
     }
+  });
+
+  it('enforces roomSettings.allowUploads on receive link creation, updates, and uploads even when toggled after link creation', async () => {
+    await withServer(async (url) => {
+      const state = stateStore.getState();
+      state.officeSecurity.enabled = false;
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'ReadOnlySend.txt'), 'send-still-works');
+
+      const peerId = 'dev_peer_readonly_check';
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-simulated-peer': 'true',
+        'x-airbridge-device-token': issueDeviceToken(peerId),
+      };
+
+      // 1. Peer creates a receive link while allowUploads is true (autoAccept: false so we can also test PATCH)
+      const preCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'pre-existing-drop', autoAccept: false }),
+      });
+      assert.equal(preCreateRes.status, 201);
+      const preExistingLink = await preCreateRes.json();
+
+      // Host also creates an autoAccept receive link while allowUploads is true
+      const hostCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ mode: 'receive', name: 'host-drop', autoAccept: true }),
+      });
+      assert.equal(hostCreateRes.status, 201);
+      const hostLink = await hostCreateRes.json();
+
+      // 2. Host disables uploads (read-only room)
+      const settingsRes = await fetch(`${url}/api/office/room-settings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ allowUploads: false, requireReceiveReview: false }),
+      });
+      assert.equal(settingsRes.status, 200);
+
+      // 3. Non-host peer cannot create a new receive link under allowUploads: false
+      const blockedCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'canary-drop', autoAccept: true }),
+      });
+      assert.equal(blockedCreateRes.status, 403);
+
+      // Send-mode share links are unaffected by allowUploads: false
+      const sendCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'send', path: 'ReadOnlySend.txt' }),
+      });
+      assert.equal(sendCreateRes.status, 201);
+
+      // 4. Non-host peer cannot toggle autoAccept: true on an existing receive link under allowUploads: false
+      const blockedPatchRes = await fetch(`${url}/api/share-links/${encodeURIComponent(preExistingLink.id)}`, {
+        method: 'PATCH',
+        headers: peerHeaders,
+        body: JSON.stringify({ autoAccept: true }),
+      });
+      assert.equal(blockedPatchRes.status, 403);
+
+      // 5. Public request-access and upload on pre-existing receive links are rejected with 403 and write no files
+      for (const link of [preExistingLink, hostLink]) {
+        const reqAccessRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/request-access`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({ fileNames: ['canary.txt'], totalSize: 12 }),
+        });
+        assert.equal(reqAccessRes.status, 403);
+
+        const uploadForm = new FormData();
+        uploadForm.append('files', new Blob(['canary-payload'], { type: 'text/plain' }), 'canary.txt');
+        const uploadRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: uploadForm,
+        });
+        assert.equal(uploadRes.status, 403);
+
+        const dropDir = path.join(UPLOADS_DIR, link.dropFolder);
+        assert.equal(fs.existsSync(dropDir), false, `No drop folder should be created for ${link.id} when uploads are disabled`);
+      }
+    });
+  });
+
+  it('enforces roomSettings.requireReceiveReview on receive link creation, updates, approval decisions, and uploads', async () => {
+    await withServer(async (url) => {
+      const state = stateStore.getState();
+      state.officeSecurity.enabled = false;
+
+      const peerId = 'dev_peer_review_check';
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-simulated-peer': 'true',
+        'x-airbridge-device-token': issueDeviceToken(peerId),
+      };
+      const hostHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+
+      // 1. Peer creates a receive link with autoAccept: true BEFORE requireReceiveReview is turned on
+      const preLinkRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'pre-review-drop', autoAccept: true }),
+      });
+      assert.equal(preLinkRes.status, 201);
+      const preLink = await preLinkRes.json();
+      assert.equal(preLink.autoAccept, true);
+
+      // Obtain an auto-accepted approval token before requireReceiveReview is enabled
+      const preTokenRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/request-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ fileNames: ['pre-token.txt'], totalSize: 10 }),
+      });
+      assert.equal(preTokenRes.status, 200);
+      const preTokenBody = await preTokenRes.json();
+      assert.equal(preTokenBody.status, 'approved');
+      assert.ok(preTokenBody.approvalToken);
+
+      // 2. Host enables requireReceiveReview: true
+      const settingsRes = await fetch(`${url}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({ allowUploads: true, requireReceiveReview: true }),
+      });
+      assert.equal(settingsRes.status, 200);
+
+      // 3. Non-host peer explicitly requesting autoAccept: true is rejected with 403
+      const blockedAutoAcceptRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'blocked-auto', autoAccept: true }),
+      });
+      assert.equal(blockedAutoAcceptRes.status, 403);
+
+      // Non-host peer omitting autoAccept gets autoAccept forced to false
+      const forcedFalseRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ mode: 'receive', name: 'review-drop' }),
+      });
+      assert.equal(forcedFalseRes.status, 201);
+      const forcedFalseLink = await forcedFalseRes.json();
+      assert.equal(forcedFalseLink.autoAccept, false);
+
+      // Non-host peer cannot toggle autoAccept: true via PATCH
+      const blockedPatchRes = await fetch(`${url}/api/share-links/${encodeURIComponent(forcedFalseLink.id)}`, {
+        method: 'PATCH',
+        headers: peerHeaders,
+        body: JSON.stringify({ autoAccept: true }),
+      });
+      assert.equal(blockedPatchRes.status, 403);
+
+      // 4. Pre-existing autoAccept: true link now reports autoAccept: false in meta and blocks direct or non-host-approved uploads
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(metaRes.status, 200);
+      assert.equal((await metaRes.json()).autoAccept, false);
+
+      const directForm = new FormData();
+      directForm.append('files', new Blob(['direct-bypass'], { type: 'text/plain' }), 'direct.txt');
+      const directUploadRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+        body: directForm,
+      });
+      assert.equal(directUploadRes.status, 403);
+
+      const staleTokenForm = new FormData();
+      staleTokenForm.append('files', new Blob(['stale-token'], { type: 'text/plain' }), 'stale.txt');
+      const staleTokenRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/upload`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-share-approval': preTokenBody.approvalToken,
+        },
+        body: staleTokenForm,
+      });
+      assert.equal(staleTokenRes.status, 403);
+      assert.equal(fs.existsSync(path.join(UPLOADS_DIR, preLink.dropFolder)), false);
+
+      // 5. Requesting access on the pre-existing link stays pending (202), cannot be self-approved by non-host creator, and succeeds after host approval
+      const pendingReqRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/request-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ fileNames: ['approved.txt'], totalSize: 16 }),
+      });
+      assert.equal(pendingReqRes.status, 202);
+      const pendingReq = await pendingReqRes.json();
+      assert.equal(pendingReq.status, 'pending');
+
+      // Non-host creator cannot self-approve under requireReceiveReview: true
+      const peerApproveRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(preLink.id)}/requests/${encodeURIComponent(pendingReq.requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ decision: 'accept' }),
+        }
+      );
+      assert.equal(peerApproveRes.status, 403);
+
+      // Host approves the pending request
+      const hostApproveRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(preLink.id)}/requests/${encodeURIComponent(pendingReq.requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({ decision: 'accept' }),
+        }
+      );
+      assert.equal(hostApproveRes.status, 200);
+
+      const statusRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(preLink.token)}/request-status/${encodeURIComponent(pendingReq.requestId)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(statusRes.status, 200);
+      const statusBody = await statusRes.json();
+      assert.equal(statusBody.status, 'approved');
+      assert.ok(statusBody.approvalToken);
+
+      // Upload now succeeds with the host-issued approval token
+      const approvedForm = new FormData();
+      approvedForm.append('files', new Blob(['approved-payload'], { type: 'text/plain' }), 'approved.txt');
+      const approvedUploadRes = await fetch(`${url}/api/share/${encodeURIComponent(preLink.token)}/upload`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-share-approval': statusBody.approvalToken,
+        },
+        body: approvedForm,
+      });
+      assert.equal(approvedUploadRes.status, 201);
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, preLink.dropFolder, 'approved.txt'), 'utf8'),
+        'approved-payload'
+      );
+    });
   });
 });
