@@ -13,9 +13,11 @@ Before opening or updating a pull request, run the exact checks executed by `.gi
 
 ```bash
 npm run check:syntax
+node --test scripts/check-syntax.test.mjs
 ```
 
-- Validates all authored JavaScript/CommonJS/ESM files across `server/`, `extension/`, `native-host/`, and `scripts/` with `node --check`, validates `extension/manifest.json` with `JSON.parse`, and skips generated outputs (`extension/assets/`, `frontend/dist/`, `server/public/`, `node_modules/`).
+- `npm run check:syntax`: Validates all authored JavaScript/CommonJS/ESM files across `bin/`, `server/`, `extension/`, `native-host/`, and `scripts/` with `node --check`, validates `extension/manifest.json` with `JSON.parse`, and skips generated outputs (`extension/assets/`, `frontend/dist/`, `server/public/`, `node_modules/`).
+- `node --test scripts/check-syntax.test.mjs`: Runs the syntax checker unit tests.
 
 ### Frontend (`frontend/`)
 
@@ -56,11 +58,13 @@ npm audit --audit-level=high
 
 ```bash
 npm run check:extension
+node --test scripts/check-syntax.test.mjs
 npm run build:extension
 git diff --exit-code extension/assets/
 ```
 
-- `npm run check:extension`: Runs `node --check` on `extension/background.js`, `extension/popup.js`, `native-host/*.cjs`, and `scripts/*.mjs`, and validates `extension/manifest.json`.
+- `npm run check:extension`: Runs `node --check` on `bin/**/*.js`, `extension/background.js`, `extension/popup.js`, `native-host/*.cjs`, and `scripts/*.mjs`, and validates `extension/manifest.json`.
+- `node --test scripts/check-syntax.test.mjs`: Runs the syntax checker unit tests (executed in the `extension` CI job).
 - `npm run build:extension`: Rebuilds `extension/assets/`; commit updated assets when frontend extension code changes.
 
 ### Workflow Lint
