@@ -40,7 +40,7 @@ npm run test:a11y-flows
 - `npm test`: Runs all frontend TypeScript unit test suites (`node --test test/*.test.ts`); requires Node.js 22 for native `.test.ts` execution (run on the Node 22 matrix leg of the `frontend` CI job).
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
 - `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
-- `npm run test:a11y-flows`: Runs the Playwright `LiveAnnouncerProvider` accessibility flow suite (`contrast` job in CI).
+- `npm run test:a11y-flows`: Runs the Playwright colocated live-region accessibility flow suite (`contrast` job in CI).
 - `npm run build:extension`: Rebuilds `extension/assets/` when frontend sources change so the extension drift check in CI passes.
 
 ### Server (`server/`)

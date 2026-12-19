@@ -1653,7 +1653,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (decision.approved) {
           showToast(
             data.destinationDisplay
-              ? `Transfer accepted — saving to ${data.destinationDisplay}`
+              ? `Transfer accepted: saving to ${data.destinationDisplay}`
               : 'Incoming transfer accepted',
             'success'
           );

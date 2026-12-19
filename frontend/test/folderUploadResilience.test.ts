@@ -11,6 +11,7 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
   const originalDocument = (globalThis as any).document;
   const originalNavigator = (globalThis as any).navigator;
   const originalXHR = (globalThis as any).XMLHttpRequest;
+  const originalFetch = globalThis.fetch;
 
   before(async () => {
     vite = await createServer({
@@ -52,6 +53,19 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
       addEventListener() {},
       removeEventListener() {},
     };
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/upload-preflight')) {
+        return new Response(JSON.stringify({ status: 'approved' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
   });
 
   afterEach(() => {
@@ -79,6 +93,7 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
     } else {
       (globalThis as any).XMLHttpRequest = originalXHR;
     }
+    globalThis.fetch = originalFetch;
   });
 
   it('partitions dot-prefixed entries out while keeping visible nested project files', () => {

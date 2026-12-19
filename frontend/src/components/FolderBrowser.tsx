@@ -92,7 +92,6 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 }) => {
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
-  const { announcePolite } = useAnnouncer();
   const [searchStatusMessage, setSearchStatusMessage] = useState('');
   const hasSearchedRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
