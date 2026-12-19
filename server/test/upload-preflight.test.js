@@ -18,6 +18,7 @@ const {
   extractPreflightToken,
   getPreflightRequester,
   verifyUploadPreflightRequest,
+  validatePreflightRename,
 } = require('../lib/uploadPreflight');
 const { issueDeviceToken } = require('../middleware/auth');
 const serverModule = require('../index');
@@ -532,6 +533,50 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       assert.equal(expiredRes.error, 'Preflight transfer token has expired');
     } finally {
       manager.dispose();
+    }
+  });
+
+  it('validatePreflightRename validates single-segment and multi-segment renames via shared rules', () => {
+    assert.deepEqual(validatePreflightRename('report.pdf', 'report_v2.pdf'), {
+      ok: true,
+      relativePath: 'report_v2.pdf',
+    });
+    assert.deepEqual(validatePreflightRename('folder/old.txt', 'new.txt'), {
+      ok: true,
+      relativePath: 'folder/new.txt',
+    });
+    assert.deepEqual(validatePreflightRename('folder/old.txt', 'nested/sub/new.txt'), {
+      ok: true,
+      relativePath: 'nested/sub/new.txt',
+    });
+
+    const invalidCases = [
+      null,
+      '',
+      '   ',
+      'a'.repeat(513),
+      `${'a'.repeat(256)}/b.txt`,
+      'a\\b.txt',
+      'bad\0name.txt',
+      'bad\x07name.txt',
+      'nested/bad\x1f.txt',
+      '.env',
+      '.',
+      '..',
+      'nested/.hidden',
+      '../escape.txt',
+      '/abs/path.txt',
+      'file.',
+      'dir./file.txt',
+      'dir /file.txt',
+      'CON.txt',
+      'nested/nul',
+      'nested/COM1.pdf',
+    ];
+    for (const bad of invalidCases) {
+      const res = validatePreflightRename('folder/old.txt', bad);
+      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(typeof res.error, 'string');
     }
   });
 });

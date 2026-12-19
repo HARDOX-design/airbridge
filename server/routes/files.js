@@ -20,6 +20,7 @@ const {
   realpathNativeAsync,
   canonicalizeVaultPathAsync,
   hasHiddenPathSegment,
+  validateFilenameSegment,
 } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isRestrictedTargetedMeta, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
 const { invalidateShareLinksForPath } = require('../security/shareLinks');
@@ -3748,37 +3749,6 @@ function createFilesRouter(options) {
     });
   });
 
-  const WINDOWS_RESERVED_RENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
-
-  function validateRenameLeafName(rawName) {
-    if (typeof rawName !== 'string') {
-      return { ok: false, error: 'New name is required' };
-    }
-    const trimmed = rawName.trim();
-    if (!trimmed) {
-      return { ok: false, error: 'New name cannot be empty' };
-    }
-    if (trimmed.length > 255) {
-      return { ok: false, error: 'New name is too long' };
-    }
-    if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
-      return { ok: false, error: 'New name cannot contain path separators' };
-    }
-    if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
-      return { ok: false, error: 'New name contains invalid control characters' };
-    }
-    if (trimmed === '.' || trimmed === '..' || trimmed.startsWith('.')) {
-      return { ok: false, error: 'Hidden dot-prefixed names are not allowed' };
-    }
-    if (trimmed.endsWith('.') || trimmed.endsWith(' ')) {
-      return { ok: false, error: 'Name cannot end with a dot or space' };
-    }
-    if (WINDOWS_RESERVED_RENAME_RE.test(trimmed)) {
-      return { ok: false, error: 'Name is reserved by the operating system' };
-    }
-    return { ok: true, name: trimmed };
-  }
-
   // Inline rename for root files, root folders, and nested folder items
   router.post('/files/rename', async (req, res) => {
     try {
@@ -3798,7 +3768,7 @@ function createFilesRouter(options) {
         return res.status(403).json({ error: 'Access denied: Invalid path' });
       }
 
-      const nameCheck = validateRenameLeafName(body.newName);
+      const nameCheck = validateFilenameSegment(body.newName, { trim: true });
       if (!nameCheck.ok) {
         return res.status(400).json({ error: nameCheck.error });
       }
