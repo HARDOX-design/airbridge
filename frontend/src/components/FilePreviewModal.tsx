@@ -93,7 +93,6 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
-  const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState(false);
 
@@ -107,6 +106,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const filePath = file?.path ?? null;
   const fileSize = file?.size ?? 0;
   const fileKey = fileName && filePath ? `${fileName}:${filePath}:${fileSize}:${kind}` : null;
+  const [textLoading, setTextLoading] = useState(() => Boolean(filePath && kind === 'code'));
 
   const [prevFileKey, setPrevFileKey] = useState<string | null>(fileKey);
   if (prevFileKey !== fileKey) {
