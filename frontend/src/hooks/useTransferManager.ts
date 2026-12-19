@@ -14,6 +14,8 @@ export interface TransferManagerContextValue extends TransferManagerSnapshot {
   enqueueDownload: (input: TransferDownloadInput) => string;
   enqueueBatchZipDownload: (input: TransferBatchZipInput) => string;
   recordCompletedDownload: (input: TransferCompletedDownloadInput) => string;
+  pauseTransfer: (id: string) => void;
+  resumeTransfer: (id: string) => void;
   cancelTransfer: (id: string) => void;
   retryTransfer: (id: string) => void;
   redownloadTransfer: (id: string) => void;

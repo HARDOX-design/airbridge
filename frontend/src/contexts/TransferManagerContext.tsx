@@ -27,6 +27,12 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
     }
   }, [manager, callbacks]);
 
+  useEffect(() => {
+    return () => {
+      manager.destroy();
+    };
+  }, [manager]);
+
   const snapshot = useSyncExternalStore(manager.subscribe, manager.getSnapshot, manager.getSnapshot);
 
   const getActiveDownloadForKey = (trackingKey: string): TransferJob | undefined => {
@@ -44,6 +50,8 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
     enqueueDownload: manager.enqueueDownload,
     enqueueBatchZipDownload: manager.enqueueBatchZipDownload,
     recordCompletedDownload: manager.recordCompletedDownload,
+    pauseTransfer: manager.pauseTransfer,
+    resumeTransfer: manager.resumeTransfer,
     cancelTransfer: manager.cancelTransfer,
     retryTransfer: manager.retryTransfer,
     redownloadTransfer: manager.redownloadTransfer,

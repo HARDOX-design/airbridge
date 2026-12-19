@@ -47,6 +47,8 @@ const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '
 const DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL = 64;
 const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
+const DEFAULT_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+const DEFAULT_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS = 30 * 1000; // 30 seconds
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 2000;
 const DEFAULT_MAX_ABORTED_TRANSFERS = 1000;
@@ -1072,6 +1074,16 @@ function createFilesRouter(options) {
     'AIRBRIDGE_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS',
     DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS
   );
+  const parallelTransferPausedTimeoutMs = resolvePositiveInt(
+    options.parallelTransferPausedTimeoutMs,
+    'AIRBRIDGE_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS',
+    DEFAULT_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS
+  );
+  const parallelTransferCleanupIntervalMs = resolvePositiveInt(
+    options.parallelTransferCleanupIntervalMs,
+    'AIRBRIDGE_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS',
+    DEFAULT_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS
+  );
   const newTransferRateWindowMs = resolvePositiveInt(
     options.newTransferRateWindowMs,
     'AIRBRIDGE_NEW_TRANSFER_RATE_WINDOW_MS',
@@ -1206,7 +1218,8 @@ function createFilesRouter(options) {
       if (now - t.abortedAt > ABORTED_TRANSFER_TTL_MS) abortedTransfers.delete(id);
     }
     for (const [id, t] of activeTransfers.entries()) {
-      if (now - t.lastActivity > parallelTransferIdleTimeoutMs && t.activeWrites === 0) {
+      const idleLimit = t.paused ? parallelTransferPausedTimeoutMs : parallelTransferIdleTimeoutMs;
+      if (now - t.lastActivity > idleLimit && t.activeWrites === 0) {
         activeTransfers.delete(id);
         fs.promises.unlink(t.partPath).catch(() => {});
       }
@@ -1214,7 +1227,7 @@ function createFilesRouter(options) {
     for (const ip of Array.from(newTransferTimestampsByIp.keys())) {
       pruneNewTransferTimestamps(ip, now);
     }
-  }, 30000).unref?.();
+  }, parallelTransferCleanupIntervalMs).unref?.();
 
   const STRICT_FILE_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 
@@ -1611,6 +1624,8 @@ function createFilesRouter(options) {
         activeWrites: 0,
         finalizing: false,
         aborted: false,
+        paused: false,
+        pausedAt: null,
         lastActivity: now,
       };
       activeTransfers.set(safeFileId, created);
@@ -1741,6 +1756,8 @@ function createFilesRouter(options) {
             let oversized = false;
 
             transfer.activeWrites++;
+            transfer.paused = false;
+            transfer.pausedAt = null;
             transfer.lastActivity = Date.now();
             try {
               if (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) {
@@ -2065,6 +2082,8 @@ function createFilesRouter(options) {
 
       transfer.received.add(cIndex);
       if (isLegacyFinalChunk) transfer.expectedSize = position + req.file.size;
+      transfer.paused = false;
+      transfer.pausedAt = null;
       transfer.lastActivity = Date.now();
 
       if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing) {
@@ -2309,6 +2328,165 @@ function createFilesRouter(options) {
       removedCount,
     });
   }
+
+  router.get('/upload-parallel/:fileId/status', checkUploadAllowedMiddleware, (req, res) => {
+    const safeFileId = validateStrictFileId(req.params.fileId);
+    if (!safeFileId) {
+      return res.status(400).json({ error: 'Invalid fileId format' });
+    }
+
+    const active = activeTransfers.get(safeFileId);
+    if (active) {
+      if (!isTransferOwner(active, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+        return res.status(200).json({
+          exists: false,
+          completed: false,
+          aborted: true,
+          receivedChunks: [],
+          totalChunks: 0,
+          chunkSize: 0,
+          fileSize: null,
+          paused: false,
+        });
+      }
+      const receivedChunks = Array.from(active.received).sort((a, b) => a - b);
+      return res.status(200).json({
+        exists: true,
+        completed: false,
+        aborted: false,
+        receivedChunks,
+        totalChunks: active.totalChunks,
+        chunkSize: active.chunkSize,
+        fileSize: active.fileSize,
+        paused: Boolean(active.paused),
+        pausedAt: active.pausedAt || null,
+      });
+    }
+
+    const pendingInit = inflightTransferInits.get(safeFileId);
+    if (pendingInit) {
+      if (!isTransferOwner(pendingInit, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      return res.status(200).json({
+        exists: true,
+        completed: false,
+        aborted: Boolean(pendingInit.aborted),
+        receivedChunks: [],
+        totalChunks: 0,
+        chunkSize: 0,
+        fileSize: null,
+        paused: false,
+      });
+    }
+
+    const completed = completedTransfers.get(safeFileId);
+    if (completed) {
+      if (!isTransferOwner(completed, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      const receivedChunks = Array.from({ length: completed.totalChunks }, (_, idx) => idx);
+      return res.status(200).json({
+        exists: true,
+        completed: true,
+        aborted: false,
+        receivedChunks,
+        totalChunks: completed.totalChunks,
+        chunkSize: completed.chunkSize,
+        fileSize: completed.fileSize,
+        paused: false,
+        file: completed.file,
+      });
+    }
+
+    if (isAbortedForRequest(safeFileId, req)) {
+      return res.status(200).json({
+        exists: false,
+        completed: false,
+        aborted: true,
+        receivedChunks: [],
+        totalChunks: 0,
+        chunkSize: 0,
+        fileSize: null,
+        paused: false,
+      });
+    }
+
+    return res.status(200).json({
+      exists: false,
+      completed: false,
+      aborted: false,
+      receivedChunks: [],
+      totalChunks: 0,
+      chunkSize: 0,
+      fileSize: null,
+      paused: false,
+    });
+  });
+
+  router.post('/upload-parallel/:fileId/pause', checkUploadAllowedMiddleware, (req, res) => {
+    const safeFileId = validateStrictFileId(req.params.fileId);
+    if (!safeFileId) {
+      return res.status(400).json({ error: 'Invalid fileId format' });
+    }
+
+    const active = activeTransfers.get(safeFileId);
+    if (active) {
+      if (!isTransferOwner(active, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+        return res.status(410).json({ error: 'Upload was cancelled' });
+      }
+      const now = Date.now();
+      active.paused = true;
+      active.pausedAt = now;
+      active.lastActivity = now;
+      return res.status(200).json({
+        success: true,
+        paused: true,
+        pausedAt: now,
+        ttlMs: parallelTransferPausedTimeoutMs,
+        receivedChunks: Array.from(active.received).sort((a, b) => a - b),
+        totalChunks: active.totalChunks,
+      });
+    }
+
+    const pendingInit = inflightTransferInits.get(safeFileId);
+    if (pendingInit) {
+      if (!isTransferOwner(pendingInit, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      return res.status(200).json({
+        success: true,
+        paused: true,
+        ttlMs: parallelTransferPausedTimeoutMs,
+        receivedChunks: [],
+        totalChunks: 0,
+      });
+    }
+
+    const completed = completedTransfers.get(safeFileId);
+    if (completed) {
+      if (!isTransferOwner(completed, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      return res.status(200).json({
+        success: true,
+        paused: false,
+        alreadyCompleted: true,
+      });
+    }
+
+    if (isAbortedForRequest(safeFileId, req)) {
+      return res.status(410).json({ error: 'Upload was cancelled' });
+    }
+
+    return res.status(404).json({ error: 'Active transfer not found' });
+  });
 
   router.post('/upload-parallel/abort', checkUploadAllowedMiddleware, async (req, res) => {
     const rawFileId = req.body?.fileId;
