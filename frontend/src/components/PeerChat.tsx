@@ -91,7 +91,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const peerOs = peerDevice?.os || (isHost ? 'Android' : hostLabel);
   const peerDisplayName = peerDevice ? peerDevice.name : 'No peer connected';
 
-  const handleSend = (e?: React.FormEvent) => {
+  const handleSend = (e?: React.SubmitEvent<HTMLFormElement>) => {
     if (e) e.preventDefault();
     if (!inputText.trim()) return;
     if (onSendMessage(inputText.trim())) setInputText('');

@@ -206,7 +206,7 @@ export const Header: React.FC<HeaderProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [isExpanded]);
 
-  const handleSaveName = (e: React.FormEvent) => {
+  const handleSaveName = (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (tempName.trim()) {
       onUpdateName(tempName.trim());
@@ -225,7 +225,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const handleSaveRoomName = async (e: React.FormEvent) => {
+  const handleSaveRoomName = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const clean = tempRoomName.trim();
     if (!clean) return;
