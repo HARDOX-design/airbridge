@@ -31,6 +31,12 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
 done
 
 if printf '%s\n' "$STAGED_FILES" | grep -E '^frontend/' | grep -vq '^frontend/dist/'; then
+  if [ ! -d frontend/node_modules ]; then
+    echo "[pre-commit] Missing frontend/node_modules. Run: npm --prefix frontend ci --ignore-scripts" >&2
+    exit 1
+  fi
+  echo "[pre-commit] Running frontend typecheck..."
+  npm --prefix frontend run typecheck
   echo "[pre-commit] Running frontend lint..."
   npm --prefix frontend run lint
 fi
