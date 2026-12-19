@@ -119,6 +119,23 @@ jobs:
           strict-collection: true
           advanced-security: false
 
+      - name: Lint shell scripts
+        run: |
+          for script in \
+            extension/install-host-macos.command \
+            install-service.sh \
+            start.sh \
+            uninstall-service.sh; do
+            bash -n "$script"
+          done
+          sh -n .githooks/pre-commit
+          shellcheck \
+            .githooks/pre-commit \
+            extension/install-host-macos.command \
+            install-service.sh \
+            start.sh \
+            uninstall-service.sh
+
   extension:
     name: Extension & Native Host Checks
     runs-on: ubuntu-latest

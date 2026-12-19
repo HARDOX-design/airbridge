@@ -2,7 +2,7 @@
 set -e
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 1
 
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR)
 if [ -z "$STAGED_FILES" ]; then
@@ -26,6 +26,23 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
     extension/manifest.json)
       echo "[pre-commit] Validating JSON: $file"
       node -e "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'))" "$file"
+      ;;
+      echo "[pre-commit] Checking shell syntax: $file"
+      shebang=$(head -n 1 "$file")
+      case "$shebang" in
+        *bash*)
+          bash -n "$file"
+          ;;
+        *)
+          sh -n "$file"
+          ;;
+      esac
+      if command -v shellcheck >/dev/null 2>&1; then
+        echo "[pre-commit] Running shellcheck: $file"
+        shellcheck "$file"
+      else
+        echo "[pre-commit] Notice: shellcheck not found locally; skipping lint for $file"
+      fi
       ;;
   esac
 done
