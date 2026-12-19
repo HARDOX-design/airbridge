@@ -1,14 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Check,
   Download,
   Eye,
   FolderOpen,
   Link2,
   Loader2,
   Lock,
-  MoreVertical,
   Search,
   SquarePen,
   X,
@@ -19,6 +17,8 @@ import type { ShareLinkTarget } from './ShareLinkModal';
 import { normalizeShareRelPath } from '../hooks/useShareLinks';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
+import { VaultInlineRenameForm } from './VaultInlineRenameForm';
+import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { isPreviewableFile } from '../utils/filePreview';
 import { getAuthHeaders } from '../utils/device';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
@@ -92,33 +92,11 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   onRefreshVault,
 }) => {
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
-  const [openEncryptedMenuKey, setOpenEncryptedMenuKey] = useState<string | null>(null);
   const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState('');
-  const [isRenaming, setIsRenaming] = useState(false);
-  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const { announcePolite } = useAnnouncer();
   const hasSearchedRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (!openEncryptedMenuKey) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-folder-encrypted-menu]')) return;
-      setOpenEncryptedMenuKey(null);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenEncryptedMenuKey(null);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [openEncryptedMenuKey]);
 
   const onBackRef = useRef(onBack);
   const onUpdateFolderRef = useRef(onUpdateFolder);
@@ -272,77 +250,30 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
   const isZipDownloading = Boolean(getActiveDownload(`${folder.name}.zip`));
 
-  const startEntryRename = (entryRelName: string) => {
-    const leaf = entryRelName.split('/').pop() || entryRelName;
-    setRenamingEntry(entryRelName);
-    setRenameValue(leaf);
-    setTimeout(() => {
-      const input = renameInputRef.current;
-      if (!input) return;
-      input.focus();
-      const dotIdx = leaf.lastIndexOf('.');
-      if (dotIdx > 0) {
-        input.setSelectionRange(0, dotIdx);
-      } else {
-        input.select();
-      }
-    }, 0);
-  };
-
-  const cancelEntryRename = () => {
+  const handleEntryRenamed = (entryRelName: string, updatedLeaf: string) => {
+    const parentPrefix = entryRelName.includes('/')
+      ? entryRelName.slice(0, entryRelName.lastIndexOf('/') + 1)
+      : '';
+    const updatedEntryRelName = `${parentPrefix}${updatedLeaf}`;
+    const updatedUrlPath = `/api/download/${`${folder.name}/${updatedEntryRelName}`
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join('/')}`;
     setRenamingEntry(null);
-    setRenameValue('');
-  };
-
-  const submitEntryRename = async (entryRelName: string) => {
-    const leaf = entryRelName.split('/').pop() || entryRelName;
-    const trimmed = renameValue.trim();
-    if (!trimmed || trimmed === leaf) {
-      cancelEntryRename();
-      return;
-    }
-    const fullRelPath = `${folder.name}/${entryRelName}`.replace(/\/+/g, '/');
-    setIsRenaming(true);
-    try {
-      const res = await fetch(serverUrl('/api/files/rename'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ path: fullRelPath, newName: trimmed }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        const updatedLeaf = typeof data.newName === 'string' ? data.newName : trimmed;
-        const parentPrefix = entryRelName.includes('/')
-          ? entryRelName.slice(0, entryRelName.lastIndexOf('/') + 1)
-          : '';
-        const updatedEntryRelName = `${parentPrefix}${updatedLeaf}`;
-        const updatedUrlPath = `/api/download/${`${folder.name}/${updatedEntryRelName}`
-          .split('/')
-          .filter(Boolean)
-          .map((seg) => encodeURIComponent(seg))
-          .join('/')}`;
-        cancelEntryRename();
-        onUpdateFolder((prev) => {
-          if (!prev || prev.name !== folder.name) return prev;
-          return {
-            ...prev,
-            files: prev.files.map((item) =>
-              item.name === entryRelName
-                ? { ...item, name: updatedEntryRelName, path: updatedUrlPath }
-                : item
-            ),
-          };
-        });
-        showToast?.(`Renamed to ${updatedLeaf}`);
-        onRefreshVault?.();
-      } else {
-        showToast?.(data.error || 'Failed to rename file');
-      }
-    } catch {
-      showToast?.('Failed to rename file');
-    } finally {
-      setIsRenaming(false);
-    }
+    onUpdateFolder((prev) => {
+      if (!prev || prev.name !== folder.name) return prev;
+      return {
+        ...prev,
+        files: prev.files.map((item) =>
+          item.name === entryRelName
+            ? { ...item, name: updatedEntryRelName, path: updatedUrlPath }
+            : item
+        ),
+      };
+    });
+    showToast?.(`Renamed to ${updatedLeaf}`);
+    onRefreshVault?.();
   };
 
   return (
@@ -485,7 +416,6 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
               ? entry.name.slice(0, entry.name.lastIndexOf('/') + 1)
               : '';
             const timing = localDownloadTimings[trackingKey];
-            const isMenuOpen = openEncryptedMenuKey === entry.name;
 
             return (
               <div
@@ -509,68 +439,18 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       )}
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void submitEntryRename(entry.name);
-                        }}
-                        className="flex items-center gap-1.5 min-w-0"
-                      >
-                        {parentPrefix && (
-                          <span className="text-xs font-mono shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                            {parentPrefix}
-                          </span>
-                        )}
-                        <input
-                          ref={renameInputRef}
-                          type="text"
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelEntryRename();
-                            }
-                          }}
-                          disabled={isRenaming}
-                          aria-label={`Rename ${leafName}`}
-                          data-testid="folder-inline-rename-input"
-                          className="h-8 px-2.5 rounded-lg text-xs sm:text-sm font-medium outline-none w-full max-w-md"
-                          style={{
-                            background: 'var(--surface-alt)',
-                            color: 'var(--text-primary)',
-                            border: '1.5px solid var(--accent)',
-                            boxShadow: '0 0 0 3px var(--accent-soft)',
-                          }}
-                        />
-                        <button
-                          type="submit"
-                          disabled={isRenaming}
-                          data-testid="folder-inline-rename-save"
-                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-opacity disabled:opacity-50"
-                          style={{ background: 'var(--accent)', color: '#ffffff' }}
-                          title="Save name"
-                          aria-label="Save name"
-                        >
-                          {isRenaming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={cancelEntryRename}
-                          disabled={isRenaming}
-                          data-testid="folder-inline-rename-cancel"
-                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors"
-                          style={{
-                            background: 'var(--surface-alt)',
-                            border: '1px solid var(--border)',
-                            color: 'var(--text-secondary)',
-                          }}
-                          title="Cancel rename"
-                          aria-label="Cancel rename"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </form>
+                      <VaultInlineRenameForm
+                        targetPath={`${folder.name}/${entry.name}`.replace(/\/+/g, '/')}
+                        initialName={leafName}
+                        isDirectory={false}
+                        parentPrefix={parentPrefix || undefined}
+                        variant="list"
+                        testIdPrefix="folder-inline-rename"
+                        fallbackError="Failed to rename file"
+                        onRenamed={(updatedLeaf) => handleEntryRenamed(entry.name, updatedLeaf)}
+                        onError={(msg) => showToast?.(msg)}
+                        onCancel={() => setRenamingEntry(null)}
+                      />
                       <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
                         <span>{isEncrypted ? 'Encrypted' : typeLabel}</span>
                         <span>·</span>
@@ -633,7 +513,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={() => startEntryRename(entry.name)}
+                    onClick={() => setRenamingEntry(entry.name)}
                     className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                     style={{ color: 'var(--text-secondary)' }}
                     title="Rename file"
@@ -720,45 +600,11 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                     );
                   })()}
                   {isEncrypted && (
-                    <div className="relative" data-folder-encrypted-menu>
-                      <button
-                        type="button"
-                        onClick={() => setOpenEncryptedMenuKey(isMenuOpen ? null : entry.name)}
-                        className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                        style={{ color: 'var(--text-secondary)' }}
-                        title="More options"
-                        aria-label={`More options for ${leafName}`}
-                        aria-haspopup="menu"
-                        aria-expanded={isMenuOpen}
-                      >
-                        <MoreVertical className="w-4 h-4" />
-                      </button>
-                      {isMenuOpen && (
-                        <div
-                          role="menu"
-                          className="absolute right-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
-                          style={{
-                            background: 'var(--surface)',
-                            border: '1px solid var(--border)',
-                          }}
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={isEntryDownloading}
-                            onClick={() => {
-                              setOpenEncryptedMenuKey(null);
-                              onDownload(entry.path, leafName, entry.size, trackingKey);
-                            }}
-                            className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-50"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-                            <span>Download encrypted file</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                    <EncryptedFileOverflowMenu
+                      fileName={leafName}
+                      disabled={isEntryDownloading}
+                      onDownloadEncrypted={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
+                    />
                   )}
                 </div>
                 )}

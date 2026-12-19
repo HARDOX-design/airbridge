@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useRef, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -25,7 +25,6 @@ import {
   Lock,
   EyeOff,
   Link2,
-  MoreVertical,
   Folder,
   SquarePen,
   Check,
@@ -39,6 +38,8 @@ import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal } from './FilePreviewModal';
+import { VaultInlineRenameForm } from './VaultInlineRenameForm';
+import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { isPreviewableFile } from '../utils/filePreview';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { useShareLinks, normalizeShareRelPath } from '../hooks/useShareLinks';
@@ -177,7 +178,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
   const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
   const [decryptError, setDecryptError] = useState('');
-  const [openEncryptedMenuKey, setOpenEncryptedMenuKey] = useState<string | null>(null);
+  const [encryptedMenuCloseSignal, setEncryptedMenuCloseSignal] = useState(0);
   const decryptCacheRef = useRef<{ path: string; bytes: Uint8Array<ArrayBuffer> } | null>(null);
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
@@ -186,26 +187,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [allFiles]
   );
 
-  useEffect(() => {
-    if (!openEncryptedMenuKey) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-encrypted-menu]')) return;
-      setOpenEncryptedMenuKey(null);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenEncryptedMenuKey(null);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [openEncryptedMenuKey]);
-
   const openDecryptModal = (target: { path: string; name: string; size?: number }) => {
-    setOpenEncryptedMenuKey(null);
+    setEncryptedMenuCloseSignal((prev) => prev + 1);
     setDecryptError('');
     setDecryptPassphrase('');
     setDecryptStage('idle');
@@ -236,9 +219,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   // Inline rename state
   const [renamingItem, setRenamingItem] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState('');
-  const [isRenaming, setIsRenaming] = useState(false);
-  const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   const openFolderModal = () => {
     setFolderInput(serverInfo?.downloadsDir || '');
@@ -288,63 +268,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const startInlineRename = (name: string, isDirectory?: boolean) => {
-    setRenamingItem(name);
-    setRenameValue(name);
-    setTimeout(() => {
-      const input = renameInputRef.current;
-      if (!input) return;
-      input.focus();
-      if (!isDirectory) {
-        const dotIdx = name.lastIndexOf('.');
-        if (dotIdx > 0) {
-          input.setSelectionRange(0, dotIdx);
-          return;
-        }
-      }
-      input.select();
-    }, 0);
-  };
-
-  const cancelInlineRename = () => {
+  const handleItemRenamed = (originalName: string, updatedName: string) => {
     setRenamingItem(null);
-    setRenameValue('');
-  };
-
-  const submitInlineRename = async (originalName: string) => {
-    const trimmed = renameValue.trim();
-    if (!trimmed || trimmed === originalName) {
-      cancelInlineRename();
-      return;
-    }
-    setIsRenaming(true);
-    try {
-      const res = await fetch(serverUrl('/api/files/rename'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ path: originalName, newName: trimmed }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        const updatedName = typeof data.newName === 'string' ? data.newName : trimmed;
-        cancelInlineRename();
-        setSelectedFiles((prev) => {
-          if (!prev.has(originalName)) return prev;
-          const next = new Set(prev);
-          next.delete(originalName);
-          next.add(updatedName);
-          return next;
-        });
-        showToast(`Renamed to ${updatedName}`);
-        onRefreshFiles();
-      } else {
-        showToast(data.error || 'Failed to rename item');
-      }
-    } catch {
-      showToast('Failed to rename item');
-    } finally {
-      setIsRenaming(false);
-    }
+    setSelectedFiles((prev) => {
+      if (!prev.has(originalName)) return prev;
+      const next = new Set(prev);
+      next.delete(originalName);
+      next.add(updatedName);
+      return next;
+    });
+    showToast(`Renamed to ${updatedName}`);
+    onRefreshFiles();
   };
 
   const executeDelete = async (filename: string) => {
@@ -1207,8 +1141,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const isSelected = selectedFiles.has(file.name);
             const isEditingThis = renamingItem === file.name;
             const timing = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
-            const menuKey = `table:${file.name}`;
-            const isMenuOpen = openEncryptedMenuKey === menuKey;
 
             return (
               <div
@@ -1250,63 +1182,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
                     {isEditingThis ? (
                       <div className="min-w-0 flex-1 space-y-1">
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            void submitInlineRename(file.name);
-                          }}
-                          className="flex items-center gap-1.5 min-w-0"
-                        >
-                          <input
-                            ref={renameInputRef}
-                            type="text"
-                            value={renameValue}
-                            onChange={(e) => setRenameValue(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Escape') {
-                                e.preventDefault();
-                                cancelInlineRename();
-                              }
-                            }}
-                            disabled={isRenaming}
-                            aria-label={`Rename ${file.name}`}
-                            data-testid="inline-rename-input"
-                            className="h-8 px-2.5 rounded-lg text-xs sm:text-sm font-medium outline-none w-full max-w-md"
-                            style={{
-                              background: 'var(--surface-alt)',
-                              color: 'var(--text-primary)',
-                              border: '1.5px solid var(--accent)',
-                              boxShadow: '0 0 0 3px var(--accent-soft)',
-                            }}
-                          />
-                          <button
-                            type="submit"
-                            disabled={isRenaming}
-                            data-testid="inline-rename-save"
-                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-opacity disabled:opacity-50"
-                            style={{ background: 'var(--accent)', color: '#ffffff' }}
-                            title="Save name"
-                            aria-label="Save name"
-                          >
-                            {isRenaming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={cancelInlineRename}
-                            disabled={isRenaming}
-                            data-testid="inline-rename-cancel"
-                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors"
-                            style={{
-                              background: 'var(--surface-alt)',
-                              border: '1px solid var(--border)',
-                              color: 'var(--text-secondary)',
-                            }}
-                            title="Cancel rename"
-                            aria-label="Cancel rename"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </form>
+                        <VaultInlineRenameForm
+                          targetPath={file.name}
+                          initialName={file.name}
+                          isDirectory={isDirectory}
+                          variant="list"
+                          testIdPrefix="inline-rename"
+                          fallbackError="Failed to rename item"
+                          onRenamed={(updatedName) => handleItemRenamed(file.name, updatedName)}
+                          onError={showToast}
+                          onCancel={() => setRenamingItem(null)}
+                        />
                         <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
                           <span>{isEncrypted ? 'Encrypted' : badge.label}</span>
                           <span>·</span>
@@ -1378,7 +1264,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => startInlineRename(file.name, isDirectory)}
+                        onClick={() => setRenamingItem(file.name)}
                         className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                         style={{ color: 'var(--text-secondary)' }}
                         title={isDirectory ? 'Rename folder' : 'Rename file'}
@@ -1496,45 +1382,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       })()}
 
                       {isEncrypted && (
-                        <div className="relative" data-encrypted-menu>
-                          <button
-                            type="button"
-                            onClick={() => setOpenEncryptedMenuKey(isMenuOpen ? null : menuKey)}
-                            className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                            style={{ color: 'var(--text-secondary)' }}
-                            title="More options"
-                            aria-label={`More options for ${file.name}`}
-                            aria-haspopup="menu"
-                            aria-expanded={isMenuOpen}
-                          >
-                            <MoreVertical className="w-4 h-4" />
-                          </button>
-                          {isMenuOpen && (
-                            <div
-                              role="menu"
-                              className="absolute right-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
-                              style={{
-                                background: 'var(--surface)',
-                                border: '1px solid var(--border)',
-                              }}
-                            >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                disabled={isThisDownloading}
-                                onClick={() => {
-                                  setOpenEncryptedMenuKey(null);
-                                  handleSafeDownload(file.path, file.name, file.size);
-                                }}
-                                className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-50"
-                                style={{ color: 'var(--text-primary)' }}
-                              >
-                                <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-                                <span>Download encrypted file</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                        <EncryptedFileOverflowMenu
+                          fileName={file.name}
+                          disabled={isThisDownloading}
+                          closeSignal={encryptedMenuCloseSignal}
+                          onDownloadEncrypted={() => handleSafeDownload(file.path, file.name, file.size)}
+                        />
                       )}
 
                       {(isMac || isWindows || serverInfo?.isWindows) && (
@@ -1599,8 +1452,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const isSelected = selectedFiles.has(file.name);
             const isEditingThis = renamingItem === file.name;
             const cardTiming = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
-            const menuKey = `grid:${file.name}`;
-            const isMenuOpen = openEncryptedMenuKey === menuKey;
 
             return (
               <div
@@ -1691,60 +1542,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
                   <div className="min-w-0 flex-1">
                     {isEditingThis ? (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void submitInlineRename(file.name);
-                        }}
-                        className="flex items-center gap-1"
-                      >
-                        <input
-                          ref={renameInputRef}
-                          type="text"
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelInlineRename();
-                            }
-                          }}
-                          disabled={isRenaming}
-                          aria-label={`Rename ${file.name}`}
-                          className="h-7 px-2 rounded-md text-xs font-medium outline-none w-full min-w-0"
-                          style={{
-                            background: 'var(--surface)',
-                            color: 'var(--text-primary)',
-                            border: '1.5px solid var(--accent)',
-                            boxShadow: '0 0 0 2px var(--accent-soft)',
-                          }}
-                        />
-                        <button
-                          type="submit"
-                          disabled={isRenaming}
-                          className="w-7 h-7 rounded-md flex items-center justify-center shrink-0"
-                          style={{ background: 'var(--accent)', color: '#ffffff' }}
-                          title="Save name"
-                          aria-label="Save name"
-                        >
-                          {isRenaming ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={cancelInlineRename}
-                          disabled={isRenaming}
-                          className="w-7 h-7 rounded-md flex items-center justify-center shrink-0"
-                          style={{
-                            background: 'var(--surface)',
-                            border: '1px solid var(--border)',
-                            color: 'var(--text-secondary)',
-                          }}
-                          title="Cancel rename"
-                          aria-label="Cancel rename"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </form>
+                      <VaultInlineRenameForm
+                        targetPath={file.name}
+                        initialName={file.name}
+                        isDirectory={isDirectory}
+                        variant="grid"
+                        testIdPrefix="inline-rename"
+                        fallbackError="Failed to rename item"
+                        onRenamed={(updatedName) => handleItemRenamed(file.name, updatedName)}
+                        onError={showToast}
+                        onCancel={() => setRenamingItem(null)}
+                      />
                     ) : (
                       <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={file.name}>
                         {file.name}
@@ -1821,7 +1629,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => startInlineRename(file.name, isDirectory)}
+                      onClick={() => setRenamingItem(file.name)}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                       style={{ color: 'var(--text-secondary)' }}
                       title={isDirectory ? 'Rename folder' : 'Rename file'}
@@ -1830,45 +1638,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       <SquarePen className="w-4 h-4" />
                     </button>
                     {isEncrypted && (
-                      <div className="relative" data-encrypted-menu>
-                        <button
-                          type="button"
-                          onClick={() => setOpenEncryptedMenuKey(isMenuOpen ? null : menuKey)}
-                          className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                          style={{ color: 'var(--text-secondary)' }}
-                          title="More options"
-                          aria-label={`More options for ${file.name}`}
-                          aria-haspopup="menu"
-                          aria-expanded={isMenuOpen}
-                        >
-                          <MoreVertical className="w-4 h-4" />
-                        </button>
-                        {isMenuOpen && (
-                          <div
-                            role="menu"
-                            className="absolute right-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
-                            style={{
-                              background: 'var(--surface)',
-                              border: '1px solid var(--border)',
-                            }}
-                          >
-                            <button
-                              type="button"
-                              role="menuitem"
-                              disabled={isThisDownloading}
-                              onClick={() => {
-                                setOpenEncryptedMenuKey(null);
-                                handleSafeDownload(file.path, file.name, file.size);
-                              }}
-                              className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-50"
-                              style={{ color: 'var(--text-primary)' }}
-                            >
-                              <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-                              <span>Download encrypted file</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                      <EncryptedFileOverflowMenu
+                        fileName={file.name}
+                        disabled={isThisDownloading}
+                        closeSignal={encryptedMenuCloseSignal}
+                        onDownloadEncrypted={() => handleSafeDownload(file.path, file.name, file.size)}
+                      />
                     )}
                     {isPreviewableFile(file.name, isDirectory) && (
                       <button
