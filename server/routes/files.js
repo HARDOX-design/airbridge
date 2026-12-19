@@ -896,7 +896,7 @@ function createFilesRouter(options) {
 
   // Upload endpoint (supports targeted recipient list, ephemeral limits, and collisionPolicy)
   router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), async (req, res) => {
-    if (!req.files || req.files.length === 0) {
+    if (!Array.isArray(req.files) || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 
@@ -916,6 +916,81 @@ function createFilesRouter(options) {
         }
       }));
       return res.status(507).json({ error: 'Insufficient disk space on host storage' });
+    }
+
+    let expectedSha256s = null;
+    if (req.body && req.body.expectedSha256s !== undefined && req.body.expectedSha256s !== '') {
+      let parsedSha256s = null;
+      try {
+        parsedSha256s = typeof req.body.expectedSha256s === 'string'
+          ? JSON.parse(req.body.expectedSha256s)
+          : req.body.expectedSha256s;
+      } catch (_) {
+        parsedSha256s = null;
+      }
+      if (!Array.isArray(parsedSha256s)) {
+        await Promise.all(req.files.map(async (f) => {
+          if (!f || !f.path) return;
+          const resolvedPath = path.resolve(f.path);
+          const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
+          const fRoot = path.resolve(fMeta?.uploadsRoot || activeUploadsDir);
+          const skipEntry = metaMap ? metaMap.get(f.filename) : null;
+          if (skipEntry && skipEntry.skipped) {
+            if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
+              await fs.promises.unlink(resolvedPath).catch(() => {});
+            }
+          } else if (resolvedPath.startsWith(fRoot + path.sep)) {
+            await fs.promises.unlink(resolvedPath).catch(() => {});
+          }
+        }));
+        return res.status(400).json({ error: 'Invalid expectedSha256s format' });
+      }
+      expectedSha256s = parsedSha256s;
+    }
+
+    if (expectedSha256s) {
+      let checksumFailed = false;
+      for (let i = 0; i < req.files.length; i++) {
+        const file = req.files[i];
+        if (!file || !file.path) continue;
+        const skipEntry = metaMap ? metaMap.get(file.filename) : null;
+        if (skipEntry && skipEntry.skipped) continue;
+
+        const rawExpected = i < expectedSha256s.length ? expectedSha256s[i] : null;
+        const expected = typeof rawExpected === 'string' ? rawExpected.trim() : '';
+        if (!expected) continue;
+
+        const resolvedFilePath = path.resolve(file.path);
+        const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
+        const fileUploadsRoot = path.resolve(fileMeta?.uploadsRoot || activeUploadsDir);
+        if (!resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
+          checksumFailed = true;
+          break;
+        }
+        const actualSha256 = await computeFileSha256(resolvedFilePath);
+        if (actualSha256.toLowerCase() !== expected.toLowerCase()) {
+          checksumFailed = true;
+          break;
+        }
+      }
+
+      if (checksumFailed) {
+        await Promise.all(req.files.map(async (f) => {
+          if (!f || !f.path) return;
+          const resolvedPath = path.resolve(f.path);
+          const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
+          const fRoot = path.resolve(fMeta?.uploadsRoot || activeUploadsDir);
+          const skipEntry = metaMap ? metaMap.get(f.filename) : null;
+          if (skipEntry && skipEntry.skipped) {
+            if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
+              await fs.promises.unlink(resolvedPath).catch(() => {});
+            }
+          } else if (resolvedPath.startsWith(fRoot + path.sep)) {
+            await fs.promises.unlink(resolvedPath).catch(() => {});
+          }
+        }));
+        return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
+      }
     }
 
     const targetedMeta = parseTargetedOptions(req.body);
@@ -2055,6 +2130,15 @@ function createFilesRouter(options) {
           }
         }
 
+        if (transfer.expectedSha256) {
+          const actualSha256 = await computeFileSha256(partPath);
+          if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
+            activeTransfers.delete(safeFileId);
+            await fs.promises.unlink(partPath).catch(() => {});
+            return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
+          }
+        }
+
         const placement = await placeParallelFileWithPolicy({
           uploadsRoot,
           partPath,
@@ -2104,15 +2188,6 @@ function createFilesRouter(options) {
             skipped: true,
             file: skippedFileInfo,
           });
-        }
-
-        if (transfer.expectedSha256) {
-          const actualSha256 = await computeFileSha256(finalDest);
-          if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
-            await fs.promises.unlink(finalDest).catch(() => {});
-            activeTransfers.delete(safeFileId);
-            return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
-          }
         }
 
         const stats = await fs.promises.stat(finalDest);
