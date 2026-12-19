@@ -2,6 +2,7 @@ import React, { useState, useId, useRef } from 'react';
 import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { formatByteCount } from '../utils/formatDuration';
 import type {
   IncomingTransferReview,
   PreflightConflictAction,
@@ -14,19 +15,6 @@ interface IncomingTransferModalProps {
     sessionId: string,
     decision: TransferReviewDecisionPayload
   ) => Promise<{ ok: boolean; status?: string; error?: string }>;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx++;
-  }
-  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
 }
 
 function isImagePath(filePath: string): boolean {
@@ -184,7 +172,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
             Incoming Transfer from {session.sender}
           </h2>
           <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-400">
-            {session.files.length} {session.files.length === 1 ? 'file' : 'files'} · {formatBytes(session.totalBytes)}
+            {session.files.length} {session.files.length === 1 ? 'file' : 'files'} · {formatByteCount(session.totalBytes)}
             {session.collisionCount > 0
               ? ` · ${session.collisionCount} filename ${session.collisionCount === 1 ? 'conflict' : 'conflicts'} detected`
               : ' · Review required'}
@@ -344,7 +332,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                   )}
 
                   <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-500 truncate">
-                    {renamedPath ? `${file.relativePath} · ${formatBytes(file.size)}` : formatBytes(file.size)}
+                    {renamedPath ? `${file.relativePath} · ${formatByteCount(file.size)}` : formatByteCount(file.size)}
                   </p>
                 </div>
               </div>

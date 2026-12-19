@@ -41,6 +41,7 @@ import { FilePreviewModal } from './FilePreviewModal';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { isPreviewableFile } from '../utils/filePreview';
+import { classifyVaultFile } from '../utils/fileClassification';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { useShareLinks, normalizeShareRelPath } from '../hooks/useShareLinks';
 
@@ -585,21 +586,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
-    if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
-    const ext = name.split('.').pop()?.toLowerCase();
-    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '')) {
-      return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: ext?.toUpperCase() || 'IMG', type: 'media' };
+    const classification = classifyVaultFile(name, isDirectory);
+    switch (classification.kind) {
+      case 'folder':
+        return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: classification.label, type: classification.type };
+      case 'image':
+        return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: classification.label, type: classification.type };
+      case 'video':
+        return { icon: <Film className="w-4 h-4 text-blue-500" />, label: classification.label, type: classification.type };
+      case 'audio':
+        return { icon: <Music className="w-4 h-4 text-amber-500" />, label: classification.label, type: classification.type };
+      case 'package':
+        return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: classification.label, type: classification.type };
+      default:
+        return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: classification.label, type: classification.type };
     }
-    if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext || '')) {
-      return { icon: <Film className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'VID', type: 'media' };
-    }
-    if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext || '')) {
-      return { icon: <Music className="w-4 h-4 text-amber-500" />, label: ext?.toUpperCase() || 'AUDIO', type: 'media' };
-    }
-    if (['apk'].includes(ext || '')) {
-      return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: 'APK', type: 'docs' };
-    }
-    return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'FILE', type: 'docs' };
   };
 
   const filteredFiles = useMemo(() => {
