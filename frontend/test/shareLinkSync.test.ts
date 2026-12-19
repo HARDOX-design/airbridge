@@ -1,0 +1,376 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { ShareLinkRecord } from '../src/hooks/useShareLinks.ts';
+import {
+  SHARE_LINK_FALLBACK_POLL_MS,
+  SHARE_LINK_UPDATED_EVENT,
+  areShareLinkRecordsEqual,
+  createShareLinkSyncController,
+  mergeShareLinkRecord,
+  shouldPollShareLink,
+  shouldRefreshShareLinkForEvent,
+} from '../src/utils/shareLinkSync.ts';
+
+function makeShareLink(overrides: Partial<ShareLinkRecord> = {}): ShareLinkRecord {
+  return {
+    id: 'link-1',
+    token: 'tok-abc',
+    sharePath: '/s/tok-abc',
+    mode: 'send',
+    path: 'report.pdf',
+    items: [
+      {
+        index: 0,
+        relPath: 'report.pdf',
+        name: 'report.pdf',
+        isDirectory: false,
+        size: 1024,
+        fileCount: null,
+      },
+    ],
+    isBundle: false,
+    dropFolder: null,
+    name: 'report.pdf',
+    isDirectory: false,
+    size: 1024,
+    fileCount: null,
+    createdAt: 1_700_000_000_000,
+    expiresAt: 1_700_003_600_000,
+    expiresIn: '1h',
+    requirePin: false,
+    pin: null,
+    singleUse: false,
+    autoAccept: false,
+    downloadCount: 0,
+    uploadCount: 0,
+    pendingRequests: [],
+    revoked: false,
+    ...overrides,
+  };
+}
+
+class FakeDocumentTarget extends EventTarget {
+  hidden = false;
+}
+
+describe('shareLinkSync', () => {
+  describe('shouldRefreshShareLinkForEvent', () => {
+    it('returns false when there is no active link', () => {
+      assert.equal(shouldRefreshShareLinkForEvent({ id: 'link-1' }, null), false);
+      assert.equal(shouldRefreshShareLinkForEvent(undefined, ''), false);
+    });
+
+    it('matches when detail.id equals activeLinkId', () => {
+      assert.equal(shouldRefreshShareLinkForEvent({ id: 'link-1', action: 'request' }, 'link-1'), true);
+    });
+
+    it('ignores events targeting a different link ID', () => {
+      assert.equal(shouldRefreshShareLinkForEvent({ id: 'link-2', action: 'request' }, 'link-1'), false);
+    });
+
+    it('falls back to true when detail or detail.id is absent', () => {
+      assert.equal(shouldRefreshShareLinkForEvent(undefined, 'link-1'), true);
+      assert.equal(shouldRefreshShareLinkForEvent(null, 'link-1'), true);
+      assert.equal(shouldRefreshShareLinkForEvent({}, 'link-1'), true);
+      assert.equal(shouldRefreshShareLinkForEvent({ id: '' }, 'link-1'), true);
+      assert.equal(shouldRefreshShareLinkForEvent({ action: 'updated' }, 'link-1'), true);
+    });
+  });
+
+  describe('shouldPollShareLink', () => {
+    it('enables polling only when activeLinkId exists, autoAccept is false, and tab is visible', () => {
+      assert.equal(
+        shouldPollShareLink({ activeLinkId: 'link-1', autoAccept: false, isDocumentHidden: false }),
+        true
+      );
+      assert.equal(
+        shouldPollShareLink({ activeLinkId: 'link-1', autoAccept: true, isDocumentHidden: false }),
+        false
+      );
+      assert.equal(
+        shouldPollShareLink({ activeLinkId: 'link-1', autoAccept: false, isDocumentHidden: true }),
+        false
+      );
+      assert.equal(
+        shouldPollShareLink({ activeLinkId: null, autoAccept: false, isDocumentHidden: false }),
+        false
+      );
+    });
+  });
+
+  describe('areShareLinkRecordsEqual & mergeShareLinkRecord', () => {
+    it('preserves previous state reference when incoming payload is identical', () => {
+      const prev = makeShareLink();
+      const identical = makeShareLink();
+      assert.equal(areShareLinkRecordsEqual(prev, identical), true);
+      assert.equal(mergeShareLinkRecord(prev, identical), prev);
+    });
+
+    it('returns new record when pendingRequests or counters change', () => {
+      const prev = makeShareLink();
+      const updated = makeShareLink({
+        downloadCount: 1,
+        pendingRequests: [
+          {
+            id: 'req-1',
+            deviceLabel: 'iPhone',
+            action: 'download',
+            itemIndex: 0,
+            summary: 'report.pdf',
+            status: 'pending',
+            createdAt: 1_700_000_010_000,
+            expiresAt: 1_700_000_130_000,
+          },
+        ],
+      });
+      assert.equal(areShareLinkRecordsEqual(prev, updated), false);
+      assert.equal(mergeShareLinkRecord(prev, updated), updated);
+    });
+  });
+
+  describe('createShareLinkSyncController', () => {
+    it('refreshes on matching WebSocket events and ignores unrelated link IDs', async () => {
+      const windowTarget = new EventTarget();
+      const docTarget = new FakeDocumentTarget();
+      const fetchedIds: string[] = [];
+      let currentLink = makeShareLink({ autoAccept: true });
+      let stateUpdates = 0;
+
+      const controller = createShareLinkSyncController({
+        activeLinkId: 'link-1',
+        autoAccept: true,
+        eventTarget: windowTarget,
+        documentTarget: docTarget,
+        fetchLink: async (linkId) => {
+          fetchedIds.push(linkId);
+          return makeShareLink({ autoAccept: true, downloadCount: fetchedIds.length });
+        },
+        onLink: (fresh) => {
+          const merged = mergeShareLinkRecord(currentLink, fresh);
+          if (merged !== currentLink) {
+            currentLink = merged;
+            stateUpdates += 1;
+          }
+        },
+      });
+
+      windowTarget.dispatchEvent(
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'other-link' } })
+      );
+      await Promise.resolve();
+      assert.deepEqual(fetchedIds, []);
+
+      windowTarget.dispatchEvent(
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } })
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(fetchedIds, ['link-1']);
+      assert.equal(stateUpdates, 1);
+
+      windowTarget.dispatchEvent(new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: {} }));
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(fetchedIds, ['link-1', 'link-1']);
+      assert.equal(stateUpdates, 2);
+
+      controller.dispose();
+    });
+
+    it('deduplicates overlapping fetches and queues one trailing refresh for mid-flight events', async () => {
+      const windowTarget = new EventTarget();
+      const docTarget = new FakeDocumentTarget();
+      let inFlight = 0;
+      let maxConcurrent = 0;
+      let totalCalls = 0;
+      const resolvers: Array<(record: ShareLinkRecord) => void> = [];
+
+      const controller = createShareLinkSyncController({
+        activeLinkId: 'link-1',
+        autoAccept: false,
+        eventTarget: windowTarget,
+        documentTarget: docTarget,
+        fetchLink: async () => {
+          totalCalls += 1;
+          inFlight += 1;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          try {
+            return await new Promise<ShareLinkRecord>((resolve) => {
+              resolvers.push(resolve);
+            });
+          } finally {
+            inFlight -= 1;
+          }
+        },
+        onLink: () => {},
+      });
+
+      // Dispatch 3 WebSocket events while the first fetch is still pending
+      windowTarget.dispatchEvent(
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } })
+      );
+      windowTarget.dispatchEvent(
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } })
+      );
+      windowTarget.dispatchEvent(
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } })
+      );
+
+      assert.equal(totalCalls, 1);
+      assert.equal(maxConcurrent, 1);
+
+      // Complete the first fetch -> should trigger exactly one trailing refresh
+      resolvers.shift()?.(makeShareLink({ downloadCount: 1 }));
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(totalCalls, 2);
+      assert.equal(maxConcurrent, 1);
+
+      resolvers.shift()?.(makeShareLink({ downloadCount: 2 }));
+      await new Promise((r) => setTimeout(r, 0));
+
+      // No further fetches queued
+      assert.equal(totalCalls, 2);
+      controller.dispose();
+    });
+
+    it('aborts in-flight fetch on dispose and does not apply stale updates', async () => {
+      const windowTarget = new EventTarget();
+      const docTarget = new FakeDocumentTarget();
+      let aborted = false;
+      let onLinkCalls = 0;
+
+      const controller = createShareLinkSyncController({
+        activeLinkId: 'link-1',
+        autoAccept: true,
+        eventTarget: windowTarget,
+        documentTarget: docTarget,
+        fetchLink: async (_linkId, signal) => {
+          return await new Promise<ShareLinkRecord | null>((resolve) => {
+            signal.addEventListener('abort', () => {
+              aborted = true;
+              resolve(makeShareLink({ downloadCount: 99 }));
+            });
+          });
+        },
+        onLink: () => {
+          onLinkCalls += 1;
+        },
+      });
+
+      const pending = controller.refresh();
+      controller.dispose();
+      await pending;
+
+      assert.equal(aborted, true);
+      assert.equal(onLinkCalls, 0);
+    });
+
+    it('pauses fallback polling when hidden and triggers a catch-up refresh on visibilitychange', async (t) => {
+      t.mock.timers.enable({ apis: ['setInterval'] });
+      const windowTarget = new EventTarget();
+      const docTarget = new FakeDocumentTarget();
+      let fetchCount = 0;
+
+      const controller = createShareLinkSyncController({
+        activeLinkId: 'link-1',
+        autoAccept: false,
+        eventTarget: windowTarget,
+        documentTarget: docTarget,
+        fetchLink: async () => {
+          fetchCount += 1;
+          return makeShareLink();
+        },
+        onLink: () => {},
+      });
+
+      // Tab becomes hidden -> fallback polling stops
+      docTarget.hidden = true;
+      docTarget.dispatchEvent(new Event('visibilitychange'));
+      t.mock.timers.tick(SHARE_LINK_FALLBACK_POLL_MS * 3);
+      await Promise.resolve();
+      assert.equal(fetchCount, 0);
+
+      // Tab becomes visible -> triggers 1 immediate catch-up refresh and resumes 15s interval
+      docTarget.hidden = false;
+      docTarget.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+      assert.equal(fetchCount, 1);
+
+      t.mock.timers.tick(SHARE_LINK_FALLBACK_POLL_MS);
+      await Promise.resolve();
+      assert.equal(fetchCount, 2);
+
+      controller.dispose();
+    });
+
+    it('reduces 6-second idle requests to 0 for autoAccept links and caps concurrency at 1 under 2,200 ms latency', async (t) => {
+      t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+
+      // Baseline (old unguarded 1,500 ms setInterval) over 6,000 ms idle window
+      let legacyIdleRequests = 0;
+      const legacyTimer = setInterval(() => {
+        legacyIdleRequests += 1;
+      }, 1500);
+      t.mock.timers.tick(6000);
+      clearInterval(legacyTimer);
+      assert.equal(legacyIdleRequests, 4);
+
+      // New guarded sync for idle autoAccept link over 6,000 ms
+      const windowTarget = new EventTarget();
+      const docTarget = new FakeDocumentTarget();
+      let autoAcceptIdleRequests = 0;
+
+      const autoAcceptController = createShareLinkSyncController({
+        activeLinkId: 'link-auto',
+        autoAccept: true,
+        eventTarget: windowTarget,
+        documentTarget: docTarget,
+        fetchLink: async () => {
+          autoAcceptIdleRequests += 1;
+          return makeShareLink({ id: 'link-auto', autoAccept: true });
+        },
+        onLink: () => {},
+      });
+
+      t.mock.timers.tick(6000);
+      assert.equal(autoAcceptIdleRequests, 0);
+      autoAcceptController.dispose();
+
+      // Slow 2,200 ms latency under repeated triggers: at most 1 in-flight request at a time
+      let activeRequests = 0;
+      let maxConcurrentRequests = 0;
+      const slowController = createShareLinkSyncController({
+        activeLinkId: 'link-slow',
+        autoAccept: false,
+        pollIntervalMs: 1500,
+        eventTarget: windowTarget,
+        documentTarget: docTarget,
+        fetchLink: async (_id, signal) => {
+          activeRequests += 1;
+          maxConcurrentRequests = Math.max(maxConcurrentRequests, activeRequests);
+          try {
+            await new Promise<void>((resolve) => {
+              const timeout = setTimeout(resolve, 2200);
+              signal.addEventListener('abort', () => {
+                clearTimeout(timeout);
+                resolve();
+              });
+            });
+            return makeShareLink({ id: 'link-slow' });
+          } finally {
+            activeRequests -= 1;
+          }
+        },
+        onLink: () => {},
+      });
+
+      // Advance 6,000 ms while each request takes 2,200 ms (old unguarded interval had 2 overlapping)
+      for (let elapsed = 0; elapsed < 6000; elapsed += 500) {
+        t.mock.timers.tick(500);
+        await Promise.resolve();
+      }
+
+      assert.equal(maxConcurrentRequests, 1);
+      slowController.dispose();
+    });
+  });
+});
