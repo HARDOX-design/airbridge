@@ -20,8 +20,6 @@ interface OnTheGoModalProps {
   onClose: () => void;
   deferredPrompt: any;
   onInstallPwa: () => void;
-  isAndroid: boolean;
-  isMac: boolean;
   initialTab?: OnTheGoTab;
 }
 

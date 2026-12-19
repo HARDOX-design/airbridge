@@ -19,10 +19,6 @@ interface AirDropRadarProps {
   devices: ConnectedDevice[];
   myDeviceId: string;
   serverInfo: ServerInfo | null;
-  isMac: boolean;
-  isAndroid: boolean;
-  isWindows?: boolean;
-  deviceName: string;
   lastUploadSummary?: {
     label: string;
     totalBytes: number;
@@ -33,9 +29,6 @@ interface AirDropRadarProps {
   selectedTargetIds?: string[];
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
-  officeSecurityEnabled?: boolean;
-  officePin?: string;
-  onOpenSecuritySettings?: () => void;
   onOpenQR: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;

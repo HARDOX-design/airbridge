@@ -820,9 +820,6 @@ const RoomDashboardApp: React.FC = () => {
         myDeviceId={myDeviceId}
         serverInfo={serverInfo}
         deviceName={deviceName}
-        isAndroid={isAndroid}
-        isMac={isMac}
-        isWindows={isWindows}
         officeSecurityEnabled={officeSecurityEnabled}
         officePin={officePin}
         roomSettings={roomSettings}
@@ -1114,13 +1111,6 @@ const RoomDashboardApp: React.FC = () => {
                 devices={cleanDevices}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
-                isMac={isMac}
-                isAndroid={isAndroid}
-                isWindows={isWindows}
-                officeSecurityEnabled={officeSecurityEnabled}
-                officePin={officePin}
-                onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
-                deviceName={deviceName}
                 lastUploadSummary={lastUploadSummary}
                 selectedTargetIds={selectedTargetIds}
                 onToggleTargetDevice={(id) =>
@@ -1250,7 +1240,6 @@ const RoomDashboardApp: React.FC = () => {
             )}
 
             <FileTransfer
-              isAndroid={isAndroid}
               isMac={isMac}
               isWindows={isWindows}
               serverInfo={serverInfo}
@@ -1261,9 +1250,6 @@ const RoomDashboardApp: React.FC = () => {
               onOptimisticRemove={removeFilesOptimistically}
               onRefreshFiles={refreshVaultFiles}
               transferTimings={transferTimings}
-              onRecordTiming={(name, timing) =>
-                setTransferTimings((prev) => ({ ...prev, [name]: timing }))
-              }
               autoReceiveDrops={autoReceiveDrops}
               onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
               mobileTurboParallel={mobileTurboParallel}
@@ -1287,7 +1273,6 @@ const RoomDashboardApp: React.FC = () => {
                 onSendClipboard={sendClipboard}
                 onPasteFiles={handleClipboardFilePaste}
                 onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
-                isAndroid={isAndroid}
                 isMac={isMac}
                 isWindows={isWindows}
                 hostLabel={getHostLabel(serverInfo)}
@@ -1321,7 +1306,6 @@ const RoomDashboardApp: React.FC = () => {
                 isHost={Boolean(serverInfo?.isHost)}
                 showToast={showToast}
                 isMac={isMac}
-                isAndroid={isAndroid}
                 isWindows={isWindows}
                 serverInfo={serverInfo}
                 initialDraft={sharedChatDraft}
@@ -1343,12 +1327,9 @@ const RoomDashboardApp: React.FC = () => {
                 isConnected={isConnected}
                 devices={cleanDevices}
                 myDeviceId={myDeviceId}
-                chatMessages={chatMessages}
                 serverInfo={serverInfo}
                 onRingPhone={() => ringDevice('android')}
                 onPingMac={pingMac}
-                onSendMessage={sendChatMessage}
-                onOpenChat={() => handleTabChange('chat')}
                 onOpenPairing={handleReopenPairingStage}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}
@@ -1476,8 +1457,6 @@ const RoomDashboardApp: React.FC = () => {
             onClose={() => setIsOnTheGoOpen(false)}
             deferredPrompt={deferredPrompt}
             onInstallPwa={handleInstallPwa}
-            isAndroid={isAndroid}
-            isMac={isMac}
             initialTab={onTheGoTab}
           />
         )}
