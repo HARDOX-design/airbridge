@@ -14,6 +14,7 @@ process.env.NODE_ENV = 'test';
 const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
 const { StateStore } = require('../lib/stateStore');
 const { createStorageManager } = require('../lib/storageManager');
+const { placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
 const { createFilesRouter } = require('../routes/files');
 const serverModule = require('../index');
 
@@ -512,6 +513,90 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       assert.deepEqual(stateStore.getTargetedFile('ProjectB/roadmap.md').recipientIds, ['dev_alice']);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('uses async suffix selection and propagates non-ENOENT access errors on EXDEV fallback in placeParallelFileWithPolicy', async () => {
+    const exdevRoot = path.join(TEST_ROOT_DIR, 'exdev_fallback');
+    const targetDir = path.join(exdevRoot, 'nested');
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    fs.writeFileSync(path.join(targetDir, 'report.pdf'), 'v1');
+    fs.writeFileSync(path.join(targetDir, 'report (2).pdf'), 'v2');
+
+    const partPath = path.join(exdevRoot, 'upload.part');
+    fs.writeFileSync(partPath, 'v3_exdev');
+
+    const originalLink = fs.promises.link;
+    const originalExistsSync = fs.existsSync;
+    const originalAccess = fs.promises.access;
+    const originalRename = fs.promises.rename;
+    let existsSyncCalls = 0;
+
+    try {
+      fs.promises.link = async () => {
+        const err = new Error('cross-device link not permitted');
+        err.code = 'EXDEV';
+        throw err;
+      };
+      fs.existsSync = (...args) => {
+        existsSyncCalls += 1;
+        return originalExistsSync.apply(fs, args);
+      };
+
+      const result = await placeParallelFileWithPolicy({
+        uploadsRoot: exdevRoot,
+        partPath,
+        targetDir,
+        baseName: 'report.pdf',
+        finalDest: path.join(targetDir, 'report.pdf'),
+        policy: 'auto_suffix',
+      });
+
+      const expectedPath = path.resolve(targetDir, 'report (3).pdf');
+      assert.deepEqual(result, {
+        finalDest: expectedPath,
+        skipped: false,
+        suffixed: true,
+      });
+      assert.equal(existsSyncCalls, 0);
+      assert.equal(fs.readFileSync(expectedPath, 'utf8'), 'v3_exdev');
+      assert.equal(originalExistsSync.call(fs, partPath), false);
+
+      // Verify non-ENOENT errors from fs.promises.access propagate without calling rename
+      const partPathErr = path.join(exdevRoot, 'upload_err.part');
+      fs.writeFileSync(partPathErr, 'should_not_move');
+      let renameCalls = 0;
+
+      fs.promises.access = async () => {
+        const err = new Error('permission denied');
+        err.code = 'EACCES';
+        throw err;
+      };
+      fs.promises.rename = async (...args) => {
+        renameCalls += 1;
+        return originalRename.apply(fs.promises, args);
+      };
+
+      await assert.rejects(
+        () =>
+          placeParallelFileWithPolicy({
+            uploadsRoot: exdevRoot,
+            partPath: partPathErr,
+            targetDir,
+            baseName: 'report.pdf',
+            finalDest: path.join(targetDir, 'report.pdf'),
+            policy: 'auto_suffix',
+          }),
+        (err) => err && err.code === 'EACCES'
+      );
+      assert.equal(renameCalls, 0);
+      assert.equal(originalExistsSync.call(fs, partPathErr), true);
+    } finally {
+      fs.promises.link = originalLink;
+      fs.existsSync = originalExistsSync;
+      fs.promises.access = originalAccess;
+      fs.promises.rename = originalRename;
     }
   });
 });

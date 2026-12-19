@@ -28,45 +28,6 @@ function formatSuffixedFileName(fileName, counter) {
 }
 
 /**
- * Finds an available filename in targetDir under uploadsRoot using numbered suffixes
- * (`report (2).pdf`, `report (3).pdf`, ...). Returns { fileName, fullPath, suffixed }.
- */
-function findAvailableSuffixedNameSync(uploadsRoot, targetDir, fileName) {
-  const root = path.resolve(uploadsRoot);
-  const resolvedDir = path.resolve(targetDir);
-  const safeBaseName = path.basename(String(fileName || 'file'));
-  const initialPath = path.resolve(resolvedDir, safeBaseName);
-
-  if (!initialPath.startsWith(root + path.sep)) {
-    throw Object.assign(new Error('Access denied: Path traversal detected'), { status: 403 });
-  }
-
-  if (!fs.existsSync(initialPath)) {
-    return { fileName: safeBaseName, fullPath: initialPath, suffixed: false };
-  }
-
-  for (let counter = 2; counter <= MAX_SUFFIX_ATTEMPTS + 1; counter++) {
-    const candidateName = formatSuffixedFileName(safeBaseName, counter);
-    const candidatePath = path.resolve(resolvedDir, candidateName);
-    if (!candidatePath.startsWith(root + path.sep)) {
-      throw Object.assign(new Error('Access denied: Path traversal detected'), { status: 403 });
-    }
-    if (!fs.existsSync(candidatePath)) {
-      return { fileName: candidateName, fullPath: candidatePath, suffixed: true };
-    }
-  }
-
-  const ext = path.extname(safeBaseName);
-  const base = path.basename(safeBaseName, ext);
-  const fallbackName = `${base} (${crypto.randomBytes(4).toString('hex')})${ext}`;
-  const fallbackPath = path.resolve(resolvedDir, fallbackName);
-  if (!fallbackPath.startsWith(root + path.sep)) {
-    throw Object.assign(new Error('Access denied: Path traversal detected'), { status: 403 });
-  }
-  return { fileName: fallbackName, fullPath: fallbackPath, suffixed: true };
-}
-
-/**
  * Atomically places a finalized parallel-upload .part file into its destination
  * according to the active collisionPolicy ('auto_suffix' | 'overwrite' | 'skip').
  */
@@ -142,7 +103,7 @@ async function placeParallelFileWithPolicy({
   } catch (initialErr) {
     if (!initialErr || initialErr.code !== 'EEXIST') {
       if (initialErr && (initialErr.code === 'EXDEV' || initialErr.code === 'EPERM' || initialErr.code === 'ENOTSUP')) {
-        const available = findAvailableSuffixedNameSync(root, resolvedDir, safeBaseName);
+        const available = await findAvailableSuffixedNameAsync(root, resolvedDir, safeBaseName);
         await fs.promises.rename(resolvedPart, available.fullPath);
         return { finalDest: available.fullPath, skipped: false, suffixed: available.suffixed };
       }
@@ -191,7 +152,8 @@ async function pathExistsAsync(targetPath) {
 }
 
 /**
- * Async equivalent of findAvailableSuffixedNameSync using non-blocking fs.promises.access.
+ * Finds an available filename in targetDir under uploadsRoot using numbered suffixes
+ * (`report (2).pdf`, `report (3).pdf`, ...) via non-blocking fs.promises.access.
  * Returns { fileName, fullPath, suffixed }.
  */
 async function findAvailableSuffixedNameAsync(uploadsRoot, targetDir, fileName) {
@@ -235,7 +197,6 @@ module.exports = {
   normalizeCollisionPolicy,
   isValidCollisionPolicy,
   formatSuffixedFileName,
-  findAvailableSuffixedNameSync,
   findAvailableSuffixedNameAsync,
   placeParallelFileWithPolicy,
 };
