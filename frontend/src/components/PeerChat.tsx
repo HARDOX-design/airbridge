@@ -7,8 +7,10 @@ import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
+import { LinkifiedText } from './LinkifiedText';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { extractFirstSafeUrl } from '../utils/urlLinks';
 
 interface PeerChatProps {
   devices: ConnectedDevice[];
@@ -130,11 +132,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     } catch {
       showToast('Network error');
     }
-  };
-
-  const extractUrl = (text: string) => {
-    const match = text.match(/(https?:\/\/[^\s]+|www\.[^\s]+|[a-zA-Z0-9-]+\.(com|org|net|io|dev|app|edu|gov|co|ai)[^\s]*)/i);
-    return match ? match[0] : null;
   };
 
   return (
@@ -281,7 +278,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             <AnimatePresence initial={false}>
               {chatMessages.map((msg, idx) => {
                 const isMine = msg.fromId === myDeviceId || msg.from.toLowerCase() === deviceName.toLowerCase();
-                const detectedUrl = extractUrl(msg.text);
+                const detectedUrl = extractFirstSafeUrl(msg.text);
                 const isCopied = copiedId === msg.id;
 
                 return (
@@ -317,7 +314,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         }
                       >
                         <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
-                          {msg.text}
+                          <LinkifiedText
+                            text={msg.text}
+                            linkClassName={
+                              isMine
+                                ? 'underline underline-offset-2 text-current hover:opacity-80 select-text'
+                                : 'underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text'
+                            }
+                          />
                         </p>
 
                         {detectedUrl && (
@@ -331,25 +335,35 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                             <div className="flex items-center gap-1.5 min-w-0">
                               <Globe className="w-3.5 h-3.5 shrink-0 opacity-75" />
                               <span className="text-[11px] font-mono truncate">
-                                {detectedUrl.replace(/^https?:\/\//i, '')}
+                                {detectedUrl.text.replace(/^https?:\/\//i, '')}
                               </span>
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => handleCopy(detectedUrl, `url-${msg.id}`)}
+                                onClick={() => handleCopy(detectedUrl.href, `url-${msg.id}`)}
                                 className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-black/15 dark:bg-white/15"
                               >
                                 {copiedId === `url-${msg.id}` ? 'Copied' : 'Copy'}
                               </button>
-                              {isHost && (
+                              {isHost ? (
                                 <button
-                                  onClick={() => handleOpenRemoteUrl(detectedUrl)}
+                                  type="button"
+                                  onClick={() => handleOpenRemoteUrl(detectedUrl.href)}
                                   className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold ab-btn-accent transition-colors"
                                 >
                                   Open
                                 </button>
+                              ) : (
+                                <a
+                                  href={detectedUrl.href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold ab-btn-accent transition-colors inline-flex items-center"
+                                >
+                                  Open
+                                </a>
                               )}
                             </div>
                           </div>

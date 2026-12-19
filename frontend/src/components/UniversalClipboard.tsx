@@ -7,8 +7,10 @@ import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons'
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { LinkifiedText } from './LinkifiedText';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { extractFirstSafeUrl } from '../utils/urlLinks';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
@@ -194,6 +196,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             <AnimatePresence>
               {items.map((item) => {
                 const isCopied = copiedId === item.id;
+                const primaryUrl = extractFirstSafeUrl(item.text);
                 return (
                   <motion.div
                     key={item.id}
@@ -227,7 +230,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         color: 'var(--text-primary)',
                       }}
                     >
-                      {item.text}
+                      <LinkifiedText
+                        text={item.text}
+                        linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
+                      />
                     </ScrollableRegion>
 
                     <div className="flex items-center gap-2">
@@ -245,15 +251,29 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         )}
                       </button>
 
-                      {isHost && item.isUrl && (
-                        <button
-                          onClick={() => handleOpenRemoteMacUrl(item.text)}
-                          className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                          style={{ color: 'var(--accent)' }}
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Open on {resolvedHostLabel}</span>
-                        </button>
+                      {primaryUrl && (
+                        isHost ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenRemoteMacUrl(primaryUrl.href)}
+                            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Open on {resolvedHostLabel}</span>
+                          </button>
+                        ) : (
+                          <a
+                            href={primaryUrl.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Open</span>
+                          </a>
+                        )
                       )}
                     </div>
                   </motion.div>
