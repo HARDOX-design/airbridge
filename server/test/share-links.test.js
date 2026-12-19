@@ -2229,4 +2229,211 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       await new Promise((resolve) => mainServer.close(resolve));
     }
   });
+
+  it('deduplicates ancestor lstat and root realpath syscalls for multi-file and nested folder bundles while preserving item order', async () => {
+    await withServer(async (url) => {
+      const nestedDir = path.join(UPLOADS_DIR, 'dedup-bundle', 'lvl2', 'lvl3');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      const bundlePaths = [];
+      for (let i = 0; i < 20; i++) {
+        const name = `item_${String(i).padStart(2, '0')}.txt`;
+        fs.writeFileSync(path.join(nestedDir, name), `bundle-data-${i}`);
+        bundlePaths.push(`dedup-bundle/lvl2/lvl3/${name}`);
+      }
+
+      // Include a duplicate entry to confirm deterministic deduplication and ordering
+      const requestPaths = [...bundlePaths, bundlePaths[3]];
+
+      const origLstat = fs.promises.lstat;
+      const origRealpath = fs.promises.realpath;
+      const origRealpathNative = fs.realpath.native;
+      let lstatCount = 0;
+      let realpathCount = 0;
+
+      fs.promises.lstat = async (...args) => {
+        lstatCount += 1;
+        return origLstat.apply(fs.promises, args);
+      };
+      fs.promises.realpath = async (...args) => {
+        realpathCount += 1;
+        return origRealpath.apply(fs.promises, args);
+      };
+      fs.realpath.native = (...args) => {
+        realpathCount += 1;
+        return origRealpathNative.apply(fs.realpath, args);
+      };
+
+      try {
+        // 1. POST /api/share-links
+        lstatCount = 0;
+        realpathCount = 0;
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths: requestPaths, expiresIn: '1h', autoAccept: true }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = await createRes.json();
+        assert.equal(created.items.length, 20);
+        assert.deepEqual(
+          created.items.map((item) => item.name),
+          bundlePaths.map((p) => path.basename(p))
+        );
+        // 3 shared ancestor dirs + 21 leaf checks (20 unique + 1 dup) = 24 lstats (vs 105 serial)
+        assert.ok(lstatCount <= 26, `Expected deduplicated lstat count <= 26 on create, got ${lstatCount}`);
+        // 1 root realpath + 21 leaf realpaths = 22 realpaths (vs 42 serial)
+        assert.ok(realpathCount <= 24, `Expected deduplicated realpath count <= 24 on create, got ${realpathCount}`);
+
+        // 2. GET /api/share/:token/meta
+        lstatCount = 0;
+        realpathCount = 0;
+        const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(metaRes.status, 200);
+        const meta = await metaRes.json();
+        assert.equal(meta.items.length, 20);
+        assert.deepEqual(
+          meta.items.map((item) => item.name),
+          bundlePaths.map((p) => path.basename(p))
+        );
+        // 3 shared ancestor dirs + 20 leaf files = 23 lstats (vs 100 serial)
+        assert.equal(lstatCount, 23);
+        // 1 root realpath + 20 leaf realpaths = 21 realpaths (vs 40 serial)
+        assert.equal(realpathCount, 21);
+
+        // 3. Nested folder bundle download reuses verifiedDirs and bounded concurrency
+        const folderBundlePaths = [];
+        for (let f = 0; f < 2; f++) {
+          const folderRel = `dedup-folders/folder_${f}`;
+          folderBundlePaths.push(folderRel);
+          const subDir = path.join(UPLOADS_DIR, folderRel, 'inner', 'deep');
+          fs.mkdirSync(subDir, { recursive: true });
+          for (let j = 0; j < 10; j++) {
+            fs.writeFileSync(path.join(subDir, `nested_${j}.txt`), `nested-${f}-${j}`);
+          }
+        }
+
+        const folderCreateRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths: folderBundlePaths, expiresIn: '1h', autoAccept: true }),
+        });
+        assert.equal(folderCreateRes.status, 201);
+        const folderLink = await folderCreateRes.json();
+
+        // Warm directory stats cache via /meta
+        const warmMeta = await fetch(`${url}/api/share/${encodeURIComponent(folderLink.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(warmMeta.status, 200);
+
+        lstatCount = 0;
+        realpathCount = 0;
+        const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(folderLink.token)}/download`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(dlRes.status, 200);
+        const zipBuf = Buffer.from(await dlRes.arrayBuffer());
+        assert.ok(zipBuf.length > 0);
+        // 20 nested leaf files + 7 unique dirs = 27 lstats (vs 106+ unoptimized)
+        assert.ok(lstatCount <= 35, `Expected deduplicated folder bundle download lstats <= 35, got ${lstatCount}`);
+        assert.equal(realpathCount, 3);
+      } finally {
+        fs.promises.lstat = origLstat;
+        fs.promises.realpath = origRealpath;
+        fs.realpath.native = origRealpathNative;
+      }
+    });
+  });
+
+  it('rejects symlinks under concurrent bundle validation on creation and between requests with single revocation', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-share-sym-outside-'));
+    const outsideSecret = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideSecret, 'top-secret');
+
+    try {
+      await withServer(async (url) => {
+        const bundleDir = path.join(UPLOADS_DIR, 'sym-concurrent', 'sub');
+        fs.mkdirSync(bundleDir, { recursive: true });
+        const paths = [];
+        for (let i = 0; i < 20; i++) {
+          const name = `f_${String(i).padStart(2, '0')}.txt`;
+          fs.writeFileSync(path.join(bundleDir, name), `safe-${i}`);
+          paths.push(`sym-concurrent/sub/${name}`);
+        }
+
+        const badSymPath = path.join(bundleDir, 'injected_link.txt');
+        let symlinkCreated = true;
+        try {
+          fs.symlinkSync(outsideSecret, badSymPath, 'file');
+        } catch (err) {
+          if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+          else throw err;
+        }
+        if (!symlinkCreated) return;
+
+        // 1. Symlink present during concurrent POST /api/share-links validation
+        clearSecurityEvents();
+        const blockedCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            paths: [...paths.slice(0, 10), 'sym-concurrent/sub/injected_link.txt', ...paths.slice(10)],
+            expiresIn: '1h',
+          }),
+        });
+        assert.equal(blockedCreate.status, 403);
+        const blockedBody = await blockedCreate.json();
+        assert.equal(blockedBody.error, 'Forbidden: symbolic links are not allowed');
+        const createSymEvents = getSecurityEvents().filter((e) => e.type === 'symlink_blocked');
+        assert.equal(createSymEvents.length, 1);
+
+        // 2. Valid bundle created, accessed once, then a target is swapped with a symlink before next request
+        const validCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths, expiresIn: '1h' }),
+        });
+        assert.equal(validCreate.status, 201);
+        const link = await validCreate.json();
+
+        const firstMeta = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(firstMeta.status, 200);
+
+        // Swap item 12 with a symlink between requests
+        const targetToSwap = path.join(bundleDir, 'f_12.txt');
+        fs.unlinkSync(targetToSwap);
+        fs.symlinkSync(outsideSecret, targetToSwap, 'file');
+
+        clearSecurityEvents();
+        const nextMeta = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(nextMeta.status, 410);
+        const nextBody = await nextMeta.json();
+        assert.equal(nextBody.status, 'unavailable');
+
+        const liveSymEvents = getSecurityEvents().filter((e) => e.type === 'symlink_blocked');
+        assert.equal(liveSymEvents.length, 1);
+        assert.equal(getShareLinkById(link.id).revoked, true);
+      });
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
 });

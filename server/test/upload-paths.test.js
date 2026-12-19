@@ -137,6 +137,74 @@ describe('isSafeVaultPathAsync', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('deduplicates ancestor lstat calls with verifiedDirs while preserving fsImpl compatibility and rejecting symlinks', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-safe-dedup-'));
+    const vaultDir = path.join(tmpRoot, 'vault');
+    const outsideDir = path.join(tmpRoot, 'outside');
+    const nestedDir = path.join(vaultDir, 'a', 'b', 'c');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret');
+
+    const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt'].map((name) => {
+      const full = path.join(nestedDir, name);
+      fs.writeFileSync(full, `body-${name}`);
+      return full;
+    });
+
+    try {
+      const verifiedDirs = new Set();
+      let lstatCalls = 0;
+      const instrumentedFs = {
+        promises: {
+          lstat: async (p) => {
+            lstatCalls += 1;
+            return fs.promises.lstat(p);
+          },
+        },
+      };
+
+      // Concurrent checks of 4 depth-4 files sharing 3 ancestor directories
+      const results = await Promise.all(
+        files.map((file) => isSafeVaultPathAsync(vaultDir, file, { fsImpl: instrumentedFs, verifiedDirs }))
+      );
+      assert.deepEqual(results, [true, true, true, true]);
+      // 3 shared ancestor dirs + 4 leaf files = 7 lstat calls (never 4 * 4 = 16)
+      assert.equal(lstatCalls, 7);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a')), true);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a', 'b')), true);
+      assert.equal(verifiedDirs.has(path.join(vaultDir, 'a', 'b', 'c')), true);
+      assert.equal(verifiedDirs.has(files[0]), false);
+
+      // Direct Set as 3rd argument is also accepted
+      assert.equal(await isSafeVaultPathAsync(vaultDir, files[0], verifiedDirs), true);
+
+      // Legacy 3rd-argument fsImpl remains backward-compatible
+      lstatCalls = 0;
+      assert.equal(await isSafeVaultPathAsync(vaultDir, files[0], instrumentedFs), true);
+      assert.equal(lstatCalls, 4);
+
+      // Symlinked leaf under already-verified ancestors and symlinked dir are both rejected
+      let symlinkCreated = true;
+      const leafSym = path.join(nestedDir, 'sym-leaf.txt');
+      const dirSym = path.join(vaultDir, 'sym-dir');
+      try {
+        fs.symlinkSync(path.join(outsideDir, 'secret.txt'), leafSym, 'file');
+        fs.symlinkSync(outsideDir, dirSym, 'dir');
+      } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+        else throw err;
+      }
+      if (symlinkCreated) {
+        assert.equal(await isSafeVaultPathAsync(vaultDir, leafSym, { fsImpl: instrumentedFs, verifiedDirs }), false);
+        assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(dirSym, 'secret.txt'), { fsImpl: instrumentedFs, verifiedDirs }), false);
+        assert.equal(verifiedDirs.has(dirSym), false);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('getCachedUploadPaths', () => {
