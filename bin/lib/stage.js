@@ -2,8 +2,9 @@
 
 const fs = require('node:fs');
 const os = require('node:os');
-const path = require('node:path');
 
+const { getAppDataDir } = require('../../server/lib/stateStore');
+const { getHostTokenFilePath } = require('../../server/security/hostRuntimeToken');
 const { isLoopbackHost } = require('./serverControl');
 
 const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
@@ -21,31 +22,10 @@ function resolveLoopbackStageUrl(baseUrl) {
   return `${parsed.origin}/api/host/stage`;
 }
 
-function getAppDataDir(env = process.env, platform = process.platform, homeDir = os.homedir()) {
-  if (env && env.AIRBRIDGE_DATA_DIR) {
-    return path.resolve(env.AIRBRIDGE_DATA_DIR);
-  }
-  if (platform === 'darwin') {
-    return path.join(homeDir, 'Library', 'Application Support', 'AirBridge');
-  }
-  if (platform === 'win32') {
-    const appData = (env && env.APPDATA) || path.join(homeDir, 'AppData', 'Roaming');
-    return path.join(appData, 'AirBridge');
-  }
-  const xdgConfig = (env && env.XDG_CONFIG_HOME) || path.join(homeDir, '.config');
-  return path.join(xdgConfig, 'airbridge');
-}
-
 function readHostRuntimeToken(port, env = process.env, options = {}) {
-  const portNum = Number(port);
-  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-    return null;
-  }
-
   const appDataDir = options.appDataDir || getAppDataDir(env, options.platform, options.homeDir);
-  const resolvedDir = path.resolve(appDataDir);
-  const tokenPath = path.resolve(resolvedDir, `host-token-${portNum}.json`);
-  if (!tokenPath.startsWith(resolvedDir + path.sep)) {
+  const tokenPath = getHostTokenFilePath(appDataDir, port);
+  if (!tokenPath) {
     return null;
   }
 
