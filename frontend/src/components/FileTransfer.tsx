@@ -1986,7 +1986,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 id="vault-folder-error"
                 role="alert"
                 data-testid="vault-folder-error"
-                className="text-xs text-rose-500 font-medium"
+                className="text-xs text-ab-statusDanger font-medium"
               >
                 {folderError}
               </p>

@@ -26,7 +26,55 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '/src/index.css';
 import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
+import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
+import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { getOsBadgeTheme } from '/src/utils/deviceOs.ts';
+
+const MOCK_INCOMING_SESSION = {
+  sessionId: 'audit-session-1',
+  sender: 'Pixel 9 Pro',
+  senderDeviceId: 'dev-android',
+  createdAt: Date.now(),
+  expiresAt: Date.now() + 300000,
+  defaultDestinationDisplay: '~/Downloads/AirBridge',
+  totalBytes: 1794048,
+  collisionCount: 1,
+  requireReceiveReview: true,
+  files: [
+    {
+      relativePath: 'quarterly-report.pdf',
+      name: 'quarterly-report.pdf',
+      size: 245760,
+      hasCollision: true,
+    },
+    {
+      relativePath: 'design/hero-banner.png',
+      name: 'hero-banner.png',
+      size: 1548288,
+      hasCollision: false,
+    },
+  ],
+};
+
+const MOCK_SHARE_TARGET = {
+  relPath: 'quarterly-report.pdf',
+  name: 'quarterly-report.pdf',
+  size: 245760,
+  isDirectory: false,
+};
+
+const MOCK_SHARE_SERVER_INFO = {
+  primaryIp: '192.168.1.42',
+  port: 5050,
+  httpsPort: 5443,
+  os: 'macOS',
+  isMac: true,
+  isWindows: false,
+  isHost: true,
+  downloadsDir: '~/Downloads/AirBridge',
+  url: 'http://192.168.1.42:5050',
+  allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+};
 
 function ContrastHarness() {
   const params = new URLSearchParams(window.location.search);
@@ -47,6 +95,29 @@ function ContrastHarness() {
     );
   }
 
+  if (mode === 'incoming-transfer') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(IncomingTransferModal, {
+        session: MOCK_INCOMING_SESSION,
+        onRespond: async () => ({ ok: true }),
+      })
+    );
+  }
+
+  if (mode === 'share-link-pending') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(ShareLinkModal, {
+        target: MOCK_SHARE_TARGET,
+        onClose: () => {},
+        serverInfo: MOCK_SHARE_SERVER_INFO,
+      })
+    );
+  }
+
   return React.createElement(
     'main',
     { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -59,6 +130,7 @@ function ContrastHarness() {
   );
 }
 
+document.documentElement.classList.toggle('dark', localStorage.getItem('airbridge_theme') === 'dark');
 createRoot(document.getElementById('root')).render(React.createElement(ContrastHarness));
 `;
 
@@ -88,6 +160,7 @@ function createMockServerInfo({ isHost = true, officeEnabled = true } = {}) {
     isMac: true,
     isWindows: false,
     isHost,
+    downloadsDir: '~/Downloads/AirBridge',
     tlsFingerprint: 'AA:BB:CC:DD:EE:FF:11:22:33:44:55:66',
     allIps: [
       { address: '192.168.1.42', interface: 'en0', isWifi: true },
@@ -186,6 +259,14 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
       status: 401,
       contentType: 'application/json',
       body: JSON.stringify({ success: false, error: 'Invalid PIN. Check the code on the host screen.' }),
+    })
+  );
+
+  await page.route('**/api/vault/destination', (route) =>
+    route.fulfill({
+      status: 400,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Directory does not exist or is not writable.' }),
     })
   );
 
@@ -304,6 +385,19 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('text=quarterly-report.pdf', { timeout: 10000 });
     await runContrastCheck(page, `${theme}: Files tab (list view)`, failures);
 
+    // Open Change Host Save Folder modal and trigger vault-folder-error
+    await page.locator('[data-testid="vault-folder-pill"]').click();
+    await page.waitForSelector('[data-testid="vault-folder-input"]', { timeout: 5000 });
+    await page.fill('[data-testid="vault-folder-input"]', '/nonexistent/airbridge-vault');
+    await page.locator('[data-testid="vault-folder-save"]').click();
+    await page.waitForSelector('[data-testid="vault-folder-error"]', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: Change Host Save Folder modal (error state)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `save-folder-error-${theme}.png`) });
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+
     // Switch to Clipboard tab
     await page.getByRole('button', { name: 'Clipboard' }).first().click();
     await page.waitForSelector('text=Universal Clipboard', { timeout: 5000 });
@@ -406,6 +500,86 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.getByRole('tab', { name: 'USB Cable' }).click();
     await page.waitForSelector('text=Zero Wi-Fi USB-C Cable Mode', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OnTheGoModal (USB Cable)`, failures);
+
+    // IncomingTransferModal with collision and non-collision files
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=incoming-transfer`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Incoming Transfer from Pixel 9 Pro', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: IncomingTransferModal (collision + ready files)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `incoming-transfer-${theme}.png`) });
+    }
+
+    // ShareLinkModal with pending Incoming Requests (default + hovered Accept button)
+    const now = Date.now();
+    const mockPendingLink = {
+      id: 'share-audit-1',
+      token: 'sample-share-token',
+      sharePath: '/s/sample-share-token',
+      mode: 'send',
+      path: 'quarterly-report.pdf',
+      items: [
+        {
+          index: 0,
+          relPath: 'quarterly-report.pdf',
+          name: 'quarterly-report.pdf',
+          isDirectory: false,
+          size: 245760,
+          fileCount: null,
+        },
+      ],
+      isBundle: false,
+      dropFolder: null,
+      name: 'quarterly-report.pdf',
+      isDirectory: false,
+      size: 245760,
+      fileCount: null,
+      createdAt: now - 60000,
+      expiresAt: now + 3540000,
+      expiresIn: '1h',
+      requirePin: false,
+      pin: null,
+      singleUse: false,
+      autoAccept: false,
+      downloadCount: 0,
+      uploadCount: 0,
+      pendingRequests: [
+        {
+          id: 'req-audit-1',
+          deviceLabel: 'Pixel 9 Pro',
+          action: 'download',
+          itemIndex: 0,
+          summary: 'Download quarterly-report.pdf (240.0 KB)',
+          status: 'pending',
+          createdAt: now - 15000,
+          expiresAt: now + 285000,
+        },
+      ],
+      revoked: false,
+    };
+    await page.route('**/api/share-links*', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/share-links/share-audit-1')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(mockPendingLink),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ links: [mockPendingLink] }),
+      });
+    });
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=share-link-pending`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Incoming Requests', { timeout: 5000 });
+    await page.waitForSelector('button:has-text("Accept")', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: ShareLinkModal (pending requests)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `share-link-pending-${theme}.png`) });
+    }
+    await page.locator('button:has-text("Accept")').first().hover();
+    await runContrastCheck(page, `${theme}: ShareLinkModal (Accept button hover)`, failures);
   } finally {
     await harnessContext.close();
   }
