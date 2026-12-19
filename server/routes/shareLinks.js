@@ -1362,6 +1362,16 @@ function createShareLinksPublicRouter({
       action: 'updated',
       id: link.id,
       path: link.relPath,
+      ...(created.request.status === 'pending'
+        ? {
+            pendingRequest: {
+              requestId: created.request.requestId,
+              deviceLabel,
+              action,
+              summary,
+            },
+          }
+        : {}),
     });
 
     return res.status(created.request.status === 'approved' ? 200 : 202).json(created.request);

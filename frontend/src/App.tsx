@@ -62,6 +62,40 @@ import {
 const RoomDashboardApp: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
+
+  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
+    try {
+      const saved = localStorage.getItem('airbridge_ui_prefs');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          accentColor: parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS] ? parsed.accentColor : 'blue',
+          confettiEnabled: parsed.confettiEnabled !== false,
+          soundEnabled: parsed.soundEnabled !== false,
+          compactStage: Boolean(parsed.compactStage),
+          desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
+        };
+      }
+    } catch {}
+    return {
+      accentColor: 'blue',
+      confettiEnabled: true,
+      soundEnabled: true,
+      compactStage: false,
+      desktopNotificationsEnabled: false,
+    };
+  });
+
+  const updateUiPrefs = (patch: Partial<UiPreferences>) => {
+    setUiPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem('airbridge_ui_prefs', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
   const {
     isConnected,
     connectionState,
@@ -111,6 +145,7 @@ const RoomDashboardApp: React.FC = () => {
       const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
       announce(toast.message, politeness);
     },
+    desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
   });
 
   type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
@@ -147,37 +182,6 @@ const RoomDashboardApp: React.FC = () => {
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-
-  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
-    try {
-      const saved = localStorage.getItem('airbridge_ui_prefs');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return {
-          accentColor: parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS] ? parsed.accentColor : 'blue',
-          confettiEnabled: parsed.confettiEnabled !== false,
-          soundEnabled: parsed.soundEnabled !== false,
-          compactStage: Boolean(parsed.compactStage),
-        };
-      }
-    } catch {}
-    return {
-      accentColor: 'blue',
-      confettiEnabled: true,
-      soundEnabled: true,
-      compactStage: false,
-    };
-  });
-
-  const updateUiPrefs = (patch: Partial<UiPreferences>) => {
-    setUiPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem('airbridge_ui_prefs', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  };
 
   useEffect(() => {
     const preset = ACCENT_PRESETS[uiPrefs.accentColor] || ACCENT_PRESETS.blue;

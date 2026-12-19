@@ -6,6 +6,7 @@ export interface UiPreferences {
   confettiEnabled: boolean;
   soundEnabled: boolean;
   compactStage: boolean;
+  desktopNotificationsEnabled: boolean;
 }
 
 export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; darkHex: string; soft: string }> = {
