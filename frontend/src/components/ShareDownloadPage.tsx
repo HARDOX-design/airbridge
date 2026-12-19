@@ -20,7 +20,6 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
-import { useAnnouncer } from '../hooks/useAnnouncer';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
@@ -109,7 +108,6 @@ function formatErrorSentence(message: string, status: ShareErrorStatus): string 
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
-  const { announcePolite } = useAnnouncer();
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -189,7 +187,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    announcePolite('Loading shared item');
     fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -229,7 +226,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       cancelled = true;
       controller.abort();
     };
-  }, [token, retryNonce, announcePolite]);
+  }, [token, retryNonce]);
 
   // Live countdown timer and automatic expiry transition
   const expiresAt = meta?.expiresAt ?? null;
@@ -406,11 +403,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
 
         setDownloadStarted(downloadName);
-        announcePolite(
-          meta.singleUse
-            ? 'Download started. This single-use link is now used.'
-            : 'Download started'
-        );
         const linkEl = document.createElement('a');
         linkEl.href = url;
         linkEl.download = downloadName;
@@ -423,7 +415,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setIsPreflighting(false);
       }
     },
-    [announcePolite, buildDownloadUrl, downloadStarted, isPreflighting, meta, token]
+    [buildDownloadUrl, downloadStarted, isPreflighting, meta, token]
   );
 
   const decryptAndSaveWithUrl = useCallback(
@@ -696,7 +688,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setAccessToken(data.accessToken);
       }
       setVerified(true);
-      announcePolite('PIN verified. Ready to download.');
     } catch {
       setPinError('Could not verify PIN. Check your connection.');
     } finally {
@@ -883,8 +874,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }}
       >
         {loading ? (
-          <div className="px-6 py-14 flex flex-col items-center justify-center text-center gap-3">
-            <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--text-tertiary)' }} />
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-6 py-14 flex flex-col items-center justify-center text-center gap-3"
+          >
+            <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
             <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
               Loading shared link…
             </p>
@@ -1389,23 +1384,33 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       <span>Decrypted locally in your browser</span>
                     </p>
 
-                    {downloadStarted && (
-                      <div
-                        className="flex items-center justify-center gap-1.5 text-xs font-medium"
-                        style={{ color: 'var(--status-success-text)' }}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>
-                          {unlockedFilename
-                            ? meta.singleUse
-                              ? `Unlocked & saved ${unlockedFilename} · This single-use link is now used`
-                              : `Unlocked & saved ${unlockedFilename}`
-                            : meta.singleUse
-                              ? 'Download started · This single-use link is now used'
-                              : 'Download started'}
-                        </span>
-                      </div>
-                    )}
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      aria-atomic="true"
+                      className={
+                        downloadStarted
+                          ? 'flex items-center justify-center gap-1.5 text-xs font-medium'
+                          : 'sr-only'
+                      }
+                      style={downloadStarted ? { color: 'var(--status-success-text)' } : undefined}
+                      data-testid="share-download-status"
+                    >
+                      {downloadStarted ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {unlockedFilename
+                              ? meta.singleUse
+                                ? `Unlocked & saved ${unlockedFilename} · This single-use link is now used`
+                                : `Unlocked & saved ${unlockedFilename}`
+                              : meta.singleUse
+                                ? 'Download started · This single-use link is now used'
+                                : 'Download started'}
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
                   </form>
                 )
               ) : (
@@ -1491,19 +1496,29 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </p>
                   )}
 
-                  {downloadStarted && (
-                    <div
-                      className="flex items-center justify-center gap-1.5 text-xs font-medium"
-                      style={{ color: 'var(--status-success-text)' }}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>
-                        {meta.singleUse
-                          ? 'Download started · This single-use link is now used'
-                          : `Download started (${downloadStarted})`}
-                      </span>
-                    </div>
-                  )}
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className={
+                      downloadStarted
+                        ? 'flex items-center justify-center gap-1.5 text-xs font-medium'
+                        : 'sr-only'
+                    }
+                    style={downloadStarted ? { color: 'var(--status-success-text)' } : undefined}
+                    data-testid="share-download-status"
+                  >
+                    {downloadStarted ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {meta.singleUse
+                            ? 'Download started · This single-use link is now used'
+                            : `Download started (${downloadStarted})`}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
               )}
             </div>
