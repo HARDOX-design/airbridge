@@ -11,6 +11,12 @@ const {
   realpathNativeAsync,
   canonicalizeVaultPathAsync,
 } = require('./uploadPaths');
+const { normalizeCollisionPolicy } = require('./collisionPolicy');
+const {
+  getNormalizedRemoteAddress,
+  getClientDeviceId,
+  isHostRequest,
+} = require('../middleware/auth');
 
 const DEFAULT_PENDING_TIMEOUT_MS = 60 * 1000; // 60 seconds
 const DEFAULT_APPROVED_TTL_MS = 15 * 60 * 1000; // 15 minutes
@@ -696,6 +702,67 @@ function createUploadPreflightManager(options = {}) {
   };
 }
 
+function extractPreflightToken(req) {
+  if (req && req.headers && req.headers['x-airbridge-preflight-token']) {
+    return String(req.headers['x-airbridge-preflight-token']).trim();
+  }
+  if (req && req.body && typeof req.body.preflightToken === 'string') {
+    return req.body.preflightToken.trim();
+  }
+  return '';
+}
+
+function getPreflightRequester(req) {
+  const isSimulatedPeer = Boolean(req && req.headers && req.headers['x-airbridge-simulated-peer']);
+  return {
+    clientIp: getNormalizedRemoteAddress(req),
+    deviceId: getClientDeviceId(req),
+    isHost: isHostRequest(req) && !isSimulatedPeer,
+  };
+}
+
+function verifyUploadPreflightRequest({
+  req,
+  uploadPreflightManager,
+  stateStore,
+  rawRelPath,
+}) {
+  const roomSettings = stateStore && typeof stateStore.getState === 'function'
+    ? stateStore.getState()?.roomSettings
+    : null;
+  const fallbackPolicy = normalizeCollisionPolicy(roomSettings?.collisionPolicy);
+  const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
+  const verified = uploadPreflightManager.verifyTransferToken(
+    extractPreflightToken(req),
+    getPreflightRequester(req),
+    { required: requireReceiveReview }
+  );
+  if (!verified.ok) {
+    return {
+      ok: false,
+      status: verified.status || 403,
+      error: verified.error || 'Invalid preflight transfer token',
+    };
+  }
+  const approvedFile = verified.session
+    ? uploadPreflightManager.resolveApprovedUploadFile(
+        verified.session,
+        rawRelPath,
+        fallbackPolicy
+      )
+    : null;
+  return {
+    ok: true,
+    session: verified.session || null,
+    approvedFile,
+    fallbackPolicy,
+    uploadsRoot: approvedFile ? path.resolve(approvedFile.uploadsRoot) : null,
+    relativePath: approvedFile ? approvedFile.relativePath : rawRelPath,
+    policy: approvedFile ? approvedFile.policy : fallbackPolicy,
+  };
+}
+
 module.exports = {
   createUploadPreflightManager,
+  verifyUploadPreflightRequest,
 };
