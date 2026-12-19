@@ -360,7 +360,10 @@ describe('Service Worker parallel range download streaming', () => {
       const result = await mobileDownloadMod.downloadFileSafely(
         '/api/files/mobile-12mb.mp4',
         'mobile-12mb.mp4',
-        TOTAL_SIZE
+        TOTAL_SIZE,
+        undefined,
+        undefined,
+        { mobileTurboParallel: true }
       );
       const elapsedMs = performance.now() - startedAt;
 

@@ -483,7 +483,7 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       });
       assert.equal(headerVerified.ok, true);
       assert.ok(headerVerified.session);
-      assert.equal(headerVerified.uploadsRoot, path.resolve(overrideDir));
+      assert.equal(headerVerified.uploadsRoot, fs.realpathSync.native(overrideDir));
       assert.equal(headerVerified.relativePath, 'report_final.pdf');
       assert.equal(headerVerified.policy, 'overwrite');
 
@@ -499,7 +499,7 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
         rawRelPath: 'notes.txt',
       });
       assert.equal(bodyVerified.ok, true);
-      assert.equal(bodyVerified.uploadsRoot, path.resolve(overrideDir));
+      assert.equal(bodyVerified.uploadsRoot, fs.realpathSync.native(overrideDir));
       assert.equal(bodyVerified.relativePath, 'notes.txt');
       assert.equal(bodyVerified.policy, 'skip');
 

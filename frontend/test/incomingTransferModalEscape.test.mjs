@@ -266,11 +266,17 @@ async function testIncomingTransferModalEscapeAndFocus(browser, baseUrl) {
       'Enter in inline rename input must still commit rename'
     );
 
-    // 6. Escape when no inline input is active still declines and closes the modal
+    // 6. Stray Escape with no inline input active must NOT decline the incoming transfer (dismissible={false})
     await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('[data-testid="modal-closed"]').count(), 0, 'Stray Escape must not auto-decline incoming transfer');
+    assert.deepEqual(await page.evaluate(() => window.__respondCalls), [], 'Stray Escape must not invoke onRespond');
+
+    // Explicit Decline still declines and closes the modal
+    await page.getByRole('button', { name: 'Decline', exact: true }).click();
     await page.waitForSelector('[data-testid="modal-closed"]', { timeout: 5000 });
     const finalCalls = await page.evaluate(() => window.__respondCalls);
-    assert.equal(finalCalls.length, 1, 'Escape with no active inline input must invoke onRespond once');
+    assert.equal(finalCalls.length, 1, 'Explicit Decline must invoke onRespond once');
     assert.deepEqual(finalCalls[0], {
       sessionId: 'sess-escape-test',
       decision: { approved: false },

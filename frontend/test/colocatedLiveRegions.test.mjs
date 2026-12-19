@@ -721,19 +721,26 @@ async function testShareLinkModal(browser, baseUrl) {
       ],
     };
 
+    await page.evaluate((linkId) => {
+      window.dispatchEvent(new CustomEvent('airbridge_share_links_updated', { detail: { id: linkId } }));
+    }, currentLink.id);
+
     const reqAnnouncement = await waitForStatusText(page, requestsStatusSelector, 'Pixel 9', 6000);
     assert.match(reqAnnouncement, /New download request from Pixel 9 for quarterly-report\.pdf/);
     await maybeScreenshot(page, 'a11y-share-link-modal-incoming-request.png');
     await runAxeAudit(page, 'ShareLinkModal (incoming request)');
 
-    // Wait for at least 2 more polls with unchanged request IDs and confirm no duplicate announcement
+    // Trigger at least 2 more refreshes with unchanged request IDs and confirm no duplicate announcement
     const targetPollCount = pollCountWithRequest + 2;
     await page.waitForFunction(() => true);
     const deadline = Date.now() + 6000;
     while (pollCountWithRequest < targetPollCount && Date.now() < deadline) {
+      await page.evaluate((linkId) => {
+        window.dispatchEvent(new CustomEvent('airbridge_share_links_updated', { detail: { id: linkId } }));
+      }, currentLink.id);
       await page.waitForTimeout(200);
     }
-    assert.ok(pollCountWithRequest >= targetPollCount, 'Expected subsequent polls to execute');
+    assert.ok(pollCountWithRequest >= targetPollCount, 'Expected subsequent refreshes to execute');
     const mutationCount = await page.evaluate(() => window.__requestStatusMutations);
     assert.equal(mutationCount, 1, 'Expected incoming request to announce once and stay silent on unchanged polls');
 
@@ -819,6 +826,10 @@ async function testShareLinkModalWithProvider(browser, baseUrl) {
         },
       ],
     };
+
+    await page.evaluate((linkId) => {
+      window.dispatchEvent(new CustomEvent('airbridge_share_links_updated', { detail: { id: linkId } }));
+    }, currentLink.id);
 
     const announced = await waitForStatusText(page, providerPoliteSelector, 'iPad Air', 6000);
     assert.match(announced, /New upload request from iPad Air for 2 files/);

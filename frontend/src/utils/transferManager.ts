@@ -548,7 +548,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           canRetry: false,
         });
         callbacks.onToast?.(
-          pauseReason === 'offline' ? `Connection lost — paused ${label}` : `Paused ${label}`,
+          pauseReason === 'offline' ? `Connection lost: paused ${label}` : `Paused ${label}`,
           'info'
         );
         return;
@@ -669,7 +669,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           canRetry: false,
         });
         callbacks.onToast?.(
-          pauseReason === 'offline' ? `Connection lost — paused ${label}` : `Paused ${label}`,
+          pauseReason === 'offline' ? `Connection lost: paused ${label}` : `Paused ${label}`,
           'info'
         );
         return;
@@ -1117,6 +1117,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     pruneHistory();
     emit();
     return id;
+  };
 
   const pauseTransferInternal = (id: string, reason: TransferPauseReason = 'manual') => {
     const job = jobs.find((j) => j.id === id);
@@ -1153,7 +1154,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       canRetry: false,
     });
     callbacks.onToast?.(
-      reason === 'offline' ? `Connection lost — paused ${job.label}` : `Paused ${job.label}`,
+      reason === 'offline' ? `Connection lost: paused ${job.label}` : `Paused ${job.label}`,
       'info'
     );
     pumpQueue();
