@@ -896,7 +896,7 @@ function createFilesRouter(options) {
 
   // Upload endpoint (supports targeted recipient list, ephemeral limits, and collisionPolicy)
   router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), async (req, res) => {
-    if (!req.files || req.files.length === 0) {
+    if (!Array.isArray(req.files) || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 

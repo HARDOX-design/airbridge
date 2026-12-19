@@ -30,7 +30,7 @@ async function mapWithConcurrency(items, concurrency, worker) {
       const idx = nextIndex;
       if (idx >= items.length) break;
       nextIndex = idx + 1;
-      results[idx] = await worker(items[idx], idx);
+      results[idx] = await worker(items[idx]);
     }
   });
   await Promise.all(runners);
