@@ -82,7 +82,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     };
   }, [isOpen, isWaitingApproval, isConnected, showToast]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const clean = pinInput.trim();
     if (!clean) {

@@ -67,7 +67,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (
+    e: React.SubmitEvent<HTMLFormElement> | React.KeyboardEvent<HTMLTextAreaElement>
+  ) => {
     e.preventDefault();
     if (inputText.trim()) {
       if (onSendClipboard(inputText)) setInputText('');

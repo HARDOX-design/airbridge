@@ -35,7 +35,7 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
     selectRenameInput(renameInputRef.current, initialName, isDirectory);
   }, [initialName, isDirectory]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const trimmed = renameValue.trim();
     if (!trimmed || trimmed === initialName) {

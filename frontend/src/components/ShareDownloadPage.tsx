@@ -507,7 +507,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const pendingDecryptPassphraseRef = useRef('');
 
-  const handleDecryptAndSave = async (e: React.FormEvent) => {
+  const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!meta) return;
     if (!isWebCryptoAvailable()) {
@@ -642,7 +642,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     };
   }, [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
 
-  const handleVerifyPin = async (e: React.FormEvent) => {
+  const handleVerifyPin = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const cleaned = pinInput.trim();
     if (!cleaned) {

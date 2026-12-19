@@ -226,7 +226,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     setShowFolderModal(true);
   };
 
-  const handleSaveVaultFolder = async (e: React.FormEvent) => {
+  const handleSaveVaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!onUpdateVaultDestination) return;
     const trimmed = folderInput.trim();
@@ -502,7 +502,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     });
   };
 
-  const handleDecryptAndSave = async (e: React.FormEvent) => {
+  const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!decryptTarget) return;
     if (!isWebCryptoAvailable()) {

@@ -38,7 +38,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const hostLabel = getHostLabel(serverInfo);
   const isHost = Boolean(serverInfo?.isHost);
 
-  const handleOpenRemoteUrl = async (e: React.FormEvent) => {
+  const handleOpenRemoteUrl = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!isConnected || !remoteUrl.trim()) return;
 
