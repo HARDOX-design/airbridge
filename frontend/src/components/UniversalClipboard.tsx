@@ -9,6 +9,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { useTranslation } from '../i18n';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
@@ -37,6 +38,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   initialDraft,
   onConsumeDraft,
 }) => {
+  const { t, locale } = useTranslation();
   const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
@@ -78,10 +80,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     const success = await copyToClipboard(item.text);
     if (success) {
       setCopiedId(item.id);
-      showToast('Copied to clipboard');
+      showToast(t('clipboard.copied'));
       setTimeout(() => setCopiedId(null), 2000);
     } else {
-      showToast('Copy failed');
+      showToast(t('pairing.linkCopyFailed'));
     }
   };
 
@@ -111,9 +113,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       <div className="ab-card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <h1 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-            Universal Clipboard
+            {t('clipboard.title')}
           </h1>
-          <span className="ab-kicker">Real-Time Sync</span>
+          <span className="ab-kicker">{t('header.perm.clipboard')}</span>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -127,7 +129,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                 e.nativeEvent.stopPropagation();
               }
             }}
-            placeholder="Paste text, links, screenshots, or code snippets to sync..."
+            placeholder={t('clipboard.placeholder')}
             rows={3}
             className="ab-input p-3.5 text-sm resize-none"
             onKeyDown={(e) => {
@@ -139,16 +141,16 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs hidden sm:inline" style={{ color: 'var(--text-tertiary)' }}>
-              ⌘ / Ctrl + Enter to sync
+              ⌘ / Ctrl + Enter
             </span>
 
             <button
               type="submit"
               disabled={!inputText.trim()}
-              className="ab-btn ab-btn-primary ml-auto text-xs h-9 px-4"
+              className="ab-btn ab-btn-primary ms-auto text-xs h-9 px-4"
             >
               <M3SendIcon className="w-3.5 h-3.5" />
-              <span>Sync</span>
+              <span>{t('clipboard.syncButton')}</span>
             </button>
           </div>
         </form>
@@ -159,7 +161,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         <div className="flex items-center justify-between px-1">
           <div className="flex items-baseline gap-2">
             <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-              History
+              {t('nav.clipboard')}
             </h2>
             <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
               {items.length}
@@ -170,7 +172,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             <button
               onClick={() => setIsConfirmOpen(true)}
               className="apple-press p-1.5 rounded-lg ab-icon-btn-muted transition-colors"
-              title="Clear history for everyone in the room"
+              title={t('common.clearAll')}
+              aria-label={t('common.clearAll')}
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -181,10 +184,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           <div className="py-12 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
             <M3ClipboardIcon className="w-6 h-6 mx-auto mb-2.5" style={{ color: 'var(--text-tertiary)' }} />
             <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-              Nothing synced yet
+              {t('clipboard.empty')}
             </p>
             <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-              Paste anything above to share across connected devices
+              {t('clipboard.emptyHint')}
             </p>
           </div>
         ) : (
@@ -211,13 +214,13 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
                       <span className="flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0" style={{ color: 'var(--text-tertiary)' }}>
                         <Clock className="w-3 h-3" />
-                        {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(item.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
 
                     <ScrollableRegion
                       role="group"
-                      aria-label={`Clipboard entry from ${item.from}`}
+                      aria-label={t('clipboard.entryFrom', { from: item.from })}
                       className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
                       style={{
                         background: 'var(--surface-alt)',
@@ -233,12 +236,12 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         {isCopied ? (
                           <>
                             <M3CheckIcon className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
-                            <span style={{ color: 'var(--success)' }}>Copied</span>
+                            <span style={{ color: 'var(--success)' }}>{t('common.copied')}</span>
                           </>
                         ) : (
                           <>
                             <M3CopyIcon className="w-3.5 h-3.5" />
-                            <span>Copy</span>
+                            <span>{t('common.copy')}</span>
                           </>
                         )}
                       </button>
@@ -250,7 +253,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                           style={{ color: 'var(--accent)' }}
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Open on {resolvedHostLabel}</span>
+                          <span>{t('common.open')} ({resolvedHostLabel})</span>
                         </button>
                       )}
                     </div>
@@ -264,9 +267,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
       <ConfirmModal
         isOpen={canClearClipboard && isConfirmOpen}
-        title="Clear Clipboard History?"
-        message="This will permanently clear all synced clipboard history for all connected devices in the room."
-        confirmLabel="Clear All"
+        title={t('common.clearAll')}
+        message={t('clipboard.cleared')}
+        confirmLabel={t('common.clearAll')}
         onConfirm={() => {
           setIsConfirmOpen(false);
           if (canClearClipboard && onClearClipboard) void onClearClipboard();

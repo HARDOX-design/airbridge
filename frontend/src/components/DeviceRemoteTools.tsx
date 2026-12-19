@@ -7,6 +7,7 @@ import { getAuthHeaders } from '../utils/device';
 import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
+import { useTranslation } from '../i18n';
 
 interface DeviceRemoteToolsProps {
   isConnected: boolean;
@@ -31,6 +32,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onOpenPairing,
   onOpenDiagnostics,
 }) => {
+  const { t } = useTranslation();
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
@@ -114,7 +116,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           aria-label="Pair a device for remote tools"
         >
           <p className="text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
-            No remote devices connected yet. Pair a phone or laptop to unlock Find Phone and remote tools.
+            {t('header.noPeers')}
           </p>
           <button
             type="button"
@@ -122,7 +124,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0"
           >
             <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Pair a device</span>
+            <span>{t('header.pair')}</span>
           </button>
         </div>
       )}
@@ -131,17 +133,15 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
           <h1 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-            Devices
+            {t('header.connectedDevices')}
           </h1>
           <span
             className="text-xs font-mono"
             style={{ color: isConnected ? 'var(--text-tertiary)' : 'var(--status-danger-text)' }}
           >
             {isConnected
-              ? `${displayDevices.length} online`
-              : displayDevices.length > 0
-              ? `${displayDevices.length} cached · Offline`
-              : '0 online · Offline'}
+              ? t('header.peersOnline', { count: displayDevices.length })
+              : t('common.offline')}
           </span>
         </div>
 
@@ -171,13 +171,13 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
                 {!isConnected ? (
                   <span className="text-[11px] font-mono font-semibold shrink-0" style={{ color: 'var(--status-danger-text)' }}>
-                    Offline
+                    {t('common.offline')}
                   </span>
                 ) : device.battery ? (
                   <M3BatteryPill level={device.battery.level} charging={device.battery.charging} />
                 ) : (
                   <span className="text-[11px] font-mono" style={{ color: 'var(--status-success-text)' }}>
-                    Online
+                    {t('common.online')}
                   </span>
                 )}
               </div>
@@ -203,7 +203,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </div>
             {onOpenDiagnostics && (
               <button type="button" onClick={onOpenDiagnostics} className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0">
-                Run Diagnostics
+                {t('header.diagnostics')}
               </button>
             )}
           </div>
@@ -214,11 +214,11 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
           <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-            Remote Actions
+            {t('tools.title')}
           </h2>
           {!isConnected && (
             <span className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-              Unavailable while offline
+              {t('common.offline')}
             </span>
           )}
         </div>
@@ -229,12 +229,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               <M3VibrateIcon className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--success)' : 'var(--text-tertiary)' }} />
               <div className="min-w-0">
                 <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Find Phone
+                  {t('tools.findPhone')}
                 </p>
                 <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                  {hasMobilePeers
-                    ? 'Ring and vibrate connected mobile devices'
-                    : 'Connect an Android or iOS device to use Find Phone'}
+                  {t('tools.findPhoneDesc')}
                 </p>
               </div>
             </div>
@@ -243,20 +241,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               type="button"
               onClick={triggerRingPhone}
               disabled={!isConnected || !hasMobilePeers || isRingingLocal}
-              title={
-                !isConnected
-                  ? 'Reconnect to ring paired phones'
-                  : hasMobilePeers
-                  ? 'Ring paired phones'
-                  : 'Pair a mobile device first'
-              }
+              title={t('tools.findPhone')}
               className={`shrink-0 ${
                 isRingingLocal
                   ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs'
                   : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
               }`}
             >
-              {isRingingLocal ? 'Ringing...' : 'Ring'}
+              {t('tools.ringDevice')}
             </button>
           </div>
 
@@ -265,10 +257,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               <M3VolumeIcon className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }} />
               <div className="min-w-0">
                 <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Ping {hostLabel}
+                  {t('tools.pingHost')}
                 </p>
                 <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                  Play an audio chime on {hostLabel} speakers
+                  {t('tools.pingHostDesc')}
                 </p>
               </div>
             </div>
@@ -279,7 +271,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               disabled={!isConnected}
               className="ab-btn ab-btn-ghost h-9 px-4 text-xs shrink-0"
             >
-              Ping
+              {t('tools.pingHost')}
             </button>
           </div>
 
@@ -289,10 +281,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                 <Globe className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }} />
                 <div className="min-w-0">
                   <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    Open URL on {hostLabel}
+                    {t('common.open')} ({hostLabel})
                   </p>
                   <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                    Launch any webpage in the host browser
+                    {t('tools.subtitle')}
                   </p>
                 </div>
               </div>
@@ -311,7 +303,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                   disabled={!isConnected || !remoteUrl.trim()}
                   className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0"
                 >
-                  <span>Open</span>
+                  <span>{t('common.open')}</span>
                   <ExternalLink className="w-3.5 h-3.5" />
                 </button>
               </form>

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, X } from 'lucide-react';
 import { renameVaultItem, selectRenameInput } from '../utils/vaultRename';
+import { useTranslation } from '../i18n';
 
 export interface VaultInlineRenameFormProps {
   targetPath: string;
@@ -27,6 +28,7 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
   onError,
   onCancel,
 }) => {
+  const { t } = useTranslation();
   const [renameValue, setRenameValue] = useState(initialName);
   const [isRenaming, setIsRenaming] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -83,7 +85,8 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
           }
         }}
         disabled={isRenaming}
-        aria-label={`Rename ${initialName}`}
+        aria-label={`${t('common.rename')} ${initialName}`}
+        placeholder={t('vaultRename.placeholder')}
         data-testid={`${testIdPrefix}-input`}
         className={
           isGrid
@@ -103,8 +106,8 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
         data-testid={`${testIdPrefix}-save`}
         className={`w-7 h-7 ${buttonRadius} flex items-center justify-center shrink-0 transition-opacity disabled:opacity-50`}
         style={{ background: 'var(--accent)', color: '#ffffff' }}
-        title="Save name"
-        aria-label="Save name"
+        title={t('vaultRename.save')}
+        aria-label={t('vaultRename.save')}
       >
         {isRenaming ? <Loader2 className={`${iconClass} animate-spin`} /> : <Check className={iconClass} />}
       </button>
@@ -119,8 +122,8 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
           border: '1px solid var(--border)',
           color: 'var(--text-secondary)',
         }}
-        title="Cancel rename"
-        aria-label="Cancel rename"
+        title={t('vaultRename.cancel')}
+        aria-label={t('vaultRename.cancel')}
       >
         <X className={iconClass} />
       </button>

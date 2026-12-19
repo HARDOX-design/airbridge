@@ -2,6 +2,7 @@ import React, { useId } from 'react';
 import { motion } from 'framer-motion';
 import { Volume2, CheckCircle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { useTranslation } from '../i18n';
 
 interface RingingModalProps {
   isOpen: boolean;
@@ -14,6 +15,7 @@ export const RingingModal: React.FC<RingingModalProps> = ({
   ringSource,
   onDismiss,
 }) => {
+  const { t } = useTranslation();
   const titleId = useId();
   const descriptionId = useId();
 
@@ -41,10 +43,10 @@ export const RingingModal: React.FC<RingingModalProps> = ({
       </motion.div>
 
       <h3 id={titleId} className="font-display text-2xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
-        Device Alert!
+        {t('ringing.title')}
       </h3>
       <p id={descriptionId} className="text-xs text-ab-textSecondary mt-1.5">
-        Triggered by <span className="font-semibold text-ab-danger">{ringSource || 'Remote Device'}</span>
+        {t('ringing.from', { source: ringSource || t('common.unknownDevice') })}
       </p>
 
       <button
@@ -53,7 +55,7 @@ export const RingingModal: React.FC<RingingModalProps> = ({
         className="apple-press mt-6 w-full py-3 px-6 rounded-2xl font-bold text-sm ab-btn-danger shadow-lg transition-colors flex items-center justify-center gap-2"
       >
         <CheckCircle className="w-4 h-4" />
-        <span>I Found It! (Dismiss Alert)</span>
+        <span>{t('ringing.dismiss')}</span>
       </button>
     </AccessibleModal>
   );

@@ -14,6 +14,17 @@ import {
   getEncryptedFileSize,
   isEncryptedPayloadFilename,
 } from './e2ee';
+import {
+  getBrowserLanguages,
+  getSavedLanguagePreference,
+  resolveLocale,
+  translate,
+  translatePreflightError,
+} from '../i18n/locale';
+
+function getActiveLocale() {
+  return resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+}
 
 export interface UploadProgressInfo {
   percent: number;
@@ -264,7 +275,11 @@ async function requestUploadPreflight(
         proceed: false,
         skippedPaths: new Set(),
         outcomeStatus: 'failed',
-        error: data.error || `Upload preflight failed (HTTP ${res.status})`,
+        error: translatePreflightError(
+          getActiveLocale(),
+          typeof data.errorCode === 'string' ? data.errorCode : undefined,
+          data.error || `Upload preflight failed (HTTP ${res.status})`
+        ),
       };
     }
 
@@ -280,7 +295,7 @@ async function requestUploadPreflight(
       const sessionId = data.sessionId;
       onProgress?.({
         percent: 0,
-        currentFileName: 'Waiting for host approval...',
+        currentFileName: translate(getActiveLocale(), 'app.waitingApproval'),
         fileIndex: 0,
         totalFiles: items.length,
         speedMBs: 0,
@@ -302,7 +317,11 @@ async function requestUploadPreflight(
             proceed: false,
             skippedPaths: new Set(),
             outcomeStatus: 'failed',
-            error: statusData.error || 'Failed to check host transfer approval',
+            error: translatePreflightError(
+              getActiveLocale(),
+              typeof statusData.errorCode === 'string' ? statusData.errorCode : undefined,
+              statusData.error || 'Failed to check host transfer approval'
+            ),
           };
         }
 
@@ -327,7 +346,11 @@ async function requestUploadPreflight(
             proceed: false,
             skippedPaths: new Set(),
             outcomeStatus: 'cancelled',
-            error: statusData.error || 'Transfer declined by host',
+            error: translatePreflightError(
+              getActiveLocale(),
+              typeof statusData.errorCode === 'string' ? statusData.errorCode : 'PREFLIGHT_TRANSFER_DECLINED',
+              statusData.error || 'Transfer declined by host'
+            ),
           };
         }
 
@@ -336,7 +359,11 @@ async function requestUploadPreflight(
             proceed: false,
             skippedPaths: new Set(),
             outcomeStatus: 'failed',
-            error: statusData.error || 'Host did not respond before the transfer review timed out',
+            error: translatePreflightError(
+              getActiveLocale(),
+              typeof statusData.errorCode === 'string' ? statusData.errorCode : 'PREFLIGHT_TRANSFER_TIMED_OUT',
+              statusData.error || 'Host did not respond before the transfer review timed out'
+            ),
           };
         }
       }

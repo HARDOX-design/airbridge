@@ -14,6 +14,7 @@ import { useTabList } from '../hooks/useTabList';
 import { useTheme } from '../hooks/useTheme';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverUrl } from '../utils/serverUrl';
+import { useTranslation } from '../i18n';
 
 type NativeRuntime = {
   id?: string;
@@ -180,6 +181,7 @@ function getStartup(): Promise<StartupResult> {
 }
 
 export function ExtensionHostGate({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
   useTheme();
   const [state, setState] = useState<StartupResult | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -253,16 +255,16 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
           <span className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: 'var(--text-primary)', color: 'var(--surface)' }}>
             <AirBridgeEmblem className="w-5 h-5" />
           </span>
-          <span className="text-lg font-bold">AirBridge</span>
+          <span className="text-lg font-bold">{t('header.brand')}</span>
         </div>
 
         {!state ? (
           <div role="status" className="flex items-start gap-3">
             <Loader2 className="w-5 h-5 animate-spin mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
             <div>
-              <h1 className="font-semibold text-base">Starting AirBridge</h1>
+              <h1 className="font-semibold text-base">{t('extensionGate.title')}</h1>
               <p className="text-sm mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                Preparing this computer for devices to connect.
+                {t('extensionGate.starting')}
               </p>
             </div>
           </div>
@@ -273,10 +275,10 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                 <AlertCircle className="w-5 h-5 shrink-0" style={{ color: 'var(--accent)' }} />
                 <h1 className="font-semibold text-lg">
                   {needsSetup
-                    ? 'Set up AirBridge'
+                    ? t('extensionGate.title')
                     : isDisabled
-                      ? 'AirBridge is turned off'
-                      : 'AirBridge could not start'}
+                      ? t('extensionGate.offline')
+                      : t('extensionGate.offline')}
                 </h1>
               </div>
               <p className="text-sm mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -296,7 +298,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" {...getSetupTabListProps()}>
                   <button
                     {...getSetupTabProps('host')}
-                    className="apple-press text-left p-3.5 rounded-xl border transition-colors"
+                    className="apple-press text-start p-3.5 rounded-xl border transition-colors"
                     style={{
                       background: setupPath === 'host' ? 'var(--accent-soft)' : 'var(--surface-alt)',
                       borderColor: setupPath === 'host' ? 'var(--accent)' : 'var(--border)',
@@ -313,7 +315,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
 
                   <button
                     {...getSetupTabProps('join')}
-                    className="apple-press text-left p-3.5 rounded-xl border transition-colors"
+                    className="apple-press text-start p-3.5 rounded-xl border transition-colors"
                     style={{
                       background: setupPath === 'join' ? 'var(--accent-soft)' : 'var(--surface-alt)',
                       borderColor: setupPath === 'join' ? 'var(--accent)' : 'var(--border)',
@@ -360,7 +362,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                       })}
                     </div>
 
-                    <ol className="list-decimal pl-5 text-sm space-y-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    <ol className="list-decimal ps-5 text-sm space-y-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                       {osGuide.steps.map((step, index) => (
                         <li key={index}>{step}</li>
                       ))}
@@ -382,12 +384,12 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                         {copiedCmd ? (
                           <>
                             <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                            <span style={{ color: 'var(--status-success-text)' }}>Copied</span>
+                            <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
                           </>
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Copy</span>
+                            <span>{t('common.copy')}</span>
                           </>
                         )}
                       </button>
@@ -404,7 +406,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
 
                     <button type="button" className="ab-btn ab-btn-primary w-full" onClick={retry}>
                       <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                      <span>Retry connection</span>
+                      <span>{t('extensionGate.retry')}</span>
                     </button>
                   </div>
                 ) : (
@@ -444,7 +446,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
             ) : (
               <button type="button" className="ab-btn ab-btn-primary w-full" onClick={retry}>
                 <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                <span>{isDisabled ? 'Start AirBridge' : 'Retry connection'}</span>
+                <span>{t('extensionGate.retry')}</span>
               </button>
             )}
           </div>

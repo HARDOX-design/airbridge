@@ -14,6 +14,7 @@ import { InteractiveSurface } from './InteractiveSurface';
 import { StagingQueueCard } from './StagingQueueCard';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
+import { useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
@@ -74,6 +75,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onSendStaged,
   isSendingStaged = false,
 }) => {
+  const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
   const [showPassphrase, setShowPassphrase] = useState(false);
@@ -229,12 +231,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </div>
 
           <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-center" style={{ color: 'var(--text-primary)' }}>
-            {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? 'Drop to stage' : 'Drop files here'}
+            {uploadsDisabled ? t('fileTransfer.uploadDisabled') : isDraggingStage ? t('fileTransfer.dragOverlayTitle') : t('fileTransfer.dropTitle')}
           </h1>
           <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
             {uploadsDisabled
-              ? 'You can still browse and download shared files below'
-              : 'or paste screenshots & files (⌘V / Ctrl+V) · direct LAN transfer with no size cap'}
+              ? t('fileTransfer.uploadDisabled')
+              : t('fileTransfer.dropSubtitle')}
           </p>
 
           {!uploadsDisabled && (
@@ -242,15 +244,15 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 mt-5 sm:mt-6 w-full max-w-xs sm:max-w-none sm:w-auto">
                 <button type="button" onClick={() => fileInputRef.current?.click()} className="ab-btn ab-btn-primary text-xs h-9 px-4">
                   <Upload className="w-3.5 h-3.5 shrink-0" />
-                  <span>Files</span>
+                  <span>{t('fileTransfer.chooseFiles')}</span>
                 </button>
-                <button type="button" onClick={handlePickFolder} className="ab-btn ab-btn-ghost text-xs h-9 px-4" title="Send folder">
+                <button type="button" onClick={handlePickFolder} className="ab-btn ab-btn-ghost text-xs h-9 px-4" title={t('fileTransfer.chooseFolder')}>
                   <FolderUp className="w-3.5 h-3.5 shrink-0" style={{ color: '#D97706' }} />
-                  <span>Folder</span>
+                  <span>{t('fileTransfer.chooseFolder')}</span>
                 </button>
                 <button type="button" onClick={() => mediaInputRef.current?.click()} className="ab-btn ab-btn-ghost text-xs h-9 px-4">
                   <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
-                  <span>Photos</span>
+                  <span>{t('nav.files')}</span>
                 </button>
                 <button
                   type="button"
@@ -264,7 +266,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   className="ab-btn ab-btn-ghost text-xs h-9 px-4"
                 >
                   <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <span>Camera</span>
+                  <span>{t('header.cameraSnap')}</span>
                 </button>
               </div>
 
@@ -280,10 +282,10 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                       borderColor: encryptionActive ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
                       color: encryptionActive ? 'var(--success)' : 'var(--text-secondary)',
                     }}
-                    title="Encrypt files in your browser before uploading"
+                    title={t('fileTransfer.encryptUpload')}
                   >
                     {encryptionActive ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                    <span>{encryptionActive ? 'Encryption on' : 'Encrypt before upload'}</span>
+                    <span>{t('fileTransfer.encryptUpload')}</span>
                   </button>
 
                   {encryptEnabled && (
@@ -294,27 +296,24 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                             type={showPassphrase ? 'text' : 'password'}
                             value={encryptPassphrase}
                             onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-                            placeholder="Enter a passphrase"
-                            aria-label="Encryption passphrase"
-                            className="ab-input h-8 text-xs pr-8 w-full"
+                            placeholder={t('stagingQueue.passphrasePlaceholder')}
+                            aria-label={t('stagingQueue.passphrasePlaceholder')}
+                            className="ab-input h-8 text-xs pe-8 w-full"
                           />
                           <button
                             type="button"
                             onClick={() => setShowPassphrase((p) => !p)}
-                            className="absolute right-2 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                            aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+                            className="absolute end-2 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                            aria-label={showPassphrase ? t('shareDownload.hidePassphrase') : t('shareDownload.showPassphrase')}
                           >
                             {showPassphrase ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                           </button>
                         </div>
-                        <p className="text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-                          Encrypted in your browser before upload. Share the passphrase separately with recipients.
-                        </p>
                       </div>
                     ) : (
                       <div
                         role="status"
-                        className="w-full rounded-xl px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left"
+                        className="w-full rounded-xl px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-start"
                         style={{
                           background: 'var(--surface-alt)',
                           border: '1px solid var(--border)',
@@ -333,12 +332,10 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                           </div>
                           <div className="min-w-0">
                             <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                              Encrypt before upload
+                              {t('fileTransfer.encryptUpload')}
                             </p>
                             <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                              {httpsSwitchUrl
-                                ? 'Private encryption requires a secure connection'
-                                : 'Private encryption requires HTTPS. Enable HTTPS on the host to encrypt uploads.'}
+                              {t('shareDownload.webCryptoRequired')}
                             </p>
                           </div>
                         </div>
@@ -348,7 +345,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                             className="ab-btn ab-btn-success h-8 px-3 text-xs shrink-0 justify-center"
                           >
                             <Lock className="w-3.5 h-3.5" />
-                            <span>Switch to HTTPS</span>
+                            <span>{t('shareDownload.switchToHttps')}</span>
                           </a>
                         )}
                       </div>
@@ -393,7 +390,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
         >
           <span style={{ color: 'var(--text-secondary)' }}>
-            No other devices connected yet. Pair a phone or laptop to beam files directly.
+            {t('header.noPeers')}
           </span>
           <button
             type="button"
@@ -401,23 +398,23 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
           >
             <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Pair a device</span>
+            <span>{t('header.pair')}</span>
           </button>
         </div>
       ) : (
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="ab-kicker flex items-center gap-1.5">
-              Nearby ({otherDevices.length})
+              {t('radar.title')} ({otherDevices.length})
               {selectedTargetIds.length > 0 && (
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                  {selectedTargetIds.length} targeted
+                  {t('fileTransfer.selectedCount', { count: selectedTargetIds.length })}
                 </span>
               )}
             </span>
             {selectedTargetIds.length > 0 && (
               <button type="button" onClick={() => onClearTargetDevices?.()} className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
-                Clear
+                {t('common.clear')}
               </button>
             )}
           </div>
@@ -464,7 +461,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                       {isDropHover ? 'Drop here' : dev.os}
                     </span>
                   </span>
-                  {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ml-0.5" />}
+                  {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ms-0.5" />}
                 </InteractiveSurface>
               );
             })}

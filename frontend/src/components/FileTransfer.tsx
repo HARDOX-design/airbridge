@@ -73,6 +73,7 @@ import {
 } from '../utils/download';
 import { useTransferManager } from '../hooks/useTransferManager';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
+import { useTranslation } from '../i18n';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -121,6 +122,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onUpdateRoomSettings,
   onUpdateVaultDestination,
 }) => {
+  const { t } = useTranslation();
   const { enqueueDownload, getActiveDownloadForKey } = useTransferManager();
   const { links: activeShareLinks, activeLinkPaths, revokeLink } = useShareLinks();
   const [isActiveLinksOpen, setIsActiveLinksOpen] = useState(false);
@@ -666,10 +668,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 min-w-0">
           <h2 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            Shared Vault
+            {t('fileTransfer.sharedVault')}
           </h2>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-            {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
+            {t('fileTransfer.itemsCount', { count: allFiles.length })}
             {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
           </span>
           {serverInfo?.isHost && onUpdateVaultDestination ? (
@@ -686,7 +688,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               title={`Host save folder: ${serverInfo.downloadsDir || vaultPathLabel}. Click to change.`}
             >
               <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-              <span className="truncate max-w-[180px] sm:max-w-[260px]" style={{ color: 'var(--text-primary)' }}>
+              <span dir="ltr" className="truncate max-w-[180px] sm:max-w-[260px]" style={{ color: 'var(--text-primary)' }}>
                 {vaultPathLabel}
               </span>
               <span
@@ -697,7 +699,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   color: 'var(--text-secondary)',
                 }}
               >
-                Change
+                {t('header.changeFolder')}
               </span>
             </button>
           ) : (
@@ -711,7 +713,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               title={serverInfo?.downloadsDir || vaultPathLabel}
             >
               <Folder className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{vaultPathLabel}</span>
+              <span dir="ltr" className="truncate">{vaultPathLabel}</span>
             </span>
           )}
           {isMobile && (
@@ -740,7 +742,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     border: '1px solid var(--border)',
                   }
             }
-            title="Manage active share links"
+            title={t('shareLink.activeLinks')}
           >
             <span
               className={`w-2 h-2 rounded-full ${
@@ -748,7 +750,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               }`}
               aria-hidden="true"
             />
-            <span>Active Links ({activeShareLinks.length})</span>
+            <span>{t('fileTransfer.activeLinks')} ({activeShareLinks.length})</span>
           </button>
 
           {serverInfo?.isHost && onUpdateRoomSettings && (
@@ -763,7 +765,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               title="How AirBridge handles uploaded files that already exist in the save folder"
             >
               <span className="shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                Collisions:
+                {t('fileTransfer.collisionsLabel')}
               </span>
               <select
                 aria-label="File collision policy"
@@ -771,15 +773,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 value={collisionPolicy}
                 disabled={isUpdatingPolicy}
                 onChange={(e) => handleCollisionPolicyChange(e.target.value as CollisionPolicy)}
-                className="appearance-none bg-transparent pr-4 font-medium outline-none cursor-pointer"
+                className="appearance-none bg-transparent pe-4 font-medium outline-none cursor-pointer"
                 style={{ color: 'var(--text-primary)' }}
               >
-                <option value="auto_suffix">Auto-Suffix</option>
-                <option value="overwrite">Overwrite</option>
-                <option value="skip">Skip</option>
+                <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
+                <option value="overwrite">{t('fileTransfer.collisionOverwrite')}</option>
+                <option value="skip">{t('fileTransfer.collisionSkip')}</option>
               </select>
               <ChevronDown
-                className="pointer-events-none w-3.5 h-3.5 absolute right-2"
+                className="pointer-events-none w-3.5 h-3.5 absolute end-2"
                 style={{ color: 'var(--text-tertiary)' }}
               />
             </label>
@@ -789,7 +791,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             <button
               onClick={() => handleOpenInFinder()}
               className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-              title={isWindows || serverInfo?.isWindows ? 'Reveal in Explorer' : 'Reveal in Finder'}
+              title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
             >
               <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
               <span>{isWindows || serverInfo?.isWindows ? 'Explorer' : 'Finder'}</span>
@@ -809,7 +811,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 ) : (
                   <Download className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span>Download All ({formatByteCount(totalVaultSize)})</span>
+                <span>{t('fileTransfer.downloadZip')} ({formatByteCount(totalVaultSize)})</span>
               </button>
             );
           })()}
@@ -818,10 +820,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             type="button"
             onClick={() => setShareModalConfig({ mode: 'receive' })}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-            title="Generate an isolated upload link so a guest can send files into the vault"
+            title={t('shareLink.receiveTitle')}
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>Receive via Link</span>
+            <span>{t('fileTransfer.receiveLink')}</span>
           </button>
 
           <button
@@ -833,7 +835,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             title="Automatically download newly dropped files from other devices"
           >
             <span className={`w-1.5 h-1.5 rounded-full ${autoReceiveDrops ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-            <span>{autoReceiveDrops ? 'Auto-Save ON' : 'Auto-Save OFF'}</span>
+            <span>{autoReceiveDrops ? t('fileTransfer.autoSaveOn') : t('fileTransfer.autoSaveOff')}</span>
           </button>
 
           {isMobile && !isIos && (
@@ -852,7 +854,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
           {!activeOpenedFolder && allFiles.length > 0 && (
             <div
-              className="flex items-center p-0.5 rounded-lg ml-auto sm:ml-0"
+              className="flex items-center p-0.5 rounded-lg ms-auto sm:ms-0"
               style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
             >
               <button
@@ -861,7 +863,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 style={{
                   color: viewMode === 'table' ? 'var(--text-primary)' : 'var(--text-tertiary)',
                 }}
-                title="List view"
+                title={t('fileTransfer.listView')}
               >
                 {viewMode === 'table' && (
                   <motion.div
@@ -879,7 +881,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 style={{
                   color: viewMode === 'grid' ? 'var(--text-primary)' : 'var(--text-tertiary)',
                 }}
-                title="Grid view"
+                title={t('fileTransfer.gridView')}
               >
                 {viewMode === 'grid' && (
                   <motion.div
@@ -932,15 +934,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
           <div className="relative w-full sm:w-60 shrink-0">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
+              className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
               style={{ color: 'var(--text-tertiary)' }}
             />
             <input
               type="text"
-              placeholder="Search files..."
+              placeholder={t('fileTransfer.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="ab-input pl-9 pr-3 h-9 text-xs"
+              className="ab-input ps-9 pe-3 h-9 text-xs"
             />
           </div>
         </div>
@@ -963,7 +965,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             style={{ color: 'var(--text-primary)' }}
           >
             <CheckSquare className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-            <span>{selectedFiles.size} of {filteredFiles.length} selected</span>
+            <span>{t('fileTransfer.selectedCount', { count: selectedFiles.size })}</span>
           </button>
 
           <div className="flex items-center gap-2">
@@ -972,7 +974,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               className="text-xs font-medium px-2 py-1"
               style={{ color: 'var(--text-secondary)' }}
             >
-              Clear
+              {t('common.clear')}
             </button>
             <button
               type="button"
@@ -980,7 +982,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-colors"
             >
               <Link2 className="w-3.5 h-3.5" />
-              <span>Share Link ({selectedFiles.size})</span>
+              <span>{t('common.share')} ({selectedFiles.size})</span>
             </button>
             <button
               onClick={() => setShowBulkConfirm(true)}
@@ -988,7 +990,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
             >
               {isBulkDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-              <span>Delete ({selectedFiles.size})</span>
+              <span>{t('common.delete')} ({selectedFiles.size})</span>
             </button>
           </div>
         </motion.div>
@@ -1117,10 +1119,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           style={{ border: '1px solid var(--border)' }}
         >
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            {searchQuery ? 'No matching files' : 'No shared files yet'}
+            {searchQuery ? t('commandPalette.noResults') : t('fileTransfer.vaultEmpty')}
           </p>
           <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-            Drop files or folders above to transfer across devices
+            {t('fileTransfer.vaultEmptyHint')}
           </p>
         </div>
       ) : viewMode === 'table' ? (
@@ -1267,8 +1269,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         onClick={() => setRenamingItem(file.name)}
                         className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                         style={{ color: 'var(--text-secondary)' }}
-                        title={isDirectory ? 'Rename folder' : 'Rename file'}
-                        aria-label={`Rename ${file.name}`}
+                        title={t('common.rename')}
+                        aria-label={`${t('common.rename')} ${file.name}`}
                       >
                         <SquarePen className="w-4 h-4" />
                       </button>
@@ -1279,14 +1281,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           onClick={() => handleOpenFolder(file)}
                           disabled={loadingFolderName === file.name}
                           className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-                          title="Open folder to browse or save individual files"
+                          title={t('common.open')}
                         >
                           {loadingFolderName === file.name ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
                             <FolderOpen className="w-3.5 h-3.5" />
                           )}
-                          <span>Open</span>
+                          <span>{t('common.open')}</span>
                         </button>
                       )}
 
@@ -1295,7 +1297,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           onClick={() => setPreviewFile(file)}
                           className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                           style={{ color: 'var(--text-secondary)' }}
-                          title="Preview"
+                          title={t('common.preview')}
                         >
                           <Eye className="w-4 h-4" />
                         </button>
@@ -1373,7 +1375,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                             <Link2 className="w-4 h-4" />
                             {hasActiveLink && (
                               <span
-                                className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                                className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
                                 aria-hidden="true"
                               />
                             )}
@@ -1395,7 +1397,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           onClick={() => handleOpenInFinder(file.name)}
                           className="apple-press hidden md:flex w-8 h-8 rounded-lg items-center justify-center transition-colors"
                           style={{ color: 'var(--text-secondary)' }}
-                          title={isWindows || serverInfo?.isWindows ? 'Reveal in Explorer' : 'Reveal in Finder'}
+                          title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
                         >
                           <FolderOpen className="w-4 h-4" />
                         </button>
@@ -1404,7 +1406,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       <button
                         onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                         className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
-                        title={file.isDirectory ? 'Delete folder' : 'Delete file'}
+                        title={t('common.delete')}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -1688,7 +1690,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           <Link2 className="w-4 h-4" />
                           {hasActiveLink && (
                             <span
-                              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                              className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
                               aria-hidden="true"
                             />
                           )}
@@ -1698,7 +1700,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     <button
                       onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
-                      title="Delete"
+                      title={t('common.delete')}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -1863,17 +1865,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   type={showDecryptPass ? 'text' : 'password'}
                   value={decryptPassphrase}
                   onChange={(e) => setDecryptPassphrase(e.target.value)}
-                  placeholder="Enter a passphrase"
-                  aria-label="Decryption passphrase"
+                  placeholder={t('shareDownload.passphrasePlaceholder')}
+                  aria-label={t('shareDownload.passphrasePlaceholder')}
                   autoFocus
                   disabled={isDecrypting}
-                  className="ab-input h-9 text-xs pr-9 w-full"
+                  className="ab-input h-9 text-xs pe-9 w-full"
                 />
                 <button
                   type="button"
                   onClick={() => setShowDecryptPass((p) => !p)}
-                  className="absolute right-2.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                  aria-label={showDecryptPass ? 'Hide passphrase' : 'Show passphrase'}
+                  className="absolute end-2.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                  aria-label={showDecryptPass ? t('shareDownload.hidePassphrase') : t('shareDownload.showPassphrase')}
                 >
                   {showDecryptPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -1922,7 +1924,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   disabled={isDecrypting}
                   className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1933,9 +1935,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   <span>
                     {isDecrypting
                       ? decryptStage === 'decrypting'
-                        ? 'Decrypting file...'
-                        : 'Downloading...'
-                      : 'Unlock & Save'}
+                        ? t('shareDownload.decrypting')
+                        : t('shareDownload.downloadingEncrypted')
+                      : t('encryptedMenu.decryptDownload')}
                   </span>
                 </button>
               </div>
@@ -2023,7 +2025,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 disabled={isSavingFolder}
                 className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
@@ -2032,7 +2034,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 className="ab-btn ab-btn-primary h-9 px-4 text-xs"
               >
                 {isSavingFolder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                <span>{isSavingFolder ? 'Saving...' : 'Save Folder'}</span>
+                <span>{isSavingFolder ? t('officeSecurity.saving') : t('common.save')}</span>
               </button>
             </div>
           </form>

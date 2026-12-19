@@ -31,6 +31,7 @@ import {
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
 import { copyToClipboard } from '../utils/clipboard';
+import { useTranslation } from '../i18n';
 
 interface NetworkTroubleshooterModalProps {
   isOpen: boolean;
@@ -74,6 +75,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   onOpenOnTheGo,
   showToast,
 }) => {
+  const { t } = useTranslation();
   const titleId = useId();
   const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() => createInitialProbes());
   const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(null);
@@ -264,15 +266,15 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center transition-colors"
+        className="apple-press absolute top-4 end-4 w-8 h-8 rounded-full flex items-center justify-center transition-colors"
         style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
-        aria-label="Close network diagnostics"
+        aria-label={t('common.close')}
       >
         <X className="w-4 h-4" />
       </button>
 
       {/* Header */}
-      <div className="flex items-start gap-3 pr-10 mb-5">
+      <div className="flex items-start gap-3 pe-10 mb-5">
         <div
           className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
           style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
@@ -287,7 +289,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         >
           <div className="flex items-center gap-2 flex-wrap">
             <h2 id={titleId} className="font-display text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-              Network Diagnostics
+              {t('troubleshooter.title')}
             </h2>
             {!isRunning && (
               <span
@@ -309,8 +311,8 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             )}
           </div>
           <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-            Live probe of browser network, HTTP reachability, host interfaces, and WebSocket session.
-            {durationMs !== null ? ` Completed in ${(durationMs / 1000).toFixed(2)}s.` : ''}
+            {t('troubleshooter.subtitle')}
+            {durationMs !== null ? ` ${t('troubleshooter.completedIn', { seconds: (durationMs / 1000).toFixed(2) })}` : ''}
           </p>
         </div>
       </div>
@@ -325,7 +327,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             className="ab-btn ab-btn-ghost text-xs h-8 px-3"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{isRunning ? 'Running checks...' : 'Re-run Diagnostics'}</span>
+            <span>{isRunning ? t('troubleshooter.runningChecks') : t('troubleshooter.rerun')}</span>
           </button>
 
           {!isConnected && (
@@ -338,7 +340,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
               className="ab-btn ab-btn-primary text-xs h-8 px-3.5"
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{isKicked ? 'Rejoin' : isRoomFull ? 'Retry' : 'Reconnect'}</span>
+              <span>{isKicked ? t('app.rejoin') : isRoomFull ? t('common.retry') : t('troubleshooter.reconnect')}</span>
             </button>
           )}
         </div>
@@ -405,7 +407,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
               Host Unreachable: Quick Checks
             </h3>
           </div>
-          <ul className="text-xs space-y-1.5 list-disc pl-4" style={{ color: 'var(--text-secondary)' }}>
+          <ul className="text-xs space-y-1.5 list-disc ps-4" style={{ color: 'var(--text-secondary)' }}>
             <li>Confirm AirBridge is running on the host computer and listening on port <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>{activeHttpPort}</span>.</li>
             <li>Ensure both devices are connected to the same Wi-Fi network (guest Wi-Fi often blocks peer-to-peer traffic with AP isolation).</li>
             <li>Temporarily pause VPN clients (Tailscale, WireGuard, corporate VPN) that reroute local LAN traffic.</li>
@@ -420,7 +422,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
               <Network className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              <span>Active Host Interfaces ({interfaces.length})</span>
+              <span>{t('troubleshooter.lanAddresses')} ({interfaces.length})</span>
             </h3>
             <span className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
               Port {activeHttpPort}
@@ -488,7 +490,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     ) : (
                       <Copy className="w-3 h-3" aria-hidden="true" />
                     )}
-                    <span>{copiedKey === copyId ? 'Copied' : 'Copy'}</span>
+                    <span>{copiedKey === copyId ? t('common.copied') : t('common.copy')}</span>
                   </button>
                 </div>
               );
@@ -553,7 +555,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     ) : (
                       <Copy className="w-3 h-3" aria-hidden="true" />
                     )}
-                    <span>{copiedKey === cmdKey ? 'Copied' : 'Copy'}</span>
+                    <span>{copiedKey === cmdKey ? t('common.copied') : t('common.copy')}</span>
                   </button>
                 </div>
                 <ScrollableRegion

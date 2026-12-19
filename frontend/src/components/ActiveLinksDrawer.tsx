@@ -7,6 +7,7 @@ import { formatShareCountdown, type ShareLinkRecord } from '../hooks/useShareLin
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverOrigin } from '../utils/serverUrl';
+import { useTranslation } from '../i18n';
 
 interface ActiveLinksDrawerProps {
   isOpen: boolean;
@@ -27,6 +28,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
   onRevokeLink,
   showToast,
 }) => {
+  const { t } = useTranslation();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -61,7 +63,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
     const ok = await copyToClipboard(fullUrl);
     if (ok) {
       setCopiedId(item.id);
-      showToast?.('Share link copied');
+      showToast?.(t('common.copied'));
       setTimeout(() => {
         setCopiedId((curr) => (curr === item.id ? null : curr));
       }, 1600);
@@ -73,7 +75,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
     try {
       const ok = await onRevokeLink(item.id);
       if (ok) {
-        showToast?.(`Revoked share link for ${item.name}`);
+        showToast?.(t('shareLink.revoked'));
       } else {
         showToast?.('Could not revoke share link');
       }
@@ -101,15 +103,15 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
           <motion.aside
             role="dialog"
             aria-modal="true"
-            aria-label="Active share links"
+            aria-label={t('shareLink.activeLinks')}
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={{ type: 'spring', stiffness: 420, damping: 38 }}
-            className="relative z-10 w-full max-w-[380px] sm:w-[400px] h-full flex flex-col justify-between shadow-2xl overflow-hidden"
+            className="relative z-10 w-full max-w-[380px] sm:w-[400px] h-full flex flex-col justify-between shadow-2xl overflow-hidden border-s"
             style={{
               background: 'var(--surface)',
-              borderLeft: '1px solid var(--border)',
+              borderColor: 'var(--border)',
               color: 'var(--text-primary)',
             }}
           >
@@ -121,7 +123,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     className="font-display text-base font-semibold tracking-tight"
                     style={{ color: 'var(--text-primary)' }}
                   >
-                    Active Links ({activeLinks.length})
+                    {t('shareLink.activeLinks')} ({activeLinks.length})
                   </h2>
                   <div className="flex items-center gap-1.5 mt-1">
                     <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
@@ -129,14 +131,14 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                       className="text-xs font-medium"
                       style={{ color: 'var(--status-success-text)' }}
                     >
-                      Live sync
+                      {t('common.active')}
                     </span>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={onClose}
-                  aria-label="Close Active Links drawer"
+                  aria-label={t('common.close')}
                   className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: 'var(--text-secondary)' }}
                 >
@@ -159,7 +161,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     <Link2 className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
                   </div>
                   <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    No active share links
+                    {t('shareLink.noActiveLinks')}
                   </p>
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                     Click the link icon on any file or folder in the vault to configure and create a share link.
@@ -237,12 +239,12 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                             {isCopied ? (
                               <>
                                 <Check className="w-3.5 h-3.5" />
-                                <span>Copied</span>
+                                <span>{t('common.copied')}</span>
                               </>
                             ) : (
                               <>
                                 <Copy className="w-3.5 h-3.5" />
-                                <span>Copy URL</span>
+                                <span>{t('shareLink.copyUrl')}</span>
                               </>
                             )}
                           </button>
@@ -256,7 +258,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                               color: 'var(--text-primary)',
                             }}
                           >
-                            Edit
+                            {t('common.open')}
                           </button>
                           <button
                             type="button"
@@ -265,7 +267,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                             className="apple-press px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors hover:bg-rose-500/10 disabled:opacity-50"
                             style={{ color: 'var(--status-danger-text)' }}
                           >
-                            {isRevoking ? 'Revoking…' : 'Revoke'}
+                            {isRevoking ? t('common.loading') : t('shareLink.revokeLink')}
                           </button>
                         </div>
                       </div>

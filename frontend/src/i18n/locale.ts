@@ -1,0 +1,262 @@
+import { CATALOGS } from './catalogs.ts';
+import type {
+  LanguagePreference,
+  LocaleMetadata,
+  PluralForms,
+  SupportedLocale,
+  TextDirection,
+  TranslationKey,
+  TranslationParams,
+} from './types.ts';
+
+export const SUPPORTED_LOCALES: readonly SupportedLocale[] = [
+  'en',
+  'es',
+  'fr',
+  'de',
+  'zh-Hans',
+  'ja',
+  'hi',
+  'ar',
+] as const;
+
+export const LOCALE_METADATA: readonly LocaleMetadata[] = [
+  { code: 'en', nativeName: 'English', englishName: 'English', dir: 'ltr' },
+  { code: 'es', nativeName: 'Español', englishName: 'Spanish', dir: 'ltr' },
+  { code: 'fr', nativeName: 'Français', englishName: 'French', dir: 'ltr' },
+  { code: 'de', nativeName: 'Deutsch', englishName: 'German', dir: 'ltr' },
+  { code: 'zh-Hans', nativeName: '简体中文', englishName: 'Chinese (Simplified)', dir: 'ltr' },
+  { code: 'ja', nativeName: '日本語', englishName: 'Japanese', dir: 'ltr' },
+  { code: 'hi', nativeName: 'हिन्दी', englishName: 'Hindi', dir: 'ltr' },
+  { code: 'ar', nativeName: 'العربية', englishName: 'Arabic', dir: 'rtl' },
+] as const;
+
+export const RTL_LOCALES: ReadonlySet<SupportedLocale> = new Set(['ar']);
+
+const SUPPORTED_LOCALE_LOOKUP: ReadonlyMap<string, SupportedLocale> = new Map(
+  SUPPORTED_LOCALES.map((code) => [code.toLowerCase(), code])
+);
+
+export function isSupportedLocale(value: unknown): value is SupportedLocale {
+  return typeof value === 'string' && SUPPORTED_LOCALE_LOOKUP.has(value.toLowerCase());
+}
+
+export function normalizeLanguagePreference(value: unknown): LanguagePreference {
+  if (value === 'auto') return 'auto';
+  if (typeof value === 'string') {
+    const matched = SUPPORTED_LOCALE_LOOKUP.get(value.trim().toLowerCase());
+    if (matched) return matched;
+  }
+  return 'auto';
+}
+
+export function matchLocaleTag(tag: string): SupportedLocale | null {
+  if (!tag || typeof tag !== 'string') return null;
+  const normalized = tag.trim().replace(/_/g, '-').toLowerCase();
+  if (!normalized) return null;
+
+  const exact = SUPPORTED_LOCALE_LOOKUP.get(normalized);
+  if (exact) return exact;
+
+  // Map Simplified Chinese tags (zh, zh-CN, zh-SG, zh-Hans-CN, etc.) to zh-Hans
+  if (
+    normalized === 'zh' ||
+    normalized.startsWith('zh-hans') ||
+    normalized === 'zh-cn' ||
+    normalized === 'zh-sg'
+  ) {
+    return 'zh-Hans';
+  }
+
+  // BCP-47 base-language fallback (e.g. es-MX -> es, fr-CA -> fr, ar-SA -> ar)
+  const base = normalized.split('-')[0];
+  if (base === 'zh') {
+    return 'zh-Hans';
+  }
+  return SUPPORTED_LOCALE_LOOKUP.get(base) ?? null;
+}
+
+export function matchBrowserLocale(languages?: readonly string[] | null): SupportedLocale {
+  if (languages && languages.length > 0) {
+    for (const lang of languages) {
+      const matched = matchLocaleTag(lang);
+      if (matched) return matched;
+    }
+  }
+  return 'en';
+}
+
+export function getBrowserLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return ['en'];
+  if (Array.isArray(navigator.languages) && navigator.languages.length > 0) {
+    return navigator.languages;
+  }
+  if (typeof navigator.language === 'string' && navigator.language) {
+    return [navigator.language];
+  }
+  return ['en'];
+}
+
+export function getSavedLanguagePreference(): LanguagePreference {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return 'auto';
+  }
+  try {
+    const raw = window.localStorage.getItem('airbridge_ui_prefs');
+    if (!raw) return 'auto';
+    const parsed = JSON.parse(raw) as { language?: unknown } | null;
+    return normalizeLanguagePreference(parsed?.language);
+  } catch {
+    return 'auto';
+  }
+}
+
+export function resolveLocale(
+  preference: LanguagePreference,
+  browserLanguages?: readonly string[] | null
+): SupportedLocale {
+  if (preference !== 'auto' && isSupportedLocale(preference)) {
+    return preference;
+  }
+  return matchBrowserLocale(browserLanguages ?? getBrowserLanguages());
+}
+
+export function getLocaleDirection(locale: SupportedLocale): TextDirection {
+  return RTL_LOCALES.has(locale) ? 'rtl' : 'ltr';
+}
+
+export function getLocaleMetadata(locale: SupportedLocale): LocaleMetadata {
+  return LOCALE_METADATA.find((item) => item.code === locale) ?? LOCALE_METADATA[0];
+}
+
+export function interpolate(template: string, params?: TranslationParams): string {
+  if (!params) return template;
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, token: string) => {
+    const value = params[token];
+    return value === undefined || value === null ? match : String(value);
+  });
+}
+
+export function translate(
+  locale: SupportedLocale,
+  key: TranslationKey,
+  params?: TranslationParams
+): string {
+  const catalog = CATALOGS[locale] ?? CATALOGS.en;
+  const raw = catalog[key] ?? CATALOGS.en[key] ?? key;
+  return interpolate(raw, params);
+}
+
+export function formatNumber(
+  locale: SupportedLocale,
+  value: number,
+  options?: Intl.NumberFormatOptions
+): string {
+  try {
+    return new Intl.NumberFormat(locale, options).format(value);
+  } catch {
+    return String(value);
+  }
+}
+
+export function selectPlural(
+  locale: SupportedLocale,
+  count: number,
+  forms: PluralForms
+): string {
+  try {
+    const rule = new Intl.PluralRules(locale).select(count);
+    const chosen = forms[rule] ?? forms.other;
+    return interpolate(chosen, { count: formatNumber(locale, count) });
+  } catch {
+    const chosen = count === 1 ? forms.one : forms.other;
+    return interpolate(chosen, { count });
+  }
+}
+
+export function formatDurationLocalized(
+  locale: SupportedLocale,
+  totalSeconds: number
+): string {
+  const safeSeconds = Math.max(0, Math.round(totalSeconds));
+  const formatUnit = (val: number, unit: 'second' | 'minute' | 'hour') => {
+    try {
+      return new Intl.NumberFormat(locale, {
+        style: 'unit',
+        unit,
+        unitDisplay: 'narrow',
+      }).format(val);
+    } catch {
+      const suffix = unit === 'hour' ? 'h' : unit === 'minute' ? 'm' : 's';
+      return `${val}${suffix}`;
+    }
+  };
+
+  if (safeSeconds < 60) {
+    return formatUnit(safeSeconds, 'second');
+  }
+  const totalMinutes = Math.floor(safeSeconds / 60);
+  if (totalMinutes < 60) {
+    const remSecs = safeSeconds % 60;
+    return remSecs > 0
+      ? `${formatUnit(totalMinutes, 'minute')} ${formatUnit(remSecs, 'second')}`
+      : formatUnit(totalMinutes, 'minute');
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const remMins = totalMinutes % 60;
+  return remMins > 0
+    ? `${formatUnit(hours, 'hour')} ${formatUnit(remMins, 'minute')}`
+    : formatUnit(hours, 'hour');
+}
+
+const PREFLIGHT_ERROR_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
+  PREFLIGHT_RENAME_NOT_STRING: 'preflight.error.PREFLIGHT_RENAME_NOT_STRING',
+  PREFLIGHT_RENAME_EMPTY: 'preflight.error.PREFLIGHT_RENAME_EMPTY',
+  PREFLIGHT_RENAME_INVALID: 'preflight.error.PREFLIGHT_RENAME_INVALID',
+  PREFLIGHT_RENAME_CONTROL_CHARS: 'preflight.error.PREFLIGHT_RENAME_CONTROL_CHARS',
+  PREFLIGHT_RENAME_BACKSLASH: 'preflight.error.PREFLIGHT_RENAME_BACKSLASH',
+  PREFLIGHT_RENAME_INVALID_PATH: 'preflight.error.PREFLIGHT_RENAME_INVALID_PATH',
+  PREFLIGHT_RENAME_HIDDEN_NAME: 'preflight.error.PREFLIGHT_RENAME_HIDDEN_NAME',
+  PREFLIGHT_RENAME_TRAILING_DOT_OR_SPACE: 'preflight.error.PREFLIGHT_RENAME_TRAILING_DOT_OR_SPACE',
+  PREFLIGHT_RENAME_HIDDEN_SEGMENT: 'preflight.error.PREFLIGHT_RENAME_HIDDEN_SEGMENT',
+  PREFLIGHT_RENAME_INVALID_SEGMENT: 'preflight.error.PREFLIGHT_RENAME_INVALID_SEGMENT',
+  PREFLIGHT_RENAME_RESERVED_NAME: 'preflight.error.PREFLIGHT_RENAME_RESERVED_NAME',
+  PREFLIGHT_DESTINATION_REQUIRED: 'preflight.error.PREFLIGHT_DESTINATION_REQUIRED',
+  PREFLIGHT_DESTINATION_INVALID: 'preflight.error.PREFLIGHT_DESTINATION_INVALID',
+  PREFLIGHT_DESTINATION_HIDDEN: 'preflight.error.PREFLIGHT_DESTINATION_HIDDEN',
+  PREFLIGHT_DESTINATION_UNWRITABLE: 'preflight.error.PREFLIGHT_DESTINATION_UNWRITABLE',
+  PREFLIGHT_MANIFEST_EMPTY: 'preflight.error.PREFLIGHT_MANIFEST_EMPTY',
+  PREFLIGHT_MANIFEST_TOO_MANY_FILES: 'preflight.error.PREFLIGHT_MANIFEST_TOO_MANY_FILES',
+  PREFLIGHT_SAVE_DIR_UNAVAILABLE: 'preflight.error.PREFLIGHT_SAVE_DIR_UNAVAILABLE',
+  PREFLIGHT_INVALID_MANIFEST_ENTRY: 'preflight.error.PREFLIGHT_INVALID_MANIFEST_ENTRY',
+  PREFLIGHT_INVALID_OR_HIDDEN_PATH: 'preflight.error.PREFLIGHT_INVALID_OR_HIDDEN_PATH',
+  PREFLIGHT_PATH_TRAVERSAL: 'preflight.error.PREFLIGHT_PATH_TRAVERSAL',
+  PREFLIGHT_SYMLINK_NOT_ALLOWED: 'preflight.error.PREFLIGHT_SYMLINK_NOT_ALLOWED',
+  PREFLIGHT_DESTINATION_INSPECT_FAILED: 'preflight.error.PREFLIGHT_DESTINATION_INSPECT_FAILED',
+  PREFLIGHT_SESSION_NOT_FOUND: 'preflight.error.PREFLIGHT_SESSION_NOT_FOUND',
+  PREFLIGHT_SESSION_EXPIRED: 'preflight.error.PREFLIGHT_SESSION_EXPIRED',
+  PREFLIGHT_SESSION_ALREADY_RESOLVED: 'preflight.error.PREFLIGHT_SESSION_ALREADY_RESOLVED',
+  PREFLIGHT_INVALID_CONFLICT_ACTION: 'preflight.error.PREFLIGHT_INVALID_CONFLICT_ACTION',
+  PREFLIGHT_SESSION_FORBIDDEN: 'preflight.error.PREFLIGHT_SESSION_FORBIDDEN',
+  PREFLIGHT_TRANSFER_DECLINED: 'preflight.error.PREFLIGHT_TRANSFER_DECLINED',
+  PREFLIGHT_TRANSFER_TIMED_OUT: 'preflight.error.PREFLIGHT_TRANSFER_TIMED_OUT',
+  PREFLIGHT_TOKEN_INVALID_OR_EXPIRED: 'preflight.error.PREFLIGHT_TOKEN_INVALID_OR_EXPIRED',
+  PREFLIGHT_APPROVAL_REQUIRED: 'preflight.error.PREFLIGHT_APPROVAL_REQUIRED',
+  PREFLIGHT_TOKEN_EXPIRED: 'preflight.error.PREFLIGHT_TOKEN_EXPIRED',
+  PREFLIGHT_TOKEN_FORBIDDEN: 'preflight.error.PREFLIGHT_TOKEN_FORBIDDEN',
+  PREFLIGHT_HOST_ONLY_DECISION: 'preflight.error.PREFLIGHT_HOST_ONLY_DECISION',
+};
+
+export function translatePreflightError(
+  locale: SupportedLocale,
+  errorCode?: string | null,
+  fallbackMessage?: string | null
+): string {
+  if (errorCode && errorCode in PREFLIGHT_ERROR_KEY_MAP) {
+    return translate(locale, PREFLIGHT_ERROR_KEY_MAP[errorCode]);
+  }
+  if (fallbackMessage && fallbackMessage.trim()) {
+    return fallbackMessage;
+  }
+  return translate(locale, 'preflight.error.UNKNOWN');
+}

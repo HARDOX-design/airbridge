@@ -1,6 +1,7 @@
 import React, { useId, useRef } from 'react';
 import { Trash2, AlertTriangle, X, Folder, FileText, MessageSquare } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { useTranslation } from '../i18n';
 
 export interface ConfirmModalProps {
   isOpen: boolean;
@@ -21,12 +22,15 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   message,
   itemName,
   itemType = 'general',
-  confirmLabel = 'Delete',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   isDestructive = true,
   onConfirm,
   onClose,
 }) => {
+  const { t } = useTranslation();
+  const resolvedConfirmLabel = confirmLabel ?? t('confirmModal.defaultConfirm');
+  const resolvedCancelLabel = cancelLabel ?? t('confirmModal.defaultCancel');
   const titleId = useId();
   const descriptionId = useId();
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -50,8 +54,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-5 right-5 p-2 rounded-full text-[#64748B] hover:text-[#0F1115] dark:text-[#94A3B8] dark:hover:text-white bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] transition-colors"
-        aria-label="Close dialog"
+        className="apple-press absolute top-5 end-5 p-2 rounded-full text-[#64748B] hover:text-[#0F1115] dark:text-[#94A3B8] dark:hover:text-white bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] transition-colors"
+        aria-label={t('accessibleModal.closeDialog')}
       >
         <X className="w-4 h-4" />
       </button>
@@ -70,7 +74,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 )}
               </div>
 
-              <div className="min-w-0 pr-4">
+              <div className="min-w-0 pe-4">
                 <span className={`text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full inline-block mb-1.5 ${
                   isDestructive 
                     ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20' 
@@ -116,7 +120,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 onClick={onClose}
                 className="bento-btn-secondary px-4 py-2.5 text-xs"
               >
-                {cancelLabel}
+                {resolvedCancelLabel}
               </button>
 
               <button
@@ -131,7 +135,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                     : 'bento-btn-primary'
                 }`}
               >
-                {confirmLabel}
+                {resolvedConfirmLabel}
               </button>
             </div>
     </AccessibleModal>

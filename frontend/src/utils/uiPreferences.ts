@@ -1,3 +1,5 @@
+import type { LanguagePreference } from '../i18n/types.ts';
+
 export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 export type AccentPreset = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
 
@@ -6,6 +8,7 @@ export interface UiPreferences {
   confettiEnabled: boolean;
   soundEnabled: boolean;
   compactStage: boolean;
+  language: LanguagePreference;
 }
 
 export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; darkHex: string; soft: string }> = {

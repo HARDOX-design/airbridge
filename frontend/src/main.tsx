@@ -4,6 +4,7 @@ import './index.css'
 import App from './App.tsx'
 import { ExtensionHostGate } from './components/ExtensionHostGate.tsx'
 import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
+import { I18nProvider } from './i18n/I18nProvider.tsx'
 
 const dashboard = window.location.protocol === 'chrome-extension:'
   ? <ExtensionHostGate><App /></ExtensionHostGate>
@@ -11,8 +12,10 @@ const dashboard = window.location.protocol === 'chrome-extension:'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <LiveAnnouncerProvider>
-      {dashboard}
-    </LiveAnnouncerProvider>
+    <I18nProvider>
+      <LiveAnnouncerProvider>
+        {dashboard}
+      </LiveAnnouncerProvider>
+    </I18nProvider>
   </StrictMode>,
 )

@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Upload, ShieldCheck } from 'lucide-react';
+import { useTranslation } from '../i18n';
 
 interface DragDropPortalProps {
   isDragging: boolean;
@@ -8,6 +9,8 @@ interface DragDropPortalProps {
 }
 
 export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targetCount = 0 }) => {
+  const { t } = useTranslation();
+
   return (
     <AnimatePresence>
       {isDragging && (
@@ -55,14 +58,14 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
                 style={{ background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--border)' }}
               >
                 <ShieldCheck className="w-3 h-3" />
-                <span>Private → {targetCount} peer{targetCount > 1 ? 's' : ''}</span>
+                <span>{t('fileTransfer.selectedCount', { count: targetCount })}</span>
               </div>
             )}
             <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {targetCount > 0 ? 'Release to stage for selected peers' : 'Release to add to queue'}
+              {t('fileTransfer.dragOverlayTitle')}
             </h2>
             <p className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
-              Direct LAN · folder trees preserved · unlimited size
+              {t('fileTransfer.dragOverlaySubtitle')}
             </p>
           </div>
         </motion.div>

@@ -370,4 +370,48 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       manager.dispose();
     }
   });
+
+  it('returns stable errorCode fields alongside English error strings for localization', async () => {
+    const { validatePreflightRename, validateSessionDestinationOverride, PREFLIGHT_ERROR_CODES } = require('../lib/uploadPreflight');
+
+    const emptyRename = validatePreflightRename('report.pdf', '   ');
+    assert.equal(emptyRename.ok, false);
+    assert.equal(emptyRename.errorCode, PREFLIGHT_ERROR_CODES.RENAME_EMPTY);
+    assert.equal(emptyRename.error, 'Filename cannot be empty');
+
+    const backslashRename = validatePreflightRename('report.pdf', 'dir\\file.pdf');
+    assert.equal(backslashRename.ok, false);
+    assert.equal(backslashRename.errorCode, PREFLIGHT_ERROR_CODES.RENAME_BACKSLASH);
+
+    const reservedRename = validatePreflightRename('report.pdf', 'CON.txt');
+    assert.equal(reservedRename.ok, false);
+    assert.equal(reservedRename.errorCode, PREFLIGHT_ERROR_CODES.RENAME_RESERVED_NAME);
+
+    const hiddenDest = await validateSessionDestinationOverride('/tmp/.secret-folder');
+    assert.equal(hiddenDest.ok, false);
+    assert.equal(hiddenDest.errorCode, PREFLIGHT_ERROR_CODES.DESTINATION_HIDDEN);
+
+    const manager = createUploadPreflightManager({ pendingTimeoutMs: 120 });
+    try {
+      const emptyManifest = await manager.createPreflightSession({
+        files: [],
+        destinationDir: TEST_ROOT_DIR,
+      });
+      assert.equal(emptyManifest.ok, false);
+      assert.equal(emptyManifest.errorCode, PREFLIGHT_ERROR_CODES.MANIFEST_EMPTY);
+
+      const missingSession = await manager.resolvePreflightSession({
+        sessionId: 'nonexistent-session',
+        approved: true,
+      });
+      assert.equal(missingSession.ok, false);
+      assert.equal(missingSession.errorCode, PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND);
+
+      const badToken = manager.verifyTransferToken('bad-token', null, { required: true });
+      assert.equal(badToken.ok, false);
+      assert.equal(badToken.errorCode, PREFLIGHT_ERROR_CODES.TOKEN_INVALID_OR_EXPIRED);
+    } finally {
+      manager.dispose();
+    }
+  });
 });

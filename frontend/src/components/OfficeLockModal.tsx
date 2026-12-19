@@ -5,6 +5,7 @@ import { Loader2, Users, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
 import { useAnnouncer } from '../hooks/useAnnouncer';
+import { useTranslation } from '../i18n';
 
 interface OfficeLockModalProps {
   isOpen: boolean;
@@ -21,6 +22,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   showToast,
   serverInfo,
 }) => {
+  const { t } = useTranslation();
   const titleId = useId();
   const pinInputRef = useRef<HTMLInputElement | null>(null);
   const [pinInput, setPinInput] = useState('');
@@ -69,7 +71,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
           const data = await res.json();
           if (data.approved && isMounted) {
             setIsWaitingApproval(false);
-            showToast('Host Approved Access! Workspace Unlocked');
+            showToast(t('officeLock.hostApproved'));
             window.location.reload();
           }
         }
@@ -80,13 +82,13 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
       isMounted = false;
       clearInterval(interval);
     };
-  }, [isOpen, isWaitingApproval, isConnected, showToast]);
+  }, [isOpen, isWaitingApproval, isConnected, showToast, t]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = pinInput.trim();
     if (!clean) {
-      reportError('Please enter the 4-digit Room PIN');
+      reportError(t('officeLock.enterPinError'));
       return;
     }
 
@@ -100,14 +102,14 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
         setErrorMsg('');
       } else if (result === true || (typeof result === 'object' && result.success)) {
         setIsWaitingApproval(false);
-        showToast('Office Room Access Granted');
+        showToast(t('officeLock.accessGranted'));
         setPinInput('');
       } else {
-        const msg = typeof result === 'object' && result.message ? result.message : 'Invalid PIN. Check the code on the host screen.';
+        const msg = typeof result === 'object' && result.message ? result.message : t('officeLock.invalidPinError');
         reportError(msg);
       }
     } catch {
-      reportError('Failed to verify PIN. Check connection.');
+      reportError(t('officeLock.verifyFailedError'));
     } finally {
       setIsVerifying(false);
     }
@@ -135,27 +137,27 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                   <div className="w-14 h-14 rounded-2xl bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center">
                     <Users className="w-7 h-7" />
                   </div>
-                  <div className="absolute -bottom-1 -right-1 bg-white dark:bg-[#12151C] p-1 rounded-full">
+                  <div className="absolute -bottom-1 -end-1 bg-white dark:bg-[#12151C] p-1 rounded-full">
                     <Loader2 className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] animate-spin" />
                   </div>
                 </div>
 
                 <div>
                   <h3 id={titleId} className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
-                    Waiting for Host Approval
+                    {t('officeLock.waitingTitle')}
                   </h3>
                   <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1.5 leading-relaxed">
-                    PIN verified. A connection request was sent to the host computer for approval.
+                    {t('officeLock.waitingDesc')}
                   </p>
                 </div>
 
-                <div className="w-full p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] text-left">
+                <div className="w-full p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] text-start">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-ab-textSecondary">Your Device:</span>
+                    <span className="text-ab-textSecondary">{t('officeLock.yourDevice')}</span>
                     <span className="font-semibold text-[#0F172A] dark:text-white">{getDeviceName()}</span>
                   </div>
                   <div className="flex items-center justify-between text-[10px] text-ab-textSecondary mt-1">
-                    <span>Device ID:</span>
+                    <span>{t('officeLock.deviceId')}</span>
                     <span className="font-mono">{getDeviceId()}</span>
                   </div>
                 </div>
@@ -164,8 +166,8 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                   onClick={() => setIsWaitingApproval(false)}
                   className="apple-press flex items-center justify-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white transition-colors pt-2"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Re-enter PIN</span>
+                  <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+                  <span>{t('officeLock.backToPin')}</span>
                 </button>
               </div>
             ) : (
@@ -178,10 +180,10 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
 
                   <div>
                     <h3 id={titleId} className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
-                      Office Room Protected
+                      {t('officeLock.title')}
                     </h3>
                     <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
-                      Enter the 4-digit Room PIN shown on the host computer or scan the pairing QR code.
+                      {t('officeLock.subtitle')}
                     </p>
                   </div>
                 </div>
@@ -190,7 +192,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 <form onSubmit={handleSubmit} className="mt-5 space-y-4">
                   <div>
                     <div className="relative flex items-center">
-                      <div className="absolute left-3.5 text-[#64748B] dark:text-[#94A3B8] pointer-events-none">
+                      <div className="absolute start-3.5 text-[#64748B] dark:text-[#94A3B8] pointer-events-none">
                         <M3KeyIcon className="w-4 h-4" aria-hidden="true" />
                       </div>
                       <input
@@ -204,12 +206,12 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                           setPinInput(e.target.value.replace(/[^0-9]/g, ''));
                           if (errorMsg) setErrorMsg('');
                         }}
-                        placeholder="Enter 4-Digit PIN"
-                        aria-label="4-digit Office Room PIN"
+                        placeholder={t('officeLock.pinPlaceholder')}
+                        aria-label={t('officeLock.pinLabel')}
                         aria-invalid={Boolean(errorMsg)}
                         aria-describedby={errorMsg ? pinErrorId : undefined}
                         autoFocus
-                        className="bento-input pl-10 pr-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
+                        className="bento-input ps-10 pe-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
                       />
                     </div>
 
@@ -225,7 +227,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                     disabled={isVerifying || !pinInput}
                     className="bento-btn-primary w-full py-3 text-xs shadow-md"
                   >
-                    {isVerifying ? 'Verifying PIN...' : 'Unlock Workspace'}
+                    {isVerifying ? t('officeLock.verifying') : t('officeLock.unlockButton')}
                   </button>
                 </form>
               </>
@@ -233,7 +235,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
 
             <div className="mt-4 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">
               <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                Protected local LAN connection. No internet cloud transfer.
+                {t('officeLock.approvalHint')}
               </p>
             </div>
     </AccessibleModal>

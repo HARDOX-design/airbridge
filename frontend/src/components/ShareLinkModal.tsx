@@ -9,6 +9,7 @@ import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { useTranslation } from '../i18n';
 
 export interface ShareLinkTarget {
   relPath: string;
@@ -51,6 +52,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   serverInfo,
   showToast,
 }) => {
+  const { t } = useTranslation();
   const titleId = useId();
   const hasHttps = Boolean(serverInfo?.httpsPort);
 
@@ -502,7 +504,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const totalBundleSize = sendItems.reduce((sum, item) => sum + (item.size || 0), 0);
   const pendingRequests = link?.pendingRequests || [];
 
-  const modalTitle = isReceiveMode ? 'Receive via Link' : 'Share via Link';
+  const modalTitle = isReceiveMode ? t('shareLink.receiveTitle') : t('shareLink.title');
   const modalSubtitle = isReceiveMode
     ? 'Isolated guest dropbox · Uploads save into vault · Guest cannot see vault files'
     : sendItems.length > 1
@@ -553,7 +555,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close modal"
+          aria-label={t('common.close')}
           className="apple-press w-7 h-7 rounded-lg bg-black/[0.05] dark:bg-white/[0.05] hover:bg-black/[0.1] dark:hover:bg-white/[0.1] flex items-center justify-center shrink-0 transition-colors"
           style={{ color: 'var(--text-secondary)' }}
         >
@@ -646,12 +648,12 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       {copied ? (
                         <>
                           <Check className="w-3.5 h-3.5" />
-                          <span>Copied</span>
+                          <span>{t('common.copied')}</span>
                         </>
                       ) : (
                         <>
                           <Copy className="w-3.5 h-3.5" />
-                          <span>Copy</span>
+                          <span>{t('common.copy')}</span>
                         </>
                       )}
                     </button>
@@ -694,7 +696,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     style={{ color: 'var(--status-danger-text)' }}
                   >
                     <RotateCw className="w-3 h-3" />
-                    <span>Retry</span>
+                    <span>{t('common.retry')}</span>
                   </button>
                 </div>
               )}
@@ -722,7 +724,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 {/* Setting 1: Expires in */}
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    Expires in
+                    {t('shareLink.expiry')}
                   </span>
                   <div
                     className="inline-flex items-center p-0.5 rounded-lg"
@@ -756,13 +758,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      Require 4-digit PIN
+                      {t('shareLink.requirePin')}
                     </span>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={requirePin}
-                      aria-label="Require 4-digit PIN"
+                      aria-label={t('shareLink.requirePin')}
                       disabled={isBusy}
                       onClick={() => void applySettings({ expiresIn, requirePin: !requirePin, singleUse, autoAccept })}
                       className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
@@ -771,7 +773,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     >
                       <span
                         className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          requirePin ? 'translate-x-4' : 'translate-x-0'
+                          requirePin ? 'translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
                         }`}
                       />
                     </button>
@@ -825,13 +827,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 {/* Setting 3: Single-use */}
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {isReceiveMode ? 'Single-use upload' : 'Single-use download'}
+                    {t('shareLink.singleUse')}
                   </span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={singleUse}
-                    aria-label={isReceiveMode ? 'Single-use upload' : 'Single-use download'}
+                    aria-label={t('shareLink.singleUse')}
                     disabled={isBusy}
                     onClick={() => void applySettings({ expiresIn, requirePin, singleUse: !singleUse, autoAccept })}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
@@ -840,7 +842,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   >
                     <span
                       className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                        singleUse ? 'translate-x-4' : 'translate-x-0'
+                        singleUse ? 'translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
                       }`}
                     />
                   </button>
@@ -849,13 +851,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 {/* Setting 4: Auto Accept */}
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    Auto Accept
+                    {t('shareLink.autoAccept')}
                   </span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={autoAccept}
-                    aria-label="Auto Accept"
+                    aria-label={t('shareLink.autoAccept')}
                     disabled={isBusy}
                     onClick={() => void applySettings({ expiresIn, requirePin, singleUse, autoAccept: !autoAccept })}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
@@ -864,7 +866,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   >
                     <span
                       className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                        autoAccept ? 'translate-x-4' : 'translate-x-0'
+                        autoAccept ? 'translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
                       }`}
                     />
                   </button>
@@ -880,12 +882,12 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     {isCreating ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Creating Share Link...</span>
+                        <span>{t('shareLink.generating')}</span>
                       </>
                     ) : (
                       <>
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>Create Share Link</span>
+                        <span>{t('shareLink.generate')}</span>
                       </>
                     )}
                   </button>
@@ -897,7 +899,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
         {/* Right Column: Live Incoming Requests Queue */}
         <div
-          className="md:col-span-6 p-6 flex flex-col justify-between gap-4 border-t md:border-t-0 md:border-l"
+          className="md:col-span-6 p-6 flex flex-col justify-between gap-4 border-t md:border-t-0 md:border-s"
           style={{ borderColor: 'var(--border)' }}
         >
           <div className="space-y-3.5">
@@ -921,7 +923,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             </div>
 
             {pendingRequests.length > 0 ? (
-              <div className="space-y-3 max-h-[280px] overflow-y-auto pr-0.5">
+              <div className="space-y-3 max-h-[280px] overflow-y-auto pe-0.5">
                 {pendingRequests.map((reqItem) => {
                   const busy = decidingRequestId === reqItem.id;
                   return (
@@ -948,7 +950,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                           onClick={() => void handleRequestDecision(reqItem.id, 'accept')}
                           className="apple-press flex-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50"
                         >
-                          Accept
+                          {t('officeSecurity.approve')}
                         </button>
                         <button
                           type="button"
@@ -956,7 +958,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                           onClick={() => void handleRequestDecision(reqItem.id, 'decline')}
                           className="apple-press flex-1 rounded-lg border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 px-3 py-1.5 text-xs font-medium text-ab-statusDanger transition-colors disabled:opacity-50"
                         >
-                          Decline
+                          {t('incomingTransfer.decline')}
                         </button>
                       </div>
                     </div>
@@ -1014,11 +1016,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             onClick={() => void handleRevoke()}
             className="apple-press px-3.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-ab-statusDanger hover:bg-rose-500/20 text-xs font-medium transition-colors disabled:opacity-40"
           >
-            {isRevoking ? 'Revoking…' : 'Revoke Link'}
+            {isRevoking ? t('common.loading') : t('shareLink.revokeLink')}
           </button>
         ) : (
           <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-            No link created yet
+            {t('shareLink.noActiveLinks')}
           </span>
         )}
         <button
@@ -1027,7 +1029,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           className="apple-press px-4 py-1.5 rounded-lg bg-black/[0.06] dark:bg-[#232328] hover:bg-black/[0.1] dark:hover:bg-[#2c2c32] text-xs font-medium transition-colors"
           style={{ color: 'var(--text-primary)' }}
         >
-          {link ? 'Done' : 'Cancel'}
+          {link ? t('common.done') : t('common.cancel')}
         </button>
       </div>
     </AccessibleModal>

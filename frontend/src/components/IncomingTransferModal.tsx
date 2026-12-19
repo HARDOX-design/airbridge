@@ -2,6 +2,7 @@ import React, { useState, useId, useRef } from 'react';
 import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { useTranslation } from '../i18n';
 import type {
   IncomingTransferReview,
   PreflightConflictAction,
@@ -13,7 +14,7 @@ interface IncomingTransferModalProps {
   onRespond: (
     sessionId: string,
     decision: TransferReviewDecisionPayload
-  ) => Promise<{ ok: boolean; status?: string; error?: string }>;
+  ) => Promise<{ ok: boolean; status?: string; error?: string; errorCode?: string }>;
 }
 
 function formatBytes(bytes: number): string {
@@ -33,17 +34,17 @@ function isImagePath(filePath: string): boolean {
   return /\.(png|jpe?g|gif|webp|avif|bmp|heic|svg)$/i.test(filePath);
 }
 
-const CONFLICT_OPTIONS: Array<{ value: PreflightConflictAction; label: string }> = [
-  { value: 'keep_both', label: 'Keep Both' },
-  { value: 'replace', label: 'Replace' },
-  { value: 'skip', label: 'Skip' },
-];
-
 export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   session,
   onRespond,
 }) => {
+  const { t, translatePreflightError } = useTranslation();
   const titleId = useId();
+  const conflictOptions: Array<{ value: PreflightConflictAction; label: string }> = [
+    { value: 'keep_both', label: t('incomingTransfer.keepBoth') },
+    { value: 'replace', label: t('incomingTransfer.replace') },
+    { value: 'skip', label: t('incomingTransfer.skip') },
+  ];
   const [isEditingFolder, setIsEditingFolder] = useState(false);
   const [folderOverrideInput, setFolderOverrideInput] = useState(session.defaultDestinationDisplay);
   const [appliedFolderOverride, setAppliedFolderOverride] = useState<string | null>(null);
@@ -125,8 +126,8 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     setErrorMessage('');
     try {
       const result = await onRespond(session.sessionId, { approved: false });
-      if (!result.ok && result.error) {
-        setErrorMessage(result.error);
+      if (!result.ok && (result.errorCode || result.error)) {
+        setErrorMessage(translatePreflightError(result.errorCode, result.error));
       }
     } finally {
       setIsSubmitting(false);
@@ -155,8 +156,8 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
         renames: finalRenames,
         conflictActions,
       });
-      if (!result.ok && result.error) {
-        setErrorMessage(result.error);
+      if (!result.ok && (result.errorCode || result.error)) {
+        setErrorMessage(translatePreflightError(result.errorCode, result.error));
       }
     } finally {
       setIsSubmitting(false);
@@ -181,20 +182,20 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
             id={titleId}
             className="text-base font-semibold tracking-tight text-[#0F1115] dark:text-white truncate"
           >
-            Incoming Transfer from {session.sender}
+            {t('incomingTransfer.title')} · {t('incomingTransfer.fromSender', { sender: session.sender })}
           </h2>
           <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-400">
-            {session.files.length} {session.files.length === 1 ? 'file' : 'files'} · {formatBytes(session.totalBytes)}
+            {t('incomingTransfer.fileCountSummary', { count: session.files.length, size: formatBytes(session.totalBytes) })}
             {session.collisionCount > 0
-              ? ` · ${session.collisionCount} filename ${session.collisionCount === 1 ? 'conflict' : 'conflicts'} detected`
-              : ' · Review required'}
+              ? ` · ${t('incomingTransfer.collisionWarning', { count: session.collisionCount })}`
+              : ''}
           </p>
         </div>
         <button
           type="button"
           onClick={handleDecline}
           disabled={isSubmitting}
-          aria-label="Close modal"
+          aria-label={t('common.close')}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#64748B] dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-zinc-800 hover:text-[#0F1115] dark:hover:text-zinc-200 transition-colors cursor-pointer"
         >
           <X className="h-4 w-4" />
@@ -206,13 +207,13 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-[#475569] dark:text-zinc-400">
-              Save folder for this transfer
+              {t('incomingTransfer.saveDestination')}
             </p>
             {isEditingFolder ? (
               <div className="mt-1.5 flex items-center gap-2">
                 <input
                   type="text"
-                  aria-label="Session destination folder override"
+                  aria-label={t('incomingTransfer.saveDestination')}
                   value={folderOverrideInput}
                   onChange={(e) => setFolderOverrideInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -225,13 +226,13 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                       setFolderOverrideInput(effectiveDisplayFolder);
                     }
                   }}
-                  placeholder="~/Downloads/AirBridge/Design_Review"
+                  placeholder={t('incomingTransfer.destinationPlaceholder')}
                   className="w-full rounded-md bg-white dark:bg-[#0B0B0C] border border-blue-500 px-2.5 py-1 font-mono text-xs text-[#0F1115] dark:text-white ring-2 ring-blue-500/25 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={handleApplyFolderOverride}
-                  aria-label="Apply folder override"
+                  aria-label={t('common.apply')}
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white hover:bg-blue-500 transition-colors cursor-pointer"
                 >
                   <Check className="h-3.5 w-3.5" />
@@ -246,7 +247,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               </div>
             )}
             <p className="mt-1 font-mono text-[11px] text-[#64748B] dark:text-zinc-500 truncate">
-              Default: {session.defaultDestinationDisplay}
+              {session.defaultDestinationDisplay}
             </p>
           </div>
           {!isEditingFolder ? (
@@ -258,7 +259,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               }}
               className="shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/20 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors cursor-pointer"
             >
-              Override folder
+              {t('incomingTransfer.changeDestination')}
             </button>
           ) : (
             <button
@@ -270,7 +271,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               }}
               className="shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#475569] dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
             >
-              Use default
+              {t('common.reset')}
             </button>
           )}
         </div>
@@ -354,8 +355,8 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                   <button
                     type="button"
                     onClick={() => startEditingName(file.relativePath)}
-                    aria-label={`Rename ${displayPath}`}
-                    title="Rename before saving"
+                    aria-label={`${t('incomingTransfer.renameFile')}: ${displayPath}`}
+                    title={t('incomingTransfer.renameFile')}
                     className="flex h-7 w-7 items-center justify-center rounded-lg text-[#64748B] dark:text-zinc-400 hover:bg-black/[0.06] dark:hover:bg-zinc-800 hover:text-[#0F1115] dark:hover:text-zinc-200 transition-colors cursor-pointer"
                   >
                     <Pencil className="h-3.5 w-3.5" />
@@ -365,9 +366,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                     <div
                       className="inline-flex items-center rounded-lg bg-[#F1F5F9] dark:bg-[#0B0B0C] border border-black/10 dark:border-[#242428] p-0.5"
                       role="group"
-                      aria-label={`Conflict action for ${file.relativePath}`}
+                      aria-label={file.relativePath}
                     >
-                      {CONFLICT_OPTIONS.map((opt) => {
+                      {conflictOptions.map((opt) => {
                         const active = action === opt.value;
                         return (
                           <button
@@ -422,7 +423,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           disabled={isSubmitting}
           className="rounded-lg border border-black/15 dark:border-[#242428] bg-transparent px-4 py-2 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/25 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
         >
-          Decline
+          {t('incomingTransfer.decline')}
         </button>
         <button
           type="button"
@@ -431,8 +432,8 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           className="rounded-lg bg-[#0F1115] dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-[#0B0B0C] hover:bg-[#1E293B] dark:hover:bg-zinc-200 transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
         >
           {isSubmitting
-            ? 'Approving...'
-            : `Accept Transfer (${acceptedCount} ${acceptedCount === 1 ? 'file' : 'files'})`}
+            ? t('incomingTransfer.submitting')
+            : t('incomingTransfer.accept', { count: acceptedCount })}
         </button>
       </div>
     </AccessibleModal>

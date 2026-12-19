@@ -9,6 +9,7 @@ import type { RoomSettings } from '../hooks/useWebSocket';
 import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { useTranslation } from '../i18n';
 
 interface SecurityAuditEvent {
   id: string;
@@ -47,6 +48,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   onApproveDevice,
   showToast,
 }) => {
+  const { t, locale } = useTranslation();
   const titleId = useId();
   const [copiedPin, setCopiedPin] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -297,8 +299,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
-        aria-label="Close"
+        className="apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
+        aria-label={t('common.close')}
       >
         <X className="w-4 h-4" />
       </button>
@@ -310,22 +312,22 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         </div>
         <div>
           <h3 id={titleId} className="font-display text-lg font-black tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
-            Office Space Security & Isolation
+            {t('officeSecurity.title')}
           </h3>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                  Restricts file transfer to only approved colleagues on your Wi-Fi.
+                  {t('officeSecurity.subtitle')}
                 </p>
               </div>
             </div>
 
             {/* Main Toggle Card */}
             <ToggleCard
-              title="Office Room Protection"
-              description="Require 4-digit PIN for unauthorized devices on this Wi-Fi"
+              title={t('officeSecurity.enableProtection')}
+              description={t('officeSecurity.enableProtectionDesc')}
               checked={localEnabled}
               onChange={handleToggle}
               activeColor="bg-[#10B981]"
-              ariaLabel="Toggle Office Room Protection"
+              ariaLabel={t('officeSecurity.enableProtection')}
               className="mb-3"
             />
 
@@ -341,17 +343,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       <FolderOpen className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8] shrink-0" />
                       <div>
                         <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
-                          Default Save Folder
+                          {t('header.saveFolder')}
                         </h4>
                         <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                          Destination for incoming transfers (can be overridden per session)
+                          {t('incomingTransfer.destinationPlaceholder')}
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
-                        aria-label="Default save folder path"
+                        aria-label={t('header.saveFolder')}
                         value={defaultFolderInput}
                         onChange={(e) => {
                           setDefaultFolderInput(e.target.value);
@@ -365,7 +367,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         disabled={isSavingDefaultFolder}
                         className="bento-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
                       >
-                        {isSavingDefaultFolder ? 'Saving...' : 'Save'}
+                        {isSavingDefaultFolder ? t('officeSecurity.saving') : t('common.save')}
                       </button>
                     </div>
                     {defaultFolderError && (
@@ -396,10 +398,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
-                      Room People Limit
+                      {t('header.peopleLimit')}
                     </h4>
                     <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      Maximum devices allowed in this room (0 = unlimited)
+                      {t('header.peopleLimitDesc')}
                     </p>
                   </div>
                   <input
@@ -419,7 +421,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {[
-                    { label: 'Unlimited', val: 0 },
+                    { label: t('common.unlimited'), val: 0 },
                     { label: '2', val: 2 },
                     { label: '5', val: 5 },
                     { label: '10', val: 10 },
@@ -460,13 +462,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   className="overflow-hidden px-1 -mx-1 py-0.5"
                 >
                   <ToggleCard
-                    title="Host Approval Whitelist"
-                    description="Colleagues must be manually approved by you before they can view or download files."
+                    title={t('officeSecurity.requireApproval')}
+                    description={t('officeSecurity.requireApprovalDesc')}
                     icon={<Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />}
                     checked={localRequireApproval}
                     onChange={handleToggleRequireApproval}
                     activeColor="bg-[#0071E3]"
-                    ariaLabel="Toggle Host Approval Whitelist"
+                    ariaLabel={t('officeSecurity.requireApproval')}
                     className="mb-3"
                   />
                 </motion.div>
@@ -487,10 +489,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   <div className="p-4 rounded-2xl bg-[#0071E3]/10 dark:bg-[#0071E3]/15 border border-[#0071E3]/30 space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-[#0071E3] dark:text-[#38BDF8]">
-                        Pending Connection Requests ({pendingRequests.length})
-                      </span>
-                      <span className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                        Awaiting Host Approval
+                        {t('officeSecurity.pendingRequests')} ({pendingRequests.length})
                       </span>
                     </div>
                     <div className="space-y-2">
@@ -534,7 +533,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 ) : (
                                   <UserCheck className="w-3.5 h-3.5" />
                                 )}
-                                <span>Accept</span>
+                                <span>{t('officeSecurity.approve')}</span>
                               </button>
                               <button
                                 type="button"
@@ -549,10 +548,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 }}
                                 disabled={approvingId === req.id}
                                 className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-red-500/10 hover:bg-red-500/20 active:scale-95 text-red-600 dark:text-red-400 border border-red-500/20 transition-all duration-150 disabled:opacity-60 cursor-pointer"
-                                title="Deny access"
+                                title={t('officeSecurity.deny')}
                               >
                                 <UserX className="w-3.5 h-3.5" />
-                                <span>Deny</span>
+                                <span>{t('officeSecurity.deny')}</span>
                               </button>
                             </div>
                           </motion.div>
@@ -576,8 +575,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   className="overflow-hidden mb-3"
                 >
                   <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] text-[11px] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-between">
-                    <span>Approved Colleagues:</span>
-                    <span className="font-bold text-[#0F1115] dark:text-white">{approvedDevices.length} devices</span>
+                    <span>{t('officeSecurity.approvedDevices')}:</span>
+                    <span className="font-bold text-[#0F1115] dark:text-white">{approvedDevices.length} {t('common.devices')}</span>
                   </div>
                 </motion.div>
               )}
@@ -597,7 +596,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   <div className="p-4 rounded-2xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.06] space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
-                        Active Room PIN
+                        {t('officeSecurity.currentPin')}
                       </span>
                       <button
                         onClick={handleGenerateNewPin}
@@ -605,7 +604,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         className="apple-press text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline cursor-pointer"
                       >
                         <RefreshCw className={`w-3 h-3 ${isGeneratingPin ? 'animate-spin' : ''}`} />
-                        <span>Generate New</span>
+                        <span>{t('officeSecurity.regeneratePin')}</span>
                       </button>
                     </div>
 
@@ -618,7 +617,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         className="bento-btn-primary px-3.5 py-1.5 rounded-xl text-xs"
                       >
                         {copiedPin ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedPin ? 'Copied' : 'Copy'}</span>
+                        <span>{copiedPin ? t('common.copied') : t('common.copy')}</span>
                       </button>
                     </div>
 
@@ -680,19 +679,19 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline"
                   >
                     <RefreshCw className={`w-3 h-3 ${loadingAudit ? 'animate-spin' : ''}`} />
-                    <span>Refresh</span>
+                    <span>{t('common.refresh')}</span>
                   </button>
                 </div>
 
                 {auditEvents.length === 0 ? (
                   <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04]">
-                    No security blocks or alerts recorded in this session.
+                    {t('officeSecurity.noApprovedDevices')}
                   </p>
                 ) : (
                   <ScrollableRegion
                     role="region"
                     aria-label="Security audit log"
-                    className="max-h-36 overflow-y-auto space-y-1.5 pr-1"
+                    className="max-h-36 overflow-y-auto space-y-1.5 pe-1"
                   >
                     {auditEvents.map((ev) => (
                       <div
@@ -702,7 +701,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono font-semibold text-[#0F1115] dark:text-white">{ev.type}</span>
                           <span className="font-mono text-[#64748B] dark:text-[#94A3B8]">
-                            {ev.ip ? `${ev.ip} · ` : ''}{new Date(ev.timestamp).toLocaleTimeString()}
+                            {ev.ip ? `${ev.ip} · ` : ''}{new Date(ev.timestamp).toLocaleTimeString(locale)}
                           </span>
                         </div>
                         <p className="text-[#475569] dark:text-[#CBD5E1] truncate mt-0.5">{ev.detail}</p>

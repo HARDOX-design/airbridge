@@ -5,6 +5,7 @@ import confetti from 'canvas-confetti';
 import { M3CameraIcon, M3SendIcon } from './M3Icons';
 import { getAuthHeaders } from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
+import { useTranslation } from '../i18n';
 
 interface CameraRapidSnapProps {
   isOpen: boolean;
@@ -21,6 +22,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   showToast,
   confettiEnabled,
 }) => {
+  const { t } = useTranslation();
   const titleId = useId();
   const [photoData, setPhotoData] = useState<string | null>(null);
   const [note, setNote] = useState('');
@@ -95,8 +97,8 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
-        aria-label="Close"
+        className="apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
+        aria-label={t('common.close')}
       >
         <X className="w-4 h-4" />
       </button>
@@ -106,10 +108,10 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
           <M3CameraIcon className="w-7 h-7" />
         </div>
         <h3 id={titleId} className="font-display text-xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
-          Continuity Snap
+          {t('camera.title')}
         </h3>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1">
-                Snap documents, whiteboards, or receipts and beam them straight to your desktop Vault.
+                {t('tools.cameraSnapDesc')}
               </p>
             </div>
 
@@ -133,7 +135,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                   />
                   <button
                     onClick={() => setPhotoData(null)}
-                    className="apple-press absolute top-2 right-2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 backdrop-blur-sm"
+                    className="apple-press absolute top-2 end-2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 backdrop-blur-sm"
                   >
                     <RefreshCw className="w-4 h-4" />
                   </button>
@@ -165,7 +167,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                     ) : (
                       <M3SendIcon className="w-4 h-4" />
                     )}
-                    <span>Beam to Vault</span>
+                    <span>{t('camera.capture')}</span>
                   </button>
                 </div>
               </div>
@@ -176,7 +178,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                   className="apple-press w-24 h-24 rounded-2xl bg-[#F1F5F9] dark:bg-[#181C26] hover:bg-[#E2E8F0] dark:hover:bg-[#1F2430] border border-[#E2E8F0] dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-[#10B981] transition-colors"
                 >
                   <M3CameraIcon className="w-8 h-8" />
-                  <span className="text-[11px] font-semibold">Snap Now</span>
+                  <span className="text-[11px] font-semibold">{t('camera.capture')}</span>
                 </button>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-4 font-medium">
                   Tap to open camera and take picture

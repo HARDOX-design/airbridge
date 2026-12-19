@@ -789,7 +789,10 @@ function createFilesRouter(options) {
       });
 
       if (!result.ok) {
-        return res.status(result.status || 400).json({ error: result.error });
+        return res.status(result.status || 400).json({
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
       }
 
       if (result.status === 'pending' && typeof broadcast === 'function') {
@@ -836,7 +839,10 @@ function createFilesRouter(options) {
               : 15000;
       const result = await uploadPreflightManager.getSessionStatus(sessionId, requester, waitMs);
       if (!result.ok) {
-        return res.status(result.status || 404).json({ error: result.error });
+        return res.status(result.status || 404).json({
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
       }
       return res.json({
         success: true,
@@ -851,7 +857,10 @@ function createFilesRouter(options) {
   // Strictly host-only decision endpoint for pending incoming transfer reviews
   router.post('/upload-preflight/:sessionId/decision', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can approve or decline incoming transfers' });
+      return res.status(403).json({
+        errorCode: 'PREFLIGHT_HOST_ONLY_DECISION',
+        error: 'Only the host machine can approve or decline incoming transfers',
+      });
     }
     try {
       const sessionId = String(req.params.sessionId || '').trim();
@@ -873,7 +882,10 @@ function createFilesRouter(options) {
       });
 
       if (!result.ok) {
-        return res.status(result.status || 400).json({ error: result.error });
+        return res.status(result.status || 400).json({
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
       }
 
       if (typeof broadcast === 'function') {

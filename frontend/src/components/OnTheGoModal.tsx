@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { useTabList } from '../hooks/useTabList';
+import { useTranslation } from '../i18n';
 
 export type OnTheGoTab = 'install' | 'hotspot' | 'usb';
 const ON_THE_GO_TABS: readonly OnTheGoTab[] = ['install', 'hotspot', 'usb'];
@@ -30,6 +31,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   onInstallPwa,
   initialTab = 'install',
 }) => {
+  const { t } = useTranslation();
   const titleId = useId();
   const [activeSubTab, setActiveSubTab] = useState<OnTheGoTab>(initialTab);
 
@@ -61,8 +63,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors"
-        aria-label="Close"
+        className="apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors"
+        aria-label={t('common.close')}
       >
         <X className="w-4 h-4" />
       </button>
@@ -73,10 +75,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
           <Plane className="w-6 h-6" />
         </div>
         <h2 id={titleId} className="font-display text-xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
-          AirBridge "On The Go"
+          {t('onTheGo.title')}
         </h2>
               <p className="text-xs text-ab-textSecondary mt-1">
-                Install as native apps and connect anywhere without home Wi-Fi.
+                {t('onTheGo.subtitle')}
               </p>
             </div>
 
@@ -94,7 +96,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 }`}
               >
                 <Download className="w-3.5 h-3.5" />
-                <span className="font-display">Install Apps</span>
+                <span className="font-display">{t('onTheGo.installTab')}</span>
               </button>
 
               <button
@@ -153,7 +155,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                           className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold ab-btn-success shadow-sm transition-colors"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Install</span>
+                          <span>{t('onTheGo.installButton')}</span>
                         </button>
                       ) : (
                         <span className="text-[11px] font-medium px-2 py-0.5 rounded-full ab-badge-success">
@@ -267,7 +269,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               onClick={onClose}
               className="bento-btn-primary mt-6 w-full py-3 px-4 text-xs sm:text-sm"
             >
-              Got it
+              {t('common.done')}
             </button>
     </AccessibleModal>
   );
