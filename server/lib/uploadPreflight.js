@@ -1,4 +1,3 @@
-const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {
@@ -9,6 +8,7 @@ const {
 const {
   resolveUploadTarget,
   hasHiddenPathSegment,
+  realpathNativeAsync,
   canonicalizeVaultPathAsync,
 } = require('./uploadPaths');
 
@@ -16,8 +16,37 @@ const DEFAULT_PENDING_TIMEOUT_MS = 60 * 1000; // 60 seconds
 const DEFAULT_APPROVED_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const DEFAULT_MAX_SESSIONS = 100;
 const MAX_MANIFEST_FILES = 5000;
+const PREFLIGHT_FS_CONCURRENCY = 16;
 const VALID_CONFLICT_ACTIONS = new Set(['keep_both', 'replace', 'skip']);
 const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  if (items.length === 0) return results;
+  const workerCount = Math.min(concurrency, items.length);
+  let nextIndex = 0;
+  const runners = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIndex;
+      if (idx >= items.length) break;
+      nextIndex = idx + 1;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+async function resolveVaultRealRootAsync(rootDir) {
+  try {
+    return await realpathNativeAsync(rootDir);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+      return null;
+    }
+    throw err;
+  }
+}
 
 function resolvePositiveTimeout(optionVal, envName, fallback) {
   if (Number.isFinite(optionVal) && optionVal > 0) return Math.floor(optionVal);
@@ -264,10 +293,7 @@ function createUploadPreflightManager(options = {}) {
     }
 
     const uploadsRoot = path.resolve(destinationDir);
-    const normalizedFiles = [];
-    const seenPaths = new Set();
-    let totalBytes = 0;
-    let collisionCount = 0;
+    const preparedFiles = [];
 
     for (const rawItem of files) {
       if (!rawItem || typeof rawItem !== 'object') {
@@ -287,38 +313,54 @@ function createUploadPreflightManager(options = {}) {
         return { ok: false, status: 403, error: 'Access denied: Path traversal detected' };
       }
 
-      const canonical = await canonicalizeVaultPathAsync(uploadsRoot, destPath);
-      if (!canonical.ok) {
+      const rawSize = Number(rawItem.size);
+      const size = Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
+
+      preparedFiles.push({
+        cleanRel,
+        destPath,
+        size,
+      });
+    }
+
+    const realRoot = await resolveVaultRealRootAsync(uploadsRoot);
+    const verifiedDirs = new Set();
+    const canonicalResults = await mapWithConcurrency(
+      preparedFiles,
+      PREFLIGHT_FS_CONCURRENCY,
+      (entry) => canonicalizeVaultPathAsync(uploadsRoot, entry.destPath, {
+        realRoot,
+        verifiedDirs,
+      })
+    );
+
+    const normalizedFiles = [];
+    const seenPaths = new Set();
+    let totalBytes = 0;
+    let collisionCount = 0;
+
+    for (let i = 0; i < preparedFiles.length; i++) {
+      const entry = preparedFiles[i];
+      const canonical = canonicalResults[i];
+      if (!canonical || !canonical.ok) {
         return { ok: false, status: 403, error: 'Access denied: symbolic links are not allowed' };
       }
 
       let hasCollision = Boolean(canonical.exists);
-      if (!hasCollision) {
-        try {
-          await fs.promises.access(destPath);
-          hasCollision = true;
-        } catch (err) {
-          if (err && err.code !== 'ENOENT') {
-            return { ok: false, status: 400, error: 'Failed to inspect destination path' };
-          }
-        }
-      }
 
-      const dedupeKey = cleanRel.toLowerCase();
+      const dedupeKey = entry.cleanRel.toLowerCase();
       if (seenPaths.has(dedupeKey)) {
         hasCollision = true;
       }
       seenPaths.add(dedupeKey);
 
-      const rawSize = Number(rawItem.size);
-      const size = Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
-      totalBytes += size;
+      totalBytes += entry.size;
       if (hasCollision) collisionCount++;
 
       normalizedFiles.push({
-        relativePath: cleanRel,
-        name: path.posix.basename(cleanRel),
-        size,
+        relativePath: entry.cleanRel,
+        name: path.posix.basename(entry.cleanRel),
+        size: entry.size,
         hasCollision,
       });
     }
