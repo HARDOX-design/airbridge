@@ -27,6 +27,7 @@ interface ShareLinkModalProps {
   target?: ShareLinkTarget | null;
   config?: ShareLinkModalConfig | null;
   onClose: () => void;
+  onActiveLinkChange?: (linkId: string | null) => void;
   serverInfo?: ServerInfo | null;
   showToast?: (msg: string) => void;
 }
@@ -48,6 +49,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   target = null,
   config = null,
   onClose,
+  onActiveLinkChange,
   serverInfo,
   showToast,
 }) => {
@@ -496,6 +498,16 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setIsRevoking(false);
     }
   };
+
+  const activeModalLinkId = link?.id ?? (resolvedConfig?.mode === 'receive' ? (resolvedConfig.linkId ?? null) : null);
+
+  useEffect(() => {
+    if (!onActiveLinkChange) return;
+    onActiveLinkChange(resolvedConfig ? activeModalLinkId : null);
+    return () => {
+      onActiveLinkChange(null);
+    };
+  }, [resolvedConfig, activeModalLinkId, onActiveLinkChange]);
 
   const isReceiveMode = resolvedConfig?.mode === 'receive';
   const sendItems = resolvedConfig?.mode === 'send' ? resolvedConfig.items : [];

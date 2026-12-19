@@ -2229,4 +2229,91 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       await new Promise((resolve) => mainServer.close(resolve));
     }
   });
+
+  it('includes autoAccept in updated and pin_updated SSE status events', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'AutoAcceptSse.txt'), 'autoAccept sse test');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'AutoAcceptSse.txt', autoAccept: false, requirePin: false }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.autoAccept, false);
+
+      const sse = await new Promise((resolve, reject) => {
+        const req = http.get(
+          `${url}/api/share/${encodeURIComponent(created.token)}/events`,
+          { headers: { Accept: 'text/event-stream', 'x-airbridge-simulated-peer': 'true' } },
+          (res) => {
+            const events = [];
+            let buf = '';
+            const waiters = [];
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              buf += chunk;
+              const blocks = buf.split('\n\n');
+              buf = blocks.pop() || '';
+              for (const block of blocks) {
+                const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
+                if (dataLine) {
+                  const parsed = JSON.parse(dataLine.slice(6));
+                  events.push(parsed);
+                  for (const w of waiters.splice(0)) w(parsed);
+                }
+              }
+            });
+            resolve({
+              waitForEvent: (index) =>
+                events[index]
+                  ? Promise.resolve(events[index])
+                  : new Promise((r) => waiters.push(r)),
+              close: () => req.destroy(),
+            });
+          }
+        );
+        req.on('error', reject);
+      });
+
+      try {
+        // 1. Toggle autoAccept ON -> status: 'updated' with autoAccept: true
+        const updatedPromise = sse.waitForEvent(0);
+        const patchOnRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ autoAccept: true }),
+        });
+        assert.equal(patchOnRes.status, 200);
+        const updatedEv = await updatedPromise;
+        assert.equal(updatedEv.status, 'updated');
+        assert.equal(updatedEv.autoAccept, true);
+
+        // 2. Toggle autoAccept OFF alongside a PIN update -> status: 'pin_updated' with autoAccept: false
+        const pinUpdatedPromise = sse.waitForEvent(1);
+        const patchPinRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ requirePin: true, pin: '4321', autoAccept: false }),
+        });
+        assert.equal(patchPinRes.status, 200);
+        const pinUpdatedEv = await pinUpdatedPromise;
+        assert.equal(pinUpdatedEv.status, 'pin_updated');
+        assert.equal(pinUpdatedEv.requirePin, true);
+        assert.equal(pinUpdatedEv.autoAccept, false);
+      } finally {
+        sse.close();
+      }
+    });
+  });
 });

@@ -203,6 +203,14 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
     })
   );
 
+  await page.route('**/api/share-links', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ links: [] }),
+    })
+  );
+
   await page.routeWebSocket(/\/ws/, (ws) => {
     const initPayload = {
       type: 'init',

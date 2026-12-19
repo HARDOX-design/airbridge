@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
 import { Header } from './components/Header';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
@@ -39,6 +39,12 @@ const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal'
 const ShareDownloadPage = lazy(() => import('./components/ShareDownloadPage').then((m) => ({ default: m.ShareDownloadPage })));
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
+import {
+  useShareLinks,
+  collectPendingShareRequests,
+  formatShareRequestActionText,
+  formatShareRequestAnnouncement,
+} from './hooks/useShareLinks';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useStagingQueue } from './hooks/useStagingQueue';
 import { useTheme } from './hooks/useTheme';
@@ -146,7 +152,57 @@ const RoomDashboardApp: React.FC = () => {
   };
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
+  const [decidingShareRequestId, setDecidingShareRequestId] = useState<string | null>(null);
+  const [openShareModalLinkId, setOpenShareModalLinkId] = useState<string | null>(null);
+  const [shareQueueNowMs, setShareQueueNowMs] = useState(() => Date.now());
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+
+  const {
+    links: shareLinks,
+    activeLinkPaths,
+    revokeLink: revokeShareLink,
+    decideRequest: decideShareLinkRequest,
+  } = useShareLinks(!isOfficeLocked);
+
+  const hasAnyPendingShareRequests = useMemo(
+    () =>
+      shareLinks.some(
+        (link) => !link.revoked && Array.isArray(link.pendingRequests) && link.pendingRequests.length > 0
+      ),
+    [shareLinks]
+  );
+
+  useEffect(() => {
+    if (!hasAnyPendingShareRequests) return;
+    const tick = setInterval(() => {
+      setShareQueueNowMs(Date.now());
+    }, 5000);
+    return () => clearInterval(tick);
+  }, [hasAnyPendingShareRequests]);
+
+  const visiblePendingShareRequests = useMemo(
+    () => collectPendingShareRequests(shareLinks, shareQueueNowMs, openShareModalLinkId),
+    [shareLinks, shareQueueNowMs, openShareModalLinkId]
+  );
+
+  const handleDecideShareRequest = useCallback(
+    async (linkId: string, requestId: string, decision: 'accept' | 'decline'): Promise<boolean> => {
+      if (decidingShareRequestId) return false;
+      setDecidingShareRequestId(requestId);
+      try {
+        const result = await decideShareLinkRequest(linkId, requestId, decision);
+        if (result.ok) {
+          showToast(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
+          return true;
+        }
+        showToast(result.error || 'Could not process guest request', 'error');
+        return false;
+      } finally {
+        setDecidingShareRequestId((curr) => (curr === requestId ? null : curr));
+      }
+    },
+    [decidingShareRequestId, decideShareLinkRequest, showToast]
+  );
 
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
     try {
@@ -485,6 +541,7 @@ const RoomDashboardApp: React.FC = () => {
 
   const lastAnnouncedRoomFullRef = useRef<string | null>(null);
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
+  const announcedShareRequestIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!roomFullInfo) {
@@ -515,6 +572,21 @@ const RoomDashboardApp: React.FC = () => {
       }
     }
   }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, announceAssertive]);
+
+  useEffect(() => {
+    const currentIds = new Set(visiblePendingShareRequests.map((entry) => entry.request.id));
+    for (const id of Array.from(announcedShareRequestIdsRef.current)) {
+      if (!currentIds.has(id)) {
+        announcedShareRequestIdsRef.current.delete(id);
+      }
+    }
+    for (const entry of visiblePendingShareRequests) {
+      if (!announcedShareRequestIdsRef.current.has(entry.request.id)) {
+        announcedShareRequestIdsRef.current.add(entry.request.id);
+        announceAssertive(formatShareRequestAnnouncement(entry));
+      }
+    }
+  }, [visiblePendingShareRequests, announceAssertive]);
 
   const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
     const pastedFiles = extractFilesFromClipboardData(clipboardData);
@@ -1074,6 +1146,75 @@ const RoomDashboardApp: React.FC = () => {
           })()}
         </AnimatePresence>
 
+        {/* Live Share Link Access Approval Banner */}
+        <AnimatePresence>
+          {visiblePendingShareRequests.length > 0 && (() => {
+            const firstEntry = visiblePendingShareRequests[0];
+            const isDecidingCurrent = decidingShareRequestId === firstEntry.request.id;
+            return (
+              <motion.div
+                key="share-approval-banner"
+                role="region"
+                aria-label="Share access approval request"
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
+                transition={{ duration: 0.18 }}
+                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                style={{ borderColor: 'var(--accent)' }}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  >
+                    <Link2 className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                      Share Request ({visiblePendingShareRequests.length})
+                    </h2>
+                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {firstEntry.request.deviceLabel}
+                      </span>{' '}
+                      {formatShareRequestActionText(firstEntry)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+                  <button
+                    type="button"
+                    disabled={Boolean(decidingShareRequestId)}
+                    onClick={() =>
+                      void handleDecideShareRequest(firstEntry.link.id, firstEntry.request.id, 'accept')
+                    }
+                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
+                  >
+                    {isDecidingCurrent ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>Accept</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(decidingShareRequestId)}
+                    onClick={() =>
+                      void handleDecideShareRequest(firstEntry.link.id, firstEntry.request.id, 'decline')
+                    }
+                    className="ab-btn ab-btn-danger text-xs h-8 px-3"
+                  >
+                    <span>Decline</span>
+                  </button>
+                </div>
+              </motion.div>
+            );
+          })()}
+        </AnimatePresence>
+
         {/* Android PWA Install Banner */}
         {isAndroid && deferredPrompt && (
           <div className="ab-card p-3.5 flex items-center justify-between gap-3">
@@ -1259,6 +1400,12 @@ const RoomDashboardApp: React.FC = () => {
               onToggleMobileTurboParallel={toggleMobileTurboParallel}
               encryptEnabled={encryptEnabled}
               showToast={showToast}
+              shareLinks={shareLinks}
+              activeLinkPaths={activeLinkPaths}
+              onRevokeShareLink={revokeShareLink}
+              onDecideShareRequest={handleDecideShareRequest}
+              decidingShareRequestId={decidingShareRequestId}
+              onActiveShareModalLinkChange={setOpenShareModalLinkId}
             />
           </motion.div>
         )}

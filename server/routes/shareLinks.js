@@ -710,6 +710,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateSto
           requirePin: Boolean(link.requirePin),
           expiresAt: link.expiresAt,
           singleUse: Boolean(link.singleUse),
+          autoAccept: Boolean(link.autoAccept),
         },
         { nextExpiresAt: expiryChanged ? link.expiresAt : null }
       );
@@ -721,6 +722,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateSto
           requirePin: Boolean(link.requirePin),
           expiresAt: link.expiresAt,
           singleUse: Boolean(link.singleUse),
+          autoAccept: Boolean(link.autoAccept),
         },
         { nextExpiresAt: expiryChanged ? link.expiresAt : null }
       );
