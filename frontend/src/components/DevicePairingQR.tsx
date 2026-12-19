@@ -1,5 +1,5 @@
-import { serverOrigin, serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useCallback, useId } from 'react';
+import { serverUrl } from '../utils/serverUrl';
+import React, { useState, useId } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { 
   X, 
@@ -19,7 +19,14 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
-import { getAuthHeaders } from '../utils/device';
+import {
+  appendJoinTicket,
+  buildPairingBaseUrl,
+  formatNetworkIpOptionLabel,
+  formatPairingQrLabel,
+  resolveActiveIp,
+} from '../utils/pairing';
+import { usePairingTicket } from '../hooks/usePairingTicket';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 
@@ -46,96 +53,21 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [protocol, setProtocol] = useState<'https' | 'http'>('http');
-  const [joinTicket, setJoinTicket] = useState<string>('');
-  const [loadingTicket, setLoadingTicket] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
-
-  const refreshJoinTicket = useCallback(async () => {
-    if (!officeSecurityEnabled || !isHost) {
-      setJoinTicket('');
-      return;
-    }
-    setLoadingTicket(true);
-    try {
-      const res = await fetch(serverUrl('/api/office/join-ticket'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      });
-      if (!res.ok) {
-        setJoinTicket('');
-        return;
-      }
-      const data = await res.json().catch(() => null);
-      setJoinTicket(typeof data?.ticket === 'string' ? data.ticket : '');
-    } catch {
-      setJoinTicket('');
-    } finally {
-      setLoadingTicket(false);
-    }
-  }, [officeSecurityEnabled, isHost]);
-
   const shouldFetchTicket = isOpen && officeSecurityEnabled && isHost;
-  const ticketSyncKey = shouldFetchTicket ? `${officePin || ''}` : null;
-  const [prevTicketSyncKey, setPrevTicketSyncKey] = useState<string | null>(null);
-  if (ticketSyncKey !== prevTicketSyncKey) {
-    setPrevTicketSyncKey(ticketSyncKey);
-    if (ticketSyncKey === null) {
-      setJoinTicket('');
-      setLoadingTicket(false);
-    } else {
-      setLoadingTicket(true);
-    }
-  }
-
-  useEffect(() => {
-    if (!shouldFetchTicket) return;
-    let cancelled = false;
-    const controller = new AbortController();
-    fetch(serverUrl('/api/office/join-ticket'), {
-      method: 'POST',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json().catch(() => null) : null))
-      .then((data) => {
-        if (!cancelled) {
-          setJoinTicket(typeof data?.ticket === 'string' ? data.ticket : '');
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setJoinTicket('');
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingTicket(false);
-      });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [shouldFetchTicket, officePin]);
+  const { joinTicket, loadingTicket, refreshJoinTicket } = usePairingTicket({
+    enabled: shouldFetchTicket,
+    resetKey: officePin,
+  });
 
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && protocol === 'https';
 
-  const activeIp =
-    selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
-      ? selectedIp
-      : serverInfo?.primaryIp;
-
-  const baseUrl = serverInfo
-    ? useHttps
-      ? `https://${activeIp}:${serverInfo.httpsPort}`
-      : `http://${activeIp}:${serverInfo.port}`
-    : typeof window !== 'undefined' ? serverOrigin() : '';
-
-  const currentUrl = officeSecurityEnabled && isHost && joinTicket
-    ? `${baseUrl}/?ticket=${encodeURIComponent(joinTicket)}`
-    : baseUrl;
-
-  const qrLabel = currentUrl
-    ? `QR code to connect to AirBridge at ${currentUrl}`
-    : 'QR code to connect to AirBridge';
+  const activeIp = resolveActiveIp(serverInfo, selectedIp);
+  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol });
+  const currentUrl = appendJoinTicket(baseUrl, shouldFetchTicket ? joinTicket : '');
+  const qrLabel = formatPairingQrLabel(currentUrl);
 
   const handleCopy = async () => {
     const success = await copyToClipboard(currentUrl);
@@ -306,13 +238,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <Wifi className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                 <span className="shrink-0">Network IP:</span>
                 <select
-                  value={selectedIp || serverInfo.primaryIp}
+                  value={activeIp}
                   onChange={(e) => setSelectedIp(e.target.value)}
                   className="bento-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
                 >
                   {serverInfo.allIps.map((ip) => (
                     <option key={ip.address} value={ip.address}>
-                      {ip.address} ({ip.interface}) {ip.isHotspot ? 'Hotspot' : ip.isWifi ? 'Wi-Fi' : ip.isEthernet ? 'USB/LAN' : ''}
+                      {formatNetworkIpOptionLabel(ip)}
                     </option>
                   ))}
                 </select>
