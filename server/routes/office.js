@@ -117,6 +117,46 @@ function createOfficeRouter(options) {
     return { deviceId: resolvedDeviceId, deviceToken };
   }
 
+  function runPreJoinGuards(req, res, lockoutMessagePrefix) {
+    const ip = getNormalizedRemoteAddress(req);
+    const lockout = getPinLockoutInfo(ip, 'office');
+    if (lockout.locked) {
+      res.status(429).json({
+        error: `${lockoutMessagePrefix}. Please wait ${lockout.waitSeconds} seconds.`,
+        locked: true,
+        waitSeconds: lockout.waitSeconds,
+      });
+      return null;
+    }
+
+    const state = stateStore.getState();
+    const { rawRequestedDeviceId, verifiedDeviceId, deviceName, isHost, deviceIdTooLong } = resolveDeviceJoinContext(req);
+    if (deviceIdTooLong) {
+      res.status(400).json({ error: `Device ID must be at most ${MAX_DEVICE_ID_LENGTH} characters` });
+      return null;
+    }
+    if (!isHost && rawRequestedDeviceId && !verifiedDeviceId && isDeviceIdBoundToOtherIp(rawRequestedDeviceId, ip)) {
+      res.status(403).json({ error: 'Device ID is bound to another IP address' });
+      return null;
+    }
+    const { deviceId, deviceToken } = ensureJoinDeviceIdentity(req, res, verifiedDeviceId);
+
+    if (typeof isRoomFullForDevice === 'function') {
+      const capacity = isRoomFullForDevice(deviceId, isHost);
+      if (capacity && capacity.full) {
+        res.status(403).json({
+          error: `Room is full (${capacity.currentCount}/${capacity.maxParticipants} people joined)`,
+          roomFull: true,
+          maxParticipants: capacity.maxParticipants,
+          currentCount: capacity.currentCount,
+        });
+        return null;
+      }
+    }
+
+    return { ip, state, deviceId, deviceToken, deviceName, isHost };
+  }
+
   async function completeRoomJoin(req, res, state, { deviceId, deviceToken = null, deviceName, isHost, ip, viaTicket = false }) {
     if (!state.officeSecurity?.enabled) {
       const token = issueSession(ip, deviceId);
@@ -253,39 +293,13 @@ function createOfficeRouter(options) {
 
   // Strict PIN verification & Approval check
   router.post('/verify-pin', verifyPinLimiter, async (req, res) => {
-    const ip = getNormalizedRemoteAddress(req);
-    const lockout = getPinLockoutInfo(ip, 'office');
-
-    if (lockout.locked) {
-      return res.status(429).json({
-        error: `Too many PIN verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
-        locked: true,
-        waitSeconds: lockout.waitSeconds,
-      });
+    const joinContext = runPreJoinGuards(req, res, 'Too many PIN verification attempts');
+    if (!joinContext) {
+      return;
     }
 
-    const state = stateStore.getState();
+    const { ip, state, deviceId, deviceToken, deviceName, isHost } = joinContext;
     const rawPin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
-    const { rawRequestedDeviceId, verifiedDeviceId, deviceName, isHost, deviceIdTooLong } = resolveDeviceJoinContext(req);
-    if (deviceIdTooLong) {
-      return res.status(400).json({ error: `Device ID must be at most ${MAX_DEVICE_ID_LENGTH} characters` });
-    }
-    if (!isHost && rawRequestedDeviceId && !verifiedDeviceId && isDeviceIdBoundToOtherIp(rawRequestedDeviceId, ip)) {
-      return res.status(403).json({ error: 'Device ID is bound to another IP address' });
-    }
-    const { deviceId, deviceToken } = ensureJoinDeviceIdentity(req, res, verifiedDeviceId);
-
-    if (typeof isRoomFullForDevice === 'function') {
-      const capacity = isRoomFullForDevice(deviceId, isHost);
-      if (capacity && capacity.full) {
-        return res.status(403).json({
-          error: `Room is full (${capacity.currentCount}/${capacity.maxParticipants} people joined)`,
-          roomFull: true,
-          maxParticipants: capacity.maxParticipants,
-          currentCount: capacity.currentCount,
-        });
-      }
-    }
 
     if (!state.officeSecurity?.enabled || verifyPinTimingSafe(rawPin, state.officeSecurity.pin)) {
       return completeRoomJoin(req, res, state, { deviceId, deviceToken, deviceName, isHost, ip, viaTicket: false });
@@ -319,39 +333,13 @@ function createOfficeRouter(options) {
 
   // Exchange a single-use QR join ticket for an authenticated session cookie/token
   router.post('/redeem-ticket', redeemTicketLimiter, async (req, res) => {
-    const ip = getNormalizedRemoteAddress(req);
-    const lockout = getPinLockoutInfo(ip, 'office');
-    if (lockout.locked) {
-      return res.status(429).json({
-        error: `Too many verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
-        locked: true,
-        waitSeconds: lockout.waitSeconds,
-      });
+    const joinContext = runPreJoinGuards(req, res, 'Too many verification attempts');
+    if (!joinContext) {
+      return;
     }
 
+    const { ip, state, deviceId, deviceToken, deviceName, isHost } = joinContext;
     const rawTicket = req.body && typeof req.body.ticket === 'string' ? req.body.ticket.trim() : '';
-    const state = stateStore.getState();
-    const { rawRequestedDeviceId, verifiedDeviceId, deviceName, isHost, deviceIdTooLong } = resolveDeviceJoinContext(req);
-
-    if (deviceIdTooLong) {
-      return res.status(400).json({ error: `Device ID must be at most ${MAX_DEVICE_ID_LENGTH} characters` });
-    }
-    if (!isHost && rawRequestedDeviceId && !verifiedDeviceId && isDeviceIdBoundToOtherIp(rawRequestedDeviceId, ip)) {
-      return res.status(403).json({ error: 'Device ID is bound to another IP address' });
-    }
-    const { deviceId, deviceToken } = ensureJoinDeviceIdentity(req, res, verifiedDeviceId);
-
-    if (typeof isRoomFullForDevice === 'function') {
-      const capacity = isRoomFullForDevice(deviceId, isHost);
-      if (capacity && capacity.full) {
-        return res.status(403).json({
-          error: `Room is full (${capacity.currentCount}/${capacity.maxParticipants} people joined)`,
-          roomFull: true,
-          maxParticipants: capacity.maxParticipants,
-          currentCount: capacity.currentCount,
-        });
-      }
-    }
 
     const ticketPayload = consumeJoinTicket(rawTicket);
     if (!ticketPayload) {
