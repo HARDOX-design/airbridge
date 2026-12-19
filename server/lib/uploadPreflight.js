@@ -656,11 +656,4 @@ function createUploadPreflightManager(options = {}) {
 
 module.exports = {
   createUploadPreflightManager,
-  validateSessionDestinationOverride,
-  validatePreflightRename,
-  normalizeManifestRelativePath,
-  conflictActionToCollisionPolicy,
-  VALID_CONFLICT_ACTIONS,
-  DEFAULT_PENDING_TIMEOUT_MS,
-  DEFAULT_APPROVED_TTL_MS,
 };
