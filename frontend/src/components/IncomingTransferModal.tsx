@@ -172,7 +172,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
       barePanel={true}
       backdropClassName="bg-black/65 backdrop-blur-sm"
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
-      className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white dark:bg-[#141416] border border-black/10 dark:border-[#242428] shadow-[0_24px_60px_rgba(0,0,0,0.45)] dark:shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+      className="w-full max-w-2xl overflow-hidden rounded-2xl bg-ab-surface border border-black/10 dark:border-[#242428] shadow-[0_24px_60px_rgba(0,0,0,0.45)] dark:shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
     >
       {/* Modal Header */}
       <div className="flex items-start justify-between gap-4 border-b border-black/[0.08] dark:border-[#242428] px-6 py-4">
@@ -245,7 +245,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                 </span>
               </div>
             )}
-            <p className="mt-1 font-mono text-[11px] text-[#64748B] dark:text-zinc-500 truncate">
+            <p className="mt-1 font-mono text-[11px] text-ab-textTertiary truncate">
               Default: {session.defaultDestinationDisplay}
             </p>
           </div>
@@ -336,14 +336,14 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                         {displayPath}
                       </p>
                       {file.hasCollision && (
-                        <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                        <span className="inline-flex shrink-0 items-center rounded-full ab-badge-warning px-2 py-0.5 text-[10px] font-medium">
                           Conflict
                         </span>
                       )}
                     </div>
                   )}
 
-                  <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-500 truncate">
+                  <p className="mt-0.5 font-mono text-xs text-ab-textTertiary truncate">
                     {renamedPath ? `${file.relativePath} · ${formatBytes(file.size)}` : formatBytes(file.size)}
                   </p>
                 </div>
@@ -415,7 +415,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
       )}
 
       {/* Modal Footer */}
-      <div className="flex items-center justify-between gap-3 border-t border-black/[0.08] dark:border-[#242428] bg-white dark:bg-[#141416] px-6 py-4">
+      <div className="flex items-center justify-between gap-3 border-t border-black/[0.08] dark:border-[#242428] bg-ab-surface px-6 py-4">
         <button
           type="button"
           onClick={handleDecline}

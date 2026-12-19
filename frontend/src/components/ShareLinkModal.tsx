@@ -946,7 +946,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleRequestDecision(reqItem.id, 'accept')}
-                          className="apple-press flex-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50"
+                          className="apple-press ab-btn-success flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50"
                         >
                           Accept
                         </button>

@@ -2008,7 +2008,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </div>
 
             {folderError && (
-              <p data-testid="vault-folder-error" className="text-xs text-rose-500 font-medium">
+              <p data-testid="vault-folder-error" className="text-xs text-ab-statusDanger font-medium">
                 {folderError}
               </p>
             )}
