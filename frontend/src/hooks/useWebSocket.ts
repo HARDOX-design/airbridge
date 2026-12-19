@@ -1,7 +1,6 @@
 import { isLoopbackServer, serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
-import type { ToastInfo } from '../components/DynamicIsland';
 import {
   getDeviceId,
   setDeviceId,
@@ -34,6 +33,12 @@ const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
 
 export type ConnectionState = 'connected' | 'reconnecting' | 'offline' | 'kicked' | 'room_full';
+
+export interface ToastInfo {
+  message: string;
+  type: 'info' | 'success' | 'error' | 'warning';
+  id?: number;
+}
 
 export interface DisconnectInfo {
   code: number | null;
