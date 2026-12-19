@@ -52,6 +52,40 @@ function isUsableDirectorySync(dirPath) {
   }
 }
 
+function getAllowedDestinationRoots() {
+  const roots = new Set();
+  const addRoot = (candidate) => {
+    if (!candidate || typeof candidate !== 'string') return;
+    const resolved = path.resolve(candidate);
+    roots.add(resolved);
+    try {
+      roots.add(fs.realpathSync(resolved));
+    } catch {
+      // Ignore candidate roots that cannot be resolved
+    }
+  };
+
+  addRoot(os.homedir());
+  addRoot(os.tmpdir());
+  addRoot(path.resolve(__dirname, '..', '..', 'uploads'));
+
+  if (process.env.AIRBRIDGE_UPLOADS_DIR) {
+    const envDir = path.resolve(process.env.AIRBRIDGE_UPLOADS_DIR);
+    addRoot(envDir);
+    addRoot(path.dirname(envDir));
+  }
+
+  if (process.platform === 'darwin') {
+    addRoot('/Volumes');
+  } else if (process.platform === 'linux') {
+    addRoot('/mnt');
+    addRoot('/media');
+    addRoot('/run/media');
+  }
+
+  return Array.from(roots);
+}
+
 async function validateWritableDirectory(rawPath) {
   if (typeof rawPath !== 'string') {
     return { ok: false, status: 400, error: 'Destination folder path is required' };
@@ -62,9 +96,26 @@ async function validateWritableDirectory(rawPath) {
   }
 
   const resolved = path.resolve(expanded);
+  const allowedRoots = getAllowedDestinationRoots();
+  let safeDir = null;
+  for (const root of allowedRoots) {
+    if (resolved === root) {
+      safeDir = root;
+      break;
+    }
+    const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+    if (resolved.startsWith(prefix)) {
+      safeDir = resolved;
+      break;
+    }
+  }
+  if (!safeDir) {
+    return { ok: false, status: 400, error: 'Selected folder must be inside your home directory, mounted drive, or temporary directory' };
+  }
+
   let lstat;
   try {
-    lstat = await fs.promises.lstat(resolved);
+    lstat = await fs.promises.lstat(safeDir);
   } catch (err) {
     if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
       return { ok: false, status: 400, error: 'Selected folder does not exist' };
@@ -83,16 +134,25 @@ async function validateWritableDirectory(rawPath) {
   }
 
   try {
-    await fs.promises.access(resolved, fs.constants.R_OK | fs.constants.W_OK);
+    await fs.promises.access(safeDir, fs.constants.R_OK | fs.constants.W_OK);
   } catch {
     return { ok: false, status: 400, error: 'Selected folder is not writable' };
   }
 
   let canonicalDir;
   try {
-    canonicalDir = await fs.promises.realpath(resolved);
+    canonicalDir = await fs.promises.realpath(safeDir);
   } catch {
-    canonicalDir = resolved;
+    canonicalDir = safeDir;
+  }
+
+  const canonicalAllowed = allowedRoots.some((root) => {
+    if (canonicalDir === root) return true;
+    const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+    return canonicalDir.startsWith(prefix);
+  });
+  if (!canonicalAllowed) {
+    return { ok: false, status: 400, error: 'Selected folder resolves outside allowed storage directories' };
   }
 
   return { ok: true, dirPath: canonicalDir };

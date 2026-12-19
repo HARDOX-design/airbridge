@@ -19,6 +19,7 @@ const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore } = require('./lib/stateStore');
 const { createStorageManager } = require('./lib/storageManager');
+const { createUploadPreflightManager } = require('./lib/uploadPreflight');
 const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./lib/collisionPolicy');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
@@ -32,6 +33,7 @@ const {
   extractVerifiedDeviceToken,
   setDeviceIdentityCookie,
   isHostRequest,
+  getClientDeviceId,
   resolveWsRequestAuth,
   setAllowedOriginPorts,
   isAllowedBrowserOrigin,
@@ -115,6 +117,7 @@ const storageManager = createStorageManager({
   stateStore,
 });
 const getUploadsDir = () => storageManager.getUploadsDir();
+const uploadPreflightManager = createUploadPreflightManager();
 setDeviceIdentitySecret(stateStore.getDeviceIdentitySecret());
 bindDeviceRegistryStateStore(stateStore);
 
@@ -321,13 +324,13 @@ function getUploadMetaMap(req) {
   return map;
 }
 
-// Configure multer for file uploads (resolves active save folder & collision policy dynamically per request)
+// Configure multer for file uploads (resolves active save folder, preflight session, & collision policy dynamically per request)
 const storage = multer.diskStorage({
   destination: async function (req, file, cb) {
     // Advance the per-request file counter synchronously before awaiting so parallel multipart parts keep distinct indices.
     const fileIndex = req._fileIndex || 0;
     req._fileIndex = fileIndex + 1;
-    const uploadsRoot = path.resolve(getUploadsDir());
+    let uploadsRoot = path.resolve(getUploadsDir());
     const metaMap = getUploadMetaMap(req);
 
     try {
@@ -336,6 +339,35 @@ const storage = multer.diskStorage({
       if (pathsArray && pathsArray[fileIndex]) {
         rawRel = pathsArray[fileIndex];
       }
+      const fallbackPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+      let policy = fallbackPolicy;
+
+      const preflightToken = (req.headers && req.headers['x-airbridge-preflight-token'])
+        ? String(req.headers['x-airbridge-preflight-token']).trim()
+        : (req.body && typeof req.body.preflightToken === 'string' ? req.body.preflightToken.trim() : '');
+      const requireReceiveReview = Boolean(stateStore.getState()?.roomSettings?.requireReceiveReview);
+      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const verified = uploadPreflightManager.verifyTransferToken(preflightToken, {
+        clientIp: getNormalizedRemoteAddress(req),
+        deviceId: getClientDeviceId(req),
+        isHost: isHostRequest(req) && !isSimulatedPeer,
+      }, { required: requireReceiveReview });
+      if (!verified.ok) {
+        const err = new Error(verified.error || 'Invalid preflight transfer token');
+        err.status = verified.status || 403;
+        return cb(err);
+      }
+      if (verified.session) {
+        const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
+          verified.session,
+          rawRel,
+          fallbackPolicy
+        );
+        uploadsRoot = path.resolve(approvedFile.uploadsRoot);
+        rawRel = approvedFile.relativePath;
+        policy = approvedFile.policy;
+      }
+
       const normalizedRaw = rawRel
         ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
         : '';
@@ -360,7 +392,6 @@ const storage = multer.diskStorage({
         return cb(err);
       }
 
-      const policy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
       let destExists = false;
       try {
         await fs.promises.access(initialDestPath);
@@ -598,7 +629,11 @@ function broadcast(message, excludeWs = null) {
     return;
   }
 
-  if (message.type === 'device_approval_requested') {
+  if (
+    message.type === 'device_approval_requested' ||
+    message.type === 'incoming_transfer_review' ||
+    message.type === 'incoming_transfer_review_resolved'
+  ) {
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
       if (clientWs !== excludeWs && clientWs.readyState === WebSocket.OPEN && clientWs.isHost) {
@@ -1434,6 +1469,7 @@ app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
 const filesRouter = createFilesRouter({
   getUploadsDir,
   storageManager,
+  uploadPreflightManager,
   uploadCollisionMeta,
   CHUNKS_TEMP_DIR,
   upload,
@@ -1497,8 +1533,8 @@ if (fs.existsSync(publicDir)) {
 
 // Global Express error handler
 app.use((err, req, res, next) => {
-  if (err && err.status === 403) {
-    return res.status(403).json({ error: err.message });
+  if (err && (err.status === 403 || err.status === 410 || err.status === 400)) {
+    return res.status(err.status).json({ error: err.message });
   }
   if (err && (err.message === 'Request aborted' || err.code === 'ECONNRESET' || err.type === 'request.aborted')) {
     return res.status(499).end();

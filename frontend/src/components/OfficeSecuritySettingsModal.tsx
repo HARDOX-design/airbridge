@@ -1,7 +1,7 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useId } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -27,6 +27,7 @@ interface OfficeSecuritySettingsModalProps {
   serverInfo?: any;
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
+  onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
   showToast: (msg: string) => void;
@@ -41,6 +42,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   serverInfo,
   roomSettings,
   onUpdateRoomSettings,
+  onUpdateVaultDestination,
   onConfigureSecurity,
   onApproveDevice,
   showToast,
@@ -52,10 +54,28 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [isGeneratingPin, setIsGeneratingPin] = useState(false);
   const [customPin, setCustomPin] = useState(officePin || '');
   const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
+  const [defaultFolderInput, setDefaultFolderInput] = useState<string>(serverInfo?.downloadsDir || '~/Downloads/AirBridge');
+  const [isSavingDefaultFolder, setIsSavingDefaultFolder] = useState(false);
+  const [defaultFolderError, setDefaultFolderError] = useState('');
   const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
+  const currentDownloadsDir = serverInfo?.downloadsDir || '~/Downloads/AirBridge';
+  const [prevDownloadsDir, setPrevDownloadsDir] = useState(currentDownloadsDir);
+  if (currentDownloadsDir !== prevDownloadsDir) {
+    setPrevDownloadsDir(currentDownloadsDir);
+    setDefaultFolderInput(currentDownloadsDir);
+    setDefaultFolderError('');
+  }
+
+  const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
+  const [localRequireReceiveReview, setLocalRequireReceiveReview] = useState(requireReceiveReview);
+  const [prevRequireReceiveReview, setPrevRequireReceiveReview] = useState(requireReceiveReview);
+  if (requireReceiveReview !== prevRequireReceiveReview) {
+    setPrevRequireReceiveReview(requireReceiveReview);
+    setLocalRequireReceiveReview(requireReceiveReview);
+  }
 
   const fetchAuditEvents = useCallback(async () => {
     if (!isHost) return;
@@ -182,6 +202,41 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
+  const handleToggleReceiveReview = async () => {
+    if (!onUpdateRoomSettings) return;
+    const next = !localRequireReceiveReview;
+    setLocalRequireReceiveReview(next);
+    try {
+      const ok = await onUpdateRoomSettings({ requireReceiveReview: next });
+      if (!ok) {
+        setLocalRequireReceiveReview(!next);
+      }
+    } catch {
+      setLocalRequireReceiveReview(!next);
+      showToast('Failed to update receive review setting');
+    }
+  };
+
+  const handleSaveDefaultFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
+    const trimmed = defaultFolderInput.trim();
+    if (!trimmed) {
+      setDefaultFolderError('Please enter a directory path');
+      return;
+    }
+    setIsSavingDefaultFolder(true);
+    setDefaultFolderError('');
+    try {
+      const result = await onUpdateVaultDestination(trimmed);
+      if (!result.ok) {
+        setDefaultFolderError(result.error || 'Could not update save folder');
+      }
+    } finally {
+      setIsSavingDefaultFolder(false);
+    }
+  };
+
   const handleGenerateNewPin = async () => {
     if (isGeneratingPin) return;
     setIsGeneratingPin(true);
@@ -273,6 +328,67 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               ariaLabel="Toggle Office Room Protection"
               className="mb-3"
             />
+
+            {/* Host Default Save Folder & Per-Transfer Receive Review */}
+            {isHost && (onUpdateVaultDestination || onUpdateRoomSettings) && (
+              <div className="space-y-3 mb-3">
+                {onUpdateVaultDestination && (
+                  <form
+                    onSubmit={handleSaveDefaultFolder}
+                    className="bento-card rounded-2xl p-4 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5"
+                  >
+                    <div className="flex items-center gap-2">
+                      <FolderOpen className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8] shrink-0" />
+                      <div>
+                        <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
+                          Default Save Folder
+                        </h4>
+                        <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                          Destination for incoming transfers (can be overridden per session)
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        aria-label="Default save folder path"
+                        value={defaultFolderInput}
+                        onChange={(e) => {
+                          setDefaultFolderInput(e.target.value);
+                          if (defaultFolderError) setDefaultFolderError('');
+                        }}
+                        placeholder="~/Downloads/AirBridge"
+                        className="bento-input flex-1 py-1.5 px-2.5 text-xs font-mono"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSavingDefaultFolder}
+                        className="bento-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
+                      >
+                        {isSavingDefaultFolder ? 'Saving...' : 'Save'}
+                      </button>
+                    </div>
+                    {defaultFolderError && (
+                      <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                        {defaultFolderError}
+                      </p>
+                    )}
+                  </form>
+                )}
+
+                {onUpdateRoomSettings && (
+                  <ToggleCard
+                    title="Per-Transfer Receive Review"
+                    description="Always prompt before saving incoming transfers so you can pick a folder, rename files, or resolve duplicates."
+                    icon={<Inbox className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />}
+                    checked={localRequireReceiveReview}
+                    onChange={handleToggleReceiveReview}
+                    activeColor="bg-[#0071E3]"
+                    ariaLabel="Toggle Per-Transfer Receive Review"
+                  />
+                )}
+              </div>
+            )}
 
             {/* Room Member Limit Selector */}
             {onUpdateRoomSettings && (

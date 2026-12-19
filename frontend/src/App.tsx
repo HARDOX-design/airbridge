@@ -34,6 +34,7 @@ const RingingModal = lazy(() => import('./components/RingingModal').then((m) => 
 const OnTheGoModal = lazy(() => import('./components/OnTheGoModal').then((m) => ({ default: m.OnTheGoModal })));
 const NetworkTroubleshooterModal = lazy(() => import('./components/NetworkTroubleshooterModal').then((m) => ({ default: m.NetworkTroubleshooterModal })));
 const OfficeSecuritySettingsModal = lazy(() => import('./components/OfficeSecuritySettingsModal').then((m) => ({ default: m.OfficeSecuritySettingsModal })));
+const IncomingTransferModal = lazy(() => import('./components/IncomingTransferModal').then((m) => ({ default: m.IncomingTransferModal })));
 const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
 const ShareDownloadPage = lazy(() => import('./components/ShareDownloadPage').then((m) => ({ default: m.ShareDownloadPage })));
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
@@ -93,6 +94,8 @@ const RoomDashboardApp: React.FC = () => {
     isRinging,
     ringSource,
     recentUploadedFiles,
+    pendingTransferReviews,
+    respondToTransferReview,
     activeToast,
     sendClipboard,
     clearClipboard,
@@ -1434,9 +1437,18 @@ const RoomDashboardApp: React.FC = () => {
             serverInfo={serverInfo}
             roomSettings={roomSettings}
             onUpdateRoomSettings={updateRoomSettings}
+            onUpdateVaultDestination={updateVaultDestination}
             onConfigureSecurity={configureOfficeSecurity}
             onApproveDevice={handleApproveDevice}
             showToast={showToast}
+          />
+        )}
+
+        {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
+          <IncomingTransferModal
+            key={pendingTransferReviews[0].sessionId}
+            session={pendingTransferReviews[0]}
+            onRespond={respondToTransferReview}
           />
         )}
 

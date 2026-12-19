@@ -10,6 +10,7 @@ const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { normalizeCollisionPolicy, placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
+const { createUploadPreflightManager } = require('../lib/uploadPreflight');
 const {
   isSafeVaultPathAsync,
   realpathNativeAsync,
@@ -106,6 +107,7 @@ function createFilesRouter(options) {
     UPLOADS_DIR,
     getUploadsDir,
     storageManager,
+    uploadPreflightManager: injectedPreflightManager,
     uploadCollisionMeta,
     CHUNKS_TEMP_DIR,
     upload,
@@ -116,6 +118,8 @@ function createFilesRouter(options) {
     isWindows,
     stateStore,
   } = options;
+
+  const uploadPreflightManager = injectedPreflightManager || createUploadPreflightManager();
 
   const resolveUploadsDir = typeof getUploadsDir === 'function'
     ? () => getUploadsDir()
@@ -746,6 +750,150 @@ function createFilesRouter(options) {
     return checkClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant);
   }
 
+  function getPreflightRequester(req) {
+    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    return {
+      clientIp: getNormalizedRemoteAddress(req),
+      deviceId: getClientDeviceId(req),
+      isHost: isHostRequest(req) && !isSimulatedPeer,
+    };
+  }
+
+  function extractPreflightToken(req) {
+    if (req.headers && req.headers['x-airbridge-preflight-token']) {
+      return String(req.headers['x-airbridge-preflight-token']).trim();
+    }
+    if (req.body && typeof req.body.preflightToken === 'string') {
+      return req.body.preflightToken.trim();
+    }
+    return '';
+  }
+
+  // Two-phase upload preflight: checks root & nested collisions and triggers host review when needed
+  router.post('/upload-preflight', checkUploadAllowedMiddleware, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const requester = getPreflightRequester(req);
+      const state = stateStore.getState();
+      const requireReceiveReview = Boolean(state?.roomSettings?.requireReceiveReview);
+      const activeDir = path.resolve(resolveUploadsDir());
+
+      const result = await uploadPreflightManager.createPreflightSession({
+        files: body.files,
+        sender: typeof body.sender === 'string' && body.sender.trim() ? body.sender.trim() : 'Unknown Device',
+        deviceId: requester.deviceId,
+        clientIp: requester.clientIp,
+        isHost: requester.isHost,
+        destinationDir: activeDir,
+        requireReceiveReview,
+      });
+
+      if (!result.ok) {
+        return res.status(result.status || 400).json({ error: result.error });
+      }
+
+      if (result.status === 'pending' && typeof broadcast === 'function') {
+        broadcast({
+          type: 'incoming_transfer_review',
+          session: result.reviewPayload,
+        });
+      }
+
+      return res.json({
+        success: true,
+        status: result.status,
+        sessionId: result.sessionId,
+        ...(result.transferToken ? { transferToken: result.transferToken } : {}),
+        ...(result.destinationDisplay ? { destinationDisplay: result.destinationDisplay } : {}),
+        expiresAt: result.expiresAt,
+        ...(result.timeoutMs ? { timeoutMs: result.timeoutMs } : {}),
+        collisionCount: result.collisionCount,
+        files: result.files,
+      });
+    } catch (err) {
+      console.error('Error in /api/upload-preflight:', err);
+      return res.status(500).json({ error: 'Failed to run upload preflight' });
+    }
+  });
+
+  // Sender polls or long-polls preflight decision status
+  router.get('/upload-preflight/:sessionId/status', async (req, res) => {
+    try {
+      const sessionId = String(req.params.sessionId || '').trim();
+      if (!sessionId) {
+        return res.status(400).json({ error: 'Missing sessionId' });
+      }
+      const requester = getPreflightRequester(req);
+      const rawWaitMs = req.query && req.query.waitMs !== undefined ? Number(req.query.waitMs) : 0;
+      const waitMs = !Number.isFinite(rawWaitMs) || rawWaitMs <= 0
+        ? 0
+        : rawWaitMs <= 250
+          ? 250
+          : rawWaitMs <= 1000
+            ? 1000
+            : rawWaitMs <= 5000
+              ? 5000
+              : 15000;
+      const result = await uploadPreflightManager.getSessionStatus(sessionId, requester, waitMs);
+      if (!result.ok) {
+        return res.status(result.status || 404).json({ error: result.error });
+      }
+      return res.json({
+        success: true,
+        ...result,
+      });
+    } catch (err) {
+      console.error('Error in /api/upload-preflight/:sessionId/status:', err);
+      return res.status(500).json({ error: 'Failed to check preflight status' });
+    }
+  });
+
+  // Strictly host-only decision endpoint for pending incoming transfer reviews
+  router.post('/upload-preflight/:sessionId/decision', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({ error: 'Only the host machine can approve or decline incoming transfers' });
+    }
+    try {
+      const sessionId = String(req.params.sessionId || '').trim();
+      if (!sessionId) {
+        return res.status(400).json({ error: 'Missing sessionId' });
+      }
+      const body = req.body || {};
+      const approved = Boolean(body.approved);
+      const destinationOverride = typeof body.destinationOverride === 'string'
+        ? body.destinationOverride.trim()
+        : null;
+
+      const result = await uploadPreflightManager.resolvePreflightSession({
+        sessionId,
+        approved,
+        destinationOverride,
+        renames: body.renames,
+        conflictActions: body.conflictActions,
+      });
+
+      if (!result.ok) {
+        return res.status(result.status || 400).json({ error: result.error });
+      }
+
+      if (typeof broadcast === 'function') {
+        broadcast({
+          type: 'incoming_transfer_review_resolved',
+          sessionId,
+          status: result.status,
+        });
+      }
+
+      return res.json({
+        success: true,
+        ...result,
+      });
+    } catch (err) {
+      console.error('Error in /api/upload-preflight/:sessionId/decision:', err);
+      return res.status(500).json({ error: 'Failed to process transfer decision' });
+    }
+  });
+
   // Upload endpoint (supports targeted recipient list, ephemeral limits, and collisionPolicy)
   router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), async (req, res) => {
     if (!req.files || req.files.length === 0) {
@@ -832,9 +980,16 @@ function createFilesRouter(options) {
       stateStore.save();
     }
     if (uploadedFiles.length > 0) {
-      invalidateCache(uploadedFiles.map((f) => f.folder).filter(Boolean));
-      const senderDeviceId = getClientDeviceId(req);
-      broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device', senderDeviceId);
+      const inActiveVault = uploadedFiles.filter((f) => {
+        const matchingFile = req.files.find((rf) => rf.filename === f.name);
+        const fMeta = matchingFile && metaMap ? metaMap.get(path.resolve(matchingFile.path)) : null;
+        return !fMeta?.uploadsRoot || path.resolve(fMeta.uploadsRoot) === activeUploadsDir;
+      });
+      if (inActiveVault.length > 0) {
+        invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
+        const senderDeviceId = getClientDeviceId(req);
+        broadcastFilesUploaded(inActiveVault, req.body.sender || 'Unknown Device', senderDeviceId);
+      }
     }
 
     res.json({
@@ -1291,8 +1446,32 @@ function createFilesRouter(options) {
         throw createHttpError(507, 'Insufficient disk space on host storage');
       }
 
-      const ROOT = path.resolve(resolveUploadsDir());
-      const cleanRel = path.normalize(requestedRelativePath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+      let ROOT = path.resolve(resolveUploadsDir());
+      let effectiveRelInput = requestedRelativePath;
+      let preflightCollisionPolicy = null;
+
+      const requireReceiveReview = Boolean(stateStore.getState()?.roomSettings?.requireReceiveReview);
+      const verified = uploadPreflightManager.verifyTransferToken(
+        extractPreflightToken(req),
+        getPreflightRequester(req),
+        { required: requireReceiveReview }
+      );
+      if (!verified.ok) {
+        throw createHttpError(verified.status || 403, verified.error || 'Invalid preflight transfer token');
+      }
+      if (verified.session) {
+        const fallbackPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+        const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
+          verified.session,
+          requestedRelativePath,
+          fallbackPolicy
+        );
+        ROOT = path.resolve(approvedFile.uploadsRoot);
+        effectiveRelInput = approvedFile.relativePath;
+        preflightCollisionPolicy = approvedFile.policy;
+      }
+
+      const cleanRel = path.normalize(effectiveRelInput).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
       const resolvedFinalPath = path.resolve(ROOT, cleanRel);
       const rel = path.relative(ROOT, resolvedFinalPath);
 
@@ -1319,7 +1498,7 @@ function createFilesRouter(options) {
         throw createHttpError(403, 'Access denied: Path traversal detected');
       }
       const normalizedRel = canonicalFinal.relFromUploads || rel.replace(/\\/g, '/');
-      const activeCollisionPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+      const activeCollisionPolicy = preflightCollisionPolicy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
       if ((normalizedRel.includes('/') || activeCollisionPolicy === 'overwrite') && canonicalFinal.exists) {
         const access = isClientPermittedForFile(req, normalizedRel);
         if (!access.permitted) {
@@ -1376,6 +1555,7 @@ function createFilesRouter(options) {
         fileSize: declaredSize,
         expectedSize: declaredSize,
         expectedSha256,
+        preflightCollisionPolicy,
         targetedMeta: parseTargetedOptions(req.body),
         activeWrites: 0,
         finalizing: false,
@@ -1855,7 +2035,7 @@ function createFilesRouter(options) {
         }
 
         const isInsideFolder = transfer.relativePath.includes('/');
-        const collisionPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+        const collisionPolicy = transfer.preflightCollisionPolicy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
 
         if (isInsideFolder || collisionPolicy === 'overwrite') {
           const canonicalDest = await canonicalizeVaultPathAsync(uploadsRoot, finalDest);

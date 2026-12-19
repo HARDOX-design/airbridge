@@ -196,6 +196,7 @@ class StateStore {
         allowChat: true,
         allowClipboard: true,
         collisionPolicy: DEFAULT_COLLISION_POLICY,
+        requireReceiveReview: false,
       },
       vaultDestination: null, // Optional custom absolute save directory persisted by host
       approvedDevices: [], // Array of approved device IDs: ['dev_xxx', ...]
@@ -658,6 +659,9 @@ class StateStore {
         ) {
           this.state.roomSettings.collisionPolicy = parsed.roomSettings.collisionPolicy.trim().toLowerCase();
         }
+        if (typeof parsed.roomSettings.requireReceiveReview === 'boolean') {
+          this.state.roomSettings.requireReceiveReview = parsed.roomSettings.requireReceiveReview;
+        }
       }
       if (typeof parsed.vaultDestination === 'string' && parsed.vaultDestination.trim()) {
         this.state.vaultDestination = parsed.vaultDestination.trim();
@@ -884,6 +888,7 @@ class StateStore {
         collisionPolicy: VALID_COLLISION_POLICIES.has(this.state.roomSettings?.collisionPolicy)
           ? this.state.roomSettings.collisionPolicy
           : DEFAULT_COLLISION_POLICY,
+        requireReceiveReview: Boolean(this.state.roomSettings?.requireReceiveReview),
       },
       vaultDestination: typeof this.state.vaultDestination === 'string' && this.state.vaultDestination.trim()
         ? this.state.vaultDestination.trim()

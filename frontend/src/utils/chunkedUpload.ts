@@ -209,6 +209,153 @@ export interface UploadOptions {
   encryptionSemaphore?: AsyncSemaphore;
   e2ee?: UploadE2eeOptions;
   throttle?: ThrottleCoordinator;
+  preflightToken?: string;
+}
+
+interface PreflightResult {
+  proceed: boolean;
+  transferToken?: string;
+  skippedPaths: Set<string>;
+  outcomeStatus?: 'cancelled' | 'failed';
+  error?: string;
+}
+
+function getEffectiveManifestRelPath(item: TraversedFile, e2ee?: UploadE2eeOptions): string {
+  const baseRel = (item.relativePath || item.file.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!e2ee || isEncryptedPayloadFilename(baseRel)) {
+    return baseRel;
+  }
+  return `${baseRel}.abenc`;
+}
+
+async function requestUploadPreflight(
+  items: TraversedFile[],
+  sender: string,
+  onProgress?: (info: UploadProgressInfo) => void,
+  options?: UploadOptions
+): Promise<PreflightResult> {
+  if (typeof fetch !== 'function' || items.length === 0) {
+    return { proceed: true, skippedPaths: new Set() };
+  }
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return { proceed: false, skippedPaths: new Set(), outcomeStatus: 'cancelled' };
+  }
+
+  const manifestFiles = items.map((item) => ({
+    relativePath: getEffectiveManifestRelPath(item, options?.e2ee),
+    name: item.file.name,
+    size: getPlannedItemSize(item, options?.e2ee),
+  }));
+
+  try {
+    const res = await fetch(serverUrl('/api/upload-preflight'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ sender, files: manifestFiles }),
+      signal,
+    });
+    if (res.status === 404 || res.status === 501) {
+      return { proceed: true, skippedPaths: new Set() };
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        proceed: false,
+        skippedPaths: new Set(),
+        outcomeStatus: 'failed',
+        error: data.error || `Upload preflight failed (HTTP ${res.status})`,
+      };
+    }
+
+    if (data.status === 'approved') {
+      return {
+        proceed: true,
+        transferToken: typeof data.transferToken === 'string' ? data.transferToken : undefined,
+        skippedPaths: new Set(),
+      };
+    }
+
+    if (data.status === 'pending' && typeof data.sessionId === 'string') {
+      const sessionId = data.sessionId;
+      onProgress?.({
+        percent: 0,
+        currentFileName: 'Waiting for host approval...',
+        fileIndex: 0,
+        totalFiles: items.length,
+        speedMBs: 0,
+        elapsedSecs: 0,
+      });
+
+      while (!signal?.aborted) {
+        const statusRes = await fetch(
+          serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/status?waitMs=5000`),
+          {
+            method: 'GET',
+            headers: getAuthHeaders(),
+            signal,
+          }
+        );
+        const statusData = await statusRes.json().catch(() => ({}));
+        if (!statusRes.ok) {
+          return {
+            proceed: false,
+            skippedPaths: new Set(),
+            outcomeStatus: 'failed',
+            error: statusData.error || 'Failed to check host transfer approval',
+          };
+        }
+
+        if (statusData.status === 'approved') {
+          const skippedPaths = new Set<string>();
+          if (statusData.conflictActions && typeof statusData.conflictActions === 'object') {
+            for (const [relPath, action] of Object.entries(statusData.conflictActions)) {
+              if (action === 'skip') {
+                skippedPaths.add(relPath);
+              }
+            }
+          }
+          return {
+            proceed: true,
+            transferToken: typeof statusData.transferToken === 'string' ? statusData.transferToken : undefined,
+            skippedPaths,
+          };
+        }
+
+        if (statusData.status === 'declined') {
+          return {
+            proceed: false,
+            skippedPaths: new Set(),
+            outcomeStatus: 'cancelled',
+            error: statusData.error || 'Transfer declined by host',
+          };
+        }
+
+        if (statusData.status === 'expired') {
+          return {
+            proceed: false,
+            skippedPaths: new Set(),
+            outcomeStatus: 'failed',
+            error: statusData.error || 'Host did not respond before the transfer review timed out',
+          };
+        }
+      }
+
+      return { proceed: false, skippedPaths: new Set(), outcomeStatus: 'cancelled' };
+    }
+
+    return { proceed: true, skippedPaths: new Set() };
+  } catch (err) {
+    if (isAbortError(err) || signal?.aborted) {
+      return { proceed: false, skippedPaths: new Set(), outcomeStatus: 'cancelled' };
+    }
+    return {
+      proceed: false,
+      skippedPaths: new Set(),
+      outcomeStatus: 'failed',
+      error: err instanceof Error ? err.message : 'Upload preflight failed',
+    };
+  }
 }
 
 function getPlannedItemSize(item: TraversedFile, e2ee?: UploadE2eeOptions): number {
@@ -382,6 +529,9 @@ function uploadOneChunk(
         Object.entries(getAuthHeaders()).forEach(([key, val]) => {
           xhr.setRequestHeader(key, val);
         });
+        if (options?.preflightToken) {
+          xhr.setRequestHeader('X-Airbridge-Preflight-Token', options.preflightToken);
+        }
 
         xhr.send(formData);
       });
@@ -608,6 +758,9 @@ async function uploadSmallBatch(
       Object.entries(getAuthHeaders()).forEach(([key, val]) => {
         xhr.setRequestHeader(key, val);
       });
+      if (options?.preflightToken) {
+        xhr.setRequestHeader('X-Airbridge-Preflight-Token', options.preflightToken);
+      }
 
       xhr.send(formData);
     });
@@ -657,30 +810,77 @@ export async function uploadFilesSmartly(
   }
 
   return withTransferGuard(async () => {
+    const startTime = performance.now();
+    const preflight = await requestUploadPreflight(items, sender, onProgress, options);
+    if (!preflight.proceed) {
+      const durationMs = Math.max(1, performance.now() - startTime);
+      const outcomeStatus = preflight.outcomeStatus ?? 'failed';
+      return {
+        ok: false,
+        status: outcomeStatus,
+        durationMs,
+        totalBytes: 0,
+        avgSpeedMBs: 0,
+        uploadedCount: 0,
+        failedItems: [...items],
+        failures: outcomeStatus === 'failed' && preflight.error
+          ? items.map((item) => ({ item, error: preflight.error! }))
+          : [],
+        error: preflight.error,
+      };
+    }
+
+    const activeItems = preflight.skippedPaths.size > 0
+      ? items.filter((item) => !preflight.skippedPaths.has(getEffectiveManifestRelPath(item, options?.e2ee)))
+      : items;
+
+    if (activeItems.length === 0) {
+      const durationMs = Math.max(1, performance.now() - startTime);
+      onProgress?.({
+        percent: 100,
+        currentFileName: 'Complete',
+        fileIndex: 0,
+        totalFiles: 0,
+        speedMBs: 0,
+        elapsedSecs: durationMs / 1000,
+        etaSecs: 0,
+      });
+      return {
+        ok: true,
+        status: 'completed',
+        durationMs,
+        totalBytes: 0,
+        avgSpeedMBs: 0,
+        uploadedCount: 0,
+        failedItems: [],
+        failures: [],
+      };
+    }
+
     const uploadOptions: UploadOptions = {
       ...options,
       throttle: options?.throttle ?? createThrottleCoordinator(),
+      preflightToken: preflight.transferToken ?? options?.preflightToken,
     };
-    let totalBytesAll = items.reduce((acc, curr) => acc + getPlannedItemSize(curr, uploadOptions.e2ee), 0);
-    const startTime = performance.now();
+    let totalBytesAll = activeItems.reduce((acc, curr) => acc + getPlannedItemSize(curr, uploadOptions.e2ee), 0);
 
     // Fast path: Single small file (< 16MB)
-    if (items.length === 1 && getPlannedItemSize(items[0], uploadOptions.e2ee) < LARGE_FILE_THRESHOLD) {
+    if (activeItems.length === 1 && getPlannedItemSize(activeItems[0], uploadOptions.e2ee) < LARGE_FILE_THRESHOLD) {
       let loadedBytes = 0;
       let effectiveTotalBytes = totalBytesAll;
       let preparedItem: TraversedFile | null = null;
       try {
-        if (uploadOptions.e2ee && !isEncryptedPayloadFilename(items[0].file.name)) {
+        if (uploadOptions.e2ee && !isEncryptedPayloadFilename(activeItems[0].file.name)) {
           onProgress?.({
             percent: 0,
-            currentFileName: `Encrypting ${items[0].file.name}...`,
+            currentFileName: `Encrypting ${activeItems[0].file.name}...`,
             fileIndex: 1,
             totalFiles: 1,
             speedMBs: 0,
             elapsedSecs: (performance.now() - startTime) / 1000,
           });
         }
-        preparedItem = await prepareItemForUpload(items[0], uploadOptions);
+        preparedItem = await prepareItemForUpload(activeItems[0], uploadOptions);
         effectiveTotalBytes = preparedItem.file.size || 0;
         let singleThrottleAttempts = 0;
         while (true) {
@@ -696,7 +896,7 @@ export async function uploadFilesSmartly(
                 : undefined;
               onProgress?.({
                 percent,
-                currentFileName: items[0].file.name,
+                currentFileName: activeItems[0].file.name,
                 fileIndex: 1,
                 totalFiles: 1,
                 speedMBs,
@@ -726,7 +926,7 @@ export async function uploadFilesSmartly(
             totalBytes: 0,
             avgSpeedMBs: 0,
             uploadedCount: 0,
-            failedItems: [...items],
+            failedItems: [...activeItems],
             failures: [],
           };
         }
@@ -738,8 +938,8 @@ export async function uploadFilesSmartly(
           totalBytes: 0,
           avgSpeedMBs: 0,
           uploadedCount: 0,
-          failedItems: [...items],
-          failures: [{ item: items[0], error: message }],
+          failedItems: [...activeItems],
+          failures: [{ item: activeItems[0], error: message }],
           error: message,
         };
       } finally {
@@ -774,7 +974,7 @@ export async function uploadFilesSmartly(
     const largeFiles: TraversedFile[] = [];
     const smallFiles: TraversedFile[] = [];
 
-    for (const item of items) {
+    for (const item of activeItems) {
       if (getPlannedItemSize(item, options?.e2ee) >= LARGE_FILE_THRESHOLD) {
         largeFiles.push(item);
       } else {
