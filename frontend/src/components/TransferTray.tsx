@@ -12,13 +12,15 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  Pause,
+  Play,
   RotateCcw,
   Slash,
   X,
 } from 'lucide-react';
 import { useTransferManager } from '../hooks/useTransferManager';
 import type { TransferJob } from '../utils/transferManager';
-import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { formatByteCount, formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 
 function getStatusBadge(job: TransferJob): {
   label: string;
@@ -37,6 +39,12 @@ function getStatusBadge(job: TransferJob): {
         label: `${Math.round(job.percent)}%`,
         color: 'var(--accent)',
         bg: 'var(--accent-soft)',
+      };
+    case 'paused':
+      return {
+        label: `Paused · ${Math.round(job.percent)}%`,
+        color: 'var(--status-warning-text)',
+        bg: 'rgba(245, 158, 11, 0.14)',
       };
     case 'completed':
       return {
@@ -76,7 +84,10 @@ export const TransferTray: React.FC = () => {
     jobs,
     activeCount,
     queuedCount,
+    pausedCount,
     failedCount,
+    pauseTransfer,
+    resumeTransfer,
     cancelTransfer,
     retryTransfer,
     dismissTransfer,
@@ -93,11 +104,15 @@ export const TransferTray: React.FC = () => {
   );
 
   const headline =
-    inFlightCount > 0
-      ? `${inFlightCount} active transfer${inFlightCount === 1 ? '' : 's'}`
-      : failedCount > 0
-        ? `${failedCount} transfer${failedCount === 1 ? ' needs' : 's need'} attention`
-        : `${jobs.length} recent transfer${jobs.length === 1 ? '' : 's'}`;
+    inFlightCount > 0 && pausedCount > 0
+      ? `${inFlightCount + pausedCount} transfers · ${pausedCount} paused`
+      : inFlightCount > 0
+        ? `${inFlightCount} active transfer${inFlightCount === 1 ? '' : 's'}`
+        : pausedCount > 0
+          ? `${pausedCount} paused transfer${pausedCount === 1 ? '' : 's'}`
+          : failedCount > 0
+            ? `${failedCount} transfer${failedCount === 1 ? ' needs' : 's need'} attention`
+            : `${jobs.length} recent transfer${jobs.length === 1 ? '' : 's'}`;
 
   return (
     <aside
@@ -130,6 +145,8 @@ export const TransferTray: React.FC = () => {
             <span className="flex items-center gap-2 min-w-0 flex-1">
               {inFlightCount > 0 ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              ) : pausedCount > 0 ? (
+                <Pause className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-warning-text)' }} aria-hidden="true" />
               ) : failedCount > 0 ? (
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-danger-text)' }} aria-hidden="true" />
               ) : (
@@ -189,9 +206,22 @@ export const TransferTray: React.FC = () => {
                 {jobs.map((job) => {
                   const badge = getStatusBadge(job);
                   const isRunning = job.status === 'active' || job.status === 'queued';
+                  const isPaused = job.status === 'paused';
+                  const isResumableInterrupted =
+                    job.kind === 'upload' &&
+                    Boolean(job.canPause) &&
+                    job.canRetry &&
+                    (job.status === 'failed' || job.status === 'partial');
                   const isRetryable =
+                    !isResumableInterrupted &&
                     job.canRetry &&
                     (job.status === 'failed' || job.status === 'partial' || job.status === 'cancelled');
+                  const savedBytes =
+                    job.loadedBytes && job.loadedBytes > 0
+                      ? job.loadedBytes
+                      : job.totalBytes && job.percent > 0
+                        ? Math.round((job.totalBytes * job.percent) / 100)
+                        : 0;
 
                   return (
                     <li
@@ -211,7 +241,7 @@ export const TransferTray: React.FC = () => {
                               color:
                                 job.status === 'failed'
                                   ? 'var(--status-danger-text)'
-                                  : job.status === 'partial'
+                                  : job.status === 'partial' || job.status === 'paused'
                                     ? 'var(--status-warning-text)'
                                     : job.status === 'completed'
                                       ? 'var(--status-success-text)'
@@ -223,6 +253,8 @@ export const TransferTray: React.FC = () => {
                               <AlertCircle className="w-3.5 h-3.5" />
                             ) : job.status === 'partial' ? (
                               <AlertTriangle className="w-3.5 h-3.5" />
+                            ) : job.status === 'paused' ? (
+                              <Pause className="w-3.5 h-3.5" />
                             ) : job.status === 'cancelled' ? (
                               <Slash className="w-3.5 h-3.5" />
                             ) : job.status === 'started_native' ? (
@@ -276,6 +308,16 @@ export const TransferTray: React.FC = () => {
                               </div>
                             )}
 
+                            {job.status === 'paused' && (
+                              <p
+                                className="text-[11px] mt-0.5 font-mono tabular-nums truncate"
+                                style={{ color: 'var(--text-tertiary)' }}
+                              >
+                                {job.pausedReason === 'offline' ? 'Paused (offline)' : 'Paused'}
+                                {savedBytes > 0 ? ` · ${formatByteCount(savedBytes)} saved on host` : ''}
+                              </p>
+                            )}
+
                             {job.status === 'queued' && (
                               <p className="text-[11px] mt-0.5 flex items-center gap-1" style={{ color: 'var(--text-tertiary)' }}>
                                 <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -316,7 +358,29 @@ export const TransferTray: React.FC = () => {
 
                         {/* Per-item Action Buttons */}
                         <div className="flex items-center gap-1 shrink-0">
-                          {isRunning && (
+                          {job.status === 'active' && job.canPause && (
+                            <button
+                              type="button"
+                              onClick={() => pauseTransfer(job.id)}
+                              aria-label={`Pause ${job.label}`}
+                              className="ab-btn ab-btn-ghost h-6 px-2 text-[11px] gap-1"
+                            >
+                              <Pause className="w-3 h-3" aria-hidden="true" />
+                              <span>Pause</span>
+                            </button>
+                          )}
+                          {(isPaused || isResumableInterrupted) && (
+                            <button
+                              type="button"
+                              onClick={() => resumeTransfer(job.id)}
+                              aria-label={`Resume ${job.label}`}
+                              className="ab-btn ab-btn-primary h-6 px-2 text-[11px] gap-1"
+                            >
+                              <Play className="w-3 h-3" aria-hidden="true" />
+                              <span>Resume</span>
+                            </button>
+                          )}
+                          {(isRunning || isPaused) && (
                             <button
                               type="button"
                               onClick={() => cancelTransfer(job.id)}
@@ -331,7 +395,7 @@ export const TransferTray: React.FC = () => {
                               type="button"
                               onClick={() => retryTransfer(job.id)}
                               aria-label={`Retry ${job.label}`}
-                              className="ab-btn ab-btn-primary h-6 px-2 text-[11px]"
+                              className="ab-btn ab-btn-primary h-6 px-2 text-[11px] gap-1"
                             >
                               <RotateCcw className="w-3 h-3" aria-hidden="true" />
                               <span>Retry</span>
@@ -341,14 +405,14 @@ export const TransferTray: React.FC = () => {
                             <a
                               href={job.blobUrl}
                               download={job.label}
-                              className="ab-btn ab-btn-ghost h-6 px-2 text-[11px]"
+                              className="ab-btn ab-btn-ghost h-6 px-2 text-[11px] gap-1"
                               title="Save downloaded file again"
                             >
                               <Download className="w-3 h-3" aria-hidden="true" />
                               <span>Save</span>
                             </a>
                           )}
-                          {!isRunning && (
+                          {!isRunning && !isPaused && (
                             <button
                               type="button"
                               onClick={() => dismissTransfer(job.id)}
@@ -363,22 +427,32 @@ export const TransferTray: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Progress Bar for active transfers */}
-                      {job.status === 'active' && (
+                      {/* Progress Bar for active and paused transfers */}
+                      {(job.status === 'active' || job.status === 'paused') && (
                         <div
                           role="progressbar"
                           aria-valuemin={0}
                           aria-valuemax={100}
                           aria-valuenow={Math.round(Math.min(100, Math.max(0, job.percent)))}
-                          aria-label={`${job.kind === 'upload' ? 'Uploading' : 'Downloading'} ${job.label}`}
+                          aria-label={
+                            job.status === 'paused'
+                              ? `Paused ${job.label}`
+                              : `${job.kind === 'upload' ? 'Uploading' : 'Downloading'} ${job.label}`
+                          }
                           className="w-full h-1.5 rounded-full overflow-hidden"
                           style={{ background: 'var(--surface-alt)' }}
                         >
                           <div
-                            className="h-full rounded-full transition-[width] duration-150"
+                            className={
+                              job.status === 'active'
+                                ? 'h-full rounded-full transition-[width] duration-150'
+                                : 'h-full rounded-full'
+                            }
                             style={{
                               width: `${Math.min(100, Math.max(2, job.percent))}%`,
-                              background: 'var(--accent)',
+                              background:
+                                job.status === 'paused' ? 'var(--status-warning-text)' : 'var(--accent)',
+                              opacity: job.status === 'paused' ? 0.8 : 1,
                             }}
                           />
                         </div>
