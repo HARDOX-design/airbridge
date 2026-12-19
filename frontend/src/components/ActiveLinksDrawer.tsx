@@ -1,9 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useEffect, useId, useState } from 'react';
 import { X, Copy, Check, Info, Link2 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import { formatShareCountdown, type ShareLinkRecord } from '../hooks/useShareLinks';
+import { AccessibleModal } from './AccessibleModal';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverOrigin } from '../utils/serverUrl';
@@ -27,26 +26,20 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
   onRevokeLink,
   showToast,
 }) => {
+  const titleId = useId();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
     const tick = setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => {
-      window.removeEventListener('keydown', handleKeyDown);
       clearInterval(tick);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   const baseOrigin = serverInfo
     ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
@@ -82,47 +75,42 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
     }
   };
 
-  const drawerContent = (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-[70] flex justify-end">
-          {/* Backdrop */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            onClick={onClose}
-            aria-hidden="true"
-            className="fixed inset-0 bg-black/25 dark:bg-black/50 backdrop-blur-[2px]"
-          />
-
-          {/* Slide-over Drawer Panel */}
-          <motion.aside
-            role="dialog"
-            aria-modal="true"
-            aria-label="Active share links"
-            initial={{ x: '100%' }}
-            animate={{ x: 0 }}
-            exit={{ x: '100%' }}
-            transition={{ type: 'spring', stiffness: 420, damping: 38 }}
-            className="relative z-10 w-full max-w-[380px] sm:w-[400px] h-full flex flex-col justify-between shadow-2xl overflow-hidden"
-            style={{
-              background: 'var(--surface)',
-              borderLeft: '1px solid var(--border)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            {/* Header + Scrollable Link Cards */}
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6">
-              <div className="flex items-start justify-between gap-3 mb-5">
-                <div>
-                  <h2
-                    className="font-display text-base font-semibold tracking-tight"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    Active Links ({activeLinks.length})
-                  </h2>
+  return (
+    <AccessibleModal
+      isOpen={isOpen}
+      onClose={onClose}
+      role="dialog"
+      ariaLabelledBy={titleId}
+      barePanel
+      wrapperClassName="fixed inset-0 z-[70] flex justify-end"
+      backdropClassName="!bg-black/25 dark:!bg-black/50 !backdrop-blur-[2px]"
+      className="w-full max-w-[380px] sm:w-[400px] h-full"
+      panelInitial={{ x: '100%' }}
+      panelAnimate={{ x: 0 }}
+      panelExit={{ x: '100%' }}
+      panelTransition={{ type: 'spring', stiffness: 420, damping: 38 }}
+      backdropTransition={{ duration: 0.18 }}
+    >
+      {/* Slide-over Drawer Panel */}
+      <div
+        className="h-full w-full flex flex-col justify-between shadow-2xl overflow-hidden"
+        style={{
+          background: 'var(--surface)',
+          borderLeft: '1px solid var(--border)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        {/* Header + Scrollable Link Cards */}
+        <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+          <div className="flex items-start justify-between gap-3 mb-5">
+            <div>
+              <h2
+                id={titleId}
+                className="font-display text-base font-semibold tracking-tight"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                Active Links ({activeLinks.length})
+              </h2>
                   <div className="flex items-center gap-1.5 mt-1">
                     <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
                     <span
@@ -293,15 +281,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                 </p>
               </div>
             </div>
-          </motion.aside>
-        </div>
-      )}
-    </AnimatePresence>
+      </div>
+    </AccessibleModal>
   );
-
-  if (typeof document === 'undefined') {
-    return null;
-  }
-
-  return createPortal(drawerContent, document.body);
 };
