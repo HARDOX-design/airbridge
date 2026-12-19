@@ -10,7 +10,11 @@ const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { normalizeCollisionPolicy, placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
-const { createUploadPreflightManager } = require('../lib/uploadPreflight');
+const {
+  createUploadPreflightManager,
+  getPreflightRequester,
+  verifyUploadPreflightRequest,
+} = require('../lib/uploadPreflight');
 const {
   isSafeVaultPathAsync,
   realpathNativeAsync,
@@ -750,25 +754,6 @@ function createFilesRouter(options) {
     return checkClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant);
   }
 
-  function getPreflightRequester(req) {
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    return {
-      clientIp: getNormalizedRemoteAddress(req),
-      deviceId: getClientDeviceId(req),
-      isHost: isHostRequest(req) && !isSimulatedPeer,
-    };
-  }
-
-  function extractPreflightToken(req) {
-    if (req.headers && req.headers['x-airbridge-preflight-token']) {
-      return String(req.headers['x-airbridge-preflight-token']).trim();
-    }
-    if (req.body && typeof req.body.preflightToken === 'string') {
-      return req.body.preflightToken.trim();
-    }
-    return '';
-  }
-
   // Two-phase upload preflight: checks root & nested collisions and triggers host review when needed
   router.post('/upload-preflight', checkUploadAllowedMiddleware, async (req, res) => {
     try {
@@ -1450,25 +1435,19 @@ function createFilesRouter(options) {
       let effectiveRelInput = requestedRelativePath;
       let preflightCollisionPolicy = null;
 
-      const requireReceiveReview = Boolean(stateStore.getState()?.roomSettings?.requireReceiveReview);
-      const verified = uploadPreflightManager.verifyTransferToken(
-        extractPreflightToken(req),
-        getPreflightRequester(req),
-        { required: requireReceiveReview }
-      );
-      if (!verified.ok) {
-        throw createHttpError(verified.status || 403, verified.error || 'Invalid preflight transfer token');
+      const preflight = verifyUploadPreflightRequest({
+        req,
+        uploadPreflightManager,
+        stateStore,
+        rawRelPath: requestedRelativePath,
+      });
+      if (!preflight.ok) {
+        throw createHttpError(preflight.status, preflight.error);
       }
-      if (verified.session) {
-        const fallbackPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
-        const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
-          verified.session,
-          requestedRelativePath,
-          fallbackPolicy
-        );
-        ROOT = path.resolve(approvedFile.uploadsRoot);
-        effectiveRelInput = approvedFile.relativePath;
-        preflightCollisionPolicy = approvedFile.policy;
+      if (preflight.approvedFile) {
+        ROOT = path.resolve(preflight.approvedFile.uploadsRoot);
+        effectiveRelInput = preflight.approvedFile.relativePath;
+        preflightCollisionPolicy = preflight.approvedFile.policy;
       }
 
       const cleanRel = path.normalize(effectiveRelInput).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
