@@ -1075,25 +1075,38 @@ function normalizeMatchPath(relPath, caseInsensitive = false) {
   return caseInsensitive ? canonical.normalize('NFC').toLowerCase() : canonical;
 }
 
-function invalidateShareLinksForPath(relPath, options = {}) {
+function matchesAnyTarget(itemPath, targetSet) {
+  if (!itemPath) return false;
+  if (targetSet.has(itemPath)) return true;
+  let slashIdx = itemPath.lastIndexOf('/');
+  while (slashIdx > 0) {
+    if (targetSet.has(itemPath.slice(0, slashIdx))) return true;
+    slashIdx = itemPath.lastIndexOf('/', slashIdx - 1);
+  }
+  return false;
+}
+
+function invalidateShareLinksForPaths(relPaths, options = {}) {
+  if (!relPaths || typeof relPaths[Symbol.iterator] !== 'function') return 0;
   const caseInsensitive = typeof options === 'boolean'
     ? options
     : Boolean(options && options.caseInsensitive);
-  const target = normalizeMatchPath(relPath, caseInsensitive);
-  if (!target) return 0;
-  const targetPrefix = `${target}/`;
+  const targetSet = new Set();
+  let firstTarget = '';
+  for (const relPath of relPaths) {
+    const target = normalizeMatchPath(relPath, caseInsensitive);
+    if (!target) continue;
+    if (!firstTarget) firstTarget = target;
+    targetSet.add(target);
+  }
+  if (targetSet.size === 0) return 0;
+
   let invalidated = 0;
   for (const link of shareLinksById.values()) {
     if (link.revoked || link.mode === 'receive') continue;
     const matchesItem = Array.isArray(link.items) && link.items.length > 0
-      ? link.items.some((item) => {
-          const itemPath = normalizeMatchPath(item.relPath, caseInsensitive);
-          return itemPath === target || itemPath.startsWith(targetPrefix);
-        })
-      : (() => {
-          const linkPath = normalizeMatchPath(link.relPath, caseInsensitive);
-          return linkPath === target || linkPath.startsWith(targetPrefix);
-        })();
+      ? link.items.some((item) => matchesAnyTarget(normalizeMatchPath(item.relPath, caseInsensitive), targetSet))
+      : matchesAnyTarget(normalizeMatchPath(link.relPath, caseInsensitive), targetSet);
     if (matchesItem) {
       link.revoked = true;
       link.revokedReason = 'target_removed';
@@ -1106,10 +1119,14 @@ function invalidateShareLinksForPath(relPath, options = {}) {
     emitShareLinksChanged({
       type: 'share_links_updated',
       action: 'invalidated',
-      path: target,
+      path: firstTarget,
     });
   }
   return invalidated;
+}
+
+function invalidateShareLinksForPath(relPath, options = {}) {
+  return invalidateShareLinksForPaths([relPath], options);
 }
 
 function listShareLinks({ relPath = null, mode = null, isHost = false, deviceId = null } = {}) {
@@ -1216,6 +1233,7 @@ module.exports = {
   consumeShareUpload,
   revokeShareLink,
   invalidateShareLinksForPath,
+  invalidateShareLinksForPaths,
   listShareLinks,
   serializeShareLinkForOwner,
   clearShareLinks,

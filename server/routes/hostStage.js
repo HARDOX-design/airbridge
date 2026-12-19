@@ -1,19 +1,21 @@
 const express = require('express');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { isHostRequest, getClientDeviceId, recordSecurityEvent } = require('../middleware/auth');
-const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('../lib/collisionPolicy');
+const { normalizeCollisionPolicy, formatSuffixedFileName } = require('../lib/collisionPolicy');
 const {
   resolveUploadTarget,
-  isSafeVaultPathAsync,
   realpathNativeAsync,
   canonicalizeVaultPathAsync,
   hasHiddenPathSegment,
 } = require('../lib/uploadPaths');
-const { invalidateShareLinksForPath } = require('../security/shareLinks');
+const { invalidateShareLinksForPaths } = require('../security/shareLinks');
 
 const MAX_STAGE_INPUT_PATHS = 500;
 const MAX_STAGE_FILES = 20000;
+const BATCH_FS_CONCURRENCY = 16;
+const MAX_SUFFIX_ATTEMPTS = 1000;
 const COPYFILE_FICLONE = (fs.constants && typeof fs.constants.COPYFILE_FICLONE === 'number')
   ? fs.constants.COPYFILE_FICLONE
   : 0;
@@ -29,6 +31,74 @@ function isSameOrSubpath(parentReal, childReal) {
   if (parentReal === childReal) return true;
   const prefix = parentReal.endsWith(path.sep) ? parentReal : parentReal + path.sep;
   return childReal.startsWith(prefix);
+}
+
+function createConcurrencyLimiter(limit) {
+  let active = 0;
+  let queueHead = 0;
+  const queue = [];
+
+  function next() {
+    while (active < limit && queueHead < queue.length) {
+      active += 1;
+      const { fn, resolve, reject } = queue[queueHead++];
+      if (queueHead > 64 && queueHead * 2 >= queue.length) {
+        queue.splice(0, queueHead);
+        queueHead = 0;
+      }
+      Promise.resolve()
+        .then(fn)
+        .then(
+          (value) => {
+            active -= 1;
+            next();
+            resolve(value);
+          },
+          (err) => {
+            active -= 1;
+            next();
+            reject(err);
+          }
+        );
+    }
+  }
+
+  return function runLimited(fn) {
+    return new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      next();
+    });
+  };
+}
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  if (items.length === 0) return results;
+  const workerCount = Math.min(concurrency, items.length);
+  let nextIndex = 0;
+  let aborted = false;
+  let firstError = null;
+  const runners = Array.from({ length: workerCount }, async () => {
+    while (!aborted) {
+      const idx = nextIndex;
+      if (idx >= items.length) break;
+      nextIndex = idx + 1;
+      try {
+        results[idx] = await worker(items[idx], idx);
+      } catch (err) {
+        if (!aborted) {
+          aborted = true;
+          firstError = err;
+        }
+        break;
+      }
+    }
+  });
+  await Promise.all(runners);
+  if (firstError) {
+    throw firstError;
+  }
+  return results;
 }
 
 async function copyFileFast(srcPath, destPath) {
@@ -53,50 +123,118 @@ async function copyFileFast(srcPath, destPath) {
   await fs.promises.copyFile(srcPath, destPath);
 }
 
-async function walkSourceDirectory(dirPath, prefixPosix, realUploadsDir, items, skippedHidden) {
-  const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+async function walkSourceDirectory(dirPath, prefixPosix, realUploadsDir, walkState, runLimited) {
+  if (walkState.aborted) {
+    return { items: [], skippedHidden: [] };
+  }
+
+  const entries = await runLimited(() => {
+    if (walkState.aborted) return [];
+    return fs.promises.readdir(dirPath, { withFileTypes: true });
+  });
+  if (walkState.aborted) {
+    return { items: [], skippedHidden: [] };
+  }
+
   entries.sort((a, b) => a.name.localeCompare(b.name));
 
-  for (const entry of entries) {
-    if (items.length >= MAX_STAGE_FILES) {
-      throw Object.assign(
-        new Error(`Staging limit exceeded (maximum ${MAX_STAGE_FILES} files per request)`),
-        { httpStatus: 413 }
-      );
-    }
+  const entryResults = await Promise.all(
+    entries.map(async (entry) => {
+      if (walkState.aborted) return null;
 
-    if (entry.name.startsWith('.')) {
-      skippedHidden.push(`${prefixPosix}/${entry.name}`);
-      continue;
-    }
-    if (entry.isSymbolicLink()) {
-      continue;
-    }
-
-    const fullPath = path.join(dirPath, entry.name);
-    const relPosix = `${prefixPosix}/${entry.name}`;
-
-    if (entry.isDirectory()) {
-      const realEntry = await realpathNativeAsync(fullPath);
-      if (realUploadsDir && (isSameOrSubpath(realEntry, realUploadsDir) || isSameOrSubpath(realUploadsDir, realEntry))) {
-        throw Object.assign(
-          new Error('Access denied: source path overlaps the AirBridge vault directory'),
-          { httpStatus: 403 }
-        );
+      if (entry.name.startsWith('.')) {
+        return { type: 'hidden', path: `${prefixPosix}/${entry.name}` };
       }
-      await walkSourceDirectory(fullPath, relPosix, realUploadsDir, items, skippedHidden);
-    } else if (entry.isFile()) {
-      const st = await fs.promises.lstat(fullPath);
-      if (st.isSymbolicLink()) continue;
-      if (!st.isFile()) continue;
-      items.push({
-        sourcePath: fullPath,
-        relativePath: relPosix,
-        fileName: entry.name,
-        size: st.size,
-      });
+      if (entry.isSymbolicLink()) {
+        return null;
+      }
+
+      const fullPath = path.join(dirPath, entry.name);
+      const relPosix = `${prefixPosix}/${entry.name}`;
+
+      try {
+        if (entry.isDirectory()) {
+          const realEntry = await runLimited(() => {
+            if (walkState.aborted) return null;
+            return realpathNativeAsync(fullPath);
+          });
+          if (walkState.aborted || !realEntry) return null;
+          if (realUploadsDir && (isSameOrSubpath(realEntry, realUploadsDir) || isSameOrSubpath(realUploadsDir, realEntry))) {
+            const err = Object.assign(
+              new Error('Access denied: source path overlaps the AirBridge vault directory'),
+              { httpStatus: 403 }
+            );
+            if (!walkState.aborted) {
+              walkState.aborted = true;
+              walkState.error = err;
+            }
+            return null;
+          }
+          const sub = await walkSourceDirectory(fullPath, relPosix, realUploadsDir, walkState, runLimited);
+          return { type: 'dir', sub };
+        }
+
+        if (entry.isFile()) {
+          const st = await runLimited(() => {
+            if (walkState.aborted) return null;
+            return fs.promises.lstat(fullPath);
+          });
+          if (walkState.aborted || !st) return null;
+          if (st.isSymbolicLink() || !st.isFile()) return null;
+
+          walkState.fileCount += 1;
+          if (walkState.fileCount > MAX_STAGE_FILES) {
+            const err = Object.assign(
+              new Error(`Staging limit exceeded (maximum ${MAX_STAGE_FILES} files per request)`),
+              { httpStatus: 413 }
+            );
+            if (!walkState.aborted) {
+              walkState.aborted = true;
+              walkState.error = err;
+            }
+            return null;
+          }
+
+          return {
+            type: 'file',
+            item: {
+              sourcePath: fullPath,
+              relativePath: relPosix,
+              fileName: entry.name,
+              size: st.size,
+            },
+          };
+        }
+      } catch (err) {
+        if (!walkState.aborted) {
+          walkState.aborted = true;
+          walkState.error = err;
+        }
+        return null;
+      }
+
+      return null;
+    })
+  );
+
+  if (walkState.aborted) {
+    return { items: [], skippedHidden: [] };
+  }
+
+  const items = [];
+  const skippedHidden = [];
+  for (const res of entryResults) {
+    if (!res) continue;
+    if (res.type === 'hidden') {
+      skippedHidden.push(res.path);
+    } else if (res.type === 'file') {
+      items.push(res.item);
+    } else if (res.type === 'dir') {
+      for (const item of res.sub.items) items.push(item);
+      for (const hidden of res.sub.skippedHidden) skippedHidden.push(hidden);
     }
   }
+  return { items, skippedHidden };
 }
 
 function createHostStageRouter(options) {
@@ -140,6 +278,8 @@ function createHostStageRouter(options) {
 
     const collectedItems = [];
     const skippedHidden = [];
+    const walkState = { fileCount: 0, aborted: false, error: null };
+    const runLimited = createConcurrencyLimiter(BATCH_FS_CONCURRENCY);
 
     try {
       for (const rawInput of rawPaths) {
@@ -187,8 +327,20 @@ function createHostStageRouter(options) {
         }
 
         if (sourceStat.isDirectory()) {
-          await walkSourceDirectory(resolvedSource, baseName, realUploadsDir, collectedItems, skippedHidden);
+          const walked = await walkSourceDirectory(resolvedSource, baseName, realUploadsDir, walkState, runLimited);
+          if (walkState.aborted) {
+            throw walkState.error;
+          }
+          for (const item of walked.items) collectedItems.push(item);
+          for (const hidden of walked.skippedHidden) skippedHidden.push(hidden);
         } else if (sourceStat.isFile()) {
+          walkState.fileCount += 1;
+          if (walkState.fileCount > MAX_STAGE_FILES) {
+            throw Object.assign(
+              new Error(`Staging limit exceeded (maximum ${MAX_STAGE_FILES} files per request)`),
+              { httpStatus: 413 }
+            );
+          }
           collectedItems.push({
             sourcePath: resolvedSource,
             relativePath: baseName,
@@ -217,112 +369,294 @@ function createHostStageRouter(options) {
 
     const policy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
     const targetedMeta = typeof parseTargetedOptions === 'function' ? parseTargetedOptions(body) : null;
-    const stagedFiles = [];
-    const skippedFiles = [];
+    const caseInsensitive = Boolean(stateStore && stateStore.caseInsensitive);
+    const normalizeClaimKey = (destPath) => (caseInsensitive ? destPath.normalize('NFC').toLowerCase() : destPath);
 
-    for (const item of collectedItems) {
-      const normalizedRel = path.posix
-        .normalize(String(item.relativePath).replace(/\\/g, '/'))
-        .replace(/^(\.\.\/)+/, '')
-        .replace(/^\/+/, '');
-      const target = resolveUploadTarget(activeUploadsDir, normalizedRel);
+    const verifiedDirs = new Set();
+    const createdDirs = new Set([activeUploadsDir]);
+    const inFlightMkdirs = new Map();
 
-      if (hasHiddenPathSegment(normalizedRel) || hasHiddenPathSegment(target.cleanRel)) {
-        return res.status(403).json({ error: 'Access denied: hidden dot-prefixed paths are not allowed' });
+    async function ensureDirCreated(dirPath) {
+      if (createdDirs.has(dirPath)) return;
+      let pending = inFlightMkdirs.get(dirPath);
+      if (!pending) {
+        pending = fs.promises.mkdir(dirPath, { recursive: true })
+          .then(() => {
+            let cur = dirPath;
+            while (cur && cur !== activeUploadsDir && cur.startsWith(activeUploadsDir + path.sep)) {
+              createdDirs.add(cur);
+              const parent = path.dirname(cur);
+              if (parent === cur) break;
+              cur = parent;
+            }
+          })
+          .finally(() => {
+            inFlightMkdirs.delete(dirPath);
+          });
+        inFlightMkdirs.set(dirPath, pending);
       }
-
-      const initialDestPath = path.resolve(target.targetDir, target.fileName);
-      if (!initialDestPath.startsWith(activeUploadsDir + path.sep)) {
-        return res.status(403).json({ error: 'Access denied: Path traversal detected' });
-      }
-
-      if (!(await isSafeVaultPathAsync(activeUploadsDir, initialDestPath))) {
-        return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-      }
-
-      let destExists = false;
-      try {
-        await fs.promises.access(initialDestPath);
-        destExists = true;
-      } catch (err) {
-        if (err && err.code !== 'ENOENT') {
-          throw err;
-        }
-      }
-
-      if (policy === 'skip' && destExists) {
-        skippedFiles.push({
-          name: target.fileName,
-          originalName: item.fileName,
-          relativePath: target.cleanRel,
-          skipped: true,
-          collisionAction: 'skip',
-        });
-        continue;
-      }
-
-      let finalName = target.fileName;
-      let suffixed = false;
-      if (policy === 'auto_suffix' && destExists) {
-        const available = await findAvailableSuffixedNameAsync(activeUploadsDir, target.targetDir, finalName);
-        finalName = available.fileName;
-        suffixed = available.suffixed;
-      }
-
-      const resolvedTargetDir = path.resolve(target.targetDir);
-      const resolvedDestPath = path.resolve(resolvedTargetDir, finalName);
-      if (
-        (resolvedTargetDir !== activeUploadsDir && !resolvedTargetDir.startsWith(activeUploadsDir + path.sep)) ||
-        !resolvedDestPath.startsWith(activeUploadsDir + path.sep)
-      ) {
-        return res.status(403).json({ error: 'Access denied: Path traversal detected' });
-      }
-
-      if (!(await isSafeVaultPathAsync(activeUploadsDir, resolvedDestPath))) {
-        return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-      }
-
-      await fs.promises.mkdir(resolvedTargetDir, { recursive: true });
-      await copyFileFast(item.sourcePath, resolvedDestPath);
-
-      const canonical = await canonicalizeVaultPathAsync(activeUploadsDir, resolvedDestPath);
-      if (!canonical.ok) {
-        await fs.promises.unlink(resolvedDestPath).catch(() => {});
-        return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-      }
-
-      const relFromUploads = canonical.relFromUploads || path.relative(activeUploadsDir, resolvedDestPath).replace(/\\/g, '/');
-      const isInsideFolder = relFromUploads.includes('/');
-      const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
-
-      if (targetedMeta && stateStore.setTargetedFile) {
-        const clonedMeta = {
-          recipientIds: [...targetedMeta.recipientIds],
-          maxDownloads: targetedMeta.maxDownloads,
-          downloadCount: 0,
-          expiresAt: targetedMeta.expiresAt,
-        };
-        stateStore.setTargetedFile(relFromUploads, clonedMeta);
-        invalidateShareLinksForPath(relFromUploads, {
-          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-        });
-      }
-
-      stagedFiles.push({
-        name: finalName,
-        originalName: item.fileName,
-        relativePath: relFromUploads,
-        folder: topFolder,
-        size: item.size,
-        mimetype: 'application/octet-stream',
-        path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-        uploadedAt: Date.now(),
-        targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
-        collisionAction: suffixed ? 'auto_suffix' : policy,
-      });
+      await pending;
     }
 
-    if (targetedMeta && stagedFiles.length > 0) {
+    const skippedFiles = [];
+    let stagedResults = [];
+
+    try {
+      // Phase 1: Bounded-concurrent pre-copy target validation and vault canonicalization
+      const preparedItems = await mapWithConcurrency(collectedItems, BATCH_FS_CONCURRENCY, async (item) => {
+        const normalizedRel = path.posix
+          .normalize(String(item.relativePath).replace(/\\/g, '/'))
+          .replace(/^(\.\.\/)+/, '')
+          .replace(/^\/+/, '');
+        const target = resolveUploadTarget(activeUploadsDir, normalizedRel);
+
+        if (hasHiddenPathSegment(normalizedRel) || hasHiddenPathSegment(target.cleanRel)) {
+          throw Object.assign(
+            new Error('Access denied: hidden dot-prefixed paths are not allowed'),
+            { httpStatus: 403 }
+          );
+        }
+
+        const initialDestPath = path.resolve(target.targetDir, target.fileName);
+        if (!initialDestPath.startsWith(activeUploadsDir + path.sep)) {
+          throw Object.assign(
+            new Error('Access denied: Path traversal detected'),
+            { httpStatus: 403 }
+          );
+        }
+
+        const preCanonical = await canonicalizeVaultPathAsync(activeUploadsDir, initialDestPath, {
+          realRoot: realUploadsDir,
+          verifiedDirs,
+          includeStat: true,
+        });
+        if (!preCanonical.ok) {
+          if (preCanonical.reason === 'outside_vault') {
+            throw Object.assign(
+              new Error('Access denied: Path traversal detected'),
+              { httpStatus: 403 }
+            );
+          }
+          if (preCanonical.symlinkBlocked) {
+            throw Object.assign(
+              new Error('Access denied: symbolic links are not allowed'),
+              { httpStatus: 403 }
+            );
+          }
+          throw preCanonical.error || new Error('Failed to verify destination path');
+        }
+
+        return {
+          item,
+          target,
+          initialDestPath,
+          existsOnDisk: Boolean(preCanonical.exists),
+        };
+      });
+
+      // Phase 2: Deterministic collision planning in input order before concurrent copies
+      const claimedPaths = new Set();
+      const copyPlans = [];
+
+      for (const prepared of preparedItems) {
+        const { item, target, initialDestPath, existsOnDisk } = prepared;
+        const resolvedTargetDir = path.resolve(target.targetDir);
+        const initialClaimKey = normalizeClaimKey(initialDestPath);
+        const initialCollides = existsOnDisk || claimedPaths.has(initialClaimKey);
+
+        if (policy === 'skip' && initialCollides) {
+          skippedFiles.push({
+            name: target.fileName,
+            originalName: item.fileName,
+            relativePath: target.cleanRel,
+            skipped: true,
+            collisionAction: 'skip',
+          });
+          continue;
+        }
+
+        let finalName = target.fileName;
+        let resolvedDestPath = initialDestPath;
+        let suffixed = false;
+
+        if (policy === 'auto_suffix' && initialCollides) {
+          let found = false;
+          for (let counter = 2; counter <= MAX_SUFFIX_ATTEMPTS + 1; counter++) {
+            const candidateName = formatSuffixedFileName(target.fileName, counter);
+            const candidatePath = path.resolve(resolvedTargetDir, candidateName);
+            if (!candidatePath.startsWith(activeUploadsDir + path.sep)) {
+              throw Object.assign(
+                new Error('Access denied: Path traversal detected'),
+                { httpStatus: 403 }
+              );
+            }
+            const candidateKey = normalizeClaimKey(candidatePath);
+            if (claimedPaths.has(candidateKey)) {
+              continue;
+            }
+            const candidateCanonical = await canonicalizeVaultPathAsync(activeUploadsDir, candidatePath, {
+              realRoot: realUploadsDir,
+              verifiedDirs,
+            });
+            if (!candidateCanonical.ok) {
+              if (candidateCanonical.reason === 'outside_vault') {
+                throw Object.assign(
+                  new Error('Access denied: Path traversal detected'),
+                  { httpStatus: 403 }
+                );
+              }
+              if (candidateCanonical.symlinkBlocked) {
+                throw Object.assign(
+                  new Error('Access denied: symbolic links are not allowed'),
+                  { httpStatus: 403 }
+                );
+              }
+              throw candidateCanonical.error || new Error('Failed to verify destination path');
+            }
+            if (!candidateCanonical.exists) {
+              finalName = candidateName;
+              resolvedDestPath = candidatePath;
+              suffixed = true;
+              found = true;
+              break;
+            }
+          }
+
+          if (!found) {
+            const ext = path.extname(target.fileName);
+            const base = path.basename(target.fileName, ext);
+            const fallbackName = `${base} (${crypto.randomBytes(4).toString('hex')})${ext}`;
+            const fallbackPath = path.resolve(resolvedTargetDir, fallbackName);
+            if (!fallbackPath.startsWith(activeUploadsDir + path.sep)) {
+              throw Object.assign(
+                new Error('Access denied: Path traversal detected'),
+                { httpStatus: 403 }
+              );
+            }
+            const fallbackCanonical = await canonicalizeVaultPathAsync(activeUploadsDir, fallbackPath, {
+              realRoot: realUploadsDir,
+              verifiedDirs,
+            });
+            if (!fallbackCanonical.ok) {
+              if (fallbackCanonical.reason === 'outside_vault') {
+                throw Object.assign(
+                  new Error('Access denied: Path traversal detected'),
+                  { httpStatus: 403 }
+                );
+              }
+              if (fallbackCanonical.symlinkBlocked) {
+                throw Object.assign(
+                  new Error('Access denied: symbolic links are not allowed'),
+                  { httpStatus: 403 }
+                );
+              }
+              throw fallbackCanonical.error || new Error('Failed to verify destination path');
+            }
+            finalName = fallbackName;
+            resolvedDestPath = fallbackPath;
+            suffixed = true;
+          }
+        }
+
+        if (
+          (resolvedTargetDir !== activeUploadsDir && !resolvedTargetDir.startsWith(activeUploadsDir + path.sep)) ||
+          !resolvedDestPath.startsWith(activeUploadsDir + path.sep)
+        ) {
+          throw Object.assign(
+            new Error('Access denied: Path traversal detected'),
+            { httpStatus: 403 }
+          );
+        }
+
+        const finalClaimKey = normalizeClaimKey(resolvedDestPath);
+        claimedPaths.add(finalClaimKey);
+
+        copyPlans.push({
+          item,
+          finalName,
+          resolvedTargetDir,
+          resolvedDestPath,
+          destKey: finalClaimKey,
+          suffixed,
+        });
+      }
+
+      // Phase 3: Bounded-concurrent directory creation, copy, and post-copy canonical verification
+      const destCopyChains = new Map();
+      const executeCopyPlan = async (plan) => {
+        await ensureDirCreated(plan.resolvedTargetDir);
+        await copyFileFast(plan.item.sourcePath, plan.resolvedDestPath);
+
+        const canonical = await canonicalizeVaultPathAsync(activeUploadsDir, plan.resolvedDestPath, {
+          realRoot: realUploadsDir,
+          verifiedDirs,
+        });
+        if (!canonical.ok) {
+          await fs.promises.unlink(plan.resolvedDestPath).catch(() => {});
+          throw Object.assign(
+            new Error('Access denied: symbolic links are not allowed'),
+            { httpStatus: 403 }
+          );
+        }
+
+        const relFromUploads = canonical.relFromUploads || path.relative(activeUploadsDir, plan.resolvedDestPath).replace(/\\/g, '/');
+        const isInsideFolder = relFromUploads.includes('/');
+        const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
+
+        return {
+          relFromUploads,
+          stagedFile: {
+            name: plan.finalName,
+            originalName: plan.item.fileName,
+            relativePath: relFromUploads,
+            folder: topFolder,
+            size: plan.item.size,
+            mimetype: 'application/octet-stream',
+            path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
+            uploadedAt: Date.now(),
+            targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
+            collisionAction: plan.suffixed ? 'auto_suffix' : policy,
+          },
+        };
+      };
+
+      stagedResults = await mapWithConcurrency(copyPlans, BATCH_FS_CONCURRENCY, (plan) => {
+        const prev = destCopyChains.get(plan.destKey);
+        if (!prev) {
+          const next = executeCopyPlan(plan);
+          destCopyChains.set(plan.destKey, next);
+          return next;
+        }
+        const next = prev.catch(() => {}).then(() => executeCopyPlan(plan));
+        destCopyChains.set(plan.destKey, next);
+        return next;
+      });
+    } catch (err) {
+      if (err && err.httpStatus) {
+        return res.status(err.httpStatus).json({ error: err.message });
+      }
+      throw err;
+    }
+
+    const stagedFiles = stagedResults.map((entry) => entry.stagedFile);
+
+    if (targetedMeta && stagedResults.length > 0) {
+      if (stateStore.setTargetedFile) {
+        const stagedRelPaths = [];
+        for (const entry of stagedResults) {
+          const clonedMeta = {
+            recipientIds: [...targetedMeta.recipientIds],
+            maxDownloads: targetedMeta.maxDownloads,
+            downloadCount: 0,
+            expiresAt: targetedMeta.expiresAt,
+          };
+          stateStore.setTargetedFile(entry.relFromUploads, clonedMeta);
+          stagedRelPaths.push(entry.relFromUploads);
+        }
+        invalidateShareLinksForPaths(stagedRelPaths, {
+          caseInsensitive,
+        });
+      }
       stateStore.save();
     }
 
