@@ -12,8 +12,10 @@
     "build:extension": "tsc -b && vite build --config vite.extension.config.ts",
     "typecheck": "tsc -b --noEmit",
     "lint": "oxlint --deny-warnings",
+    "test": "node --test test/*.test.ts",
     "test:contrast": "node test/contrast.audit.mjs",
     "test:scrollable": "node test/scrollable-region.audit.mjs",
+    "test:a11y-flows": "node test/liveAnnouncerFlows.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
