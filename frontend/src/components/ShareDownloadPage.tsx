@@ -12,8 +12,6 @@ import {
   FolderArchive,
   FileText,
   Sparkles,
-  Eye,
-  EyeOff,
   RotateCw,
   X,
   Files,
@@ -21,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { AirBridgeEmblem } from './AirBridgeLogo';
+import { PassphraseInput } from './PassphraseInput';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import {
@@ -123,7 +122,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [downloadStarted, setDownloadStarted] = useState<string | null>(null);
   const [unlockedFilename, setUnlockedFilename] = useState('');
   const [passphrase, setPassphrase] = useState('');
-  const [showPassphrase, setShowPassphrase] = useState(false);
   const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
   const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
   const [decryptError, setDecryptError] = useState('');
@@ -1305,29 +1303,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       >
                         Enter passphrase to unlock
                       </label>
-                      <div className="relative flex items-center">
-                        <input
-                          id="share-passphrase"
-                          type={showPassphrase ? 'text' : 'password'}
-                          value={passphrase}
-                          onChange={(e) => {
-                            setPassphrase(e.target.value);
-                            if (decryptError) setDecryptError('');
-                          }}
-                          placeholder="Enter passphrase"
-                          autoFocus
-                          disabled={decryptStage !== 'idle' || isRequestingAccess}
-                          className="ab-input h-10 text-sm pr-10 w-full"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassphrase((p) => !p)}
-                          className="absolute right-3 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                          aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
-                        >
-                          {showPassphrase ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
+                      <PassphraseInput
+                        id="share-passphrase"
+                        size="lg"
+                        value={passphrase}
+                        onChange={(e) => {
+                          setPassphrase(e.target.value);
+                          if (decryptError) setDecryptError('');
+                        }}
+                        placeholder="Enter passphrase"
+                        autoFocus
+                        disabled={decryptStage !== 'idle' || isRequestingAccess}
+                      />
                     </div>
 
                     {decryptStage !== 'idle' && (

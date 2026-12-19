@@ -23,7 +23,6 @@ import {
   CheckCircle2,
   X,
   Lock,
-  EyeOff,
   Link2,
   Folder,
   SquarePen,
@@ -40,6 +39,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal } from './FilePreviewModal';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
+import { PassphraseInput } from './PassphraseInput';
 import { isPreviewableFile } from '../utils/filePreview';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { useShareLinks, normalizeShareRelPath } from '../hooks/useShareLinks';
@@ -173,7 +173,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     setShareModalConfig({ mode: 'send', items: selectedItems });
   };
   const [decryptPassphrase, setDecryptPassphrase] = useState('');
-  const [showDecryptPass, setShowDecryptPass] = useState(false);
   const [isDecrypting, setIsDecrypting] = useState(false);
   const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
   const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
@@ -1858,26 +1857,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </div>
           ) : (
             <form onSubmit={handleDecryptAndSave} className="space-y-3">
-              <div className="relative flex items-center">
-                <input
-                  type={showDecryptPass ? 'text' : 'password'}
-                  value={decryptPassphrase}
-                  onChange={(e) => setDecryptPassphrase(e.target.value)}
-                  placeholder="Enter a passphrase"
-                  aria-label="Decryption passphrase"
-                  autoFocus
-                  disabled={isDecrypting}
-                  className="ab-input h-9 text-xs pr-9 w-full"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowDecryptPass((p) => !p)}
-                  className="absolute right-2.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                  aria-label={showDecryptPass ? 'Hide passphrase' : 'Show passphrase'}
-                >
-                  {showDecryptPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
+              <PassphraseInput
+                size="md"
+                value={decryptPassphrase}
+                onChange={(e) => setDecryptPassphrase(e.target.value)}
+                placeholder="Enter a passphrase"
+                aria-label="Decryption passphrase"
+                autoFocus
+                disabled={isDecrypting}
+              />
 
               {isDecrypting && (
                 <div className="space-y-1.5" role="status" aria-live="polite">
