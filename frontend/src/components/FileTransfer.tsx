@@ -40,7 +40,12 @@ import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { PassphraseInput } from './PassphraseInput';
 import { isPreviewableFile } from '../utils/filePreview';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
-import { useShareLinks, normalizeShareRelPath } from '../hooks/useShareLinks';
+import {
+  useShareLinks,
+  normalizeShareRelPath,
+  countPendingShareRequests,
+  type ShareLinkRecord,
+} from '../hooks/useShareLinks';
 
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
@@ -98,6 +103,16 @@ interface FileTransferProps {
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
+  shareLinks?: ShareLinkRecord[];
+  activeLinkPaths?: Set<string>;
+  onRevokeShareLink?: (id: string) => Promise<boolean>;
+  onDecideShareRequest?: (
+    linkId: string,
+    requestId: string,
+    decision: 'accept' | 'decline'
+  ) => Promise<boolean>;
+  decidingShareRequestId?: string | null;
+  onActiveShareModalLinkChange?: (linkId: string | null) => void;
 }
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
@@ -123,9 +138,33 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
+  shareLinks: liftedShareLinks,
+  activeLinkPaths: liftedActiveLinkPaths,
+  onRevokeShareLink: liftedRevokeShareLink,
+  onDecideShareRequest: liftedDecideShareRequest,
+  decidingShareRequestId = null,
+  onActiveShareModalLinkChange,
 }) => {
   const { enqueueDownload, recordCompletedDownload, getActiveDownloadForKey } = useTransferManager();
-  const { links: activeShareLinks, activeLinkPaths, revokeLink } = useShareLinks();
+  const localShareLinks = useShareLinks(liftedShareLinks === undefined);
+  const activeShareLinks = liftedShareLinks ?? localShareLinks.links;
+  const activeLinkPaths = liftedActiveLinkPaths ?? localShareLinks.activeLinkPaths;
+  const revokeLink = liftedRevokeShareLink ?? localShareLinks.revokeLink;
+  const decideShareRequest =
+    liftedDecideShareRequest ??
+    (async (linkId: string, requestId: string, decision: 'accept' | 'decline') => {
+      const res = await localShareLinks.decideRequest(linkId, requestId, decision);
+      if (res.ok) {
+        showToast(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
+      } else {
+        showToast(res.error || 'Could not process guest request');
+      }
+      return res.ok;
+    });
+  const pendingShareRequestCount = useMemo(
+    () => countPendingShareRequests(activeShareLinks),
+    [activeShareLinks]
+  );
   const [isActiveLinksOpen, setIsActiveLinksOpen] = useState(false);
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [localDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
@@ -722,6 +761,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               aria-hidden="true"
             />
             <span>Active Links ({activeShareLinks.length})</span>
+            {pendingShareRequestCount > 0 && (
+              <span
+                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none"
+                style={{
+                  background: 'rgba(245, 158, 11, 0.16)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  color: 'var(--status-warning-text)',
+                }}
+              >
+                {pendingShareRequestCount} pending
+              </span>
+            )}
           </button>
 
           {serverInfo?.isHost && onUpdateRoomSettings && (
@@ -1649,7 +1700,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <Suspense fallback={null}>
           <ShareLinkModal
             config={shareModalConfig}
-            onClose={() => setShareModalConfig(null)}
+            onClose={() => {
+              setShareModalConfig(null);
+              onActiveShareModalLinkChange?.(null);
+            }}
+            onActiveLinkChange={onActiveShareModalLinkChange}
             serverInfo={serverInfo}
             showToast={showToast}
           />
@@ -1688,6 +1743,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             }
           }}
           onRevokeLink={revokeLink}
+          onDecideRequest={decideShareRequest}
+          decidingRequestId={decidingShareRequestId}
           showToast={showToast}
         />
       </Suspense>

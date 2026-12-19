@@ -257,6 +257,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           requirePin?: boolean;
           expiresAt?: number;
           singleUse?: boolean;
+          autoAccept?: boolean;
         };
         const status = payload.status;
         if (status === 'revoked') {
@@ -292,6 +293,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   requirePin: nextRequirePin,
                   expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : prev.expiresAt,
                   singleUse: typeof payload.singleUse === 'boolean' ? payload.singleUse : prev.singleUse,
+                  autoAccept: typeof payload.autoAccept === 'boolean' ? payload.autoAccept : prev.autoAccept,
                 }
               : prev
           );
@@ -312,6 +314,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : prev.expiresAt,
                   singleUse: typeof payload.singleUse === 'boolean' ? payload.singleUse : prev.singleUse,
                   requirePin: typeof payload.requirePin === 'boolean' ? payload.requirePin : prev.requirePin,
+                  autoAccept: typeof payload.autoAccept === 'boolean' ? payload.autoAccept : prev.autoAccept,
                 }
               : prev
           );
