@@ -15,30 +15,30 @@
     "test": "node --test test/*.test.ts",
     "test:contrast": "node test/contrast.audit.mjs",
     "test:scrollable": "node test/scrollable-region.audit.mjs",
-    "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs",
+    "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs && node test/activeLinksDrawer.test.mjs && node test/incomingTransferModalEscape.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",
-    "framer-motion": "^15.0.2",
-    "lucide-react": "^1.89.0",
+    "framer-motion": "^15.0.3",
+    "lucide-react": "^1.93.0",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.13.0",
+    "@axe-core/playwright": "^4.14.1",
     "@types/canvas-confetti": "^1.9.0",
-    "@types/node": "^26.6.11",
-    "@types/react": "^19.3.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "autoprefixer": "^10.7.1",
-    "oxlint": "^1.97.0",
+    "oxlint": "^1.98.0",
     "playwright": "^1.66.0",
-    "postcss": "^8.5.34",
+    "postcss": "^8.5.35",
     "tailwindcss": "^3.4.17",
     "typescript": "~7.0.2",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   }
 }

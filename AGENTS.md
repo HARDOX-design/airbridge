@@ -76,6 +76,18 @@ actionlint
 zizmor --strict-collection --collect=workflows .
 ```
 
+### Shell Scripts
+
+```bash
+for script in AirBridge.app/Contents/MacOS/AirBridge extension/install-host-macos.command install-service.sh start.sh uninstall-service.sh; do
+  bash -n "$script"
+done
+sh -n .githooks/pre-commit
+shellcheck .githooks/pre-commit AirBridge.app/Contents/MacOS/AirBridge extension/install-host-macos.command install-service.sh start.sh uninstall-service.sh
+```
+
+- Runs in the `workflow-lint` CI job to verify syntax (`bash -n` for Bash scripts, `sh -n` for `.githooks/pre-commit`) and static analysis (`shellcheck`) across all tracked shell scripts.
+
 ### Release Checks
 
 Before tagging a `v*` release (`.github/workflows/release.yml`):
@@ -93,7 +105,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check` on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates `extension/manifest.json` when staged, and runs `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged. The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check` on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates `extension/manifest.json` when staged, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 

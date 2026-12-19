@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type SubmitEvent, type ReactNode } from 'react';
 import {
   AlertCircle,
   Check,
@@ -232,7 +232,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
     }
   };
 
-  const handleOpenLanHost = (e: FormEvent) => {
+  const handleOpenLanHost = (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const normalized = normalizeLanHostUrl(lanHostInput);
     if (!normalized.ok) {

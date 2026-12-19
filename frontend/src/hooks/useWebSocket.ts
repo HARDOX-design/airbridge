@@ -1,6 +1,7 @@
 import { isLoopbackServer, serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
+import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
 import {
   getDeviceId,
   setDeviceId,
@@ -98,6 +99,19 @@ export interface TransferReviewDecisionPayload {
   destinationOverride?: string | null;
   renames?: Record<string, string>;
   conflictActions?: Record<string, PreflightConflictAction>;
+}
+
+export interface TransferReviewPreviewPayload {
+  destinationOverride?: string | null;
+  renames?: Record<string, string>;
+}
+
+export interface TransferReviewPreviewResult {
+  ok: boolean;
+  destinationDisplay?: string;
+  collisionCount?: number;
+  files?: IncomingTransferReviewFile[];
+  error?: string;
 }
 
 export interface RoomSettings {
@@ -207,6 +221,7 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
 
 export interface UseWebSocketOptions {
   onToast?: (toast: ToastInfo) => void;
+  desktopNotificationsEnabled?: boolean;
 }
 
 export function useWebSocket(options?: UseWebSocketOptions) {
@@ -214,6 +229,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     onToastRef.current = options?.onToast;
   }, [options?.onToast]);
+  const desktopNotificationsEnabledRef = useRef(Boolean(options?.desktopNotificationsEnabled));
+  useEffect(() => {
+    desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
+  }, [options?.desktopNotificationsEnabled]);
   const [isConnected, setIsConnected] = useState(false);
   const [connectionState, setConnectionState] = useState<ConnectionState>(() =>
     typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting'
@@ -848,6 +867,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 : Boolean(data.sender && data.sender.toLowerCase() !== deviceNameRef.current.toLowerCase());
               if (isFromOtherPeer && data.sender) {
                 showToast(`Received ${files.length} file(s) from ${data.sender}!`);
+                notifyIfHidden({
+                  enabled: desktopNotificationsEnabledRef.current,
+                  title: `Files received from ${data.sender}`,
+                  body: `${files.length} ${files.length === 1 ? 'file' : 'files'} received`,
+                  tag: `airbridge-files-uploaded-${senderDeviceId || data.sender}`,
+                });
               }
               break;
             }
@@ -880,6 +905,33 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   },
                 })
               );
+              if (data.pendingRequest && typeof data.pendingRequest === 'object') {
+                const req = data.pendingRequest as {
+                  requestId?: unknown;
+                  deviceLabel?: unknown;
+                  action?: unknown;
+                  summary?: unknown;
+                };
+                const deviceLabel = typeof req.deviceLabel === 'string' && req.deviceLabel.trim()
+                  ? req.deviceLabel.trim()
+                  : 'Guest Device';
+                const summary = typeof req.summary === 'string' && req.summary.trim()
+                  ? req.summary.trim()
+                  : req.action === 'upload'
+                    ? 'upload files'
+                    : 'download files';
+                const requestId = typeof req.requestId === 'string' && req.requestId.trim()
+                  ? req.requestId.trim()
+                  : typeof data.id === 'string'
+                    ? data.id
+                    : 'link';
+                notifyIfHidden({
+                  enabled: desktopNotificationsEnabledRef.current,
+                  title: 'Share link approval requested',
+                  body: `${deviceLabel}: ${summary}`,
+                  tag: `airbridge-share-request-${requestId}`,
+                });
+              }
               break;
             }
 
@@ -935,6 +987,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   };
                 });
                 showToast(`Access requested by ${data.device.name}`);
+                if (
+                  shouldNotifyPeerEvent({
+                    myDeviceId: myDeviceIdRef.current,
+                    senderDeviceId: typeof data.device.id === 'string' ? data.device.id : null,
+                  })
+                ) {
+                  notifyIfHidden({
+                    enabled: desktopNotificationsEnabledRef.current,
+                    title: 'Device approval requested',
+                    body: `${data.device.name || 'A device'} requested access to AirBridge`,
+                    tag: `airbridge-device-approval-${data.device.id || 'pending'}`,
+                  });
+                }
               }
               break;
             }
@@ -947,6 +1012,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   return [...prev, incoming];
                 });
                 try { SoundEffects.playReceive(); } catch {}
+                if (
+                  shouldNotifyPeerEvent({
+                    myDeviceId: myDeviceIdRef.current,
+                    senderDeviceId: incoming.senderDeviceId ?? null,
+                  })
+                ) {
+                  const fileCount = Array.isArray(incoming.files) ? incoming.files.length : 0;
+                  notifyIfHidden({
+                    enabled: desktopNotificationsEnabledRef.current,
+                    title: `Incoming transfer from ${incoming.sender || 'Peer'}`,
+                    body: fileCount > 0
+                      ? `${fileCount} ${fileCount === 1 ? 'file' : 'files'} waiting for review`
+                      : 'Transfer waiting for review',
+                    tag: `airbridge-transfer-review-${incoming.sessionId}`,
+                  });
+                }
               }
               break;
             }
@@ -1023,6 +1104,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 return capped;
               });
               void putChatMessage(incoming);
+              if (
+                shouldNotifyPeerEvent({
+                  myDeviceId: myDeviceIdRef.current,
+                  senderDeviceId: incoming.fromId,
+                })
+              ) {
+                const preview = incoming.text.length > 120
+                  ? `${incoming.text.slice(0, 117)}...`
+                  : incoming.text;
+                notifyIfHidden({
+                  enabled: desktopNotificationsEnabledRef.current,
+                  title: `New message from ${incoming.from || 'Peer'}`,
+                  body: preview,
+                  tag: `airbridge-chat-${incoming.fromId || incoming.id}`,
+                });
+              }
               break;
             }
 
@@ -1642,6 +1739,36 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return () => clearTimeout(timer);
   }, [pendingTransferReviews]);
 
+  // Host live collision preview for a pending incoming transfer review
+  const previewTransferReview = useCallback(async (
+    sessionId: string,
+    payload: TransferReviewPreviewPayload
+  ): Promise<TransferReviewPreviewResult> => {
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/preview`), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        return {
+          ok: true,
+          destinationDisplay: data.destinationDisplay,
+          collisionCount: data.collisionCount,
+          files: Array.isArray(data.files) ? data.files : undefined,
+        };
+      }
+      if (res.status === 404 || res.status === 409 || res.status === 410) {
+        setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
+      }
+      return { ok: false, error: data.error || 'Failed to check file conflicts' };
+    } catch {
+      return { ok: false, error: 'Network error while checking file conflicts' };
+    }
+  }, []);
+
   // Host decision for an incoming transfer preflight review
   const respondToTransferReview = useCallback(async (
     sessionId: string,
@@ -1777,6 +1904,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     ringSource,
     recentUploadedFiles,
     pendingTransferReviews,
+    previewTransferReview,
     respondToTransferReview,
     activeToast,
     sendClipboard,

@@ -7,9 +7,11 @@ import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons'
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { LinkifiedText } from './LinkifiedText';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { useTranslation } from '../i18n';
+import { extractFirstSafeUrl } from '../utils/urlLinks';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
@@ -69,7 +71,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (
+    e: React.SubmitEvent<HTMLFormElement> | React.KeyboardEvent<HTMLTextAreaElement>
+  ) => {
     e.preventDefault();
     if (inputText.trim()) {
       if (onSendClipboard(inputText)) setInputText('');
@@ -195,6 +199,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             <AnimatePresence>
               {items.map((item) => {
                 const isCopied = copiedId === item.id;
+                const primaryUrl = extractFirstSafeUrl(item.text);
                 return (
                   <motion.div
                     key={item.id}
@@ -228,7 +233,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         color: 'var(--text-primary)',
                       }}
                     >
-                      {item.text}
+                      <LinkifiedText
+                        text={item.text}
+                        linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
+                      />
                     </ScrollableRegion>
 
                     <div className="flex items-center gap-2">
@@ -246,15 +254,29 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         )}
                       </button>
 
-                      {isHost && item.isUrl && (
-                        <button
-                          onClick={() => handleOpenRemoteMacUrl(item.text)}
-                          className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                          style={{ color: 'var(--accent)' }}
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>{t('common.open')} ({resolvedHostLabel})</span>
-                        </button>
+                      {primaryUrl && (
+                        isHost ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenRemoteMacUrl(primaryUrl.href)}
+                            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>{t('common.open')} ({resolvedHostLabel})</span>
+                          </button>
+                        ) : (
+                          <a
+                            href={primaryUrl.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>{t('common.open')}</span>
+                          </a>
+                        )
                       )}
                     </div>
                   </motion.div>

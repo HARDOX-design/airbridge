@@ -603,6 +603,7 @@ function updateShareLink(
         if (reqRec.status === 'pending' && reqRec.expiresAt > now) {
           reqRec.status = 'approved';
           reqRec.decidedAt = now;
+          reqRec.approvedByHost = Boolean(isHost);
           reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
         }
       }
@@ -815,6 +816,7 @@ function issueShareApprovalToken(link, request) {
     ip: normalizeIpForGrant(request.clientIp) || null,
     action: request.action === 'upload' ? 'upload' : 'download',
     itemIndex: Number.isInteger(request.itemIndex) ? request.itemIndex : null,
+    hostApproved: Boolean(request && request.approvedByHost),
     iat: now,
     exp: Math.min(link.expiresAt, now + SHARE_APPROVAL_GRANT_TTL_MS),
   };
@@ -826,7 +828,14 @@ function issueShareApprovalToken(link, request) {
   return `${raw}.${sig}`;
 }
 
-function verifyShareApprovalToken(approvalToken, expectedLinkId, clientIp, expectedAction, expectedItemIndex = null) {
+function verifyShareApprovalToken(
+  approvalToken,
+  expectedLinkId,
+  clientIp,
+  expectedAction,
+  expectedItemIndex = null,
+  { requireHostApproval = false } = {}
+) {
   if (typeof approvalToken !== 'string' || !approvalToken || !expectedLinkId) return false;
   try {
     const parts = approvalToken.split('.');
@@ -852,6 +861,7 @@ function verifyShareApprovalToken(approvalToken, expectedLinkId, clientIp, expec
       return false;
     }
     if (expectedAction && payload.action !== expectedAction) return false;
+    if (requireHostApproval && !payload.hostApproved) return false;
     const normExpectedIdx = Number.isInteger(expectedItemIndex) ? expectedItemIndex : null;
     const normPayloadIdx = Number.isInteger(payload.itemIndex) ? payload.itemIndex : null;
     if (normPayloadIdx !== normExpectedIdx) return false;
@@ -874,12 +884,23 @@ function serializeAccessRequestForOwner(reqRec) {
   };
 }
 
-function createShareAccessRequest(link, { clientIp = '', deviceLabel = 'Guest Device', action = 'download', itemIndex = null, summary = '' } = {}) {
+function createShareAccessRequest(
+  link,
+  {
+    clientIp = '',
+    deviceLabel = 'Guest Device',
+    action = 'download',
+    itemIndex = null,
+    summary = '',
+    forceRequireApproval = false,
+  } = {}
+) {
   const now = Date.now();
   prunePendingRequestsForLink(link, now);
 
   const normalizedAction = action === 'upload' ? 'upload' : 'download';
   const normalizedItemIndex = Number.isInteger(itemIndex) ? itemIndex : null;
+  const effectiveAutoAccept = Boolean(link.autoAccept) && !forceRequireApproval;
   const reqId = crypto.randomBytes(8).toString('base64url');
   const reqRecord = {
     id: reqId,
@@ -889,14 +910,15 @@ function createShareAccessRequest(link, { clientIp = '', deviceLabel = 'Guest De
     action: normalizedAction,
     itemIndex: normalizedItemIndex,
     summary: String(summary || '').trim().slice(0, 140),
-    status: link.autoAccept ? 'approved' : 'pending',
+    status: effectiveAutoAccept ? 'approved' : 'pending',
     createdAt: now,
     expiresAt: now + PENDING_REQUEST_TTL_MS,
-    decidedAt: link.autoAccept ? now : null,
+    decidedAt: effectiveAutoAccept ? now : null,
+    approvedByHost: false,
     approvalToken: null,
   };
 
-  if (link.autoAccept) {
+  if (effectiveAutoAccept) {
     reqRecord.approvalToken = issueShareApprovalToken(link, reqRecord);
     return {
       ok: true,
@@ -1002,10 +1024,12 @@ function decideShareAccessRequest(linkId, requestId, decision, { isHost = false,
   if (normalizedDecision === 'accept' || normalizedDecision === 'approve') {
     reqRec.status = 'approved';
     reqRec.decidedAt = now;
+    reqRec.approvedByHost = Boolean(isHost);
     reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
   } else if (normalizedDecision === 'decline' || normalizedDecision === 'reject') {
     reqRec.status = 'declined';
     reqRec.decidedAt = now;
+    reqRec.approvedByHost = false;
     reqRec.approvalToken = null;
   } else {
     return { ok: false, status: 400, error: 'Decision must be accept or decline' };
@@ -1051,25 +1075,38 @@ function normalizeMatchPath(relPath, caseInsensitive = false) {
   return caseInsensitive ? canonical.normalize('NFC').toLowerCase() : canonical;
 }
 
-function invalidateShareLinksForPath(relPath, options = {}) {
+function matchesAnyTarget(itemPath, targetSet) {
+  if (!itemPath) return false;
+  if (targetSet.has(itemPath)) return true;
+  let slashIdx = itemPath.lastIndexOf('/');
+  while (slashIdx > 0) {
+    if (targetSet.has(itemPath.slice(0, slashIdx))) return true;
+    slashIdx = itemPath.lastIndexOf('/', slashIdx - 1);
+  }
+  return false;
+}
+
+function invalidateShareLinksForPaths(relPaths, options = {}) {
+  if (!relPaths || typeof relPaths[Symbol.iterator] !== 'function') return 0;
   const caseInsensitive = typeof options === 'boolean'
     ? options
     : Boolean(options && options.caseInsensitive);
-  const target = normalizeMatchPath(relPath, caseInsensitive);
-  if (!target) return 0;
-  const targetPrefix = `${target}/`;
+  const targetSet = new Set();
+  let firstTarget = '';
+  for (const relPath of relPaths) {
+    const target = normalizeMatchPath(relPath, caseInsensitive);
+    if (!target) continue;
+    if (!firstTarget) firstTarget = target;
+    targetSet.add(target);
+  }
+  if (targetSet.size === 0) return 0;
+
   let invalidated = 0;
   for (const link of shareLinksById.values()) {
     if (link.revoked || link.mode === 'receive') continue;
     const matchesItem = Array.isArray(link.items) && link.items.length > 0
-      ? link.items.some((item) => {
-          const itemPath = normalizeMatchPath(item.relPath, caseInsensitive);
-          return itemPath === target || itemPath.startsWith(targetPrefix);
-        })
-      : (() => {
-          const linkPath = normalizeMatchPath(link.relPath, caseInsensitive);
-          return linkPath === target || linkPath.startsWith(targetPrefix);
-        })();
+      ? link.items.some((item) => matchesAnyTarget(normalizeMatchPath(item.relPath, caseInsensitive), targetSet))
+      : matchesAnyTarget(normalizeMatchPath(link.relPath, caseInsensitive), targetSet);
     if (matchesItem) {
       link.revoked = true;
       link.revokedReason = 'target_removed';
@@ -1082,10 +1119,14 @@ function invalidateShareLinksForPath(relPath, options = {}) {
     emitShareLinksChanged({
       type: 'share_links_updated',
       action: 'invalidated',
-      path: target,
+      path: firstTarget,
     });
   }
   return invalidated;
+}
+
+function invalidateShareLinksForPath(relPath, options = {}) {
+  return invalidateShareLinksForPaths([relPath], options);
 }
 
 function listShareLinks({ relPath = null, mode = null, isHost = false, deviceId = null } = {}) {
@@ -1192,6 +1233,7 @@ module.exports = {
   consumeShareUpload,
   revokeShareLink,
   invalidateShareLinksForPath,
+  invalidateShareLinksForPaths,
   listShareLinks,
   serializeShareLinkForOwner,
   clearShareLinks,

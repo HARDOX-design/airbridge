@@ -1,50 +1,20 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getAuthHeaders } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
-
-export interface PendingShareRequest {
-  id: string;
-  deviceLabel: string;
-  action: 'download' | 'upload';
-  itemIndex: number | null;
-  summary: string;
-  status: string;
-  createdAt: number;
-  expiresAt: number;
-}
-
-export interface ShareLinkRecord {
-  id: string;
-  token: string;
-  sharePath: string;
-  mode: 'send' | 'receive';
-  path: string;
-  items: Array<{
-    index: number;
-    relPath: string;
-    name: string;
-    isDirectory: boolean;
-    size: number;
-    fileCount: number | null;
-  }>;
-  isBundle: boolean;
-  dropFolder: string | null;
-  name: string;
-  isDirectory: boolean;
-  size: number;
-  fileCount: number | null;
-  createdAt: number;
-  expiresAt: number;
-  expiresIn: string;
-  requirePin: boolean;
-  pin: string | null;
-  singleUse: boolean;
-  autoAccept: boolean;
-  downloadCount: number;
-  uploadCount: number;
-  pendingRequests: PendingShareRequest[];
-  revoked: boolean;
-}
+import type {
+  ShareLinkRecord,
+  ShareRequestDecisionResult,
+} from '../utils/shareApprovalQueue';
+export {
+  collectPendingShareRequests,
+  countPendingShareRequests,
+  formatShareRequestActionText,
+  formatShareRequestAnnouncement,
+  type PendingShareRequest,
+  type ShareLinkRecord,
+  type QueuedShareRequest,
+  type ShareRequestDecisionResult,
+} from '../utils/shareApprovalQueue';
 
 export function normalizeShareRelPath(relPath: string): string {
   return relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
@@ -146,6 +116,56 @@ export function useShareLinks(enabled = true) {
     }
   }, []);
 
+  const decideRequest = useCallback(
+    async (
+      linkId: string,
+      requestId: string,
+      decision: 'accept' | 'decline'
+    ): Promise<ShareRequestDecisionResult> => {
+      try {
+        const res = await fetch(
+          serverUrl(
+            `/api/share-links/${encodeURIComponent(linkId)}/requests/${encodeURIComponent(requestId)}/decision`
+          ),
+          {
+            method: 'POST',
+            headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ decision }),
+          }
+        );
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          return { ok: false, error: errData.error || 'Could not process guest request' };
+        }
+        const data = (await res.json()) as { link?: ShareLinkRecord };
+        if (data.link) {
+          const updatedLink = data.link;
+          setLinks((prev) =>
+            prev.map((item) => (item.id === updatedLink.id ? updatedLink : item))
+          );
+          return { ok: true, link: updatedLink };
+        }
+        setLinks((prev) =>
+          prev.map((item) =>
+            item.id === linkId
+              ? {
+                  ...item,
+                  pendingRequests: (item.pendingRequests || []).filter((req) => req.id !== requestId),
+                }
+              : item
+          )
+        );
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Could not process guest request',
+        };
+      }
+    },
+    []
+  );
+
   const linksByPath = useMemo(() => {
     const map = new Map<string, ShareLinkRecord[]>();
     const appendKey = (rawPath: string, item: ShareLinkRecord) => {
@@ -179,5 +199,6 @@ export function useShareLinks(enabled = true) {
     activeLinkPaths,
     refresh,
     revokeLink,
+    decideRequest,
   };
 }

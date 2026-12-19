@@ -32,20 +32,19 @@ function generateRoomPin() {
  * Windows: %APPDATA%/AirBridge (or ~/AppData/Roaming/AirBridge)
  * Linux: ~/.config/airbridge (or $XDG_CONFIG_HOME/airbridge)
  */
-function getAppDataDir() {
-  if (process.env.AIRBRIDGE_DATA_DIR) {
-    return path.resolve(process.env.AIRBRIDGE_DATA_DIR);
+function getAppDataDir(env = process.env, platform = process.platform, homeDir = os.homedir()) {
+  if (env && env.AIRBRIDGE_DATA_DIR) {
+    return path.resolve(env.AIRBRIDGE_DATA_DIR);
   }
 
-  const home = os.homedir();
-  if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'AirBridge');
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', 'AirBridge');
   }
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  if (platform === 'win32') {
+    const appData = (env && env.APPDATA) || path.join(homeDir, 'AppData', 'Roaming');
     return path.join(appData, 'AirBridge');
   }
-  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  const xdgConfig = (env && env.XDG_CONFIG_HOME) || path.join(homeDir, '.config');
   return path.join(xdgConfig, 'airbridge');
 }
 

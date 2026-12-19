@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback, useId, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
-import type { ShareLinkRecord } from '../hooks/useShareLinks';
+import type { PendingShareRequest, ShareLinkRecord } from '../hooks/useShareLinks';
+import { useAnnouncer, useHasLiveAnnouncer } from '../hooks/useAnnouncer';
 import { AccessibleModal } from './AccessibleModal';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
@@ -10,6 +11,10 @@ import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import { useTranslation } from '../i18n';
+import {
+  createShareLinkSyncController,
+  mergeShareLinkRecord,
+} from '../utils/shareLinkSync';
 
 export interface ShareLinkTarget {
   relPath: string;
@@ -28,6 +33,7 @@ interface ShareLinkModalProps {
   target?: ShareLinkTarget | null;
   config?: ShareLinkModalConfig | null;
   onClose: () => void;
+  onActiveLinkChange?: (linkId: string | null) => void;
   serverInfo?: ServerInfo | null;
   showToast?: (msg: string) => void;
 }
@@ -45,10 +51,21 @@ function buildConfigKey(cfg: ShareLinkModalConfig | null): string | null {
   return `send:${cfg.items.map((item) => item.relPath).sort().join('|')}`;
 }
 
+function formatIncomingRequestAnnouncement(requests: PendingShareRequest[]): string {
+  return requests
+    .map((req) => {
+      const actionLabel = req.action === 'upload' ? 'upload request' : 'download request';
+      const detail = req.summary ? ` for ${req.summary}` : '';
+      return `New ${actionLabel} from ${req.deviceLabel}${detail}`;
+    })
+    .join('. ');
+}
+
 export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   target = null,
   config = null,
   onClose,
+  onActiveLinkChange,
   serverInfo,
   showToast,
 }) => {
@@ -69,8 +86,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       !resolvedConfig.items[0].isDirectory &&
       isEncryptedPayloadFilename(resolvedConfig.items[0].name)
   );
+  const { announcePolite } = useAnnouncer();
+  const hasLiveAnnouncer = useHasLiveAnnouncer();
   const [link, setLink] = useState<ShareLinkRecord | null>(null);
   const [pinStatusMessage, setPinStatusMessage] = useState('');
+  const [requestStatusMessage, setRequestStatusMessage] = useState('');
+  const seenRequestIdsRef = useRef<Set<string>>(new Set());
+  const seenRequestsLinkIdRef = useRef<string | null>(null);
   const [expiresIn, setExpiresIn] = useState<ExpiryOption>('1h');
   const [requirePin, setRequirePin] = useState(false);
   const [singleUse, setSingleUse] = useState(false);
@@ -144,6 +166,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   }
 
   const syncFromLink = useCallback((record: ShareLinkRecord) => {
+    if (seenRequestsLinkIdRef.current !== record.id) {
+      seenRequestsLinkIdRef.current = record.id;
+      seenRequestIdsRef.current = new Set((record.pendingRequests || []).map((req) => req.id));
+    } else {
+      for (const req of record.pendingRequests || []) {
+        seenRequestIdsRef.current.add(req.id);
+      }
+    }
     setLink(record);
     setExpiresIn(
       record.expiresIn === '15m' || record.expiresIn === '24h' ? record.expiresIn : '1h'
@@ -251,36 +281,50 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     };
   }, [configKey, resolvedConfig, reloadNonce, syncFromLink]);
 
-  // Poll live incoming guest requests while the modal has an active link
+  // Sync live incoming guest requests and link updates via WebSocket push with guarded fallback polling
   const activeLinkId = link?.id ?? null;
+  const activeLinkAutoAccept = Boolean(link?.autoAccept);
   useEffect(() => {
     if (!activeLinkId) return;
-    let cancelled = false;
 
-    const pollLink = async () => {
-      try {
-        const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(activeLinkId)}`), {
+    const syncController = createShareLinkSyncController({
+      activeLinkId,
+      autoAccept: activeLinkAutoAccept,
+      fetchLink: async (linkId, signal) => {
+        const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(linkId)}`), {
           headers: getAuthHeaders({ Accept: 'application/json' }),
+          signal,
         });
-        if (!res.ok) return;
-        const fresh = (await res.json()) as ShareLinkRecord;
-        if (!cancelled) {
-          setLink(fresh);
+        if (!res.ok || signal.aborted) return null;
+        return (await res.json()) as ShareLinkRecord;
+      },
+      onLink: (fresh) => {
+        const incoming = Array.isArray(fresh.pendingRequests) ? fresh.pendingRequests : [];
+        if (seenRequestsLinkIdRef.current !== fresh.id) {
+          seenRequestsLinkIdRef.current = fresh.id;
+          seenRequestIdsRef.current = new Set(incoming.map((req) => req.id));
+        } else {
+          const newlyArrived = incoming.filter((req) => !seenRequestIdsRef.current.has(req.id));
+          if (newlyArrived.length > 0) {
+            for (const req of newlyArrived) {
+              seenRequestIdsRef.current.add(req.id);
+            }
+            const announcement = formatIncomingRequestAnnouncement(newlyArrived);
+            if (hasLiveAnnouncer) {
+              announcePolite(announcement);
+            } else {
+              setRequestStatusMessage(announcement);
+            }
+          }
         }
-      } catch {
-        // Ignore transient polling failures
-      }
-    };
-
-    const timer = setInterval(() => {
-      void pollLink();
-    }, 1500);
+        setLink((prev) => mergeShareLinkRecord(prev, fresh));
+      },
+    });
 
     return () => {
-      cancelled = true;
-      clearInterval(timer);
+      syncController.dispose();
     };
-  }, [activeLinkId]);
+  }, [activeLinkId, activeLinkAutoAccept, announcePolite, hasLiveAnnouncer]);
 
   const handleCreateLink = useCallback(async () => {
     if (!resolvedConfig) return;
@@ -489,6 +533,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || 'Could not revoke share link');
       }
+      seenRequestsLinkIdRef.current = null;
+      seenRequestIdsRef.current.clear();
+      setRequestStatusMessage('');
       setLink(null);
       showToast?.('Share link revoked');
       onClose();
@@ -498,6 +545,16 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setIsRevoking(false);
     }
   };
+
+  const activeModalLinkId = link?.id ?? (resolvedConfig?.mode === 'receive' ? (resolvedConfig.linkId ?? null) : null);
+
+  useEffect(() => {
+    if (!onActiveLinkChange) return;
+    onActiveLinkChange(resolvedConfig ? activeModalLinkId : null);
+    return () => {
+      onActiveLinkChange(null);
+    };
+  }, [resolvedConfig, activeModalLinkId, onActiveLinkChange]);
 
   const isReceiveMode = resolvedConfig?.mode === 'receive';
   const sendItems = resolvedConfig?.mode === 'send' ? resolvedConfig.items : [];
@@ -922,6 +979,16 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               </span>
             </div>
 
+            <span
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className="sr-only"
+              data-testid="share-link-requests-status"
+            >
+              {requestStatusMessage}
+            </span>
+
             {pendingRequests.length > 0 ? (
               <div className="space-y-3 max-h-[280px] overflow-y-auto pe-0.5">
                 {pendingRequests.map((reqItem) => {
@@ -948,9 +1015,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleRequestDecision(reqItem.id, 'accept')}
-                          className="apple-press flex-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50"
+                          className="apple-press ab-btn-success flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50"
                         >
-                          {t('officeSecurity.approve')}
+                          {t('common.accept')}
                         </button>
                         <button
                           type="button"

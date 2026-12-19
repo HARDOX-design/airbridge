@@ -16,7 +16,10 @@ const { parseArgs } = require('../../bin/lib/args');
 const { collectUploadItems } = require('../../bin/lib/upload');
 const { installContextMenu, uninstallContextMenu } = require('../../bin/lib/contextMenu');
 const { ensureServerRunning, isLoopbackHost } = require('../../bin/lib/serverControl');
+const { getAppDataDir: cliGetAppDataDir, readHostRuntimeToken } = require('../../bin/lib/stage');
 const { runCli } = require('../../bin/airbridge');
+const { getAppDataDir: serverGetAppDataDir } = require('../lib/stateStore');
+const { writeHostRuntimeToken } = require('../security/hostRuntimeToken');
 const { server, stateStore } = require('../index');
 
 after(async () => {
@@ -503,5 +506,88 @@ describe('Native OS shell handlers & CLI toggle', () => {
     const statusOff = await runToggle(['context-menu', 'status', '--platform', 'linux', '--json']);
     assert.equal(statusOff.code, 0, statusOff.err);
     assert.equal(JSON.parse(statusOff.out).installed, false);
+  });
+});
+
+describe('CLI app-data and host-token helper reuse', () => {
+  it('re-exports the canonical server getAppDataDir helper and resolves paths across platforms and env overrides', () => {
+    assert.strictEqual(cliGetAppDataDir, serverGetAppDataDir);
+
+    // Zero-argument behavior uses process.env.AIRBRIDGE_DATA_DIR
+    assert.equal(serverGetAppDataDir(), path.resolve(process.env.AIRBRIDGE_DATA_DIR));
+
+    // Explicit AIRBRIDGE_DATA_DIR takes precedence over platform and homeDir
+    assert.equal(
+      serverGetAppDataDir({ AIRBRIDGE_DATA_DIR: '/custom/airbridge-data' }, 'darwin', '/Users/alice'),
+      path.resolve('/custom/airbridge-data')
+    );
+
+    // macOS (darwin)
+    assert.equal(
+      serverGetAppDataDir({}, 'darwin', '/Users/alice'),
+      path.join('/Users/alice', 'Library', 'Application Support', 'AirBridge')
+    );
+
+    // Windows (win32) with APPDATA and fallback to homeDir
+    assert.equal(
+      serverGetAppDataDir({ APPDATA: 'C:\\Users\\alice\\AppData\\Roaming' }, 'win32', 'C:\\Users\\alice'),
+      path.join('C:\\Users\\alice\\AppData\\Roaming', 'AirBridge')
+    );
+    assert.equal(
+      serverGetAppDataDir({}, 'win32', '/Users/alice'),
+      path.join('/Users/alice', 'AppData', 'Roaming', 'AirBridge')
+    );
+
+    // Linux with XDG_CONFIG_HOME and fallback to ~/.config
+    assert.equal(
+      serverGetAppDataDir({ XDG_CONFIG_HOME: '/home/alice/.xdg' }, 'linux', '/home/alice'),
+      path.join('/home/alice/.xdg', 'airbridge')
+    );
+    assert.equal(
+      serverGetAppDataDir({}, 'linux', '/home/alice'),
+      path.join('/home/alice', '.config', 'airbridge')
+    );
+
+    // Null env falls back safely to platform and homeDir
+    assert.equal(
+      serverGetAppDataDir(null, 'linux', '/home/alice'),
+      path.join('/home/alice', '.config', 'airbridge')
+    );
+  });
+
+  it('reads tokens written by writeHostRuntimeToken and returns null for invalid ports, missing files, or malformed payloads', () => {
+    const tokenDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'host-token-unit-'));
+    const validToken = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
+    const writtenPath = writeHostRuntimeToken({
+      appDataDir: tokenDir,
+      port: 5055,
+      token: validToken,
+    });
+    assert.ok(writtenPath);
+
+    // Reads via explicit options.appDataDir and via env.AIRBRIDGE_DATA_DIR
+    assert.equal(readHostRuntimeToken(5055, {}, { appDataDir: tokenDir }), validToken);
+    assert.equal(readHostRuntimeToken('5055', { AIRBRIDGE_DATA_DIR: tokenDir }), validToken);
+
+    // Invalid ports return null
+    for (const badPort of [0, -1, 65536, 1.5, 'not-a-port', '', null, undefined]) {
+      assert.equal(readHostRuntimeToken(badPort, {}, { appDataDir: tokenDir }), null);
+    }
+
+    // Missing token file returns null
+    assert.equal(readHostRuntimeToken(5056, {}, { appDataDir: tokenDir }), null);
+
+    // Non-hex / invalid JSON token payloads return null
+    writeHostRuntimeToken({
+      appDataDir: tokenDir,
+      port: 5057,
+      token: 'not-a-valid-hex-token',
+    });
+    assert.equal(readHostRuntimeToken(5057, {}, { appDataDir: tokenDir }), null);
+
+    const malformedPath = path.join(tokenDir, 'host-token-5058.json');
+    fs.writeFileSync(malformedPath, '{invalid json', 'utf8');
+    assert.equal(readHostRuntimeToken(5058, {}, { appDataDir: tokenDir }), null);
   });
 });

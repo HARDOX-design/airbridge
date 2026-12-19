@@ -1,5 +1,6 @@
 import { serverUrl } from './serverUrl.ts';
 
+let fallbackDeviceId = '';
 let memOfficePin = '';
 let memHostToken = '';
 let memSessionToken = '';
@@ -53,7 +54,10 @@ export function getDeviceId(): string {
     }
     return id;
   } catch {
-    return `dev_${generateCryptographicSuffix(10)}`;
+    if (!fallbackDeviceId) {
+      fallbackDeviceId = `dev_${generateCryptographicSuffix(10)}`;
+    }
+    return fallbackDeviceId;
   }
 }
 
@@ -62,7 +66,9 @@ export function setDeviceId(id: string): void {
   if (!clean) return;
   try {
     localStorage.setItem('airbridge_device_id', clean);
-  } catch {}
+  } catch {
+    fallbackDeviceId = clean;
+  }
 }
 
 export function getDeviceName(): string {

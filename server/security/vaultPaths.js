@@ -21,18 +21,48 @@ function isSafeVaultPath(root, target, fsImpl = fs) {
   return true;
 }
 
-async function isSafeVaultPathAsync(root, target, fsImpl = fs) {
+async function isSafeVaultPathAsync(root, target, fsImplOrOptions = fs) {
+  let fsImpl = fs;
+  let verifiedDirs = null;
+  if (fsImplOrOptions instanceof Set) {
+    verifiedDirs = fsImplOrOptions;
+  } else if (fsImplOrOptions && typeof fsImplOrOptions === 'object') {
+    if (fsImplOrOptions.promises && typeof fsImplOrOptions.promises.lstat === 'function') {
+      fsImpl = fsImplOrOptions;
+    } else {
+      if (fsImplOrOptions.fsImpl) {
+        fsImpl = fsImplOrOptions.fsImpl;
+      }
+      if (fsImplOrOptions.verifiedDirs instanceof Set) {
+        verifiedDirs = fsImplOrOptions.verifiedDirs;
+      }
+    }
+  }
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const relative = path.relative(base, resolved);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+  const segments = relative ? relative.split(path.sep).filter(Boolean) : [];
   let current = base;
-  for (const part of relative.split(path.sep).filter(Boolean)) {
-    current = path.join(current, part);
+  for (let i = 0; i < segments.length; i++) {
+    current = path.join(current, segments[i]);
+    const isLast = i === segments.length - 1;
+    if (verifiedDirs && verifiedDirs.has(current)) {
+      continue;
+    }
     try {
-      if ((await fsImpl.promises.lstat(current)).isSymbolicLink()) return false;
+      const st = verifiedDirs && !isLast
+        ? await lstatAncestorDeduped(current, fsImpl, verifiedDirs)
+        : await fsImpl.promises.lstat(current);
+      if (st.isSymbolicLink()) return false;
+      if (verifiedDirs) {
+        const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : !isLast;
+        if (isDir) {
+          verifiedDirs.add(current);
+        }
+      }
     } catch (err) {
-      if (err.code === 'ENOENT') return true;
+      if (err && err.code === 'ENOENT') return true;
       return false;
     }
   }
@@ -378,6 +408,47 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
 }
 
 const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const ASCII_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const ASCII_CONTROL_CHAR_GLOBAL_RE = new RegExp(ASCII_CONTROL_CHAR_RE.source, 'g');
+
+/**
+ * Validates a single filename or path segment for cross-platform safety.
+ *
+ * @param {unknown} rawName
+ * @param {object} [options]
+ * @param {boolean} [options.trim=false]
+ * @param {boolean} [options.rejectPathSeparators=true]
+ * @returns {{ ok: true, name: string } | { ok: false, error: string }}
+ */
+function validateFilenameSegment(rawName, options = {}) {
+  const { trim = false, rejectPathSeparators = true } = options || {};
+  if (typeof rawName !== 'string') {
+    return { ok: false, error: 'Name is required' };
+  }
+  const value = trim ? rawName.trim() : rawName;
+  if (!value || !value.trim()) {
+    return { ok: false, error: 'Name cannot be empty' };
+  }
+  if (value.length > 255) {
+    return { ok: false, error: 'Name is too long' };
+  }
+  if (rejectPathSeparators && (value.includes('/') || value.includes('\\') || value.includes('\0'))) {
+    return { ok: false, error: 'Name cannot contain path separators' };
+  }
+  if (ASCII_CONTROL_CHAR_RE.test(value)) {
+    return { ok: false, error: 'Name contains invalid control characters' };
+  }
+  if (value === '.' || value === '..' || value.startsWith('.') || value.trimStart().startsWith('.')) {
+    return { ok: false, error: 'Hidden dot-prefixed names are not allowed' };
+  }
+  if (value.endsWith('.') || value.endsWith(' ')) {
+    return { ok: false, error: 'Name cannot end with a dot or space' };
+  }
+  if (WINDOWS_RESERVED_NAME_RE.test(value)) {
+    return { ok: false, error: 'Name is reserved by the operating system' };
+  }
+  return { ok: true, name: value };
+}
 
 function sanitizeUploadSegments(relPath) {
   return relPath
@@ -385,7 +456,7 @@ function sanitizeUploadSegments(relPath) {
     .filter(Boolean)
     .map((seg) => {
       if (seg === '.' || seg === '..') return seg;
-      let cleanSeg = seg.replace(/[\u0000-\u001f\u007f]/g, '_').trim().replace(/[. ]+$/, '');
+      let cleanSeg = seg.replace(ASCII_CONTROL_CHAR_GLOBAL_RE, '_').trim().replace(/[. ]+$/, '');
       if (!cleanSeg || cleanSeg === '.' || cleanSeg === '..') return 'file';
       // Prevent peers from planting hidden config/hook dotfiles (.env, .htaccess, .git, .ssh)
       if (cleanSeg.startsWith('.')) {
@@ -484,4 +555,5 @@ module.exports = {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  validateFilenameSegment,
 };

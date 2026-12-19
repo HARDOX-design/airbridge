@@ -1,7 +1,7 @@
 import { serverUrl } from './serverUrl';
 import type { TraversedFile } from './folderUpload';
 import { withTransferGuard } from './transferGuard';
-import { getAuthHeaders } from './device';
+import { getAuthHeaders, getDeviceId } from './device';
 import {
   AsyncSemaphore,
   createAbortError,
@@ -21,6 +21,7 @@ import {
   translate,
   translatePreflightError,
 } from '../i18n/locale';
+import { computeFileSha256 } from './sha256';
 
 function getActiveLocale() {
   return resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
@@ -31,12 +32,14 @@ export interface UploadProgressInfo {
   currentFileName: string;
   fileIndex: number;
   totalFiles: number;
+  loadedBytes?: number;
+  totalBytes?: number;
   speedMBs?: number;
   elapsedSecs?: number;
   etaSecs?: number;
 }
 
-export type UploadOutcomeStatus = 'completed' | 'partial' | 'failed' | 'cancelled';
+export type UploadOutcomeStatus = 'completed' | 'partial' | 'failed' | 'cancelled' | 'paused';
 
 export interface UploadFailureItem {
   item: TraversedFile;
@@ -75,7 +78,7 @@ export function getOptimalChunkSize(fileSize: number): number {
 }
 
 const MAX_PARALLEL_CHUNKS = isMobileUpload ? 3 : 4;
-const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked streaming
+export const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked streaming
 const MAX_CONCURRENT_BATCHES = isMobileUpload ? 3 : 4;
 const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 2;
 const MAX_CONCURRENT_ENCRYPTIONS = 2;
@@ -168,9 +171,19 @@ async function sleepForThrottleError(
   await sleepWithSignal(waitMs, options?.signal);
 }
 
+const CHECKSUM_MISMATCH_USER_MESSAGE =
+  'Integrity check failed: file was corrupted in transit. Please retry the upload.';
+
+function isChecksumMismatchError(status: number, detail: string): boolean {
+  return status === 400 && /checksum mismatch/i.test(detail);
+}
+
 function uploadError(xhr: XMLHttpRequest, fallback: string): UploadHttpError {
   let detail = '';
   try { detail = JSON.parse(xhr.responseText)?.error || ''; } catch {}
+  if (isChecksumMismatchError(xhr.status, detail)) {
+    return new UploadHttpError(xhr.status, CHECKSUM_MISMATCH_USER_MESSAGE, parseRetryAfterMs(xhr));
+  }
   return new UploadHttpError(xhr.status, detail || `${fallback} (HTTP ${xhr.status})`, parseRetryAfterMs(xhr));
 }
 
@@ -216,11 +229,32 @@ export interface UploadOptions {
   maxDownloads?: number;
   expiresMinutes?: number;
   signal?: AbortSignal;
+  isPaused?: () => boolean;
+  onChunkedFileId?: (fileId: string) => void;
+  encryptionSessionNonce?: string;
+  preparedFilesCache?: Map<string, TraversedFile>;
   socketSemaphore?: AsyncSemaphore;
   encryptionSemaphore?: AsyncSemaphore;
   e2ee?: UploadE2eeOptions;
   throttle?: ThrottleCoordinator;
   preflightToken?: string;
+}
+
+export interface ChunkedUploadStatus {
+  exists: boolean;
+  completed: boolean;
+  aborted?: boolean;
+  receivedChunks: number[];
+  totalChunks: number;
+  chunkSize: number;
+  fileSize: number | null;
+  paused: boolean;
+  pausedAt?: number | null;
+  file?: any;
+}
+
+function isPauseAbort(signal?: AbortSignal, options?: UploadOptions): boolean {
+  return Boolean(options?.isPaused?.() || (signal?.aborted && signal.reason === 'pause'));
 }
 
 interface PreflightResult {
@@ -392,11 +426,20 @@ function getPlannedItemSize(item: TraversedFile, e2ee?: UploadE2eeOptions): numb
 
 async function prepareItemForUpload(
   item: TraversedFile,
-  options?: UploadOptions
+  options?: UploadOptions,
+  useCache = false
 ): Promise<TraversedFile> {
   const e2ee = options?.e2ee;
   if (!e2ee || isEncryptedPayloadFilename(item.file.name)) {
     return item;
+  }
+
+  const cacheKey = item.relativePath || item.file.name;
+  if (useCache) {
+    const cached = options?.preparedFilesCache?.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
   }
 
   const signal = options?.signal;
@@ -418,10 +461,14 @@ async function prepareItemForUpload(
     const nextRel = item.relativePath
       ? (isEncryptedPayloadFilename(item.relativePath) ? item.relativePath : `${item.relativePath}.abenc`)
       : encryptedFile.name;
-    return {
+    const prepared: TraversedFile = {
       file: encryptedFile,
       relativePath: nextRel,
     };
+    if (useCache) {
+      options?.preparedFilesCache?.set(cacheKey, prepared);
+    }
+    return prepared;
   } finally {
     encryptionSemaphore.release();
   }
@@ -458,6 +505,60 @@ export async function notifyServerAbortChunkedUpload(fileId: string): Promise<vo
 }
 
 /**
+ * Notifies the server to mark an active chunked upload as paused and extend its idle TTL.
+ */
+export async function notifyServerPauseChunkedUpload(fileId: string): Promise<void> {
+  if (!fileId || typeof fetch !== 'function') return;
+  try {
+    await fetch(serverUrl(`/api/upload-parallel/${encodeURIComponent(fileId)}/pause`), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      keepalive: true,
+    });
+  } catch {
+    // Best-effort pause notification; chunks remain on server until idle timeout.
+  }
+}
+
+/**
+ * Queries the server for already-persisted chunks of a resumable chunked upload.
+ */
+export async function fetchChunkedUploadStatus(
+  fileId: string,
+  signal?: AbortSignal
+): Promise<ChunkedUploadStatus | null> {
+  if (!fileId || typeof fetch !== 'function') return null;
+  if (signal?.aborted) throw createAbortError();
+  try {
+    const res = await fetch(serverUrl(`/api/upload-parallel/${encodeURIComponent(fileId)}/status`), {
+      method: 'GET',
+      headers: getAuthHeaders(),
+      signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') return null;
+    return {
+      exists: Boolean(data.exists),
+      completed: Boolean(data.completed),
+      aborted: Boolean(data.aborted),
+      receivedChunks: Array.isArray(data.receivedChunks) ? data.receivedChunks : [],
+      totalChunks: Number(data.totalChunks) || 0,
+      chunkSize: Number(data.chunkSize) || 0,
+      fileSize: typeof data.fileSize === 'number' ? data.fileSize : null,
+      paused: Boolean(data.paused),
+      pausedAt: typeof data.pausedAt === 'number' ? data.pausedAt : null,
+      file: data.file,
+    };
+  } catch (err) {
+    if (isAbortError(err) || signal?.aborted) {
+      throw createAbortError();
+    }
+    return null;
+  }
+}
+
+/**
  * Uploads a single chunk via XHR with AbortSignal support and automatic retry logic.
  */
 function uploadOneChunk(
@@ -469,7 +570,8 @@ function uploadOneChunk(
   totalChunks: number,
   chunkSize: number,
   onChunkProgress: (loaded: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  expectedSha256?: string | null
 ): Promise<any> {
   const signal = options?.signal;
   const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
@@ -497,6 +599,9 @@ function uploadOneChunk(
         formData.append('relativePath', relativePath);
         formData.append('sender', sender);
         formData.append('fileSize', String(file.size));
+        if (expectedSha256) {
+          formData.append('expectedSha256', expectedSha256);
+        }
         appendUploadOptions(formData, options);
         formData.append('chunk', chunkBlob, file.name);
 
@@ -598,62 +703,255 @@ function uploadOneChunk(
   return attempt();
 }
 
-function generateTransferFileId(): string {
-  if (typeof crypto !== 'undefined') {
-    if (typeof crypto.randomUUID === 'function') {
-      return `chunk_${crypto.randomUUID()}`;
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256HexSync(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
     }
-    if (typeof crypto.getRandomValues === 'function') {
-      const bytes = new Uint8Array(16);
-      crypto.getRandomValues(bytes);
-      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-      return `chunk_${hex}`;
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
     }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
   }
-  return `chunk_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+function generateShortRandomHex(byteLength = 4): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(byteLength);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return Math.random().toString(16).slice(2, 2 + byteLength * 2).padEnd(byteLength * 2, '0');
+}
+
+export interface TransferFileIdParams {
+  sender: string;
+  relativePath: string;
+  fileSize: number;
+  lastModified: number;
+  chunkSize: number;
+  deviceId?: string;
+  encryptionSessionNonce?: string;
 }
 
 /**
- * Uploads a single large file using adaptive chunk sizing and a concurrent worker pool.
+ * Computes a deterministic upload fingerprint matching STRICT_FILE_ID_RE (/^[a-zA-Z0-9_-]{4,128}$/).
+ * Works identically on non-HTTPS LAN origins and HTTPS origins.
+ */
+export function generateTransferFileId(params: TransferFileIdParams): string {
+  const normalizedRelPath = String(params.relativePath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '');
+  const senderIdentity = `${params.deviceId ?? getDeviceId()}|${params.sender || ''}`;
+  const parts = [
+    'ab-v1',
+    senderIdentity,
+    normalizedRelPath,
+    String(params.fileSize),
+    String(params.lastModified || 0),
+    String(params.chunkSize),
+  ];
+  if (params.encryptionSessionNonce) {
+    parts.push(`e2ee:${params.encryptionSessionNonce}`);
+  }
+  const digest = sha256HexSync(parts.join('\u001f')).slice(0, 32);
+  return `chunk_${digest}`;
+}
+
+/**
+ * Uploads a single large file using adaptive chunk sizing, server resume discovery, and a concurrent worker pool.
  */
 async function uploadSingleFileChunked(
   item: TraversedFile,
   sender: string,
-  onChunkProgress: (totalLoadedBytes: number, totalChunks: number) => void,
+  onChunkProgress: (totalLoadedBytes: number, totalChunks: number, resumedBytes?: number) => void,
   options?: UploadOptions
 ): Promise<any> {
   const signal = options?.signal;
   if (signal?.aborted) throw createAbortError();
 
   const file = item.file;
+  const relPath = item.relativePath || file.name;
   const chunkSize = getOptimalChunkSize(file.size);
   const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
-  const fileId = generateTransferFileId();
+  const encryptionSessionNonce = options?.e2ee
+    ? (options.encryptionSessionNonce || generateShortRandomHex(8))
+    : undefined;
+
+  let fileId = generateTransferFileId({
+    sender,
+    relativePath: relPath,
+    fileSize: file.size,
+    lastModified: file.lastModified,
+    chunkSize,
+    encryptionSessionNonce,
+  });
 
   const chunkLoaded = new Float64Array(totalChunks);
   let loadedBytes = 0;
+  let resumedBytes = 0;
+  const receivedSet = new Set<number>();
+
+  // Query server for already-persisted chunks before dispatching workers
+  const status = await fetchChunkedUploadStatus(fileId, signal);
+  if (status?.completed && status.file) {
+    onChunkProgress(file.size, totalChunks, file.size);
+    return { success: true, completed: true, file: status.file };
+  }
+  if (status?.aborted) {
+    // Previous transfer with this fingerprint was explicitly cancelled and tombstoned; use a fresh suffix.
+    fileId = `${fileId}_${generateShortRandomHex(4)}`;
+  } else if (
+    status?.exists &&
+    !status.completed &&
+    status.totalChunks === totalChunks &&
+    status.chunkSize === chunkSize &&
+    (status.fileSize === null || status.fileSize === file.size)
+  ) {
+    for (const idx of status.receivedChunks) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < totalChunks && !receivedSet.has(idx)) {
+        receivedSet.add(idx);
+        const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
+        chunkLoaded[idx] = thisChunkSize;
+        loadedBytes += thisChunkSize;
+      }
+    }
+    resumedBytes = loadedBytes;
+    if (loadedBytes > 0) {
+      onChunkProgress(loadedBytes, totalChunks, resumedBytes);
+    }
+  }
+
+  options?.onChunkedFileId?.(fileId);
+
+  const remainingIndices: number[] = [];
+  for (let i = 0; i < totalChunks; i++) {
+    if (!receivedSet.has(i)) {
+      remainingIndices.push(i);
+    }
+  }
+  // If all chunks were already persisted but transfer wasn't finalized yet, re-send the last chunk to trigger finalization.
+  if (remainingIndices.length === 0) {
+    remainingIndices.push(totalChunks - 1);
+  }
+
   let cursor = 0;
   let completedResponse: any = null;
   let abortedNotified = false;
+  let pausedNotified = false;
+
+  const hashAbortController = new AbortController();
+  let resolvedSha256: string | null = null;
+  const hashPromise = computeFileSha256(file, hashAbortController.signal).then((hash) => {
+    resolvedSha256 = hash;
+    return hash;
+  });
+  // Avoid unhandled rejection if a chunk fails or upload is cancelled before hashPromise is awaited.
+  hashPromise.catch(() => {});
 
   const notifyAbortOnce = () => {
     if (abortedNotified) return;
     abortedNotified = true;
+    hashAbortController.abort();
     void notifyServerAbortChunkedUpload(fileId);
   };
 
+  const notifyPauseOnce = () => {
+    if (pausedNotified) return;
+    pausedNotified = true;
+    void notifyServerPauseChunkedUpload(fileId);
+  };
+
   const onAbort = () => {
-    notifyAbortOnce();
+    if (isPauseAbort(signal, options)) {
+      notifyPauseOnce();
+    } else {
+      notifyAbortOnce();
+    }
   };
   signal?.addEventListener('abort', onAbort, { once: true });
 
   const worker = async (): Promise<void> => {
-    while (cursor < totalChunks) {
+    while (cursor < remainingIndices.length) {
       if (signal?.aborted) throw createAbortError();
-      const idx = cursor++;
+      const idx = remainingIndices[cursor++];
+      const chunkExpectedSha256 =
+        idx === totalChunks - 1 ? await hashPromise : resolvedSha256;
       const res = await uploadOneChunk(
         file,
-        item.relativePath || file.name,
+        relPath,
         sender,
         fileId,
         idx,
@@ -662,9 +960,10 @@ async function uploadSingleFileChunked(
         (loaded) => {
           loadedBytes += loaded - chunkLoaded[idx];
           chunkLoaded[idx] = loaded;
-          onChunkProgress(loadedBytes, totalChunks);
+          onChunkProgress(loadedBytes, totalChunks, resumedBytes);
         },
-        options
+        options,
+        chunkExpectedSha256
       );
       const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
       loadedBytes += thisChunkSize - chunkLoaded[idx];
@@ -674,7 +973,7 @@ async function uploadSingleFileChunked(
   };
 
   try {
-    const workerCount = Math.min(MAX_PARALLEL_CHUNKS, totalChunks);
+    const workerCount = Math.min(MAX_PARALLEL_CHUNKS, remainingIndices.length);
     const workers: Promise<void>[] = [];
     for (let w = 0; w < workerCount; w++) {
       workers.push(worker());
@@ -683,14 +982,22 @@ async function uploadSingleFileChunked(
     const failedWorker = workerResults.find((result) => result.status === 'rejected');
     if (failedWorker?.status === 'rejected') {
       if (isAbortError(failedWorker.reason) || signal?.aborted) {
-        notifyAbortOnce();
+        if (isPauseAbort(signal, options)) {
+          notifyPauseOnce();
+        } else {
+          notifyAbortOnce();
+        }
         throw createAbortError();
       }
       throw failedWorker.reason;
     }
 
     if (signal?.aborted) {
-      notifyAbortOnce();
+      if (isPauseAbort(signal, options)) {
+        notifyPauseOnce();
+      } else {
+        notifyAbortOnce();
+      }
       throw createAbortError();
     }
 
@@ -700,6 +1007,7 @@ async function uploadSingleFileChunked(
     }
     return completedResponse;
   } finally {
+    hashAbortController.abort();
     signal?.removeEventListener('abort', onAbort);
   }
 }
@@ -717,6 +1025,12 @@ async function uploadSmallBatch(
   const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
 
   if (signal?.aborted) throw createAbortError();
+  const expectedSha256s: string[] = [];
+  for (const item of batch) {
+    if (signal?.aborted) throw createAbortError();
+    expectedSha256s.push(await computeFileSha256(item.file, signal));
+  }
+  if (signal?.aborted) throw createAbortError();
   await options?.throttle?.waitIfThrottled(signal);
   if (signal?.aborted) throw createAbortError();
   await socketSemaphore.acquire(signal);
@@ -727,6 +1041,7 @@ async function uploadSmallBatch(
       const formData = new FormData();
       const paths = batch.map((item) => item.relativePath);
       formData.append('paths', JSON.stringify(paths));
+      formData.append('expectedSha256s', JSON.stringify(expectedSha256s));
       formData.append('sender', sender);
       appendUploadOptions(formData, options);
       batch.forEach(({ file, relativePath }) => {
@@ -826,7 +1141,7 @@ export async function uploadFilesSmartly(
   if (signal?.aborted) {
     return {
       ok: false,
-      status: 'cancelled',
+      status: isPauseAbort(signal, options) ? 'paused' : 'cancelled',
       durationMs: 0,
       totalBytes: 0,
       avgSpeedMBs: 0,
@@ -841,7 +1156,9 @@ export async function uploadFilesSmartly(
     const preflight = await requestUploadPreflight(items, sender, onProgress, options);
     if (!preflight.proceed) {
       const durationMs = Math.max(1, performance.now() - startTime);
-      const outcomeStatus = preflight.outcomeStatus ?? 'failed';
+      const outcomeStatus = preflight.outcomeStatus === 'cancelled' && isPauseAbort(signal, options)
+        ? 'paused'
+        : (preflight.outcomeStatus ?? 'failed');
       return {
         ok: false,
         status: outcomeStatus,
@@ -926,6 +1243,8 @@ export async function uploadFilesSmartly(
                 currentFileName: activeItems[0].file.name,
                 fileIndex: 1,
                 totalFiles: 1,
+                loadedBytes,
+                totalBytes: effectiveTotalBytes,
                 speedMBs,
                 elapsedSecs,
                 etaSecs,
@@ -948,7 +1267,7 @@ export async function uploadFilesSmartly(
         if (isAbortError(err) || signal?.aborted) {
           return {
             ok: false,
-            status: 'cancelled',
+            status: isPauseAbort(signal, uploadOptions) ? 'paused' : 'cancelled',
             durationMs,
             totalBytes: 0,
             avgSpeedMBs: 0,
@@ -1034,19 +1353,26 @@ export async function uploadFilesSmartly(
 
     // Track progress atomically across all work items
     let cumulativeLoadedBytes = 0;
+    let cumulativeResumedBytes = 0;
     let uploadedCount = 0;
     const failedItems: TraversedFile[] = [];
     const failures: UploadFailureItem[] = [];
     let firstFailure = '';
     const activeBytes = new Map<string, number>();
+    const activeResumedBytes = new Map<string, number>();
 
-    const updateProgress = (key: string, extraLoaded: number, label: string, index: number) => {
+    const updateProgress = (key: string, extraLoaded: number, label: string, index: number, resumedForKey?: number) => {
       if (signal?.aborted) return;
       activeBytes.set(key, extraLoaded);
+      if (typeof resumedForKey === 'number') {
+        activeResumedBytes.set(key, resumedForKey);
+      }
       const totalSoFar = cumulativeLoadedBytes + Array.from(activeBytes.values()).reduce((sum, bytes) => sum + bytes, 0);
+      const totalResumedSoFar = cumulativeResumedBytes + Array.from(activeResumedBytes.values()).reduce((sum, bytes) => sum + bytes, 0);
+      const newlyTransferred = Math.max(0, totalSoFar - totalResumedSoFar);
       const percent = totalBytesAll > 0 ? Math.min(99, Math.round((totalSoFar / totalBytesAll) * 100)) : 50;
       const elapsedSecs = (performance.now() - startTime) / 1000;
-      const bytesPerSec = elapsedSecs > 0.05 ? totalSoFar / elapsedSecs : 0;
+      const bytesPerSec = elapsedSecs > 0.05 ? newlyTransferred / elapsedSecs : 0;
       const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
       const etaSecs = bytesPerSec > 0 && totalBytesAll > totalSoFar
         ? (totalBytesAll - totalSoFar) / bytesPerSec
@@ -1057,6 +1383,8 @@ export async function uploadFilesSmartly(
         currentFileName: label,
         fileIndex: index,
         totalFiles: items.length,
+        loadedBytes: Math.min(totalBytesAll, totalSoFar),
+        totalBytes: totalBytesAll,
         speedMBs,
         elapsedSecs,
         etaSecs,
@@ -1079,16 +1407,18 @@ export async function uploadFilesSmartly(
             if (options?.e2ee && !isEncryptedPayloadFilename(item.file.name)) {
               updateProgress(key, 0, `Encrypting ${item.file.name}...`, completedLargeCount + 1);
             }
-            preparedItem = await prepareItemForUpload(item, options);
+            preparedItem = await prepareItemForUpload(item, uploadOptions, true);
             actualSize = preparedItem.file.size || 0;
             if (actualSize !== plannedSize) {
               totalBytesAll += actualSize - plannedSize;
             }
-            await uploadSingleFileChunked(preparedItem, sender, (loadedBytes, totalChunks) => {
-              updateProgress(key, Math.min(actualSize, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1);
+            await uploadSingleFileChunked(preparedItem, sender, (loadedBytes, totalChunks, resumedBytes) => {
+              updateProgress(key, Math.min(actualSize, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1, resumedBytes);
             }, uploadOptions);
+            uploadOptions.preparedFilesCache?.delete(item.relativePath || item.file.name);
           } catch (err) {
             activeBytes.delete(key);
+            activeResumedBytes.delete(key);
             if (isAbortError(err) || signal?.aborted) {
               return;
             }
@@ -1103,8 +1433,10 @@ export async function uploadFilesSmartly(
             preparedItem = null;
           }
           cumulativeLoadedBytes += actualSize;
+          cumulativeResumedBytes += activeResumedBytes.get(key) || 0;
           uploadedCount++;
           activeBytes.delete(key);
+          activeResumedBytes.delete(key);
           completedLargeCount++;
           updateProgress(key, 0, item.file.name, completedLargeCount);
           activeBytes.delete(key);
@@ -1277,7 +1609,7 @@ export async function uploadFilesSmartly(
     if (signal?.aborted) {
       return {
         ok: false,
-        status: 'cancelled',
+        status: isPauseAbort(signal, uploadOptions) ? 'paused' : 'cancelled',
         durationMs,
         totalBytes: cumulativeLoadedBytes,
         avgSpeedMBs,

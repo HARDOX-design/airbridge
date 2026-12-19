@@ -19,7 +19,10 @@ const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore } = require('./lib/stateStore');
 const { createStorageManager } = require('./lib/storageManager');
-const { createUploadPreflightManager } = require('./lib/uploadPreflight');
+const {
+  createUploadPreflightManager,
+  verifyUploadPreflightRequest,
+} = require('./lib/uploadPreflight');
 const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./lib/collisionPolicy');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
@@ -33,7 +36,6 @@ const {
   extractVerifiedDeviceToken,
   setDeviceIdentityCookie,
   isHostRequest,
-  getClientDeviceId,
   resolveWsRequestAuth,
   setAllowedOriginPorts,
   isAllowedBrowserOrigin,
@@ -344,34 +346,22 @@ const storage = multer.diskStorage({
       if (pathsArray && pathsArray[fileIndex]) {
         rawRel = pathsArray[fileIndex];
       }
-      const fallbackPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
-      let policy = fallbackPolicy;
-
-      const preflightToken = (req.headers && req.headers['x-airbridge-preflight-token'])
-        ? String(req.headers['x-airbridge-preflight-token']).trim()
-        : (req.body && typeof req.body.preflightToken === 'string' ? req.body.preflightToken.trim() : '');
-      const requireReceiveReview = Boolean(stateStore.getState()?.roomSettings?.requireReceiveReview);
-      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      const verified = uploadPreflightManager.verifyTransferToken(preflightToken, {
-        clientIp: getNormalizedRemoteAddress(req),
-        deviceId: getClientDeviceId(req),
-        isHost: isHostRequest(req) && !isSimulatedPeer,
-      }, { required: requireReceiveReview });
-      if (!verified.ok) {
-        const err = new Error(verified.error || 'Invalid preflight transfer token');
-        err.status = verified.status || 403;
+      const preflight = verifyUploadPreflightRequest({
+        req,
+        uploadPreflightManager,
+        stateStore,
+        rawRelPath: rawRel,
+      });
+      if (!preflight.ok) {
+        const err = new Error(preflight.error);
+        err.status = preflight.status;
         return cb(err);
       }
-      if (verified.session) {
-        const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
-          verified.session,
-          rawRel,
-          fallbackPolicy
-        );
-        uploadsRoot = path.resolve(approvedFile.uploadsRoot);
-        rawRel = approvedFile.relativePath;
-        policy = approvedFile.policy;
+      if (preflight.approvedFile) {
+        uploadsRoot = path.resolve(preflight.approvedFile.uploadsRoot);
+        rawRel = preflight.approvedFile.relativePath;
       }
+      const policy = preflight.policy;
 
       const normalizedRaw = rawRel
         ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
