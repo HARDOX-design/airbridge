@@ -4,6 +4,23 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { isLoopbackHost } = require('./serverControl');
+
+const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
+
+function resolveLoopbackStageUrl(baseUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(baseUrl || ''));
+  } catch {
+    throw new Error('Local staging is restricted to loopback server addresses.');
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !isLoopbackHost(parsed.hostname)) {
+    throw new Error('Local staging is restricted to loopback server addresses.');
+  }
+  return `${parsed.origin}/api/host/stage`;
+}
+
 function getAppDataDir(env = process.env, platform = process.platform, homeDir = os.homedir()) {
   if (env && env.AIRBRIDGE_DATA_DIR) {
     return path.resolve(env.AIRBRIDGE_DATA_DIR);
@@ -37,7 +54,7 @@ function readHostRuntimeToken(port, env = process.env, options = {}) {
     fd = fs.openSync(tokenPath, 'r');
     const raw = fs.readFileSync(fd, 'utf8');
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.token === 'string' && parsed.token.length >= 32) {
+    if (parsed && typeof parsed.token === 'string' && HEX_TOKEN_RE.test(parsed.token)) {
       return parsed.token;
     }
     return null;
@@ -63,9 +80,10 @@ async function stageLocalPaths(options) {
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new Error('At least one file or folder path is required.');
   }
-  if (typeof hostToken !== 'string' || !hostToken) {
+  if (typeof hostToken !== 'string' || !HEX_TOKEN_RE.test(hostToken)) {
     throw new Error('Host runtime token is required for local staging.');
   }
+  const stageUrl = resolveLoopbackStageUrl(baseUrl);
 
   const body = {
     paths,
@@ -75,7 +93,7 @@ async function stageLocalPaths(options) {
     body.recipients = recipients;
   }
 
-  const response = await fetchImpl(`${baseUrl}/api/host/stage`, {
+  const response = await fetchImpl(stageUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
