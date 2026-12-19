@@ -896,7 +896,7 @@ function createFilesRouter(options) {
 
   // Upload endpoint (supports targeted recipient list, ephemeral limits, and collisionPolicy)
   router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), async (req, res) => {
-    if (!req.files || req.files.length === 0) {
+    if (!Array.isArray(req.files) || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 
@@ -921,8 +921,21 @@ function createFilesRouter(options) {
     const targetedMeta = parseTargetedOptions(req.body);
     const uploadedFiles = [];
     const skippedFiles = [];
+    const rootContextByPath = new Map();
+    const getRootContext = (rootDir) => {
+      const resolvedRoot = path.resolve(rootDir);
+      let ctx = rootContextByPath.get(resolvedRoot);
+      if (!ctx) {
+        ctx = {
+          realRootPromise: resolveVaultRealRootAsync(resolvedRoot).catch(() => null),
+          verifiedDirs: new Set(),
+        };
+        rootContextByPath.set(resolvedRoot, ctx);
+      }
+      return ctx;
+    };
 
-    for (const file of req.files) {
+    const processedFiles = await mapWithConcurrency(req.files, BATCH_FS_CONCURRENCY, async (file) => {
       const resolvedFilePath = path.resolve(file.path);
       const skipEntry = metaMap ? metaMap.get(file.filename) : null;
       if (skipEntry && skipEntry.skipped) {
@@ -930,25 +943,48 @@ function createFilesRouter(options) {
           await fs.promises.unlink(resolvedFilePath).catch(() => {});
         }
         const existingRel = skipEntry.existingRelPath || file.originalname;
-        skippedFiles.push({
-          name: skipEntry.existingFileName || path.basename(existingRel),
-          originalName: file.originalname,
-          relativePath: existingRel,
+        return {
           skipped: true,
-          collisionAction: 'skip',
-        });
-        continue;
+          record: {
+            name: skipEntry.existingFileName || path.basename(existingRel),
+            originalName: file.originalname,
+            relativePath: existingRel,
+            skipped: true,
+            collisionAction: 'skip',
+          },
+        };
       }
 
       const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
-      const fileUploadsRoot = fileMeta?.uploadsRoot || activeUploadsDir;
-      const canonical = await canonicalizeVaultPathAsync(fileUploadsRoot, resolvedFilePath);
+      const fileUploadsRoot = path.resolve(fileMeta?.uploadsRoot || activeUploadsDir);
+      const rootCtx = getRootContext(fileUploadsRoot);
+      const realRoot = await rootCtx.realRootPromise;
+      const canonical = await canonicalizeVaultPathAsync(fileUploadsRoot, resolvedFilePath, {
+        realRoot,
+        verifiedDirs: rootCtx.verifiedDirs,
+      });
       const relFromUploads = (canonical.ok && canonical.relFromUploads)
         ? canonical.relFromUploads
         : path.relative(fileUploadsRoot, resolvedFilePath).replace(/\\/g, '/');
       const isInsideFolder = relFromUploads.includes('/');
       const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
 
+      return {
+        skipped: false,
+        relFromUploads,
+        file,
+        fileMeta,
+        topFolder,
+      };
+    });
+
+    for (const item of processedFiles) {
+      if (item.skipped) {
+        skippedFiles.push(item.record);
+        continue;
+      }
+
+      const { file, fileMeta, relFromUploads, topFolder } = item;
       if (targetedMeta && stateStore.setTargetedFile) {
         const clonedMeta = {
           recipientIds: [...targetedMeta.recipientIds],
