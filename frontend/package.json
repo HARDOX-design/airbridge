@@ -15,7 +15,7 @@
     "test": "node --test test/*.test.ts",
     "test:contrast": "node test/contrast.audit.mjs",
     "test:scrollable": "node test/scrollable-region.audit.mjs",
-    "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs",
+    "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs && node test/activeLinksDrawer.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
