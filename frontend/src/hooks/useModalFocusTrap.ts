@@ -198,6 +198,7 @@ export function useModalFocusTrap({
       if (!container) return;
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (dismissibleRef.current && onCloseRef.current) {
           e.preventDefault();
           onCloseRef.current();

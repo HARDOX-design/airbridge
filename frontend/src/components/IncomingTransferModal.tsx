@@ -1,4 +1,4 @@
-import React, { useState, useId, useRef } from 'react';
+import React, { useState, useId, useRef, useEffect } from 'react';
 import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
@@ -47,11 +47,16 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const [isEditingFolder, setIsEditingFolder] = useState(false);
   const [folderOverrideInput, setFolderOverrideInput] = useState(session.defaultDestinationDisplay);
   const [appliedFolderOverride, setAppliedFolderOverride] = useState<string | null>(null);
+  const overrideFolderButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFolderFocusRef = useRef(false);
 
   const [renames, setRenames] = useState<Record<string, string>>({});
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const restoreRenameFocusPathRef = useRef<string | null>(null);
+  const skipRenameCommitOnBlurRef = useRef(false);
 
   const [conflictActions, setConflictActions] = useState<Record<string, PreflightConflictAction>>(() => {
     const initial: Record<string, PreflightConflictAction> = {};
@@ -71,8 +76,27 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     (f) => conflictActions[f.relativePath] !== 'skip'
   ).length;
 
+  useEffect(() => {
+    if (!isEditingFolder && restoreFolderFocusRef.current) {
+      restoreFolderFocusRef.current = false;
+      overrideFolderButtonRef.current?.focus();
+    }
+  }, [isEditingFolder]);
+
+  useEffect(() => {
+    if (editingPath !== null) return;
+    skipRenameCommitOnBlurRef.current = false;
+    const pathToRestore = restoreRenameFocusPathRef.current;
+    if (pathToRestore) {
+      restoreRenameFocusPathRef.current = null;
+      renameButtonRefs.current.get(pathToRestore)?.focus();
+    }
+  }, [editingPath]);
+
   const startEditingName = (relativePath: string) => {
     const currentDisplay = renames[relativePath] || relativePath;
+    skipRenameCommitOnBlurRef.current = false;
+    restoreRenameFocusPathRef.current = null;
     setEditingPath(relativePath);
     setEditDraft(currentDisplay);
     setTimeout(() => {
@@ -103,7 +127,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     setEditDraft('');
   };
 
-  const cancelInlineRename = () => {
+  const cancelInlineRename = (relativePath?: string) => {
+    skipRenameCommitOnBlurRef.current = true;
+    restoreRenameFocusPathRef.current = relativePath ?? null;
     setEditingPath(null);
     setEditDraft('');
   };
@@ -221,6 +247,8 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                       handleApplyFolderOverride();
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
+                      e.stopPropagation();
+                      restoreFolderFocusRef.current = true;
                       setIsEditingFolder(false);
                       setFolderOverrideInput(effectiveDisplayFolder);
                     }
@@ -251,6 +279,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           </div>
           {!isEditingFolder ? (
             <button
+              ref={overrideFolderButtonRef}
               type="button"
               onClick={() => {
                 setFolderOverrideInput(effectiveDisplayFolder);
@@ -317,14 +346,21 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                         aria-label={`Edit filename for ${file.relativePath}`}
                         value={editDraft}
                         onChange={(e) => setEditDraft(e.target.value)}
-                        onBlur={() => commitInlineRename(file.relativePath)}
+                        onBlur={() => {
+                          if (skipRenameCommitOnBlurRef.current) {
+                            skipRenameCommitOnBlurRef.current = false;
+                            return;
+                          }
+                          commitInlineRename(file.relativePath);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
                             commitInlineRename(file.relativePath);
                           } else if (e.key === 'Escape') {
                             e.preventDefault();
-                            cancelInlineRename();
+                            e.stopPropagation();
+                            cancelInlineRename(file.relativePath);
                           }
                         }}
                         className="w-full max-w-xs rounded-md bg-white dark:bg-[#0B0B0C] border border-blue-500 px-2.5 py-1 text-sm font-medium text-[#0F1115] dark:text-white ring-2 ring-blue-500/30 focus:outline-none"
@@ -352,6 +388,13 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               {!isEditing && (
                 <div className="flex items-center gap-2 shrink-0">
                   <button
+                    ref={(el) => {
+                      if (el) {
+                        renameButtonRefs.current.set(file.relativePath, el);
+                      } else {
+                        renameButtonRefs.current.delete(file.relativePath);
+                      }
+                    }}
                     type="button"
                     onClick={() => startEditingName(file.relativePath)}
                     aria-label={`Rename ${displayPath}`}
