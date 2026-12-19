@@ -26,6 +26,7 @@ npm run lint
 npm run build
 npm audit --audit-level=high
 npm run test:contrast
+npm run test:scrollable
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json` and `tsconfig.node.json`).
@@ -33,6 +34,7 @@ npm run test:contrast
 - `npm run build`: Runs `tsc -b && vite build` to verify the production bundle builds cleanly.
 - `npm audit --audit-level=high`: Audits frontend dependencies for high or critical vulnerabilities (`frontend` job in CI, matching the `server` audit check).
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
+- `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
 - `npm run build:extension`: Rebuilds `extension/assets/` when frontend sources change so the extension drift check in CI passes.
 
 ### Server (`server/`)
