@@ -907,12 +907,11 @@ export async function downloadParallelViaServiceWorker(
   let swCredits = 0;
   let nextFlushIdx = 0;
   const completedSlices = new Map<number, ArrayBuffer>();
-  const waiters: Array<() => void> = [];
+  const waiters = new Set<() => void>();
 
   const notifyWaiters = () => {
-    while (waiters.length > 0) {
-      const wake = waiters.shift();
-      wake?.();
+    for (const wake of Array.from(waiters)) {
+      wake();
     }
   };
 
@@ -920,31 +919,44 @@ export async function downloadParallelViaServiceWorker(
     if (predicate()) return Promise.resolve();
     if (combinedSignal.aborted) return Promise.reject(createAbortError());
     return new Promise<void>((resolve, reject) => {
+      let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
       const cleanup = () => {
-        if (timer) clearTimeout(timer);
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
         combinedSignal.removeEventListener('abort', onAbort);
-        const idx = waiters.indexOf(check);
-        if (idx !== -1) waiters.splice(idx, 1);
+        waiters.delete(check);
       };
       const onAbort = () => {
+        if (settled) return;
+        settled = true;
         cleanup();
         reject(createAbortError());
       };
       const check = () => {
+        if (settled) return;
+        if (combinedSignal.aborted) {
+          onAbort();
+          return;
+        }
         if (predicate()) {
+          settled = true;
           cleanup();
           resolve();
         }
       };
       if (timeoutMs) {
         timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
           cleanup();
           reject(new Error('Service worker download stream timed out'));
         }, timeoutMs);
       }
       combinedSignal.addEventListener('abort', onAbort, { once: true });
-      waiters.push(check);
+      waiters.add(check);
     });
   };
 
@@ -1065,6 +1077,7 @@ export async function downloadParallelViaServiceWorker(
     throw err;
   } finally {
     signal?.removeEventListener('abort', onExternalAbort);
+    waiters.clear();
     completedSlices.clear();
     try { cleanupStreamFrame?.(); } catch {}
     try { port.onmessage = null; } catch {}
