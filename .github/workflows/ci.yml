@@ -88,6 +88,10 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      - name: Audit frontend dependencies
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
   workflow-lint:
     name: Workflow Lint
     runs-on: ubuntu-latest
