@@ -51,6 +51,7 @@ import {
 } from './utils/folderUpload';
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
+import type { TransferEncryptedSource } from './utils/transferManager';
 import { TransferTray } from './components/TransferTray';
 import { isWebCryptoAvailable } from './utils/e2ee';
 import {
@@ -202,6 +203,7 @@ const RoomDashboardApp: React.FC = () => {
   } | null>(null);
   const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+  const [decryptTarget, setDecryptTarget] = useState<TransferEncryptedSource | null>(null);
 
   const {
     jobs: transferJobs,
@@ -1260,6 +1262,8 @@ const RoomDashboardApp: React.FC = () => {
               onToggleMobileTurboParallel={toggleMobileTurboParallel}
               encryptEnabled={encryptEnabled}
               showToast={showToast}
+              decryptTarget={decryptTarget}
+              onDecryptTargetChange={setDecryptTarget}
             />
           </motion.div>
         )}
@@ -1404,7 +1408,13 @@ const RoomDashboardApp: React.FC = () => {
       </nav>
 
       {/* Collapsible Dockable Transfer Queue Tray */}
-      <TransferTray />
+      <TransferTray
+        showToast={showToast}
+        onUnlockEncryptedDownload={(target) => {
+          setActiveTab('files');
+          setDecryptTarget({ ...target });
+        }}
+      />
 
       {/* Modals */}
       <Suspense fallback={null}>

@@ -37,6 +37,7 @@ export interface DownloadOptions {
   mobileTurboParallel?: boolean;
   signal?: AbortSignal;
   socketSemaphore?: AsyncSemaphore;
+  deferBlobRevocation?: boolean;
 }
 
 const TERMINAL_DOWNLOAD_HTTP_STATUSES = new Set([401, 403, 404, 410]);
@@ -104,26 +105,28 @@ function formatHttpErrorMessage(status: number, fallback: string): string {
   }
 }
 
-const isMobile =
-  typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
-const isIos =
-  typeof navigator !== 'undefined' &&
-  (/iphone|ipad|ipod/i.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
-
 export function isMobileDevice(): boolean {
-  return isMobile;
+  return (
+    typeof navigator !== 'undefined' &&
+    /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent || '')
+  );
 }
 
 export function isIosDevice(): boolean {
-  return isIos;
+  return (
+    typeof navigator !== 'undefined' &&
+    (/iphone|ipad|ipod/i.test(navigator.userAgent || '') ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+  );
 }
 
+const isMobile = isMobileDevice();
+
 export function getMobileSaveHint(): string {
-  if (isIos) {
+  if (isIosDevice()) {
     return 'Safari Downloads (tap ↓ in address bar, or open Files app > Downloads)';
   }
-  if (isMobile) {
+  if (isMobileDevice()) {
     return 'Phone Downloads folder (notification bar or Files app > Downloads)';
   }
   return 'Browser Downloads folder';
@@ -822,7 +825,8 @@ async function downloadFileParallel(
   fileSize: number,
   onProgress?: (info: DownloadProgressInfo) => void,
   signal?: AbortSignal,
-  socketSemaphore?: AsyncSemaphore
+  socketSemaphore?: AsyncSemaphore,
+  deferBlobRevocation = false
 ): Promise<{ blobUrl: string; mimeType: string } | null> {
   if (signal?.aborted) throw createAbortError();
   const rangeBlobs: Blob[] = [];
@@ -844,10 +848,14 @@ async function downloadFileParallel(
   const blob = new Blob(rangeBlobs, { type: mimeType });
   const blobUrl = window.URL.createObjectURL(blob);
 
-  // Allow 120s before revocation so mobile flash storage finishes flushing and manual Save/Share works
-  triggerNativeDownload(blobUrl, filename, 120000, () => {
-    try { window.URL.revokeObjectURL(blobUrl); } catch {}
-  });
+  if (deferBlobRevocation) {
+    triggerNativeDownload(blobUrl, filename, 5000);
+  } else {
+    // Allow 120s before revocation so mobile flash storage finishes flushing and manual Save/Share works
+    triggerNativeDownload(blobUrl, filename, 120000, () => {
+      try { window.URL.revokeObjectURL(blobUrl); } catch {}
+    });
+  }
 
   if (onProgress) onProgress({ percent: 100 });
   return { blobUrl, mimeType };
@@ -1177,10 +1185,13 @@ export async function downloadFileSafely(
   const url = serverUrl(path);
   const dlToken = getDownloadToken();
   let authedUrl = appendAuthQueryParams(url);
+  const mobile = isMobileDevice();
+  const ios = isIosDevice();
+  const deferBlobRevocation = Boolean(options?.deferBlobRevocation);
 
   // On Same-Host Loopback: native browser C++ streaming runs directly at >1.3 GB/s without JS copies.
   if (isLoopbackServer()) {
-    const saveHint = isMobile ? getMobileSaveHint() : 'Browser Downloads folder';
+    const saveHint = mobile ? getMobileSaveHint() : 'Browser Downloads folder';
     triggerNativeDownload(authedUrl, filename);
     const stats = reportDone('native', { saveHint });
     return {
@@ -1197,20 +1208,19 @@ export async function downloadFileSafely(
   let rangedTargetSize = fileSize;
   let archiveRangeReady = false;
 
-  // Fast synchronous mobile path: over HTTP (and always on iOS), invoke OS download manager immediately
-  // inside the user tap gesture so downloads show native progress notifications and save straight to Downloads.
-  const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  // Fast synchronous mobile path: when Browser download is selected (and always on iOS), invoke OS download manager
+  // immediately inside the user tap gesture so downloads show native progress notifications and save straight to Downloads.
   const canSwStream = supportsServiceWorkerStream();
   const wantsMobileParallel =
-    isMobile &&
-    !isIos &&
-    (Boolean(options?.mobileTurboParallel) || isHttpsPage) &&
+    mobile &&
+    !ios &&
+    Boolean(options?.mobileTurboParallel) &&
     (
       !fileSize ||
       (fileSize >= MOBILE_PARALLEL_MIN_SIZE && (canSwStream || fileSize <= MOBILE_MAX_BLOB_SIZE))
     );
 
-  if (isMobile && !wantsMobileParallel) {
+  if (mobile && !wantsMobileParallel) {
     const saveHint = getMobileSaveHint();
     triggerNativeDownload(authedUrl, filename);
     const stats = reportDone('native', { saveHint });
@@ -1235,7 +1245,7 @@ export async function downloadFileSafely(
   }
 
   // Desktop LocalSend-style fast path for folders: write files directly to a chosen directory with zero ZIP overhead
-  if (isArchiveUrl && !isMobile && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
+  if (isArchiveUrl && !mobile && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
     try {
       const directRes = await withTransferGuard(() =>
         downloadFolderDirect(url, onProgress, signal, socketSemaphore)
@@ -1294,7 +1304,7 @@ export async function downloadFileSafely(
   }
   const supportsParallel = isSingleFileUrl || (isArchiveUrl && archiveRangeReady);
 
-  if (isMobile) {
+  if (mobile) {
     if (rangedTargetSize && rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE && supportsParallel) {
       if (canSwStream) {
         try {
@@ -1337,7 +1347,15 @@ export async function downloadFileSafely(
       if (rangedTargetSize <= MOBILE_MAX_BLOB_SIZE) {
         try {
           const result = await withTransferGuard(() =>
-            downloadFileParallel(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+            downloadFileParallel(
+              url,
+              filename,
+              rangedTargetSize!,
+              onProgress,
+              signal,
+              socketSemaphore,
+              deferBlobRevocation
+            )
           );
           if (result) {
             const saveHint = getMobileSaveHint();
@@ -1488,7 +1506,15 @@ export async function downloadFileSafely(
   ) {
     try {
       const result = await withTransferGuard(() =>
-        downloadFileParallel(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+        downloadFileParallel(
+          url,
+          filename,
+          rangedTargetSize!,
+          onProgress,
+          signal,
+          socketSemaphore,
+          deferBlobRevocation
+        )
       );
       if (result) {
         const saveHint = 'Downloads folder';
@@ -1559,7 +1585,7 @@ export async function downloadBatchZipSafely(
   filename: string,
   estimatedBytes?: number,
   onComplete?: (stats: DownloadStats) => void,
-  options?: { signal?: AbortSignal }
+  options?: { signal?: AbortSignal; deferBlobRevocation?: boolean }
 ): Promise<DownloadResult> {
   const signal = options?.signal;
   if (signal?.aborted) {
@@ -1604,9 +1630,13 @@ export async function downloadBatchZipSafely(
       }
 
       const blobUrl = window.URL.createObjectURL(blob);
-      triggerNativeDownload(blobUrl, filename, 120000, () => {
-        try { window.URL.revokeObjectURL(blobUrl); } catch {}
-      });
+      if (options?.deferBlobRevocation) {
+        triggerNativeDownload(blobUrl, filename, 5000);
+      } else {
+        triggerNativeDownload(blobUrl, filename, 120000, () => {
+          try { window.URL.revokeObjectURL(blobUrl); } catch {}
+        });
+      }
 
       const durationMs = Math.max(1, performance.now() - startedAt);
       const bytes = blob.size || estimatedBytes || 0;

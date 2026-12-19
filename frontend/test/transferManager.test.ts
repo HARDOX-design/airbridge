@@ -491,5 +491,231 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       manager.clearCompleted();
       assert.equal(manager.getSnapshot().jobs.length, 0);
     });
+
+    it('honors mobileTurboParallel=false on Android HTTPS and runs parallel when true', async () => {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+          platform: 'Linux armv8l',
+          maxTouchPoints: 5,
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      const createdBlobUrls: string[] = [];
+      let clickedHref = '';
+      (globalThis as any).window = {
+        location: {
+          origin: 'https://192.168.1.50:5443',
+          hostname: '192.168.1.50',
+          protocol: 'https:',
+          pathname: '/',
+        },
+        URL: {
+          createObjectURL: () => {
+            const url = `blob:https://192.168.1.50:5443/android-${createdBlobUrls.length + 1}`;
+            createdBlobUrls.push(url);
+            return url;
+          },
+          revokeObjectURL: () => {},
+        },
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      (globalThis as any).document.createElement = () => ({
+        href: '',
+        download: '',
+        rel: '',
+        style: {},
+        click() {
+          clickedHref = this.href;
+        },
+      });
+
+      let rangeFetchCount = 0;
+      const FILE_SIZE = 4 * 1024 * 1024;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/office/download-token')) {
+          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        }
+        rangeFetchCount++;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '');
+        const start = match ? Number(match[1]) : 0;
+        const end = match ? Number(match[2]) : FILE_SIZE - 1;
+        const buf = new Uint8Array(end - start + 1);
+        return {
+          ok: true,
+          status: 206,
+          headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}` }),
+          body: null,
+          arrayBuffer: async () => buf.buffer,
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      // Browser download mode (mobileTurboParallel: false) on HTTPS must use native download
+      const nativeResult = await downloadMod.downloadFileSafely(
+        '/api/files/clip.mp4',
+        'clip.mp4',
+        FILE_SIZE,
+        undefined,
+        undefined,
+        { mobileTurboParallel: false }
+      );
+      assert.equal(nativeResult.ok, true);
+      assert.equal(nativeResult.status, 'started_native');
+      assert.equal(nativeResult.mode, 'native');
+      assert.equal(rangeFetchCount, 0, 'Must NOT fetch parallel ranges when mobileTurboParallel is false on HTTPS');
+      assert.ok(clickedHref.includes('/api/files/clip.mp4'));
+
+      // Fast downloads mode (mobileTurboParallel: true) on HTTPS uses parallel download
+      const parallelResult = await downloadMod.downloadFileSafely(
+        '/api/files/clip.mp4',
+        'clip.mp4',
+        FILE_SIZE,
+        undefined,
+        undefined,
+        { mobileTurboParallel: true, deferBlobRevocation: true }
+      );
+      assert.equal(parallelResult.ok, true);
+      assert.equal(parallelResult.status, 'saved');
+      assert.equal(parallelResult.mode, 'parallel');
+      assert.ok(rangeFetchCount >= 1, 'Expected parallel range fetches when mobileTurboParallel is true on HTTPS');
+      assert.equal(parallelResult.blobUrl, createdBlobUrls[0]);
+    });
+
+    it('clears job.blobUrl and revokes object URL when TTL expires, and supports redownloadTransfer', async () => {
+      const revoked: string[] = [];
+      let downloadCall = 0;
+
+      const manager = managerMod.createTransferManager({
+        blobUrlTtlMs: 35,
+        revokeObjectUrl: (url) => revoked.push(url),
+        downloadFn: async (_path, _filename, _size, _onProgress, _onComplete, options) => {
+          assert.equal(options?.deferBlobRevocation, true);
+          downloadCall++;
+          return {
+            ok: true,
+            status: 'saved',
+            mode: 'parallel',
+            durationMs: 25,
+            avgSpeedMBs: 12.5,
+            blobUrl: `blob:test/file-${downloadCall}`,
+            mimeType: 'video/mp4',
+          };
+        },
+      });
+
+      const id = manager.enqueueDownload({ path: '/api/files/video.mp4', filename: 'video.mp4' });
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'completed');
+
+      let job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.blobUrl, 'blob:test/file-1');
+      assert.equal(job.blobUrlExpired, false);
+      assert.equal(job.canRedownload, true);
+
+      // Wait for expiry timer to fire
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === undefined);
+      job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.blobUrl, undefined);
+      assert.equal(job.blobUrlExpired, true);
+      assert.deepEqual(revoked, ['blob:test/file-1']);
+
+      // Re-downloading creates a fresh blob URL
+      manager.redownloadTransfer(id);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === 'blob:test/file-2');
+      job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.blobUrlExpired, false);
+
+      // Clean up timer by dismissing
+      manager.dismissTransfer(id);
+      assert.deepEqual(revoked, ['blob:test/file-1', 'blob:test/file-2']);
+    });
+
+    it('immediately revokes active blob URLs on dismissTransfer and clearCompleted', async () => {
+      const revoked: string[] = [];
+      let seq = 0;
+
+      const manager = managerMod.createTransferManager({
+        blobUrlTtlMs: 60_000,
+        revokeObjectUrl: (url) => revoked.push(url),
+        downloadFn: async () => {
+          seq++;
+          return {
+            ok: true,
+            status: 'saved',
+            mode: 'parallel',
+            durationMs: 10,
+            blobUrl: `blob:test/item-${seq}`,
+          };
+        },
+      });
+
+      const id1 = manager.enqueueDownload({ path: '/api/files/one.bin', filename: 'one.bin' });
+      const id2 = manager.enqueueDownload({ path: '/api/files/two.bin', filename: 'two.bin' });
+      await waitFor(() => manager.getSnapshot().completedCount === 2);
+
+      manager.dismissTransfer(id1);
+      assert.deepEqual(revoked, ['blob:test/item-1']);
+
+      manager.clearCompleted();
+      assert.deepEqual(revoked, ['blob:test/item-1', 'blob:test/item-2']);
+      assert.equal(manager.getSnapshot().jobs.length, 0);
+      assert.ok(id2);
+    });
+
+    it('records completed decrypted downloads with encryptedSource and refuses direct redownloadTransfer', async () => {
+      const revoked: string[] = [];
+      let downloadFnCalled = false;
+
+      const manager = managerMod.createTransferManager({
+        blobUrlTtlMs: 35,
+        revokeObjectUrl: (url) => revoked.push(url),
+        downloadFn: async () => {
+          downloadFnCalled = true;
+          return { ok: true, status: 'saved', mode: 'parallel' };
+        },
+      });
+
+      const id = manager.recordCompletedDownload({
+        filename: 'report-q4.pdf',
+        totalBytes: 14_200_000,
+        durationMs: 1400,
+        blobUrl: 'blob:test/decrypted-report',
+        mimeType: 'application/pdf',
+        saveHint: 'Browser Downloads folder',
+        isEncryptedSource: true,
+        encryptedSource: {
+          path: '/api/files/report-q4.pdf.abenc',
+          name: 'report-q4.pdf.abenc',
+          size: 14_200_128,
+        },
+      });
+
+      let job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.status, 'completed');
+      assert.equal(job.label, 'report-q4.pdf');
+      assert.equal(job.blobUrl, 'blob:test/decrypted-report');
+      assert.equal(job.isEncryptedSource, true);
+      assert.equal(job.canRedownload, false);
+      assert.deepEqual(job.encryptedSource, {
+        path: '/api/files/report-q4.pdf.abenc',
+        name: 'report-q4.pdf.abenc',
+        size: 14_200_128,
+      });
+
+      // Wait for expiry
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === undefined);
+      job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.blobUrlExpired, true);
+      assert.deepEqual(revoked, ['blob:test/decrypted-report']);
+
+      // redownloadTransfer must never directly download raw .abenc ciphertext
+      manager.redownloadTransfer(id);
+      await delay(20);
+      assert.equal(downloadFnCalled, false);
+    });
   });
 });
