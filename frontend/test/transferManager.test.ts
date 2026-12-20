@@ -1114,5 +1114,151 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.ok(seenFileIds.every((id) => id === firstFileId), 'Resumed E2EE upload must keep the exact same fileId');
       manager.destroy();
     });
+
+    it('preserves transfer-scoped digestCache across pause/resume and clears it on complete, cancel, and dismiss', async () => {
+      const capturedCaches: Array<Map<string, string> | undefined> = [];
+      let attempt = 0;
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (_items, _sender, _onProgress, options) => {
+          attempt++;
+          capturedCaches.push(options?.digestCache);
+          const cache = options?.digestCache;
+          assert.ok(cache instanceof Map, 'transferManager must provide a digestCache Map');
+
+          if (attempt === 1) {
+            cache.set('big.bin\u001f100\u001f0', 'cached-sha256-digest');
+            return await new Promise((resolve) => {
+              options?.signal?.addEventListener(
+                'abort',
+                () => {
+                  resolve({
+                    ok: false,
+                    status: 'paused',
+                    durationMs: 10,
+                    totalBytes: 0,
+                    avgSpeedMBs: 0,
+                    uploadedCount: 0,
+                    failedItems: [],
+                    failures: [],
+                  });
+                },
+                { once: true }
+              );
+            });
+          }
+
+          assert.equal(
+            cache.get('big.bin\u001f100\u001f0'),
+            'cached-sha256-digest',
+            'digestCache must persist across pause/resume'
+          );
+          return {
+            ok: true,
+            status: 'completed',
+            durationMs: 10,
+            totalBytes: 100,
+            avgSpeedMBs: 10,
+            uploadedCount: 1,
+            failedItems: [],
+            failures: [],
+          };
+        },
+      });
+
+      const bigFile = new File([new Uint8Array(18 * 1024 * 1024)], 'big.bin');
+      const jobId = manager.enqueueUpload({
+        items: [{ file: bigFile, relativePath: 'big.bin' }],
+        sender: 'MacBook',
+      });
+
+      await waitFor(() => capturedCaches.length === 1);
+      const jobCache = capturedCaches[0]!;
+      assert.equal(jobCache.size, 1);
+
+      manager.pauseTransfer(jobId);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'paused');
+      assert.equal(jobCache.size, 1, 'Pause must preserve cached digests for resume');
+
+      manager.resumeTransfer(jobId);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      assert.equal(jobCache.size, 0, 'Completion must clear cached digests');
+
+      // Cancel while paused must clear digestCache
+      let cancelCache: Map<string, string> | undefined;
+      const manager2 = managerMod.createTransferManager({
+        uploadFn: async (_items, _sender, _onProgress, options) => {
+          cancelCache = options?.digestCache;
+          cancelCache?.set('cancel.bin\u001f100\u001f0', 'digest-to-clear');
+          return await new Promise((resolve) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => {
+                resolve({
+                  ok: false,
+                  status: 'paused',
+                  durationMs: 10,
+                  totalBytes: 0,
+                  avgSpeedMBs: 0,
+                  uploadedCount: 0,
+                  failedItems: [],
+                  failures: [],
+                });
+              },
+              { once: true }
+            );
+          });
+        },
+      });
+      const cancelJobId = manager2.enqueueUpload({
+        items: [{ file: new File([new Uint8Array(18 * 1024 * 1024)], 'cancel.bin'), relativePath: 'cancel.bin' }],
+        sender: 'MacBook',
+      });
+      await waitFor(() => Boolean(cancelCache && cancelCache.size === 1));
+      manager2.pauseTransfer(cancelJobId);
+      await waitFor(() => manager2.getSnapshot().jobs.find((j) => j.id === cancelJobId)?.status === 'paused');
+      manager2.cancelTransfer(cancelJobId);
+      assert.equal(cancelCache!.size, 0, 'Cancel must clear cached digests');
+
+      // Dismiss while paused must clear digestCache
+      let dismissCache: Map<string, string> | undefined;
+      const manager3 = managerMod.createTransferManager({
+        uploadFn: async (_items, _sender, _onProgress, options) => {
+          dismissCache = options?.digestCache;
+          dismissCache?.set('dismiss.bin\u001f100\u001f0', 'digest-to-dismiss');
+          return await new Promise((resolve) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => {
+                resolve({
+                  ok: false,
+                  status: 'paused',
+                  durationMs: 10,
+                  totalBytes: 0,
+                  avgSpeedMBs: 0,
+                  uploadedCount: 0,
+                  failedItems: [],
+                  failures: [],
+                });
+              },
+              { once: true }
+            );
+          });
+        },
+      });
+      const dismissJobId = manager3.enqueueUpload({
+        items: [{ file: new File([new Uint8Array(18 * 1024 * 1024)], 'dismiss.bin'), relativePath: 'dismiss.bin' }],
+        sender: 'MacBook',
+      });
+      await waitFor(() => Boolean(dismissCache && dismissCache.size === 1));
+      manager3.pauseTransfer(dismissJobId);
+      await waitFor(() => manager3.getSnapshot().jobs.find((j) => j.id === dismissJobId)?.status === 'paused');
+      manager3.dismissTransfer(dismissJobId);
+      assert.equal(dismissCache!.size, 0, 'Dismiss must clear cached digests');
+
+      manager.destroy();
+      manager2.destroy();
+      manager3.destroy();
+    });
   });
 });

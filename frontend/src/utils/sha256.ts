@@ -180,11 +180,327 @@ export interface ComputeSha256Options {
   chunkSize?: number;
 }
 
+const DESKTOP_MAX_SHA256_WORKERS = 2;
+const MOBILE_MAX_SHA256_WORKERS = 1;
+
+function isMobileSha256Device(): boolean {
+  return typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+}
+
+/**
+ * Returns the maximum number of SHA-256 Web Workers allowed for the current device.
+ */
+export function getSha256WorkerPoolConcurrency(): number {
+  return isMobileSha256Device() ? MOBILE_MAX_SHA256_WORKERS : DESKTOP_MAX_SHA256_WORKERS;
+}
+
+type WorkerResponseMessage =
+  | { type: 'result'; id: number; digest: string }
+  | { type: 'error'; id: number; name: string; message: string };
+
+interface PendingHashTask {
+  id: number;
+  file: Blob;
+  chunkSize: number;
+  signal?: AbortSignal;
+  resolve: (digest: string) => void;
+  reject: (err: unknown) => void;
+  cleanupAbort?: () => void;
+  settled: boolean;
+}
+
+interface PoolWorkerSlot {
+  worker: Worker;
+  busy: boolean;
+  currentTask: PendingHashTask | null;
+}
+
+let nextWorkerTaskId = 1;
+let workerPoolDisabled = false;
+let workerPoolVerified = false;
+const workerSlots: PoolWorkerSlot[] = [];
+const pendingTasks: PendingHashTask[] = [];
+
+async function computeFileSha256OnMainThread(
+  file: Blob,
+  chunkSize: number,
+  signal?: AbortSignal
+): Promise<string> {
+  const hasher = new Sha256Hasher();
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    const slice = file.slice(offset, Math.min(file.size, offset + chunkSize));
+    const buffer = await slice.arrayBuffer();
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    hasher.update(new Uint8Array(buffer));
+  }
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+  return hasher.digestHex();
+}
+
+function settleTaskResolve(task: PendingHashTask, digest: string): void {
+  if (task.settled) return;
+  task.settled = true;
+  task.cleanupAbort?.();
+  task.resolve(digest);
+}
+
+function settleTaskReject(task: PendingHashTask, err: unknown): void {
+  if (task.settled) return;
+  task.settled = true;
+  task.cleanupAbort?.();
+  task.reject(err);
+}
+
+function fallbackTaskToMainThread(task: PendingHashTask): void {
+  if (task.settled) return;
+  task.cleanupAbort?.();
+  computeFileSha256OnMainThread(task.file, task.chunkSize, task.signal).then(
+    (digest) => settleTaskResolve(task, digest),
+    (err) => settleTaskReject(task, err)
+  );
+}
+
+function removeWorkerSlot(slot: PoolWorkerSlot): void {
+  const idx = workerSlots.indexOf(slot);
+  if (idx !== -1) {
+    workerSlots.splice(idx, 1);
+  }
+  try {
+    slot.worker.terminate();
+  } catch {
+    // Ignore worker termination errors
+  }
+}
+
+function drainPendingToMainThread(): void {
+  while (pendingTasks.length > 0) {
+    const task = pendingTasks.shift()!;
+    fallbackTaskToMainThread(task);
+  }
+}
+
+function spawnWorkerSlot(): PoolWorkerSlot | null {
+  if (workerPoolDisabled || typeof Worker !== 'function') {
+    return null;
+  }
+
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL('./sha256.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+  } catch {
+    workerPoolDisabled = true;
+    return null;
+  }
+
+  const slot: PoolWorkerSlot = {
+    worker,
+    busy: false,
+    currentTask: null,
+  };
+
+  worker.addEventListener('message', (event: MessageEvent<WorkerResponseMessage>) => {
+    const data = event.data;
+    if (!data) return;
+
+    const task = slot.currentTask;
+    if (!task || task.id !== data.id) {
+      return;
+    }
+
+    slot.busy = false;
+    slot.currentTask = null;
+    workerPoolVerified = true;
+
+    if (data.type === 'result') {
+      settleTaskResolve(task, data.digest);
+    } else if (data.name === 'AbortError') {
+      settleTaskReject(task, createAbortError());
+    } else {
+      const error = new Error(data.message || 'SHA-256 worker error');
+      error.name = data.name || 'Error';
+      settleTaskReject(task, error);
+    }
+
+    pumpWorkerPool();
+  });
+
+  worker.addEventListener('error', () => {
+    const failedTask = slot.currentTask;
+    slot.busy = false;
+    slot.currentTask = null;
+    removeWorkerSlot(slot);
+
+    if (!workerPoolVerified) {
+      workerPoolDisabled = true;
+    }
+
+    if (failedTask) {
+      fallbackTaskToMainThread(failedTask);
+    }
+
+    if (workerPoolDisabled) {
+      drainPendingToMainThread();
+    } else {
+      pumpWorkerPool();
+    }
+  });
+
+  workerSlots.push(slot);
+  return slot;
+}
+
+function dispatchTaskToSlot(slot: PoolWorkerSlot, task: PendingHashTask): void {
+  if (task.settled || task.signal?.aborted) {
+    settleTaskReject(task, createAbortError());
+    pumpWorkerPool();
+    return;
+  }
+
+  slot.busy = true;
+  slot.currentTask = task;
+
+  try {
+    slot.worker.postMessage({
+      type: 'hash',
+      id: task.id,
+      file: task.file,
+      chunkSize: task.chunkSize,
+    });
+  } catch {
+    slot.busy = false;
+    slot.currentTask = null;
+    fallbackTaskToMainThread(task);
+    pumpWorkerPool();
+  }
+}
+
+function pumpWorkerPool(): void {
+  const maxWorkers = getSha256WorkerPoolConcurrency();
+
+  while (pendingTasks.length > 0) {
+    if (workerPoolDisabled || typeof Worker !== 'function') {
+      drainPendingToMainThread();
+      return;
+    }
+
+    let slot = workerSlots.find((s) => !s.busy) ?? null;
+    if (!slot && workerSlots.length < maxWorkers) {
+      slot = spawnWorkerSlot();
+    }
+    if (!slot) {
+      if (workerPoolDisabled) {
+        drainPendingToMainThread();
+      }
+      return;
+    }
+
+    const nextTask = pendingTasks.shift()!;
+    if (nextTask.settled || nextTask.signal?.aborted) {
+      settleTaskReject(nextTask, createAbortError());
+      continue;
+    }
+
+    dispatchTaskToSlot(slot, nextTask);
+  }
+}
+
+function computeFileSha256InWorkerPool(
+  file: Blob,
+  chunkSize: number,
+  signal?: AbortSignal
+): Promise<string> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+
+  if (workerPoolDisabled || typeof Worker !== 'function') {
+    return computeFileSha256OnMainThread(file, chunkSize, signal);
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const task: PendingHashTask = {
+      id: nextWorkerTaskId++,
+      file,
+      chunkSize,
+      signal,
+      resolve,
+      reject,
+      settled: false,
+    };
+
+    if (signal) {
+      const onAbort = () => {
+        const queuedIdx = pendingTasks.indexOf(task);
+        if (queuedIdx !== -1) {
+          pendingTasks.splice(queuedIdx, 1);
+          settleTaskReject(task, createAbortError());
+          return;
+        }
+
+        const activeSlot = workerSlots.find((s) => s.currentTask === task);
+        if (activeSlot) {
+          try {
+            activeSlot.worker.postMessage({ type: 'abort', id: task.id });
+          } catch {
+            // Ignore postMessage errors during abort
+          }
+        }
+        settleTaskReject(task, createAbortError());
+      };
+
+      signal.addEventListener('abort', onAbort, { once: true });
+      task.cleanupAbort = () => {
+        signal.removeEventListener('abort', onAbort);
+      };
+    }
+
+    pendingTasks.push(task);
+    pumpWorkerPool();
+  });
+}
+
+/**
+ * Terminates all pooled SHA-256 workers and resets pool state.
+ * Primarily used by tests and teardown paths.
+ */
+export function terminateSha256WorkerPool(): void {
+  while (pendingTasks.length > 0) {
+    const task = pendingTasks.shift()!;
+    settleTaskReject(task, createAbortError());
+  }
+  while (workerSlots.length > 0) {
+    const slot = workerSlots.pop()!;
+    if (slot.currentTask) {
+      settleTaskReject(slot.currentTask, createAbortError());
+      slot.currentTask = null;
+    }
+    slot.busy = false;
+    try {
+      slot.worker.terminate();
+    } catch {
+      // Ignore worker termination errors
+    }
+  }
+  workerPoolDisabled = false;
+  workerPoolVerified = false;
+}
+
 /**
  * Computes the lowercase hex SHA-256 digest of a File or Blob.
  * - Uses WebCrypto `crypto.subtle.digest` on secure contexts for files < 16 MB.
- * - Streams slices sequentially through the pure-TypeScript incremental hasher
- *   for files >= 16 MB and for plain-HTTP LAN origins.
+ * - Delegates files >= 16 MB and plain-HTTP LAN origins to a bounded Web Worker pool
+ *   running `Sha256Hasher` off the main thread, falling back to the main thread when
+ *   Web Workers are unavailable or fail to initialize.
  * - Stops immediately if `signal` is aborted.
  */
 export async function computeFileSha256(
@@ -213,21 +529,5 @@ export async function computeFileSha256(
     return bytesToHex(new Uint8Array(digest));
   }
 
-  const hasher = new Sha256Hasher();
-  for (let offset = 0; offset < file.size; offset += chunkSize) {
-    if (signal?.aborted) {
-      throw createAbortError();
-    }
-    const slice = file.slice(offset, Math.min(file.size, offset + chunkSize));
-    const buffer = await slice.arrayBuffer();
-    if (signal?.aborted) {
-      throw createAbortError();
-    }
-    hasher.update(new Uint8Array(buffer));
-  }
-
-  if (signal?.aborted) {
-    throw createAbortError();
-  }
-  return hasher.digestHex();
+  return computeFileSha256InWorkerPool(file, chunkSize, signal);
 }
