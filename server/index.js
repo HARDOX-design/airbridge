@@ -9,6 +9,7 @@ const { WebSocketServer, WebSocket } = require('ws');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { Transform } = require('stream');
 const { execFile, spawn } = require('child_process');
 const multer = require('multer');
 let compression = null;
@@ -497,6 +498,115 @@ const storage = multer.diskStorage({
     }
   },
 });
+
+const originalHandleFile = storage._handleFile.bind(storage);
+storage._handleFile = function handleFileWithSha256(req, file, cb) {
+  const sourceStream = file && file.stream;
+  if (!sourceStream) {
+    return originalHandleFile(req, file, cb);
+  }
+
+  const metaMap = getUploadMetaMap(req);
+  const hash = crypto.createHash('sha256');
+  let isSkipped = false;
+  let piped = false;
+
+  const hashStream = new Transform({
+    transform(chunk, _encoding, callback) {
+      if (!isSkipped) {
+        const entry = metaMap.get(file);
+        if (entry && entry.skipped) {
+          isSkipped = true;
+        } else {
+          hash.update(chunk);
+        }
+      }
+      callback(null, chunk);
+    },
+  });
+
+  // Prevent unhandled 'error' events if hashStream is destroyed before DiskStorage attaches pipeline()
+  hashStream.on('error', () => {});
+
+  const onSourceError = (err) => {
+    if (!hashStream.destroyed) {
+      hashStream.destroy(err);
+    }
+  };
+  const onSourceClose = () => {
+    if (!sourceStream.readableEnded && !hashStream.destroyed) {
+      hashStream.destroy(new Error('Upload stream closed prematurely'));
+    }
+  };
+  const onHashClose = () => {
+    if (piped) {
+      sourceStream.unpipe(hashStream);
+    }
+    if (!sourceStream.destroyed && !sourceStream.readableEnded) {
+      sourceStream.destroy();
+    }
+  };
+  const onHashResume = () => {
+    if (piped || hashStream.destroyed) return;
+    piped = true;
+    const entry = metaMap.get(file);
+    if (entry && entry.skipped) {
+      isSkipped = true;
+    }
+    if (sourceStream.destroyed) {
+      hashStream.destroy(new Error('Upload stream destroyed'));
+      return;
+    }
+    if (sourceStream.readableEnded) {
+      hashStream.end();
+      return;
+    }
+    sourceStream.pipe(hashStream);
+  };
+
+  const cleanupListeners = () => {
+    sourceStream.off('error', onSourceError);
+    sourceStream.off('close', onSourceClose);
+    hashStream.off('close', onHashClose);
+    hashStream.off('resume', onHashResume);
+  };
+
+  if (sourceStream.destroyed) {
+    hashStream.destroy();
+  } else {
+    sourceStream.on('error', onSourceError);
+    sourceStream.on('close', onSourceClose);
+    hashStream.once('close', onHashClose);
+    hashStream.once('resume', onHashResume);
+  }
+
+  Object.defineProperty(file, 'stream', {
+    configurable: true,
+    enumerable: false,
+    value: hashStream,
+  });
+
+  return originalHandleFile(req, file, (err, info) => {
+    cleanupListeners();
+    if (err) {
+      if (piped) {
+        sourceStream.unpipe(hashStream);
+      }
+      if (!hashStream.destroyed) {
+        hashStream.destroy();
+      }
+      return cb(err);
+    }
+    const entry = metaMap.get(file);
+    if (isSkipped || (entry && entry.skipped)) {
+      return cb(null, info);
+    }
+    return cb(null, {
+      ...info,
+      sha256: hash.digest('hex'),
+    });
+  });
+};
 
 const upload = multer({
   storage: storage,
