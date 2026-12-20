@@ -1114,5 +1114,242 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.ok(seenFileIds.every((id) => id === firstFileId), 'Resumed E2EE upload must keep the exact same fileId');
       manager.destroy();
     });
+
+    it('emits per-file status transitions and throttles rapid progress updates from uploadFilesSmartly', async () => {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/upload-preflight')) {
+          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as typeof fetch;
+
+      class ProgressMockXHR {
+        upload: Record<string, any> = {
+          onprogress: null as ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null,
+          addEventListener() {},
+          removeEventListener() {},
+        };
+        status = 200;
+        responseText = JSON.stringify({ success: true });
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        addEventListener() {}
+        removeEventListener() {}
+        open() {}
+        setRequestHeader() {}
+        send() {
+          // Fire 20 synchronous progress events rapidly to verify throttling/batching
+          for (let i = 1; i <= 20; i++) {
+            this.upload.onprogress?.({ lengthComputable: true, loaded: i * 50, total: 1000 });
+          }
+          setTimeout(() => {
+            this.onload?.();
+          }, 10);
+        }
+        abort() {
+          this.onabort?.();
+        }
+      }
+      (globalThis as any).XMLHttpRequest = ProgressMockXHR;
+
+      const fileA = { file: new File([new Uint8Array(500)], 'a.bin'), relativePath: 'folder/a.bin' };
+      const fileB = { file: new File([new Uint8Array(500)], 'b.bin'), relativePath: 'folder/b.bin' };
+      const batchCalls: Array<Array<{ fileKey: string; status: string; percent: number }>> = [];
+
+      const result = await uploadMod.uploadFilesSmartly(
+        [fileA, fileB],
+        'MacBook',
+        undefined,
+        {
+          onFileProgress: (updates) => {
+            batchCalls.push(
+              updates.map((u) => ({ fileKey: u.fileKey, status: u.status, percent: u.percent }))
+            );
+          },
+        }
+      );
+
+      assert.equal(result.ok, true);
+      const allUpdates = batchCalls.flat();
+      const statusesForA = allUpdates.filter((u) => u.fileKey === 'folder/a.bin').map((u) => u.status);
+      const statusesForB = allUpdates.filter((u) => u.fileKey === 'folder/b.bin').map((u) => u.status);
+
+      assert.ok(statusesForA.includes('uploading'), 'Expected uploading status for a.bin');
+      assert.equal(statusesForA[statusesForA.length - 1], 'completed');
+      assert.ok(statusesForB.includes('uploading'), 'Expected uploading status for b.bin');
+      assert.equal(statusesForB[statusesForB.length - 1], 'completed');
+      assert.ok(
+        batchCalls.length < 15,
+        `Expected rapid progress events to be throttled/batched, got ${batchCalls.length} callbacks`
+      );
+    });
+
+    it('preserves distinct error messages for more than 3 failed files without truncation', async () => {
+      const items = Array.from({ length: 5 }, (_, idx) => ({
+        file: new File([`content-${idx}`], `file-${idx + 1}.bin`),
+        relativePath: `Design-Assets/file-${idx + 1}.bin`,
+      }));
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async () => ({
+          ok: false,
+          status: 'partial',
+          totalBytes: 50,
+          durationMs: 100,
+          avgSpeedMBs: 1.0,
+          uploadedCount: 1,
+          failedItems: items.slice(1),
+          failures: [
+            { item: items[1], error: 'Upload timed out after 60s' },
+            { item: items[2], error: 'File could not be read by browser' },
+            { item: items[3], error: 'Checksum mismatch on server' },
+            { item: items[4], error: 'Disk full on host device' },
+          ],
+          error: '4 of 5 file(s) failed',
+        }),
+      });
+
+      const jobId = manager.enqueueUpload({
+        items,
+        sender: 'MacBook',
+        label: 'Design-Assets (5 files)',
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+      const job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+
+      assert.equal(job.files?.length, 5);
+      assert.equal(job.files?.[0].status, 'completed');
+      assert.equal(job.files?.[1].error, 'Upload timed out after 60s');
+      assert.equal(job.files?.[2].error, 'File could not be read by browser');
+      assert.equal(job.files?.[3].error, 'Checksum mismatch on server');
+      assert.equal(job.files?.[4].error, 'Disk full on host device');
+      assert.equal(job.failedCount, 4);
+      assert.equal(job.uploadedCount, 1);
+      manager.destroy();
+    });
+
+    it('supports per-file retryTransferFile and skipTransferFile and completes when no failed files remain', async () => {
+      const uploadCalls: string[][] = [];
+      const fileA = { file: new File(['aaa'], 'hero.png'), relativePath: 'Assets/hero.png' };
+      const fileB = { file: new File(['bbb'], 'reel.mp4'), relativePath: 'Assets/reel.mp4' };
+      const fileC = { file: new File(['ccc'], 'raw.psd'), relativePath: 'Assets/raw.psd' };
+      const fileD = { file: new File(['ddd'], 'locked.xlsx'), relativePath: 'Assets/locked.xlsx' };
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (items) => {
+          uploadCalls.push(items.map((i) => i.relativePath));
+          if (uploadCalls.length === 1) {
+            return {
+              ok: false,
+              status: 'partial',
+              totalBytes: 12,
+              durationMs: 100,
+              avgSpeedMBs: 1.0,
+              uploadedCount: 1,
+              failedItems: [fileB, fileC, fileD],
+              failures: [
+                { item: fileB, error: 'Connection reset' },
+                { item: fileC, error: 'Upload timed out' },
+                { item: fileD, error: 'File locked by OS' },
+              ],
+            };
+          }
+          return {
+            ok: true,
+            status: 'completed',
+            totalBytes: items.reduce((sum, i) => sum + i.file.size, 0),
+            durationMs: 30,
+            avgSpeedMBs: 2.0,
+            uploadedCount: items.length,
+            failedItems: [],
+            failures: [],
+          };
+        },
+      });
+
+      const jobId = manager.enqueueUpload({
+        items: [fileA, fileB, fileC, fileD],
+        sender: 'MacBook',
+        label: 'Assets (4 files)',
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+
+      // 1. Skip locked.xlsx -> should not be included in future retries, job stays partial with 2 failed
+      manager.skipTransferFile(jobId, 'Assets/locked.xlsx');
+      let job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(job.status, 'partial');
+      assert.equal(job.failedCount, 2);
+      assert.equal(job.skippedCount, 1);
+      assert.equal(job.files?.find((f) => f.fileKey === 'Assets/locked.xlsx')?.status, 'skipped');
+      assert.equal(job.files?.find((f) => f.fileKey === 'Assets/locked.xlsx')?.canRetry, false);
+
+      // 2. Retry ONLY reel.mp4 -> should upload only reel.mp4 and keep raw.psd failed
+      manager.retryTransferFile(jobId, 'Assets/reel.mp4');
+      await waitFor(() => {
+        const current = manager.getSnapshot().jobs.find((j) => j.id === jobId);
+        return (
+          current?.status === 'partial' &&
+          current.files?.find((f) => f.fileKey === 'Assets/reel.mp4')?.status === 'completed'
+        );
+      });
+      assert.deepEqual(uploadCalls[1], ['Assets/reel.mp4']);
+      job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(job.totalFiles, 4, 'totalFiles must remain original batch size');
+      assert.equal(job.uploadedCount, 2);
+      assert.equal(job.failedCount, 1);
+      assert.equal(job.skippedCount, 1);
+      assert.equal(job.files?.find((f) => f.fileKey === 'Assets/raw.psd')?.status, 'failed');
+
+      // 3. Job-level Retry should upload ONLY remaining non-skipped failed file (raw.psd)
+      manager.retryTransfer(jobId);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      assert.deepEqual(uploadCalls[2], ['Assets/raw.psd']);
+      job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(job.status, 'completed');
+      assert.equal(job.uploadedCount, 3);
+      assert.equal(job.failedCount, 0);
+      assert.equal(job.skippedCount, 1);
+      assert.equal(job.canRetry, false);
+      manager.destroy();
+    });
+
+    it('marks a partial job completed immediately when the last failed file is skipped', async () => {
+      const fileA = { file: new File(['aaa'], 'a.txt'), relativePath: 'a.txt' };
+      const fileB = { file: new File(['bbb'], 'b.txt'), relativePath: 'b.txt' };
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async () => ({
+          ok: false,
+          status: 'partial',
+          totalBytes: 6,
+          durationMs: 50,
+          avgSpeedMBs: 1.0,
+          uploadedCount: 1,
+          failedItems: [fileB],
+          failures: [{ item: fileB, error: 'Permission denied' }],
+        }),
+      });
+
+      const jobId = manager.enqueueUpload({
+        items: [fileA, fileB],
+        sender: 'MacBook',
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+      manager.skipTransferFile(jobId, 'b.txt');
+
+      const job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(job.status, 'completed');
+      assert.equal(job.uploadedCount, 1);
+      assert.equal(job.failedCount, 0);
+      assert.equal(job.skippedCount, 1);
+      assert.equal(job.canRetry, false);
+      assert.equal(job.error, undefined);
+      manager.destroy();
+    });
   });
 });

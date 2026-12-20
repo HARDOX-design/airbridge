@@ -1,9 +1,12 @@
 import type { TraversedFile } from './folderUpload';
 import {
   getSharedEncryptionSemaphore,
+  getUploadFileKey,
   LARGE_FILE_THRESHOLD,
   notifyServerAbortChunkedUpload,
   uploadFilesSmartly,
+  type UploadFileProgressUpdate,
+  type UploadFileStatus,
   type UploadOptions,
   type UploadProgressInfo,
   type UploadResult,
@@ -42,6 +45,20 @@ export interface TransferEncryptedSource {
 }
 export type TransferPauseReason = 'manual' | 'offline';
 
+export type TransferFileStatus = UploadFileStatus;
+
+export interface TransferFileEntry {
+  fileKey: string;
+  name: string;
+  relativePath: string;
+  size: number;
+  status: TransferFileStatus;
+  percent: number;
+  loadedBytes: number;
+  error?: string;
+  canRetry: boolean;
+}
+
 export interface TransferJob {
   id: string;
   kind: TransferKind;
@@ -71,6 +88,8 @@ export interface TransferJob {
   httpStatus?: number;
   uploadedCount?: number;
   failedCount?: number;
+  skippedCount?: number;
+  files?: TransferFileEntry[];
   canPause?: boolean;
   pausedReason?: TransferPauseReason;
   canRetry: boolean;
@@ -204,6 +223,10 @@ interface InternalJobState {
   chunkedFileIds?: Set<string>;
   encryptionSessionNonce?: string;
   preparedFilesCache?: Map<string, TraversedFile>;
+  fileByKey?: Map<string, TraversedFile>;
+  keyByItem?: WeakMap<TraversedFile, string>;
+  queuedRetryKeys?: Set<string>;
+  originalTotalBytes?: number;
 }
 
 export interface TransferManagerSnapshot {
@@ -224,6 +247,8 @@ export interface TransferManager {
   resumeTransfer: (id: string) => void;
   cancelTransfer: (id: string) => void;
   retryTransfer: (id: string) => void;
+  retryTransferFile: (jobId: string, fileKey: string) => void;
+  skipTransferFile: (jobId: string, fileKey: string) => void;
   redownloadTransfer: (id: string) => void;
   dismissTransfer: (id: string) => void;
   clearCompleted: () => void;
@@ -272,6 +297,60 @@ function estimateUploadBytes(
     (sum, item) => sum + (hasE2ee ? getEncryptedFileSize(item.file) : (item.file.size || 0)),
     0
   );
+}
+
+function buildUploadFileRegistry(
+  items: TraversedFile[],
+  options?: Omit<UploadOptions, 'signal' | 'socketSemaphore' | 'encryptionSemaphore'>
+): {
+  files: TransferFileEntry[];
+  fileByKey: Map<string, TraversedFile>;
+  keyByItem: WeakMap<TraversedFile, string>;
+} {
+  const hasE2ee = Boolean(options?.e2ee);
+  const files: TransferFileEntry[] = [];
+  const fileByKey = new Map<string, TraversedFile>();
+  const keyByItem = new WeakMap<TraversedFile, string>();
+  const seenCounts = new Map<string, number>();
+
+  for (const item of items) {
+    const baseKey = getUploadFileKey(item) || item.file.name || 'file';
+    const nextCount = (seenCounts.get(baseKey) ?? 0) + 1;
+    seenCounts.set(baseKey, nextCount);
+    const fileKey = nextCount === 1 ? baseKey : `${baseKey}::${nextCount}`;
+    const size = hasE2ee ? getEncryptedFileSize(item.file) : (item.file.size || 0);
+
+    fileByKey.set(fileKey, item);
+    keyByItem.set(item, fileKey);
+    files.push({
+      fileKey,
+      name: item.file.name,
+      relativePath: item.relativePath || item.file.name,
+      size,
+      status: 'queued',
+      percent: 0,
+      loadedBytes: 0,
+      canRetry: false,
+    });
+  }
+
+  return { files, fileByKey, keyByItem };
+}
+
+function summarizeUploadFailures(files: TransferFileEntry[]): string | undefined {
+  const failed = files.filter((entry) => entry.status === 'failed');
+  if (failed.length === 0) return undefined;
+  const firstError = failed.find((entry) => entry.error)?.error;
+  if (failed.length === 1) {
+    const label = failed[0].relativePath || failed[0].name;
+    return firstError ? `${label}: ${firstError}` : `${label} failed to upload`;
+  }
+  const uploadedCount = files.filter((entry) => entry.status === 'completed').length;
+  const prefix =
+    uploadedCount > 0
+      ? `${failed.length} of ${files.length} file(s) failed`
+      : `Failed to upload ${failed.length} file(s)`;
+  return firstError ? `${prefix}: ${firstError}` : prefix;
 }
 
 function hasChunkedUploadItem(
@@ -376,16 +455,54 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     emit();
   };
 
+  const releaseRetainedFile = (
+    state: InternalJobState | undefined,
+    fileKey: string,
+    relativePath?: string
+  ) => {
+    if (!state) return;
+    state.fileByKey?.delete(fileKey);
+    if (relativePath) {
+      state.preparedFilesCache?.delete(relativePath);
+    }
+  };
+
+  const syncRetryItemsFromFiles = (
+    state: InternalJobState,
+    files: TransferFileEntry[],
+    includeStatuses: ReadonlySet<TransferFileStatus> = new Set<TransferFileStatus>(['failed'])
+  ): TraversedFile[] => {
+    if (state.retryMeta.kind !== 'upload') return [];
+    const nextItems: TraversedFile[] = [];
+    for (const entry of files) {
+      if (!includeStatuses.has(entry.status)) continue;
+      const item = state.fileByKey?.get(entry.fileKey);
+      if (item) {
+        nextItems.push(item);
+      }
+    }
+    state.retryMeta = {
+      ...state.retryMeta,
+      items: nextItems,
+    };
+    return nextItems;
+  };
+
   const clearSensitiveState = (state: InternalJobState | undefined) => {
     if (!state) return;
     state.preparedFilesCache?.clear();
     state.chunkedFileIds?.clear();
-    if (state.retryMeta.kind === 'upload' && state.retryMeta.options?.e2ee) {
-      state.retryMeta.options.e2ee.passphrase = '';
-      state.retryMeta.options = {
-        ...state.retryMeta.options,
-        e2ee: undefined,
-      };
+    state.fileByKey?.clear();
+    state.queuedRetryKeys?.clear();
+    if (state.retryMeta.kind === 'upload') {
+      state.retryMeta.items = [];
+      if (state.retryMeta.options?.e2ee) {
+        state.retryMeta.options.e2ee.passphrase = '';
+        state.retryMeta.options = {
+          ...state.retryMeta.options,
+          e2ee: undefined,
+        };
+      }
     }
   };
 
@@ -477,21 +594,56 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     if (meta.kind !== 'upload') return;
 
     const myController = state.controller;
+    const runItems = [...meta.items];
+    const resolveKeyForItem = (item: TraversedFile): string =>
+      state.keyByItem?.get(item) ?? getUploadFileKey(item);
+    const runItemKeys = new Set(runItems.map((item) => resolveKeyForItem(item)));
+
     const currentJob = jobs.find((j) => j.id === id);
-    const label = currentJob?.label || deriveUploadLabel(meta.items);
+    const label = currentJob?.label || deriveUploadLabel(runItems);
     const preservedPercent = currentJob?.percent ?? 0;
+    const totalFilesCount = currentJob?.files?.length || runItems.length;
+    const originalTotalBytes = state.originalTotalBytes ?? currentJob?.totalBytes ?? estimateUploadBytes(runItems, meta.options);
+    const previouslyCompletedBytes = (currentJob?.files ?? []).reduce(
+      (sum, entry) => (entry.status === 'completed' ? sum + entry.size : sum),
+      0
+    );
+    const previouslyCompletedCount = (currentJob?.files ?? []).filter(
+      (entry) => entry.status === 'completed'
+    ).length;
     const tracker = callbacks.createProgressTracker?.('upload', label);
     tracker?.start();
+
+    const initialFiles = currentJob?.files?.map((entry) =>
+      runItemKeys.has(entry.fileKey) && entry.status === 'failed'
+        ? {
+            ...entry,
+            status: 'queued' as const,
+            percent: 0,
+            loadedBytes: 0,
+            error: undefined,
+            canRetry: false,
+          }
+        : entry
+    );
 
     updateJob(id, {
       status: 'active',
       percent: preservedPercent,
-      currentFileName: meta.items[0]?.file.name,
-      fileIndex: 1,
-      totalFiles: meta.items.length,
+      currentFileName: runItems[0]?.file.name,
+      fileIndex: Math.min(totalFilesCount, previouslyCompletedCount + 1),
+      totalFiles: totalFilesCount,
+      totalBytes: originalTotalBytes,
       error: undefined,
       pausedReason: undefined,
-      failedCount: 0,
+      ...(initialFiles
+        ? {
+            files: initialFiles,
+            uploadedCount: initialFiles.filter((f) => f.status === 'completed').length,
+            failedCount: initialFiles.filter((f) => f.status === 'failed').length,
+            skippedCount: initialFiles.filter((f) => f.status === 'skipped').length,
+          }
+        : { failedCount: 0 }),
     });
 
     const uploadOptions: UploadOptions = {
@@ -509,22 +661,82 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       preparedFilesCache: state.preparedFilesCache,
       socketSemaphore,
       encryptionSemaphore,
+      fileKeyResolver: resolveKeyForItem,
+      onFileProgress: (updates: UploadFileProgressUpdate[]) => {
+        if (state.controller !== myController || myController.signal.aborted || updates.length === 0) {
+          return;
+        }
+        const liveJob = jobs.find((j) => j.id === id);
+        if (!liveJob?.files || liveJob.files.length === 0) return;
+
+        const updateByKey = new Map<string, UploadFileProgressUpdate>();
+        for (const update of updates) {
+          updateByKey.set(update.fileKey, update);
+        }
+
+        let changed = false;
+        const nextFiles = liveJob.files.map((entry) => {
+          const update = updateByKey.get(entry.fileKey);
+          if (!update) return entry;
+          if (entry.status === 'skipped' && update.status !== 'skipped') {
+            return entry;
+          }
+          if (update.status === 'completed' || update.status === 'skipped') {
+            releaseRetainedFile(state, entry.fileKey, entry.relativePath);
+          }
+          changed = true;
+          return {
+            ...entry,
+            size: update.size > 0 ? update.size : entry.size,
+            status: update.status,
+            percent: update.percent,
+            loadedBytes: update.loadedBytes,
+            error: update.status === 'failed' ? update.error : undefined,
+            canRetry: update.status === 'failed' && Boolean(state.fileByKey?.has(entry.fileKey)),
+          };
+        });
+
+        if (!changed) return;
+
+        updateJob(id, {
+          files: nextFiles,
+          uploadedCount: nextFiles.filter((f) => f.status === 'completed').length,
+          failedCount: nextFiles.filter((f) => f.status === 'failed').length,
+          skippedCount: nextFiles.filter((f) => f.status === 'skipped').length,
+        });
+      },
     };
 
     try {
       const result = await uploadFn(
-        meta.items,
+        runItems,
         meta.sender,
         (info: UploadProgressInfo) => {
           if (state.controller !== myController || myController.signal.aborted) return;
-          tracker?.update(info.percent);
+          const liveJob = jobs.find((j) => j.id === id);
+          const batchTotalFiles = liveJob?.files?.length || info.totalFiles;
+          const isSubsetRun = Boolean(liveJob?.files && runItems.length < liveJob.files.length);
+          const effectiveLoadedBytes = isSubsetRun
+            ? Math.min(originalTotalBytes, previouslyCompletedBytes + (info.loadedBytes ?? 0))
+            : info.loadedBytes;
+          const effectivePercent = isSubsetRun && originalTotalBytes > 0 && effectiveLoadedBytes !== undefined
+            ? Math.min(99, Math.round((effectiveLoadedBytes / originalTotalBytes) * 100))
+            : info.percent;
+          const effectiveFileIndex = isSubsetRun
+            ? Math.min(batchTotalFiles, previouslyCompletedCount + info.fileIndex)
+            : info.fileIndex;
+          tracker?.update(effectivePercent);
           updateJob(id, {
-            percent: info.percent,
+            percent: effectivePercent,
             currentFileName: info.currentFileName,
-            fileIndex: info.fileIndex,
-            totalFiles: info.totalFiles,
-            loadedBytes: info.loadedBytes,
-            ...(info.totalBytes !== undefined ? { totalBytes: info.totalBytes } : {}),
+            fileIndex: effectiveFileIndex,
+            totalFiles: batchTotalFiles,
+            loadedBytes: effectiveLoadedBytes,
+            ...(isSubsetRun
+              ? { totalBytes: originalTotalBytes }
+              : info.totalBytes !== undefined
+                ? { totalBytes: info.totalBytes }
+                : {}),
             speedMBs: info.speedMBs,
             elapsedSecs: info.elapsedSecs,
             etaSecs: info.etaSecs,
@@ -557,21 +769,222 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       if (result.status === 'cancelled' || myController.signal.aborted) {
         state.chunkedFileIds?.clear();
         state.preparedFilesCache?.clear();
+        state.queuedRetryKeys?.clear();
+        const liveJob = jobs.find((j) => j.id === id);
+        let nextFiles = liveJob?.files;
+        let canRetry = true;
+        if (nextFiles) {
+          nextFiles = nextFiles.map((entry) =>
+            entry.status === 'uploading' || entry.status === 'encrypting'
+              ? {
+                  ...entry,
+                  status: 'queued' as const,
+                  percent: 0,
+                  loadedBytes: 0,
+                  canRetry: false,
+                }
+              : entry
+          );
+          const retryableItems = syncRetryItemsFromFiles(
+            state,
+            nextFiles,
+            new Set<TransferFileStatus>(['queued', 'failed'])
+          );
+          canRetry = retryableItems.length > 0;
+        }
         updateJob(id, {
           status: 'cancelled',
           speedMBs: undefined,
           etaSecs: undefined,
           pausedReason: undefined,
           error: undefined,
-          canRetry: true,
+          canRetry,
+          ...(nextFiles
+            ? {
+                files: nextFiles,
+                uploadedCount: nextFiles.filter((f) => f.status === 'completed').length,
+                failedCount: nextFiles.filter((f) => f.status === 'failed').length,
+                skippedCount: nextFiles.filter((f) => f.status === 'skipped').length,
+              }
+            : {}),
         });
         tracker?.fail(`Cancelled ${label}`);
         callbacks.onToast?.(`Upload cancelled: ${label}`, 'info');
         return;
       }
 
+      // Reconcile per-file entries with UploadResult
+      const failureErrorByKey = new Map<string, string>();
+      for (const failure of result.failures ?? []) {
+        failureErrorByKey.set(resolveKeyForItem(failure.item), failure.error || 'Upload failed');
+      }
+      for (const failedItem of result.failedItems ?? []) {
+        const failedKey = resolveKeyForItem(failedItem);
+        if (!failureErrorByKey.has(failedKey)) {
+          failureErrorByKey.set(failedKey, result.error || 'Upload failed');
+        }
+      }
+
+      const liveJob = jobs.find((j) => j.id === id);
+      let reconciledFiles = liveJob?.files;
+      if (reconciledFiles) {
+        const markAllRunItemsFailed =
+          (result.status === 'failed' || !result.ok) &&
+          result.status !== 'partial' &&
+          failureErrorByKey.size === 0;
+
+        reconciledFiles = reconciledFiles.map((entry) => {
+          if (!runItemKeys.has(entry.fileKey)) {
+            return entry;
+          }
+          if (entry.status === 'skipped') {
+            releaseRetainedFile(state, entry.fileKey, entry.relativePath);
+            return entry;
+          }
+          const explicitError = failureErrorByKey.get(entry.fileKey);
+          if (explicitError !== undefined || markAllRunItemsFailed) {
+            return {
+              ...entry,
+              status: 'failed' as const,
+              percent: 0,
+              loadedBytes: 0,
+              error: explicitError ?? result.error ?? 'Upload failed',
+              canRetry: Boolean(state.fileByKey?.has(entry.fileKey)),
+            };
+          }
+          releaseRetainedFile(state, entry.fileKey, entry.relativePath);
+          return {
+            ...entry,
+            status: 'completed' as const,
+            percent: 100,
+            loadedBytes: entry.size,
+            error: undefined,
+            canRetry: false,
+          };
+        });
+      }
+
+      // If the user queued additional per-file retries while this run was active, run them next
+      if (reconciledFiles && state.queuedRetryKeys && state.queuedRetryKeys.size > 0) {
+        const queuedKeys = Array.from(state.queuedRetryKeys);
+        state.queuedRetryKeys.clear();
+        const nextRunItems: TraversedFile[] = [];
+        for (const key of queuedKeys) {
+          const item = state.fileByKey?.get(key);
+          if (item) {
+            nextRunItems.push(item);
+          }
+        }
+        if (nextRunItems.length > 0) {
+          state.retryMeta = {
+            ...meta,
+            items: nextRunItems,
+          };
+          state.controller = new AbortController();
+          state.started = false;
+          updateJob(id, {
+            status: 'queued',
+            files: reconciledFiles,
+            uploadedCount: reconciledFiles.filter((f) => f.status === 'completed').length,
+            failedCount: reconciledFiles.filter((f) => f.status === 'failed').length,
+            skippedCount: reconciledFiles.filter((f) => f.status === 'skipped').length,
+            speedMBs: undefined,
+            etaSecs: undefined,
+            canRetry: false,
+          });
+          return;
+        }
+      }
+
+      if (reconciledFiles) {
+        const completedCount = reconciledFiles.filter((f) => f.status === 'completed').length;
+        const skippedCount = reconciledFiles.filter((f) => f.status === 'skipped').length;
+        const failedFiles = reconciledFiles.filter((f) => f.status === 'failed');
+
+        if (failedFiles.length > 0) {
+          const remainingRetryItems = syncRetryItemsFromFiles(state, reconciledFiles);
+          const nextStatus: TransferStatus = completedCount > 0 ? 'partial' : 'failed';
+          const fallbackMsg =
+            summarizeUploadFailures(reconciledFiles) ||
+            `${failedFiles.length} file(s) failed to upload`;
+          const msg =
+            result.error && failedFiles.length === (result.failedItems?.length ?? 0)
+              ? result.error
+              : fallbackMsg;
+          const completedBytes = reconciledFiles.reduce(
+            (sum, entry) => (entry.status === 'completed' ? sum + entry.size : sum),
+            0
+          );
+          updateJob(id, {
+            status: nextStatus,
+            files: reconciledFiles,
+            loadedBytes: completedBytes,
+            totalBytes: originalTotalBytes,
+            durationMs: result.durationMs,
+            avgSpeedMBs: result.avgSpeedMBs,
+            uploadedCount: completedCount,
+            failedCount: failedFiles.length,
+            skippedCount,
+            error: msg,
+            canRetry: remainingRetryItems.length > 0,
+            speedMBs: undefined,
+            etaSecs: undefined,
+          });
+          tracker?.fail(msg);
+          callbacks.onToast?.(msg, nextStatus === 'partial' ? 'warning' : 'error');
+          return;
+        }
+
+        const completedBytes = reconciledFiles.reduce(
+          (sum, entry) => (entry.status === 'completed' ? sum + entry.size : sum),
+          0
+        );
+        const finalBytes = completedBytes > 0 ? completedBytes : result.totalBytes;
+
+        updateJob(id, {
+          status: 'completed',
+          percent: 100,
+          currentFileName: 'Complete',
+          files: reconciledFiles,
+          loadedBytes: finalBytes,
+          totalBytes: originalTotalBytes > 0 ? originalTotalBytes : finalBytes,
+          durationMs: result.durationMs,
+          avgSpeedMBs: result.avgSpeedMBs,
+          uploadedCount: completedCount,
+          failedCount: 0,
+          skippedCount,
+          error: undefined,
+          pausedReason: undefined,
+          canRetry: false,
+          speedMBs: undefined,
+          etaSecs: 0,
+        });
+
+        const finishedJob = jobs.find((j) => j.id === id);
+        if (finishedJob) {
+          callbacks.onUploadComplete?.({
+            job: finishedJob,
+            result,
+            items: runItems,
+            targetIds: meta.targetIds,
+          });
+        }
+
+        const privateSuffix =
+          meta.targetIds.length > 0
+            ? ` privately to ${meta.targetIds.length} peer${meta.targetIds.length > 1 ? 's' : ''}`
+            : '';
+        const timingSuffix = ` (${formatByteCount(finalBytes)}) in ${formatDurationMs(result.durationMs)}${
+          result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''
+        }`;
+        const completionMessage = `Beamed ${label}${privateSuffix}${timingSuffix}`;
+        tracker?.complete(completionMessage);
+        callbacks.onToast?.(completionMessage, 'success');
+        clearSensitiveState(state);
+        return;
+      }
+
       if (result.status === 'partial') {
-        // Update retry metadata so Retry re-runs ONLY the failed items
         state.retryMeta = {
           ...meta,
           items: result.failedItems,
@@ -605,7 +1018,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           status: 'failed',
           durationMs: result.durationMs,
           uploadedCount: result.uploadedCount,
-          failedCount: result.failedItems.length || meta.items.length,
+          failedCount: result.failedItems.length || runItems.length,
           error: msg,
           canRetry: true,
           speedMBs: undefined,
@@ -638,7 +1051,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         callbacks.onUploadComplete?.({
           job: finishedJob,
           result,
-          items: meta.items,
+          items: runItems,
           targetIds: meta.targetIds,
         });
       }
@@ -677,6 +1090,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       if (myController.signal.aborted) {
         state.chunkedFileIds?.clear();
         state.preparedFilesCache?.clear();
+        state.queuedRetryKeys?.clear();
         updateJob(id, {
           status: 'cancelled',
           speedMBs: undefined,
@@ -689,15 +1103,42 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         return;
       }
       const message = err?.message || 'Upload failed';
+      const liveJob = jobs.find((j) => j.id === id);
+      const failedFiles = liveJob?.files?.map((entry) =>
+        runItemKeys.has(entry.fileKey) && entry.status !== 'completed' && entry.status !== 'skipped'
+          ? {
+              ...entry,
+              status: 'failed' as const,
+              percent: 0,
+              loadedBytes: 0,
+              error: message,
+              canRetry: Boolean(state.fileByKey?.has(entry.fileKey)),
+            }
+          : entry
+      );
+      if (failedFiles) {
+        syncRetryItemsFromFiles(state, failedFiles);
+      }
+      const completedCount = failedFiles?.filter((f) => f.status === 'completed').length ?? 0;
+      const failedCount = failedFiles?.filter((f) => f.status === 'failed').length;
+      const nextStatus: TransferStatus = completedCount > 0 ? 'partial' : 'failed';
       updateJob(id, {
-        status: 'failed',
+        status: nextStatus,
         error: message,
         canRetry: true,
         speedMBs: undefined,
         etaSecs: undefined,
+        ...(failedFiles
+          ? {
+              files: failedFiles,
+              uploadedCount: completedCount,
+              failedCount,
+              skippedCount: failedFiles.filter((f) => f.status === 'skipped').length,
+            }
+          : {}),
       });
       tracker?.fail(message);
-      callbacks.onToast?.(message, 'error');
+      callbacks.onToast?.(message, nextStatus === 'partial' ? 'warning' : 'error');
     }
   };
 
@@ -957,6 +1398,8 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         }
       : undefined;
 
+    const { files, fileByKey, keyByItem } = buildUploadFileRegistry(input.items, clonedOptions);
+
     const job: TransferJob = {
       id,
       kind: 'upload',
@@ -968,6 +1411,10 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       totalFiles: input.items.length,
       loadedBytes: 0,
       totalBytes,
+      uploadedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      files,
       canPause,
       canRetry: false,
       createdAt: now,
@@ -988,6 +1435,10 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       chunkedFileIds: new Set(),
       encryptionSessionNonce: canPause && clonedOptions?.e2ee ? generateEncryptionSessionNonce() : undefined,
       preparedFilesCache: canPause && clonedOptions?.e2ee ? new Map() : undefined,
+      fileByKey,
+      keyByItem,
+      queuedRetryKeys: new Set(),
+      originalTotalBytes: totalBytes,
     });
 
     jobs = [job, ...jobs];
@@ -1191,10 +1642,20 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     };
 
     if (state.retryMeta.kind === 'upload') {
-      patch.totalFiles = state.retryMeta.items.length;
-      patch.totalBytes = estimateUploadBytes(state.retryMeta.items, state.retryMeta.options);
-      patch.currentFileName = state.retryMeta.items[0]?.file.name;
-      patch.fileIndex = 1;
+      if (job.files && job.files.length > 0) {
+        patch.totalFiles = job.files.length;
+        patch.totalBytes = state.originalTotalBytes ?? job.totalBytes;
+        patch.currentFileName = state.retryMeta.items[0]?.file.name;
+        patch.fileIndex = Math.min(
+          job.files.length,
+          job.files.filter((f) => f.status === 'completed').length + 1
+        );
+      } else {
+        patch.totalFiles = state.retryMeta.items.length;
+        patch.totalBytes = estimateUploadBytes(state.retryMeta.items, state.retryMeta.options);
+        patch.currentFileName = state.retryMeta.items[0]?.file.name;
+        patch.fileIndex = 1;
+      }
     }
 
     updateJob(id, patch);
@@ -1282,14 +1743,211 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     };
 
     if (state.retryMeta.kind === 'upload') {
-      patch.totalFiles = state.retryMeta.items.length;
-      patch.totalBytes = estimateUploadBytes(state.retryMeta.items, state.retryMeta.options);
-      patch.currentFileName = state.retryMeta.items[0]?.file.name;
-      patch.fileIndex = 1;
+      if (job.files && job.files.length > 0) {
+        const retryStatuses =
+          job.status === 'cancelled'
+            ? new Set<TransferFileStatus>(['queued', 'failed'])
+            : new Set<TransferFileStatus>(['failed']);
+        const itemsToRetry = syncRetryItemsFromFiles(state, job.files, retryStatuses);
+        if (itemsToRetry.length === 0) return;
+        const retryKeys = new Set(
+          itemsToRetry.map((item) => state.keyByItem?.get(item) ?? getUploadFileKey(item))
+        );
+        patch.files = job.files.map((entry) =>
+          retryKeys.has(entry.fileKey)
+            ? {
+                ...entry,
+                status: 'queued' as const,
+                percent: 0,
+                loadedBytes: 0,
+                error: undefined,
+                canRetry: false,
+              }
+            : entry
+        );
+        patch.totalFiles = job.files.length;
+        patch.totalBytes = state.originalTotalBytes ?? job.totalBytes;
+        patch.currentFileName = itemsToRetry[0]?.file.name;
+        patch.fileIndex = Math.min(
+          job.files.length,
+          job.files.filter((f) => f.status === 'completed').length + 1
+        );
+        patch.failedCount = 0;
+      } else {
+        patch.totalFiles = state.retryMeta.items.length;
+        patch.totalBytes = estimateUploadBytes(state.retryMeta.items, state.retryMeta.options);
+        patch.currentFileName = state.retryMeta.items[0]?.file.name;
+        patch.fileIndex = 1;
+      }
     }
 
     updateJob(id, patch);
     pumpQueue();
+  };
+
+  const retryTransferFile = (jobId: string, fileKey: string) => {
+    const job = jobs.find((j) => j.id === jobId);
+    const state = internals.get(jobId);
+    if (!job || !state) return;
+    if (job.kind !== 'upload' || state.retryMeta.kind !== 'upload') return;
+    if (!job.files || job.files.length === 0) return;
+
+    const target = job.files.find((entry) => entry.fileKey === fileKey);
+    if (!target || target.status !== 'failed') return;
+
+    const item = state.fileByKey?.get(fileKey);
+    if (!item) return;
+
+    const nextFiles = job.files.map((entry) =>
+      entry.fileKey === fileKey
+        ? {
+            ...entry,
+            status: 'queued' as const,
+            percent: 0,
+            loadedBytes: 0,
+            error: undefined,
+            canRetry: false,
+          }
+        : entry
+    );
+    const remainingFailedCount = nextFiles.filter((f) => f.status === 'failed').length;
+
+    if (job.status === 'active' || job.status === 'queued') {
+      if (!state.queuedRetryKeys) {
+        state.queuedRetryKeys = new Set();
+      }
+      state.queuedRetryKeys.add(fileKey);
+      updateJob(jobId, {
+        files: nextFiles,
+        failedCount: remainingFailedCount,
+      });
+      return;
+    }
+
+    if (job.status !== 'partial' && job.status !== 'failed' && job.status !== 'cancelled') {
+      return;
+    }
+
+    revokeStateBlobUrl(state);
+    state.controller = new AbortController();
+    state.started = false;
+    state.pauseRequested = false;
+    state.pauseReason = undefined;
+    state.retryMeta = {
+      ...state.retryMeta,
+      items: [item],
+    };
+
+    const completedBytes = nextFiles.reduce(
+      (sum, entry) => (entry.status === 'completed' ? sum + entry.size : sum),
+      0
+    );
+    const totalBytes = state.originalTotalBytes ?? job.totalBytes ?? 0;
+    const completedPercent =
+      totalBytes > 0 ? Math.min(99, Math.round((completedBytes / totalBytes) * 100)) : 0;
+
+    updateJob(jobId, {
+      status: 'queued',
+      files: nextFiles,
+      percent: completedPercent,
+      loadedBytes: completedBytes,
+      totalBytes,
+      totalFiles: nextFiles.length,
+      currentFileName: item.file.name,
+      fileIndex: Math.min(
+        nextFiles.length,
+        nextFiles.filter((f) => f.status === 'completed').length + 1
+      ),
+      failedCount: remainingFailedCount,
+      error: undefined,
+      pausedReason: undefined,
+      speedMBs: undefined,
+      etaSecs: undefined,
+      elapsedSecs: undefined,
+      canRetry: false,
+    });
+    pumpQueue();
+  };
+
+  const skipTransferFile = (jobId: string, fileKey: string) => {
+    const job = jobs.find((j) => j.id === jobId);
+    const state = internals.get(jobId);
+    if (!job || !state) return;
+    if (job.kind !== 'upload' || state.retryMeta.kind !== 'upload') return;
+    if (!job.files || job.files.length === 0) return;
+
+    const target = job.files.find((entry) => entry.fileKey === fileKey);
+    if (!target || target.status !== 'failed') return;
+
+    releaseRetainedFile(state, fileKey, target.relativePath);
+    state.queuedRetryKeys?.delete(fileKey);
+
+    const nextFiles = job.files.map((entry) =>
+      entry.fileKey === fileKey
+        ? {
+            ...entry,
+            status: 'skipped' as const,
+            percent: 0,
+            loadedBytes: 0,
+            error: undefined,
+            canRetry: false,
+          }
+        : entry
+    );
+
+    const completedCount = nextFiles.filter((f) => f.status === 'completed').length;
+    const skippedCount = nextFiles.filter((f) => f.status === 'skipped').length;
+    const failedFiles = nextFiles.filter((f) => f.status === 'failed');
+    const inFlightCount = nextFiles.filter(
+      (f) => f.status === 'queued' || f.status === 'encrypting' || f.status === 'uploading'
+    ).length;
+
+    if (job.status === 'active' || job.status === 'queued' || job.status === 'paused') {
+      updateJob(jobId, {
+        files: nextFiles,
+        uploadedCount: completedCount,
+        failedCount: failedFiles.length,
+        skippedCount,
+      });
+      return;
+    }
+
+    const remainingRetryItems = syncRetryItemsFromFiles(state, nextFiles);
+
+    if (failedFiles.length === 0 && inFlightCount === 0) {
+      const completedBytes = nextFiles.reduce(
+        (sum, entry) => (entry.status === 'completed' ? sum + entry.size : sum),
+        0
+      );
+      updateJob(jobId, {
+        status: 'completed',
+        percent: 100,
+        currentFileName: 'Complete',
+        files: nextFiles,
+        loadedBytes: completedBytes,
+        uploadedCount: completedCount,
+        failedCount: 0,
+        skippedCount,
+        error: undefined,
+        pausedReason: undefined,
+        canRetry: false,
+        speedMBs: undefined,
+        etaSecs: 0,
+      });
+      clearSensitiveState(state);
+      return;
+    }
+
+    const nextStatus: TransferStatus = completedCount > 0 ? 'partial' : 'failed';
+    updateJob(jobId, {
+      status: nextStatus,
+      files: nextFiles,
+      uploadedCount: completedCount,
+      failedCount: failedFiles.length,
+      skippedCount,
+      error: summarizeUploadFailures(nextFiles),
+      canRetry: remainingRetryItems.length > 0,
+    });
   };
 
   const redownloadTransfer = (id: string) => {
@@ -1402,6 +2060,8 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     resumeTransfer,
     cancelTransfer,
     retryTransfer,
+    retryTransferFile,
+    skipTransferFile,
     redownloadTransfer,
     dismissTransfer,
     clearCompleted,
