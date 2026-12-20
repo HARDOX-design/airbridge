@@ -249,6 +249,35 @@ async function setupMockRoutes(page) {
     })
   );
 
+  await page.route('**/api/network-settings*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        networkSettings: {
+          port: 5050,
+          httpsPort: 5443,
+          httpsEnabled: true,
+          preferredInterface: null,
+          maxUploadBytes: 0,
+        },
+        interfaces: [
+          {
+            interface: 'en0',
+            address: '192.168.1.42',
+            isWifi: true,
+            isEthernet: false,
+            isHotspot: false,
+            isVirtual: false,
+            isVpn: false,
+            isPrimary: true,
+          },
+        ],
+      }),
+    })
+  );
+
   await page.route('**/api/diagnostics*', (route) =>
     route.fulfill({
       status: 200,
