@@ -24,6 +24,7 @@ import {
   Activity,
   Plane,
   RefreshCw,
+  Globe,
 } from 'lucide-react';
 import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ToastInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
@@ -57,6 +58,7 @@ import {
   type PairingAddressMode,
 } from '../utils/pairing';
 import { formatSecondsCompact } from '../utils/formatDuration';
+import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
 
 interface HeaderProps {
@@ -151,13 +153,15 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
+  const { t, dir, locale } = useTranslation();
+  const activeLocaleMeta = getLocaleMetadata(locale);
   const idPrefix = useId();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
   const islandTabs: readonly { id: IslandTabId; label: string; icon: React.ReactNode }[] = [
-    { id: 'overview', label: 'Overview', icon: <Users className="w-3 h-3 shrink-0" /> },
-    { id: 'room', label: 'Room & Limit', icon: <Sliders className="w-3 h-3 shrink-0" /> },
-    { id: 'customize', label: 'Customize', icon: <Sparkles className="w-3 h-3 shrink-0" /> },
+    { id: 'overview', label: t('header.tab.overview'), icon: <Users className="w-3 h-3 shrink-0" /> },
+    { id: 'room', label: t('header.tab.room'), icon: <Sliders className="w-3 h-3 shrink-0" /> },
+    { id: 'customize', label: t('header.tab.customize'), icon: <Sparkles className="w-3 h-3 shrink-0" /> },
   ];
 
   const {
@@ -168,7 +172,7 @@ export const Header: React.FC<HeaderProps> = ({
     tabs: ISLAND_TAB_IDS,
     activeTab: islandTab,
     onChange: setIslandTab,
-    label: 'Dynamic Island sections',
+    label: t('header.islandTabsLabel'),
     panelMode: 'per-tab',
   });
 
@@ -257,7 +261,7 @@ export const Header: React.FC<HeaderProps> = ({
     const ok = await copyToClipboard(latestClipboard.text);
     if (ok) {
       setCopiedClip(true);
-      onShowToast?.('Copied to clipboard', 'success');
+      onShowToast?.(t('clipboard.copied'), 'success');
       setTimeout(() => setCopiedClip(false), 1800);
     }
   };
@@ -267,7 +271,7 @@ export const Header: React.FC<HeaderProps> = ({
     const ok = await copyToClipboard(pairingUrl);
     if (ok) {
       setCopiedUrl(true);
-      onShowToast?.('Copied pairing link', 'success');
+      onShowToast?.(t('pairing.linkCopied'), 'success');
       setTimeout(() => setCopiedUrl(false), 1800);
     }
   };
@@ -294,35 +298,35 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
+    { id: 'files', label: t('nav.transfer'), icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
     {
       id: 'clipboard',
-      label: 'Clipboard',
+      label: t('nav.clipboard'),
       icon: <M3ClipboardIcon className="w-3.5 h-3.5" filled={activeTab === 'clipboard'} />,
       badge: clipboardCount,
     },
-    { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-3.5 h-3.5" filled={activeTab === 'chat'} />, badge: chatCount },
-    { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
+    { id: 'chat', label: t('nav.chat'), icon: <M3ChatIcon className="w-3.5 h-3.5" filled={activeTab === 'chat'} />, badge: chatCount },
+    { id: 'tools', label: t('nav.tools'), icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
   ];
 
   const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
   const brandTitle =
-    roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : 'AirBridge';
+    roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : t('header.brand');
 
   const effectiveConnectionState: ConnectionState = connectionState ?? (isConnected ? 'connected' : 'offline');
   const statusText = !isConnected
     ? effectiveConnectionState === 'reconnecting'
-      ? 'Reconnecting'
+      ? t('common.reconnecting')
       : effectiveConnectionState === 'kicked'
-      ? 'Removed'
+      ? t('common.disconnected')
       : effectiveConnectionState === 'room_full'
-      ? 'Room Full'
-      : 'Offline'
+      ? t('app.roomFullTitle')
+      : t('common.offline')
     : maxLimit > 0
     ? `${totalOnline}/${maxLimit}`
     : otherDevices.length > 0
     ? `${totalOnline}`
-    : 'Ready';
+    : t('common.online');
 
   // Theme-adaptive Dynamic Island tokens (Light surface in Light Mode, Obsidian in Dark Mode)
   const islandText = isDark ? 'text-white' : 'text-[#111827]';
@@ -390,8 +394,8 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={() => setIsExpanded((p) => !p)}
               aria-expanded={isExpanded}
               aria-controls={islandPanelId}
-              className={`apple-press flex items-center gap-2 pr-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
-              title={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
+              className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
+              title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
             >
               <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandPillActive}`}>
                 <AirBridgeEmblem className="w-3.5 h-3.5" />
@@ -430,7 +434,7 @@ export const Header: React.FC<HeaderProps> = ({
             {onTabChange && (
               <>
                 <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
-                <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-0.5 shrink-0">
+                <nav aria-label={t('nav.primaryLabel')} className="hidden md:flex items-center gap-0.5 shrink-0">
                   {tabs.map((tab) => {
                     const active = activeTab === tab.id;
                     return (
@@ -493,8 +497,8 @@ export const Header: React.FC<HeaderProps> = ({
                     borderColor: 'rgba(245, 158, 11, 0.3)',
                     color: 'var(--status-warning-text)',
                   }}
-                  aria-label="Run Network Diagnostics"
-                  title="Run Network Diagnostics"
+                  aria-label={t('header.diagnosticsTitle')}
+                  title={t('header.diagnosticsTitle')}
                 >
                   <Activity className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
@@ -505,8 +509,8 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenSecuritySettings}
                   className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
-                  aria-label={`Room PIN Active: ${officePin}`}
-                  title={`Room PIN Active: ${officePin}`}
+                  aria-label={t('pairing.roomPin', { pin: officePin })}
+                  title={t('pairing.roomPin', { pin: officePin })}
                 >
                   <M3ShieldLockIcon className="w-3.5 h-3.5" filled />
                 </button>
@@ -516,10 +520,10 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={onOpenQR}
                 className={`apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 ${islandPillActive}`}
-                title="Pair Device via QR"
+                title={t('header.pairTitle')}
               >
                 <M3QrCodeIcon className="w-3 h-3" />
-                <span>Pair</span>
+                <span>{t('header.pair')}</span>
               </button>
 
               <button
@@ -528,8 +532,8 @@ export const Header: React.FC<HeaderProps> = ({
                 aria-expanded={isExpanded}
                 aria-controls={islandPanelId}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
-                aria-label={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
-                title={isExpanded ? 'Collapse' : 'Expand Dynamic Island'}
+                aria-label={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
+                title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
               >
                 <motion.div animate={{ rotate: isExpanded ? 180 : 0 }} transition={{ duration: 0.18 }}>
                   <ChevronDown className="w-3.5 h-3.5" />
@@ -635,12 +639,12 @@ export const Header: React.FC<HeaderProps> = ({
                       {...getIslandTabListProps()}
                       className={`flex items-center gap-0.5 sm:gap-1 p-0.5 rounded-full border overflow-x-auto scrollbar-none max-w-full ${islandSoftBg} ${islandBorder}`}
                     >
-                      {islandTabs.map((t) => {
-                        const active = islandTab === t.id;
+                      {islandTabs.map((tab) => {
+                        const active = islandTab === tab.id;
                         return (
                           <button
-                            key={t.id}
-                            {...getIslandTabProps(t.id)}
+                            key={tab.id}
+                            {...getIslandTabProps(tab.id)}
                             className={`ab-focus-inset relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
                               active
                                 ? isDark
@@ -657,8 +661,8 @@ export const Header: React.FC<HeaderProps> = ({
                               />
                             )}
                             <span className="relative z-10 flex items-center gap-1.5">
-                              {t.icon}
-                              <span>{t.label}</span>
+                              {tab.icon}
+                              <span>{tab.label}</span>
                             </span>
                           </button>
                         );
@@ -674,7 +678,7 @@ export const Header: React.FC<HeaderProps> = ({
                             onOpenCommandPalette();
                           }}
                           className={`apple-press hidden sm:inline-flex h-7 px-2.5 rounded-full text-[10px] font-mono items-center gap-1 ${islandSoftBg} ${islandHoverBg}`}
-                          title="Command Palette (⌘K)"
+                          title={t('header.commandPaletteTitle')}
                         >
                           <Command className="w-3 h-3" />
                           <span>K</span>
@@ -684,8 +688,8 @@ export const Header: React.FC<HeaderProps> = ({
                         type="button"
                         onClick={onToggleTheme}
                         className={`apple-press w-7 h-7 rounded-full flex items-center justify-center ${islandSoftBg} ${islandHoverBg}`}
-                        title={`Switch to ${isDark ? 'Light' : 'Dark'} mode`}
-                        aria-label="Toggle color theme"
+                        title={t('commandPalette.toggleTheme')}
+                        aria-label={t('commandPalette.toggleTheme')}
                       >
                         {isDark ? (
                           <M3SunIcon className="w-3.5 h-3.5 text-amber-400" />
@@ -717,13 +721,15 @@ export const Header: React.FC<HeaderProps> = ({
                                 className={`border rounded-lg px-2.5 py-1 text-xs w-36 ${islandInput}`}
                                 autoFocus
                               />
-                              <button type="submit" className={`p-1.5 rounded-lg ${islandPillActive}`} title="Save">
+                              <button type="submit" className={`p-1.5 rounded-lg ${islandPillActive}`} title={t('common.save')} aria-label={t('common.save')}>
                                 <Check className="w-3 h-3" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setIsEditingName(false)}
                                 className={`p-1.5 rounded-lg ${islandSoftBg} ${islandMuted}`}
+                                title={t('common.cancel')}
+                                aria-label={t('common.cancel')}
                               >
                                 <X className="w-3 h-3" />
                               </button>
@@ -738,20 +744,21 @@ export const Header: React.FC<HeaderProps> = ({
                                   setIsEditingName(true);
                                 }}
                                 className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandMuted} ${islandHoverBg}`}
-                                title="Rename device"
+                                title={t('header.editDeviceName')}
+                                aria-label={t('header.editDeviceName')}
                               >
                                 <Pencil className="w-3 h-3" />
                               </button>
                               {isHost && (
-                                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${islandSoftBg} ${islandMuted}`}>
-                                  HOST
+                                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded uppercase ${islandSoftBg} ${islandMuted}`}>
+                                  {t('common.host')}
                                 </span>
                               )}
                             </div>
                           )}
                           <p className={`text-[11px] font-mono truncate mt-0.5 ${islandMuted}`}>
-                            {serverInfo?.primaryIp ? `${serverInfo.primaryIp}:${serverInfo.port}` : 'Local LAN Ready'}
-                            {maxLimit > 0 ? ` · ${totalOnline}/${maxLimit} in room` : ` · ${totalOnline} online`}
+                            {serverInfo?.primaryIp ? `${serverInfo.primaryIp}:${serverInfo.port}` : t('common.online')}
+                            {maxLimit > 0 ? ` · ${totalOnline}/${maxLimit}` : ` · ${t('header.peersOnline', { count: totalOnline })}`}
                           </p>
                         </div>
 
@@ -766,7 +773,7 @@ export const Header: React.FC<HeaderProps> = ({
                               className={`apple-press h-8 px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 ${islandPillActive}`}
                             >
                               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>{effectiveConnectionState === 'kicked' ? 'Rejoin' : 'Reconnect'}</span>
+                              <span>{effectiveConnectionState === 'kicked' ? t('app.rejoin') : t('troubleshooter.reconnect')}</span>
                             </button>
                           )}
 
@@ -780,7 +787,7 @@ export const Header: React.FC<HeaderProps> = ({
                               className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
                             >
                               <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Diagnostics</span>
+                              <span>{t('header.diagnostics')}</span>
                             </button>
                           )}
 
@@ -793,7 +800,7 @@ export const Header: React.FC<HeaderProps> = ({
                             className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
                           >
                             <Plane className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>On The Go</span>
+                            <span>{t('header.onTheGo')}</span>
                           </button>
 
                           {onOpenSecuritySettings && (
@@ -811,7 +818,7 @@ export const Header: React.FC<HeaderProps> = ({
                               style={officeSecurityEnabled ? { color: 'var(--status-success-text)' } : undefined}
                             >
                               <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
-                              <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : 'Security'}</span>
+                              <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : t('header.security')}</span>
                             </button>
                           )}
                         </div>
@@ -823,7 +830,7 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className={`text-[10px] font-mono uppercase tracking-wider flex items-center gap-1.5 ${islandMuted}`}>
                             <Users className="w-3 h-3 text-sky-500 shrink-0" />
                             <span>
-                              {otherDevices.length > 0 ? `Peers (${otherDevices.length})` : 'Hardware & Pairing'}
+                              {otherDevices.length > 0 ? `${t('header.connectedDevices')} (${otherDevices.length})` : t('header.connectedDevices')}
                             </span>
                           </span>
 
@@ -832,32 +839,32 @@ export const Header: React.FC<HeaderProps> = ({
                               type="button"
                               onClick={() => {
                                 onRingPhone();
-                                onShowToast?.('Ringing paired phones...', 'info');
+                                onShowToast?.(t('tools.findPhone'), 'info');
                               }}
                               className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
                               style={{ color: 'var(--status-success-text)' }}
                             >
                               <Volume2 className="w-3 h-3 shrink-0" />
-                              <span>Ring</span>
+                              <span>{t('tools.ringDevice')}</span>
                             </button>
 
                             <button
                               type="button"
                               onClick={() => {
                                 onPingMac();
-                                onShowToast?.(`Pinged ${hostLabel}`, 'info');
+                                onShowToast?.(`${t('tools.pingHost')} (${hostLabel})`, 'info');
                               }}
                               className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
                               style={{ color: 'var(--accent)' }}
                             >
                               <Zap className="w-3 h-3 shrink-0" />
-                              <span>Ping {hostLabel}</span>
+                              <span>{t('tools.pingHost')}</span>
                             </button>
                           </div>
                         </div>
 
                         {otherDevices.length > 0 ? (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-0.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pe-0.5">
                             {otherDevices.map((dev) => (
                               <div
                                 key={dev.id}
@@ -877,7 +884,8 @@ export const Header: React.FC<HeaderProps> = ({
                                       type="button"
                                       onClick={() => onKickDevice(dev.id)}
                                       className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
-                                      title={`Remove ${dev.name} from room`}
+                                      title={t('header.kickDevice')}
+                                      aria-label={t('header.kickDevice')}
                                     >
                                       <UserMinus className="w-3.5 h-3.5" />
                                     </button>
@@ -924,9 +932,9 @@ export const Header: React.FC<HeaderProps> = ({
                                 >
                                   <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
                                 </Suspense>
-                                <div className="space-y-1.5 text-center sm:text-left min-w-0 flex-1">
+                                <div className="space-y-1.5 text-center sm:text-start min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
-                                    <p className="text-xs font-semibold">Scan to join room</p>
+                                    <p className="text-xs font-semibold">{t('header.scanToJoinRoom')}</p>
                                     {(hasHttps || hasMdns) && (
                                       <div className="flex flex-wrap items-center justify-center gap-1.5">
                                         {hasHttps && (
@@ -1003,7 +1011,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     className={`ab-focus-inset apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] ${islandSoftBg} ${islandHoverBg}`}
                                   >
                                     {copiedUrl ? <Check className="w-3 h-3 text-ab-statusSuccess" /> : <Copy className="w-3 h-3" />}
-                                    <span>{copiedUrl ? 'Copied' : 'Copy URL'}</span>
+                                    <span>{copiedUrl ? t('common.copied') : t('common.copyLink')}</span>
                                   </button>
                                 </div>
                               </div>
@@ -1025,7 +1033,7 @@ export const Header: React.FC<HeaderProps> = ({
                             className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 inline-flex items-center gap-1 ${islandPillActive}`}
                           >
                             {copiedClip ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                            <span>{copiedClip ? 'Copied' : 'Copy'}</span>
+                            <span>{copiedClip ? t('common.copied') : t('common.copy')}</span>
                           </button>
                         </div>
                       )}
@@ -1045,13 +1053,13 @@ export const Header: React.FC<HeaderProps> = ({
                       <div className={`rounded-2xl border p-3.5 space-y-3 ${islandCard}`}>
                         <div className="flex items-center justify-between gap-2">
                           <span className={`text-[10px] font-mono uppercase tracking-wider ${islandMuted}`}>
-                            Room Name &amp; Capacity
+                            {t('header.roomName')}
                           </span>
                           <span
                             className="text-[11px] font-mono font-semibold tabular-nums"
                             style={{ color: 'var(--status-success-text)' }}
                           >
-                            {maxLimit > 0 ? `${totalOnline} / ${maxLimit} People` : `${totalOnline} Joined · Unlimited`}
+                            {maxLimit > 0 ? `${totalOnline} / ${maxLimit}` : `${totalOnline} · ${t('common.unlimited')}`}
                           </span>
                         </div>
 
@@ -1076,7 +1084,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 value={tempRoomName}
                                 onChange={(e) => setTempRoomName(e.target.value)}
                                 maxLength={40}
-                                placeholder="Room name..."
+                                placeholder={t('header.roomNamePlaceholder')}
                                 className={`flex-1 border rounded-xl px-3 h-8 text-xs ${islandInput}`}
                               />
                               <button
@@ -1084,13 +1092,13 @@ export const Header: React.FC<HeaderProps> = ({
                                 disabled={savingRoom || !tempRoomName.trim()}
                                 className={`apple-press h-8 px-3 rounded-xl text-xs font-semibold disabled:opacity-40 shrink-0 ${islandPillActive}`}
                               >
-                                Save Name
+                                {t('common.save')}
                               </button>
                             </form>
 
                             <div className="pt-1 space-y-2.5">
                               <div className="flex items-center justify-between gap-3">
-                                <span className={`text-xs font-medium ${islandMuted}`}>People Limit</span>
+                                <span className={`text-xs font-medium ${islandMuted}`}>{t('header.peopleLimit')}</span>
                                 <div className={`inline-flex items-center p-0.5 rounded-xl border ${islandSoftBg} ${islandBorder}`}>
                                   <motion.button
                                     type="button"
@@ -1149,7 +1157,7 @@ export const Header: React.FC<HeaderProps> = ({
 
                               <div className={`flex flex-wrap items-center gap-1 p-0.5 rounded-full border w-fit ${islandSoftBg} ${islandBorder}`}>
                                 {[
-                                  { label: 'Unlimited', val: 0 },
+                                  { label: t('common.unlimited'), val: 0 },
                                   { label: '2', val: 2 },
                                   { label: '5', val: 5 },
                                   { label: '10', val: 10 },
@@ -1187,7 +1195,7 @@ export const Header: React.FC<HeaderProps> = ({
                         ) : (
                           <div className={`flex items-center gap-2 text-xs ${islandMuted}`}>
                             <Lock className="w-3.5 h-3.5 shrink-0" />
-                            <span>Only the room host can change room capacity &amp; permissions.</span>
+                            <span>{t('header.hostOnly')}</span>
                           </div>
                         )}
                       </div>
@@ -1196,9 +1204,9 @@ export const Header: React.FC<HeaderProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         {(
                           [
-                            { key: 'allowUploads', label: 'File Uploads', val: roomSettings.allowUploads },
-                            { key: 'allowClipboard', label: 'Clipboard Sync', val: roomSettings.allowClipboard },
-                            { key: 'allowChat', label: 'Peer Chat', val: roomSettings.allowChat },
+                            { key: 'allowUploads', label: t('header.perm.uploads'), val: roomSettings.allowUploads },
+                            { key: 'allowClipboard', label: t('header.perm.clipboard'), val: roomSettings.allowClipboard },
+                            { key: 'allowChat', label: t('header.perm.chat'), val: roomSettings.allowChat },
                           ] as const
                         ).map((perm) => (
                           <button
@@ -1208,7 +1216,7 @@ export const Header: React.FC<HeaderProps> = ({
                             aria-checked={perm.val}
                             disabled={!isHost || savingRoom}
                             onClick={() => onUpdateRoomSettings({ [perm.key]: !perm.val })}
-                            className={`apple-press p-2.5 rounded-xl border text-left transition-colors disabled:opacity-60 flex items-center justify-between gap-2 ${
+                            className={`apple-press p-2.5 rounded-xl border text-start transition-colors disabled:opacity-60 flex items-center justify-between gap-2 ${
                               perm.val
                                 ? 'bg-emerald-500/10 border-emerald-500/30'
                                 : `${islandCard} ${islandMuted}`
@@ -1217,7 +1225,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <div className="min-w-0">
                               <span className="text-[11px] font-semibold block truncate">{perm.label}</span>
                               <span className={`text-[10px] font-mono block ${perm.val ? islandMuted : ''}`}>
-                                {perm.val ? 'Allowed' : 'Paused'}
+                                {perm.val ? t('common.enabled') : t('common.disabled')}
                               </span>
                             </div>
                             <span
@@ -1228,7 +1236,7 @@ export const Header: React.FC<HeaderProps> = ({
                             >
                               <motion.span
                                 initial={false}
-                                animate={{ x: perm.val ? 12 : 0 }}
+                                animate={{ x: perm.val ? (dir === 'rtl' ? -12 : 12) : 0 }}
                                 transition={{ type: 'spring', stiffness: 550, damping: 32 }}
                                 className="w-3 h-3 rounded-full bg-white shadow-sm block"
                               />
@@ -1252,16 +1260,17 @@ export const Header: React.FC<HeaderProps> = ({
                       <div className={`rounded-2xl border p-3.5 space-y-2.5 ${islandCard}`}>
                         <div className="flex items-center justify-between">
                           <span className={`text-[10px] font-mono uppercase tracking-wider ${islandMuted}`}>
-                            Accent Color
+                            {t('header.accentColor')}
                           </span>
                           <span className={`text-[11px] font-mono ${islandMuted}`}>
-                            {ACCENT_PRESETS[uiPrefs.accentColor].label}
+                            {t(`accent.${uiPrefs.accentColor}`)}
                           </span>
                         </div>
                         <div className="flex items-center gap-3">
                           {(Object.keys(ACCENT_PRESETS) as AccentPreset[]).map((key) => {
                             const preset = ACCENT_PRESETS[key];
                             const active = uiPrefs.accentColor === key;
+                            const accentLabel = t(`accent.${key}`);
                             return (
                               <motion.button
                                 key={key}
@@ -1270,7 +1279,9 @@ export const Header: React.FC<HeaderProps> = ({
                                 onClick={() => onUpdateUiPrefs({ accentColor: key })}
                                 className="relative w-8 h-8 rounded-full flex items-center justify-center"
                                 style={{ background: preset.hex }}
-                                title={preset.label}
+                                title={accentLabel}
+                                aria-label={accentLabel}
+                                aria-pressed={active}
                               >
                                 {active && (
                                   <motion.span
@@ -1288,23 +1299,119 @@ export const Header: React.FC<HeaderProps> = ({
                         </div>
                       </div>
 
+                      {/* Language Selector Card */}
+                      <div className={`rounded-2xl border p-3.5 space-y-2.5 ${islandCard}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-[10px] font-mono uppercase tracking-wider flex items-center gap-1.5 ${islandMuted}`}>
+                            <Globe className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>{t('header.language')}</span>
+                          </span>
+                          <span className={`text-[11px] font-mono truncate ${islandMuted}`}>
+                            {uiPrefs.language === 'auto'
+                              ? `${t('header.languageAuto')} · ${activeLocaleMeta.nativeName}`
+                              : activeLocaleMeta.nativeName}
+                          </span>
+                        </div>
+                        <div
+                          role="radiogroup"
+                          aria-label={t('header.language')}
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={uiPrefs.language === 'auto'}
+                            onClick={() => onUpdateUiPrefs({ language: 'auto' })}
+                            className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                              uiPrefs.language === 'auto'
+                                ? `${islandPillActive} border-transparent font-semibold`
+                                : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
+                            }`}
+                          >
+                            {t('header.languageAuto')}
+                          </button>
+                          {LOCALE_METADATA.map((item) => {
+                            const active = uiPrefs.language === item.code;
+                            return (
+                              <button
+                                key={item.code}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                lang={item.code}
+                                dir={item.dir}
+                                onClick={() => onUpdateUiPrefs({ language: item.code })}
+                                className={`apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                                  active
+                                    ? `${islandPillActive} border-transparent font-semibold`
+                                    : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
+                                }`}
+                              >
+                                <span>{item.nativeName}</span>
+                                {item.dir === 'rtl' && (
+                                  <span
+                                    className={`text-[9px] font-mono uppercase px-1 py-0.25 rounded ${
+                                      active
+                                        ? isDark
+                                          ? 'bg-black/15 text-[#0B0B0E]'
+                                          : 'bg-white/20 text-white'
+                                        : isDark
+                                        ? 'bg-white/10 text-zinc-300'
+                                        : 'bg-black/[0.08] text-gray-700'
+                                    }`}
+                                  >
+                                    {t('header.languageRtlBadge')}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         <motion.button
                           type="button"
                           whileTap={{ scale: 0.97 }}
                           onClick={onToggleTheme}
-                          className={`p-2.5 rounded-xl border text-left transition-colors ${islandCard} ${islandHoverBg}`}
+                          className={`p-2.5 rounded-xl border text-start transition-colors ${islandCard} ${islandHoverBg}`}
                         >
-                          <span className="text-[11px] font-semibold block">Theme</span>
-                          <span className={`text-[10px] font-mono ${islandMuted}`}>{isDark ? 'Dark' : 'Light'}</span>
+                          <span className="text-[11px] font-semibold block">{t('header.theme')}</span>
+                          <span className={`text-[10px] font-mono ${islandMuted}`}>
+                            {isDark ? t('header.themeDark') : t('header.themeLight')}
+                          </span>
                         </motion.button>
 
                         {(
                           [
-                            { key: 'confettiEnabled', label: 'Confetti', onLabel: 'On', offLabel: 'Off', val: uiPrefs.confettiEnabled },
-                            { key: 'soundEnabled', label: 'Alert Vibration', onLabel: 'On', offLabel: 'Off', val: uiPrefs.soundEnabled },
-                            { key: 'compactStage', label: 'Drop Zone', onLabel: 'Compact', offLabel: 'Spacious', val: uiPrefs.compactStage },
-                            { key: 'autoClearCompletedTransfers', label: 'Auto-clear tray', onLabel: 'On', offLabel: 'Off', val: uiPrefs.autoClearCompletedTransfers },
+                            {
+                              key: 'confettiEnabled',
+                              label: t('header.confetti'),
+                              onLabel: t('common.on'),
+                              offLabel: t('common.off'),
+                              val: uiPrefs.confettiEnabled,
+                            },
+                            {
+                              key: 'soundEnabled',
+                              label: t('header.alertVibration'),
+                              onLabel: t('common.on'),
+                              offLabel: t('common.off'),
+                              val: uiPrefs.soundEnabled,
+                            },
+                            {
+                              key: 'compactStage',
+                              label: t('header.dropZone'),
+                              onLabel: t('header.dropZoneCompact'),
+                              offLabel: t('header.dropZoneSpacious'),
+                              val: uiPrefs.compactStage,
+                            },
+                            {
+                              key: 'autoClearCompletedTransfers',
+                              label: 'Auto-clear tray',
+                              onLabel: t('common.on'),
+                              offLabel: t('common.off'),
+                              val: uiPrefs.autoClearCompletedTransfers,
+                            },
                           ] as const
                         ).map((pref) => (
                           <motion.button
@@ -1314,7 +1421,7 @@ export const Header: React.FC<HeaderProps> = ({
                             aria-checked={pref.val}
                             whileTap={{ scale: 0.97 }}
                             onClick={() => onUpdateUiPrefs({ [pref.key]: !pref.val })}
-                            className={`p-2.5 rounded-xl border text-left transition-colors ${
+                            className={`p-2.5 rounded-xl border text-start transition-colors ${
                               pref.val
                                 ? isDark
                                   ? 'bg-white/[0.08] border-white/20'

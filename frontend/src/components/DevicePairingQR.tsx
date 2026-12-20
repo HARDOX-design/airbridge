@@ -31,6 +31,7 @@ import {
 import { usePairingTicket } from '../hooks/usePairingTicket';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { useTranslation } from '../i18n';
 
 interface DevicePairingQRProps {
   isOpen: boolean;
@@ -51,6 +52,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   officeSecurityEnabled = false,
   officePin = '',
 }) => {
+  const { t } = useTranslation();
   const titleId = useId();
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
@@ -104,8 +106,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors"
-        aria-label="Close"
+        className="apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors"
+        aria-label={t('common.close')}
       >
         <X className="w-4 h-4" />
       </button>
@@ -116,15 +118,15 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
           <M3AirDropIcon className="w-6 h-6" filled />
         </div>
         <h2 id={titleId} className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
-          AirBridge Pairing
+          {t('pairing.modalTitle')}
         </h2>
               <p className="text-xs text-ab-textSecondary mt-1 max-w-xs mx-auto">
-                Connect on Wi-Fi, Phone Hotspot, or USB Tethering. Zero internet or mobile data needed.
+                {t('pairing.modalSubtitle')}
               </p>
               {officeSecurityEnabled && officePin && (
                 <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg ab-badge-success text-xs font-mono font-semibold">
-                    <span>ROOM PIN: {officePin}</span>
+                    <span>{t('pairing.roomPin', { pin: officePin })}</span>
                   </div>
                   {isHost && (
                     <button
@@ -132,10 +134,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       onClick={() => void refreshJoinTicket()}
                       disabled={loadingTicket}
                       className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2563EB]/10 text-ab-accent border border-[#2563EB]/25 text-[11px] font-medium"
-                      title="Generate a fresh single-use 5-minute QR ticket (never embeds Room PIN)"
+                      title={t('pairing.ticketTitle')}
                     >
                       <RefreshCw className={`w-3 h-3 ${loadingTicket ? 'animate-spin' : ''}`} />
-                      <span>{joinTicket ? 'Single-use QR (5m)' : 'New Ticket'}</span>
+                      <span>{joinTicket ? t('pairing.ticket5m') : t('pairing.newTicket')}</span>
                     </button>
                   )}
                 </div>
@@ -260,12 +262,12 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 {copied ? (
                   <>
                     <M3CheckIcon className="w-3.5 h-3.5 text-ab-statusSuccess" />
-                    <span className="text-ab-statusSuccess font-semibold">Copied</span>
+                    <span className="text-ab-statusSuccess font-semibold">{t('common.copied')}</span>
                   </>
                 ) : (
                   <>
                     <M3CopyIcon className="w-3.5 h-3.5" />
-                    <span>Copy</span>
+                    <span>{t('common.copy')}</span>
                   </>
                 )}
               </button>
@@ -316,18 +318,18 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             <div className="mt-4 border-t border-black/[0.06] dark:border-white/[0.06] pt-3.5">
               <div className="flex items-center justify-between text-xs mb-2">
                 <span className="font-display font-bold text-[#0F1115] dark:text-[#F3F4F6]">
-                  Active Devices ({devices.length})
+                  {t('header.connectedDevices')} ({devices.length})
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full ab-badge-success text-[11px] font-semibold">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Local Peer-to-Peer</span>
+                  <span>{t('shareDownload.directLan')}</span>
                 </span>
               </div>
 
               <ScrollableRegion
                 role="region"
-                aria-label="Active devices"
-                className="space-y-1.5 max-h-32 overflow-y-auto pr-1"
+                aria-label={t('pairing.activeDevices')}
+                className="space-y-1.5 max-h-32 overflow-y-auto pe-1"
               >
                 {devices.map((device) => {
                   const isMe = device.id === myDeviceId;
@@ -344,7 +346,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                           <span className="font-medium text-[#0F1115] dark:text-[#F3F4F6] truncate">{device.name}</span>
                           {isMe && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.1] text-ab-textSecondary font-mono shrink-0">
-                              You
+                              {t('common.you')}
                             </span>
                           )}
                         </div>
@@ -372,7 +374,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               onClick={onClose}
               className="bento-btn-primary mt-5 w-full py-3 px-4 text-xs sm:text-sm"
             >
-              Done
+              {t('common.done')}
             </button>
     </AccessibleModal>
   );

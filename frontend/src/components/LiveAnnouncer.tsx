@@ -12,11 +12,13 @@ import {
   type ProgressAnnouncer,
   type TransferDirection,
 } from '../hooks/useAnnouncer';
+import { useTranslation } from '../i18n';
 
 const PROGRESS_MILESTONES = [25, 50, 75] as const;
 const ANNOUNCE_DELAY_MS = 50;
 
 export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t } = useTranslation();
   const [politeMessage, setPoliteMessage] = useState('');
   const [assertiveMessage, setAssertiveMessage] = useState('');
 
@@ -80,15 +82,17 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
     (direction: TransferDirection, label: string): ProgressAnnouncer => {
       let lastMilestone = 0;
       let finished = false;
-      const target = label.trim() || 'file';
-      const actionVerb = direction === 'upload' ? 'Uploading' : 'Downloading';
-      const noun = direction === 'upload' ? 'Upload' : 'Download';
+      const target = label.trim() || t('liveAnnouncer.defaultTarget');
 
       return {
         start: () => {
           lastMilestone = 0;
           finished = false;
-          announcePolite(`${actionVerb} ${target}`);
+          announcePolite(
+            direction === 'upload'
+              ? t('liveAnnouncer.uploading', { target })
+              : t('liveAnnouncer.downloading', { target })
+          );
         },
         update: (percent: number) => {
           if (finished || !Number.isFinite(percent)) return;
@@ -101,24 +105,40 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           if (nextMilestone > 0) {
             lastMilestone = nextMilestone;
-            announcePolite(`${actionVerb} ${target}, ${nextMilestone}% complete`);
+            announcePolite(
+              direction === 'upload'
+                ? t('liveAnnouncer.uploadingProgress', { target, percent: nextMilestone })
+                : t('liveAnnouncer.downloadingProgress', { target, percent: nextMilestone })
+            );
           }
         },
         complete: (detail?: string) => {
           if (finished) return;
           finished = true;
-          announcePolite(detail?.trim() || `${noun} complete: ${target}`);
+          announcePolite(
+            detail?.trim() ||
+              (direction === 'upload'
+                ? t('liveAnnouncer.uploadComplete', { target })
+                : t('liveAnnouncer.downloadComplete', { target }))
+          );
         },
         fail: (reason?: string) => {
           if (finished) return;
           finished = true;
+          const trimmedReason = reason?.trim();
           announceAssertive(
-            reason?.trim() ? `${noun} failed: ${reason.trim()}` : `${noun} failed for ${target}`
+            trimmedReason
+              ? direction === 'upload'
+                ? t('liveAnnouncer.uploadFailed', { reason: trimmedReason })
+                : t('liveAnnouncer.downloadFailed', { reason: trimmedReason })
+              : direction === 'upload'
+              ? t('liveAnnouncer.uploadFailedFor', { target })
+              : t('liveAnnouncer.downloadFailedFor', { target })
           );
         },
       };
     },
-    [announcePolite, announceAssertive]
+    [announcePolite, announceAssertive, t]
   );
 
   const value = useMemo<LiveAnnouncerContextValue>(

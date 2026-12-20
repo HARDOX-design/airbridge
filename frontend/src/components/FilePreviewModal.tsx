@@ -24,6 +24,7 @@ import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
+import { useTranslation } from '../i18n';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -90,6 +91,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
+  const { t } = useTranslation();
   const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
@@ -174,7 +176,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     const ok = await copyToClipboard(textContent);
     if (ok) {
       setCopiedText(true);
-      showToast('Copied file contents to clipboard');
+      showToast(t('clipboard.copied'));
       setTimeout(() => setCopiedText(false), 2000);
     }
   };
@@ -233,9 +235,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   type="button"
                   onClick={() => setZoomed((z) => !z)}
                   aria-pressed={zoomed}
-                  aria-label={zoomed ? `Zoom out ${file.name}` : `Zoom in ${file.name}`}
+                  aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
                   className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
-                  title={zoomed ? 'Fit to screen' : 'Zoom in'}
+                  title={zoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
                 </button>
@@ -247,7 +249,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
                 >
                   {copiedText ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">{copiedText ? 'Copied' : 'Copy'}</span>
+                  <span className="hidden sm:inline">{copiedText ? t('common.copied') : t('common.copy')}</span>
                 </button>
               )}
 
@@ -256,13 +258,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Download</span>
+                <span>{t('filePreview.download')}</span>
               </button>
 
               <button
                 onClick={onClose}
                 className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
-                aria-label="Close preview"
+                aria-label={t('common.close')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -277,10 +279,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             {prevFile && (
               <button
                 onClick={() => onSelectFile(prevFile)}
-                className="apple-press hidden sm:flex absolute left-2 z-20 p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-md transition-colors"
-                title={`Previous: ${prevFile.name}`}
+                className="apple-press hidden sm:flex absolute start-2 z-20 p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-md transition-colors"
+                title={`${t('common.previous')}: ${prevFile.name}`}
               >
-                <ChevronLeft className="w-5 h-5" />
+                <ChevronLeft className="w-5 h-5 rtl:rotate-180" />
               </button>
             )}
 
@@ -358,11 +360,11 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   {textLoading ? (
                     <div className="h-full flex items-center justify-center gap-2 text-slate-400">
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Loading file preview...</span>
+                      <span>{t('common.loading')}</span>
                     </div>
                   ) : textError ? (
                     <div className="h-full flex items-center justify-center text-rose-400">
-                      Preview unavailable ({textError})
+                      {t('filePreview.loadError')} ({textError})
                     </div>
                   ) : (
                     <pre className="whitespace-pre-wrap break-words">{textContent}</pre>
@@ -374,10 +376,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             {nextFile && (
               <button
                 onClick={() => onSelectFile(nextFile)}
-                className="apple-press hidden sm:flex absolute right-2 z-20 p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-md transition-colors"
-                title={`Next: ${nextFile.name}`}
+                className="apple-press hidden sm:flex absolute end-2 z-20 p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-md transition-colors"
+                title={`${t('common.next')}: ${nextFile.name}`}
               >
-                <ChevronRight className="w-5 h-5" />
+                <ChevronRight className="w-5 h-5 rtl:rotate-180" />
               </button>
             )}
           </div>

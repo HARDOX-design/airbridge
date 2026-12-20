@@ -26,6 +26,7 @@ import {
   type StagedItem,
 } from '../utils/stagingQueue';
 import { M3PhotosIcon } from './M3Icons';
+import { useTranslation } from '../i18n';
 import { PassphraseInput } from './PassphraseInput';
 
 const EXPANDED_GROUP_PAGE_SIZE = 50;
@@ -143,6 +144,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   onClearAll,
   onSend,
 }) => {
+  const { t, locale } = useTranslation();
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Map<string, number>>(() => new Map());
   const webCryptoReady = isWebCryptoAvailable();
@@ -176,7 +178,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   };
 
   const formattedTotalSize = formatByteCount(totalBytes);
-  const fileCountLabel = `${fileCount.toLocaleString()} ${fileCount === 1 ? 'file' : 'files'}`;
+  const fileCountLabel = `${fileCount.toLocaleString(locale)} ${fileCount === 1 ? t('common.file') : t('common.files')}`;
   const capacity = useMemo(
     () => evaluateStagingCapacity(totalBytes, availableUploadBytes),
     [totalBytes, availableUploadBytes],
@@ -213,7 +215,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             className="font-display text-base sm:text-lg font-bold tracking-tight"
             style={{ color: 'var(--text-primary)' }}
           >
-            Ready to send
+            {t('stagingQueue.title')}
           </h1>
           <span
             className="text-xs font-medium tabular-nums"
@@ -232,7 +234,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
           >
             <FilePlus2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>Add files</span>
+            <span>{t('fileTransfer.chooseFiles')}</span>
           </button>
           <button
             type="button"
@@ -241,7 +243,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
           >
             <FolderPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>Add folder</span>
+            <span>{t('fileTransfer.chooseFolder')}</span>
           </button>
           <button
             type="button"
@@ -258,7 +260,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             className="apple-press px-2 py-1.5 rounded-lg text-xs font-medium transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
             style={{ color: 'var(--text-secondary)' }}
           >
-            Clear all
+            {t('common.clearAll')}
           </button>
         </div>
       </div>
@@ -331,12 +333,12 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                     type="button"
                     onClick={() => toggleGroup(group.key)}
                     aria-expanded={isExpanded}
-                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left py-1 rounded-lg hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-start py-1 rounded-lg hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
                   >
                     {isExpanded ? (
                       <ChevronDown className="w-4 h-4 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
                     ) : (
-                      <ChevronRight className="w-4 h-4 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+                      <ChevronRight className="w-4 h-4 shrink-0 rtl:rotate-180" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
                     )}
                     <div
                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
@@ -353,7 +355,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                         {group.label}
                       </span>
                       <span className="text-xs tabular-nums shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                        · {group.items.length.toLocaleString()} {group.items.length === 1 ? 'file' : 'files'} · {formatByteCount(group.totalBytes)}
+                        · {group.items.length.toLocaleString(locale)} {group.items.length === 1 ? t('common.file') : t('common.files')} · {formatByteCount(group.totalBytes)}
                       </span>
                     </div>
                   </button>
@@ -369,7 +371,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                 </div>
 
                 {isExpanded && (
-                  <ul className="mt-1 ml-7 pl-3 space-y-1" style={{ borderLeft: '1px solid var(--border)' }}>
+                  <ul className="mt-1 ms-7 ps-3 space-y-1 border-s" style={{ borderColor: 'var(--border)' }}>
                     {visibleItems.map((item) => (
                       <li key={item.id} className="flex items-center justify-between gap-2 py-1.5 px-1">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -496,8 +498,8 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             size="sm"
             value={encryptPassphrase}
             onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-            placeholder="Passphrase for AES-256-GCM encryption"
-            aria-label="Encryption passphrase"
+            placeholder={t('stagingQueue.passphrasePlaceholder')}
+            aria-label={t('stagingQueue.passphrasePlaceholder')}
           />
           <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
             {webCryptoReady
@@ -562,12 +564,12 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
               title="Encrypt files locally in your browser (AES-256-GCM) before upload"
             >
               {encryptEnabled ? <Lock className="w-3.5 h-3.5" aria-hidden="true" /> : <Unlock className="w-3.5 h-3.5" aria-hidden="true" />}
-              <span>{encryptEnabled ? 'Zero-Knowledge E2EE ON' : 'Encrypt Before Upload (E2EE)'}</span>
+              <span>{encryptEnabled ? 'E2EE ON' : t('fileTransfer.encryptUpload')}</span>
             </button>
           )}
 
           <span className="text-xs" style={{ color: 'var(--text-secondary)' }} data-testid="staging-recipient-summary">
-            Sending to:{' '}
+            {t('stagingQueue.targetPeers')}:{' '}
             <strong className="font-semibold" style={{ color: 'var(--text-primary)' }}>
               {recipientSummary}
             </strong>
@@ -581,7 +583,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           className="ab-btn ab-btn-primary h-10 px-4 sm:px-5 text-xs sm:text-sm tabular-nums w-full sm:w-auto"
           data-testid="staging-send-btn"
         >
-          {isSending ? 'Encrypting...' : `Send ${fileCountLabel} (${formattedTotalSize})`}
+          {isSending ? t('shareDownload.sendingFiles') : `${t('stagingQueue.sendNow')} (${fileCountLabel} · ${formattedTotalSize})`}
         </button>
       </div>
     </div>

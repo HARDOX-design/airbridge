@@ -29,6 +29,13 @@ import {
   putClipboardItems,
   replaceCachedDevices,
 } from '../utils/historyStore';
+import {
+  getBrowserLanguages,
+  getSavedLanguagePreference,
+  resolveLocale,
+  translate,
+  translatePreflightError,
+} from '../i18n/locale';
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
@@ -1784,7 +1791,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const respondToTransferReview = useCallback(async (
     sessionId: string,
     decision: TransferReviewDecisionPayload
-  ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+  ): Promise<{ ok: boolean; status?: string; error?: string; errorCode?: string }> => {
+    const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/decision`), {
@@ -1798,22 +1806,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (decision.approved) {
           showToast(
             data.destinationDisplay
-              ? `Transfer accepted: saving to ${data.destinationDisplay}`
-              : 'Incoming transfer accepted',
+              ? translate(activeLocale, 'incomingTransfer.acceptedToToast', { destination: data.destinationDisplay })
+              : translate(activeLocale, 'incomingTransfer.acceptedToast'),
             'success'
           );
         } else {
-          showToast('Incoming transfer declined', 'info');
+          showToast(translate(activeLocale, 'incomingTransfer.declinedToast'), 'info');
         }
         return { ok: true, status: data.status };
       }
       if (res.status === 404 || res.status === 409 || res.status === 410) {
         setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
       }
-      const errMsg = data.error || 'Failed to submit transfer decision';
-      return { ok: false, error: errMsg };
+      const errorCode = typeof data.errorCode === 'string' ? data.errorCode : undefined;
+      const errMsg = translatePreflightError(
+        activeLocale,
+        errorCode,
+        data.error || 'Failed to submit transfer decision'
+      );
+      return { ok: false, error: errMsg, errorCode };
     } catch {
-      return { ok: false, error: 'Network error while submitting transfer decision' };
+      return { ok: false, error: translatePreflightError(activeLocale, undefined, 'Network error while submitting transfer decision') };
     }
   }, [showToast]);
 

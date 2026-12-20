@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
+import { I18nProvider } from './i18n/I18nProvider.tsx'
 
 // oxlint-disable-next-line react/only-export-components
 const ExtensionHostGate = lazy(() =>
@@ -19,8 +20,10 @@ const dashboard = window.location.protocol === 'chrome-extension:'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <LiveAnnouncerProvider>
-      {dashboard}
-    </LiveAnnouncerProvider>
+    <I18nProvider>
+      <LiveAnnouncerProvider>
+        {dashboard}
+      </LiveAnnouncerProvider>
+    </I18nProvider>
   </StrictMode>,
 )

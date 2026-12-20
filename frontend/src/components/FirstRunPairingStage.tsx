@@ -13,6 +13,7 @@ import {
   resolveDefaultAddressMode,
   type PairingAddressMode,
 } from '../utils/pairing';
+import { useTranslation } from '../i18n';
 
 interface FirstRunPairingStageProps {
   serverInfo: ServerInfo | null;
@@ -29,6 +30,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   onSkipToDropzone,
   showToast,
 }) => {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
@@ -59,16 +61,16 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     const success = await copyToClipboard(currentUrl);
     if (success) {
       setCopied(true);
-      showToast?.('Pairing link copied', 'success');
+      showToast?.(t('pairing.linkCopied'), 'success');
       setTimeout(() => setCopied(false), 1800);
     } else {
-      showToast?.('Could not copy link', 'error');
+      showToast?.(t('pairing.linkCopyFailed'), 'error');
     }
   };
 
   return (
     <section
-      aria-label="Pair your first device"
+      aria-label={t('pairing.sectionLabel')}
       className="ab-card p-5 sm:p-7 transition-colors"
     >
       <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-center">
@@ -88,7 +90,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
           {officeSecurityEnabled && officePin && (
             <div className="flex flex-wrap items-center justify-center gap-1.5">
               <span className="inline-flex items-center px-2.5 py-1 rounded-full ab-badge-success text-xs font-mono font-semibold tabular-nums">
-                ROOM PIN: {officePin}
+                {t('pairing.roomPin', { pin: officePin })}
               </span>
               {isHost && (
                 <button
@@ -101,10 +103,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     borderColor: 'var(--border)',
                     color: 'var(--text-secondary)',
                   }}
-                  title="Generate a fresh single-use 5-minute QR ticket"
+                  title={t('pairing.ticketTitle')}
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingTicket ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>{activeJoinTicket ? '5m QR' : 'New ticket'}</span>
+                  <span>{activeJoinTicket ? t('pairing.ticket5m') : t('pairing.newTicket')}</span>
                 </button>
               )}
             </div>
@@ -153,7 +155,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               }}
               title={currentUrl}
             >
-              {baseUrl || 'Detecting local address...'}
+              {baseUrl || t('pairing.detectingAddress')}
             </div>
 
             {useMdns && fallbackIpPort && (
@@ -171,12 +173,12 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               {copied ? (
                 <>
                   <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                  <span style={{ color: 'var(--status-success-text)' }}>Copied!</span>
+                  <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Copy link</span>
+                  <span>{t('common.copyLink')}</span>
                 </>
               )}
             </button>
@@ -186,7 +188,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             <div className="w-full max-w-xs flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
               <Wifi className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <label htmlFor="first-run-ip-select" className="sr-only">
-                Network IP address
+                {t('pairing.networkIpLabel')}
               </label>
               <select
                 id="first-run-ip-select"
@@ -211,10 +213,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
         <div className="md:col-span-7 flex flex-col justify-between gap-5">
           <div className="space-y-1.5">
             <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              Pair your first device
+              {t('pairing.heading')}
             </h1>
             <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-              No app install needed on Android, iOS, Windows, macOS, or Linux
+              {t('pairing.subheading')}
             </p>
           </div>
 
@@ -231,7 +233,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 1
               </span>
               <span className="text-sm pt-0.5" style={{ color: 'var(--text-primary)' }}>
-                Connect both devices to the same Wi-Fi
+                {t('pairing.step1Desc')}
               </span>
             </li>
             <li className="flex items-start gap-3">
@@ -246,7 +248,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 2
               </span>
               <span className="text-sm pt-0.5" style={{ color: 'var(--text-primary)' }}>
-                Scan the QR code or open the local address
+                {t('pairing.step2Desc')}
               </span>
             </li>
             <li className="flex items-start gap-3">
@@ -272,7 +274,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   />
                 </span>
                 <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  Waiting for your first device to join...
+                  {t('pairing.step3Desc')}
                 </span>
               </div>
             </li>
@@ -285,8 +287,8 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               className="apple-press inline-flex items-center gap-1.5 text-xs font-medium underline underline-offset-4 transition-colors"
               style={{ color: 'var(--text-secondary)' }}
             >
-              <span>Skip to dropzone</span>
-              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('pairing.skipToDropzone')}</span>
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
             </button>
           </div>
         </div>

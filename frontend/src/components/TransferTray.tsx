@@ -31,9 +31,13 @@ import type {
 } from '../utils/transferManager';
 import { isMobileDevice } from '../utils/download';
 import { formatByteCount, formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { useTranslation, type TranslationKey } from '../i18n';
 import { createAutoClearTimerController, type AutoClearTimerController } from '../utils/autoClearTransfers';
 
-function getStatusBadge(job: TransferJob): {
+function getStatusBadge(
+  job: TransferJob,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string
+): {
   label: string;
   color: string;
   bg: string;
@@ -41,7 +45,7 @@ function getStatusBadge(job: TransferJob): {
   switch (job.status) {
     case 'queued':
       return {
-        label: 'Queued',
+        label: t('transferTray.active'),
         color: 'var(--text-secondary)',
         bg: 'var(--surface-alt)',
       };
@@ -59,31 +63,31 @@ function getStatusBadge(job: TransferJob): {
       };
     case 'completed':
       return {
-        label: job.kind === 'download' ? 'Saved' : 'Uploaded',
+        label: t('transferTray.completed'),
         color: 'var(--status-success-text)',
         bg: 'rgba(16, 185, 129, 0.12)',
       };
     case 'started_native':
       return {
-        label: 'Started in browser',
+        label: t('shareDownload.downloadStarted'),
         color: 'var(--status-info-text)',
         bg: 'rgba(56, 189, 248, 0.12)',
       };
     case 'partial':
       return {
-        label: `${job.failedCount || 1} failed`,
+        label: `${job.failedCount || 1} ${t('transferTray.failed')}`,
         color: 'var(--status-warning-text)',
         bg: 'rgba(245, 158, 11, 0.14)',
       };
     case 'failed':
       return {
-        label: 'Failed',
+        label: t('transferTray.failed'),
         color: 'var(--status-danger-text)',
         bg: 'rgba(244, 63, 94, 0.12)',
       };
     case 'cancelled':
       return {
-        label: 'Cancelled',
+        label: t('transferTray.cancelled'),
         color: 'var(--text-secondary)',
         bg: 'var(--surface-alt)',
       };
@@ -101,6 +105,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
   showToast,
   autoClearCompletedTransfers = false,
 }) => {
+  const { t } = useTranslation();
   const {
     jobs,
     activeCount,
@@ -180,18 +185,18 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
     inFlightCount > 0 && pausedCount > 0
       ? `${inFlightCount + pausedCount} transfers · ${pausedCount} paused`
       : inFlightCount > 0
-        ? `${inFlightCount} active transfer${inFlightCount === 1 ? '' : 's'}`
+        ? `${t('transferTray.title')} (${inFlightCount})`
         : pausedCount > 0
           ? `${pausedCount} paused transfer${pausedCount === 1 ? '' : 's'}`
           : failedCount > 0
-            ? `${failedCount} transfer${failedCount === 1 ? ' needs' : 's need'} attention`
-            : `${jobs.length} recent transfer${jobs.length === 1 ? '' : 's'}`;
+            ? `${t('transferTray.failed')} (${failedCount})`
+            : `${t('transferTray.title')} (${jobs.length})`;
 
   return (
     <aside
-      aria-label="Transfer queue"
+      aria-label={t('transferTray.title')}
       data-testid="transfer-tray"
-      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:right-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:end-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
     >
       <div
         className="rounded-2xl shadow-2xl overflow-hidden backdrop-blur-xl transition-colors"
@@ -213,7 +218,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
             onClick={() => setIsCollapsed((prev) => !prev)}
             aria-expanded={!isCollapsed}
             aria-controls="transfer-tray-list"
-            className="flex items-center justify-between gap-2 min-w-0 flex-1 text-left rounded-lg"
+            className="flex items-center justify-between gap-2 min-w-0 flex-1 text-start rounded-lg"
           >
             <span className="flex items-center gap-2 min-w-0 flex-1">
               {inFlightCount > 0 ? (
@@ -236,7 +241,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                     color: 'var(--status-danger-text)',
                   }}
                 >
-                  {failedCount} failed
+                  {failedCount} {t('transferTray.failed')}
                 </span>
               )}
             </span>
@@ -256,7 +261,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
               className="text-[11px] font-medium px-2 py-1 rounded-lg transition-colors hover:underline shrink-0"
               style={{ color: 'var(--text-secondary)' }}
             >
-              Clear completed
+              {t('transferTray.clearCompleted')}
             </button>
           )}
         </div>
@@ -277,7 +282,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                 style={{ borderColor: 'var(--border)' }}
               >
                 {jobs.map((job) => {
-                  const badge = getStatusBadge(job);
+                  const badge = getStatusBadge(job, t);
                   const isRunning = job.status === 'active' || job.status === 'queued';
                   const isPaused = job.status === 'paused';
                   const hasPerFileDrawer =
@@ -407,7 +412,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               >
                                 {job.totalFiles && job.totalFiles > 1 && (
                                   <span>
-                                    {job.fileIndex || 1}/{job.totalFiles} files
+                                    {job.fileIndex || 1}/{job.totalFiles} {t('common.files')}
                                   </span>
                                 )}
                                 {job.speedMBs !== undefined && job.speedMBs > 0 && (
@@ -419,7 +424,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                   <span>~{formatSecondsCompact(job.etaSecs)} left</span>
                                 )}
                                 {(!job.speedMBs || job.speedMBs <= 0) && (
-                                  <span>{job.kind === 'upload' ? 'Uploading...' : 'Downloading...'}</span>
+                                  <span>{job.kind === 'upload' ? t('common.upload') : t('common.download')}</span>
                                 )}
                               </div>
                             )}
@@ -461,8 +466,8 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 {job.skippedCount && job.skippedCount > 0
                                   ? `${job.uploadedCount ?? 0} uploaded · ${job.skippedCount} skipped`
                                   : job.durationMs
-                                    ? `in ${formatDurationMs(job.durationMs)}`
-                                    : 'Done'}
+                                    ? formatDurationMs(job.durationMs)
+                                    : t('common.done')}
                                 {!job.skippedCount && job.avgSpeedMBs && job.avgSpeedMBs > 0
                                   ? ` · ${job.avgSpeedMBs} MB/s`
                                   : ''}
@@ -537,21 +542,21 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                             <button
                               type="button"
                               onClick={() => cancelTransfer(job.id)}
-                              aria-label={`Cancel ${job.label}`}
+                              aria-label={`${t('transferTray.cancelTransfer')}: ${job.label}`}
                               className="ab-btn ab-btn-ghost h-6 px-2 text-[11px]"
                             >
-                              Cancel
+                              {t('common.cancel')}
                             </button>
                           )}
                           {isRetryable && (
                             <button
                               type="button"
                               onClick={() => retryTransfer(job.id)}
-                              aria-label={`Retry ${job.label}`}
+                              aria-label={`${t('transferTray.retryTransfer')}: ${job.label}`}
                               className="ab-btn ab-btn-primary h-6 px-2 text-[11px] gap-1"
                             >
                               <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                              <span>Retry</span>
+                              <span>{t('common.retry')}</span>
                             </button>
                           )}
                           {job.status === 'completed' && job.blobUrl && (
@@ -560,21 +565,21 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 href={job.blobUrl}
                                 download={job.label}
                                 className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
-                                title="Save downloaded file again"
+                                title={t('common.save')}
                               >
                                 <Download className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                <span>Save</span>
+                                <span>{t('common.save')}</span>
                               </a>
                               {canMobileShare && (
                                 <button
                                   type="button"
                                   onClick={() => handleShareJobBlob(job)}
-                                  aria-label={`Share ${job.label}`}
+                                  aria-label={`${t('common.share')} ${job.label}`}
                                   className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
-                                  title="Share downloaded file"
+                                  title={t('common.share')}
                                 >
                                   <Share2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                  <span>Share</span>
+                                  <span>{t('common.share')}</span>
                                 </button>
                               )}
                             </>
@@ -615,10 +620,10 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                             <button
                               type="button"
                               onClick={() => dismissTransfer(job.id)}
-                              aria-label={`Dismiss ${job.label}`}
+                              aria-label={`${t('common.dismiss')} ${job.label}`}
                               className="w-6 h-6 rounded-md flex items-center justify-center transition-colors shrink-0"
                               style={{ color: 'var(--text-tertiary)' }}
-                              title="Dismiss"
+                              title={t('common.dismiss')}
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>

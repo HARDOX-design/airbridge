@@ -18,6 +18,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
+import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { PassphraseInput } from './PassphraseInput';
 import { serverUrl } from '../utils/serverUrl';
@@ -71,22 +72,6 @@ interface ShareDownloadPageProps {
   token: string;
 }
 
-function formatExpiryRemaining(expiresAt: number, nowMs: number): string {
-  const diffMs = expiresAt - nowMs;
-  if (diffMs <= 0) return 'Expired';
-  const totalSeconds = Math.ceil(diffMs / 1000);
-  if (totalSeconds < 60) {
-    return `Expires in ${totalSeconds}s`;
-  }
-  const totalMinutes = Math.ceil(diffMs / 60000);
-  if (totalMinutes < 60) {
-    return `Expires in ${totalMinutes}m`;
-  }
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  return mins > 0 ? `Expires in ${hours}h ${mins}m` : `Expires in ${hours}h`;
-}
-
 function getFileExtensionLabel(name: string, isDirectory: boolean): string {
   if (isDirectory) return 'FOLDER ZIP';
   const dot = name.lastIndexOf('.');
@@ -96,17 +81,16 @@ function getFileExtensionLabel(name: string, isDirectory: boolean): string {
   return 'FILE';
 }
 
-function formatErrorSentence(message: string, status: ShareErrorStatus): string {
-  const cleaned = message.trim().replace(/\.+$/, '');
-  if (status === 'error') {
-    return `${cleaned}. Check your Wi-Fi connection and try again.`;
-  }
-  return `${cleaned}. Ask the sender to generate a new share link if you still need this item.`;
-}
-
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
+  const { t, formatDuration } = useTranslation();
+
+  const formatExpiry = (expiresAtMs: number, currentMs: number): string => {
+    const diffMs = expiresAtMs - currentMs;
+    if (diffMs <= 0) return t('shareDownload.expired');
+    return t('shareDownload.expiresIn', { duration: formatDuration(Math.ceil(diffMs / 1000)) });
+  };
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -815,17 +799,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const getErrorHeading = (status: ShareErrorStatus) => {
     switch (status) {
       case 'revoked':
-        return 'Share link revoked';
+        return t('shareDownload.revokedTitle');
       case 'expired':
-        return 'Share link expired';
+        return t('shareDownload.expiredTitle');
       case 'exhausted':
-        return 'Link limit reached';
+        return t('shareDownload.exhaustedTitle');
       case 'unavailable':
-        return 'Item no longer available';
+        return t('shareDownload.unavailableTitle');
       case 'not_found':
-        return 'Share link not found';
+        return t('shareDownload.notFoundTitle');
       default:
-        return 'Unable to load share link';
+        return t('shareDownload.unavailableTitle');
     }
   };
 
@@ -834,14 +818,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
   const totalSelectedUploadSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
   const badgeLabel = isReceiveMode
-    ? 'Receive Dropbox'
+    ? t('shareDownload.receiveTitle')
     : isBundle
-      ? 'Shared Bundle'
+      ? t('shareDownload.bundleBadge')
       : meta
         ? meta.isDirectory
-          ? 'Shared Folder'
-          : 'Shared File'
-        : 'Shared Link';
+          ? t('shareDownload.folderZip')
+          : t('shareDownload.fileBadge')
+        : t('shareDownload.directLan');
 
   return (
     <div
@@ -882,7 +866,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           >
             <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
             <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-              Loading shared link…
+              {t('shareDownload.loading')}
             </p>
           </div>
         ) : errorState ? (
@@ -897,7 +881,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               {getErrorHeading(errorState.status)}
             </h1>
             <p className="text-xs leading-relaxed max-w-xs" style={{ color: 'var(--text-secondary)' }}>
-              {formatErrorSentence(errorState.message, errorState.status)}
+              {errorState.status === 'error'
+                ? t('shareDownload.errorNetwork', { message: errorState.message.trim().replace(/\.+$/, '') })
+                : t('shareDownload.errorExpired', { message: errorState.message.trim().replace(/\.+$/, '') })}
             </p>
             {errorState.status === 'error' && (
               <button
@@ -906,7 +892,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 className="ab-btn ab-btn-primary h-9 px-4 text-xs mt-1"
               >
                 <RotateCw className="w-3.5 h-3.5" />
-                <span>Retry</span>
+                <span>{t('shareDownload.tryAgain')}</span>
               </button>
             )}
           </div>
@@ -931,7 +917,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 )}
                 {isEncrypted && (
                   <span
-                    className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full flex items-center justify-center"
+                    className="absolute -bottom-1.5 -end-1.5 w-6 h-6 rounded-full flex items-center justify-center"
                     style={{
                       background: 'var(--btn-success-bg)',
                       color: 'var(--btn-on-solid)',
@@ -946,9 +932,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
               <h1 className="font-display text-lg font-semibold tracking-tight break-all">
                 {isReceiveMode
-                  ? 'Send files to host'
+                  ? t('shareDownload.receiveTitle')
                   : isBundle
-                    ? `${meta.items.length} shared items`
+                    ? t('fileTransfer.itemsCount', { count: meta.items.length })
                     : isEncrypted
                       ? stripEncryptedExtension(meta.name)
                       : meta.name}
@@ -982,13 +968,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   }}
                 >
                   <Clock className="w-3 h-3" />
-                  <span>{formatExpiryRemaining(meta.expiresAt, nowMs)}</span>
+                  <span>{formatExpiry(meta.expiresAt, nowMs)}</span>
                 </span>
 
                 {meta.singleUse && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium ab-badge-warning">
                     <Sparkles className="w-3 h-3" />
-                    <span>Single-use</span>
+                    <span>{t('shareDownload.singleUse')}</span>
                   </span>
                 )}
 
@@ -1019,9 +1005,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 <form onSubmit={(e) => void handleVerifyPin(e)} className="flex flex-col gap-3">
                   <div className="flex items-center gap-2 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                     <Lock className="w-3.5 h-3.5" />
-                    <span>
-                      Enter the 4-digit PIN to unlock this {isReceiveMode ? 'upload dropbox' : 'download'}
-                    </span>
+                    <span>{t('shareDownload.pinPrompt')}</span>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -1038,23 +1022,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         if (pinError) setPinError('');
                       }}
                       placeholder="••••"
-                      aria-label="4-digit share PIN"
+                      aria-label={t('shareDownload.pinAriaLabel')}
                       className="ab-input text-center font-mono text-base tracking-[0.35em] font-semibold"
                     />
                     <button
                       type="submit"
                       disabled={verifyingPin || pinInput.length < 4}
                       aria-busy={verifyingPin}
-                      aria-label={verifyingPin ? 'Verifying PIN' : undefined}
+                      aria-label={verifyingPin ? t('shareDownload.verifyingPin') : undefined}
                       className="ab-btn ab-btn-primary h-10 px-5 shrink-0"
                     >
                       {verifyingPin ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                          <span className="sr-only">Verifying PIN</span>
+                          <span className="sr-only">{t('shareDownload.verifyingPin')}</span>
                         </>
                       ) : (
-                        'Unlock'
+                        t('common.unlock')
                       )}
                     </button>
                   </div>
@@ -1081,10 +1065,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     <Loader2 className="w-7 h-7 animate-spin text-blue-500" aria-hidden="true" />
                     <div className="space-y-1">
                       <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        Waiting for host approval…
+                        {t('shareDownload.waitingApproval')}
                       </p>
                       <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {pendingApproval.action === 'upload' ? 'Uploading' : 'Downloading'}: {pendingApproval.label}
+                        {pendingApproval.action === 'upload'
+                          ? t('shareDownload.uploadingLabel', { target: pendingApproval.label })
+                          : t('shareDownload.downloadingLabel', { target: pendingApproval.label })}
                       </p>
                     </div>
                   </div>
@@ -1096,7 +1082,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     }}
                     className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs mt-1"
                   >
-                    Cancel request
+                    {t('common.cancel')}
                   </button>
                 </div>
               ) : isReceiveMode ? (
@@ -1146,7 +1132,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   >
                     <Upload className="w-6 h-6 mx-auto mb-2" style={{ color: 'var(--text-secondary)' }} />
                     <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Drop files here or click to choose
+                      {t('shareDownload.receiveSubtitle')}
                     </p>
                     <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
                       Files are saved directly to an isolated drop folder on the host
@@ -1204,10 +1190,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     )}
                     <span>
                       {isUploading
-                        ? 'Uploading…'
-                        : selectedFiles.length > 0
-                          ? `Send ${selectedFiles.length} ${selectedFiles.length === 1 ? 'file' : 'files'} (${formatByteCount(totalSelectedUploadSize)})`
-                          : 'Select files to send'}
+                        ? t('shareDownload.sendingFiles')
+                        : selectedFiles.length === 1
+                          ? t('shareDownload.sendOneFile', { size: formatByteCount(totalSelectedUploadSize) })
+                          : selectedFiles.length > 1
+                            ? t('shareDownload.sendManyFiles', { count: selectedFiles.length, size: formatByteCount(totalSelectedUploadSize) })
+                            : t('shareDownload.sendFiles')}
                     </span>
                   </button>
 
@@ -1250,19 +1238,19 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 !webCryptoReady ? (
                   <div className="flex flex-col gap-3 text-center">
                     <div
-                      className="rounded-xl p-3.5 text-left text-xs space-y-1"
+                      className="rounded-xl p-3.5 text-start text-xs space-y-1"
                       style={{
                         background: 'var(--surface)',
                         border: '1px solid var(--border)',
                       }}
                     >
                       <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        Secure connection required to unlock
+                        {t('shareDownload.webCryptoRequired')}
                       </p>
                       <p style={{ color: 'var(--text-secondary)' }}>
                         {httpsSwitchUrl
-                          ? 'Switch to HTTPS so this file can be unlocked locally in your browser without sending your passphrase over the network.'
-                          : 'Browser decryption requires HTTPS, which is not enabled on this host.'}
+                          ? t('shareDownload.switchToHttps')
+                          : t('shareDownload.webCryptoRequired')}
                       </p>
                     </div>
 
@@ -1272,7 +1260,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         className="ab-btn ab-btn-success w-full h-11 text-sm"
                       >
                         <Lock className="w-4 h-4" />
-                        <span>Switch to HTTPS to decrypt</span>
+                        <span>{t('shareDownload.switchToHttps')}</span>
                       </a>
                     )}
 
@@ -1304,7 +1292,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         className="text-xs font-semibold"
                         style={{ color: 'var(--text-primary)' }}
                       >
-                        Enter passphrase to unlock
+                        {t('shareDownload.encryptedTitle')}
                       </label>
                       <PassphraseInput
                         id="share-passphrase"
@@ -1314,7 +1302,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           setPassphrase(e.target.value);
                           if (decryptError) setDecryptError('');
                         }}
-                        placeholder="Enter passphrase"
+                        placeholder={t('shareDownload.passphrasePlaceholder')}
                         autoFocus
                         disabled={decryptStage !== 'idle' || isRequestingAccess}
                       />
@@ -1375,12 +1363,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       )}
                       <span>
                         {decryptStage === 'decrypting'
-                          ? 'Decrypting file...'
+                          ? t('shareDownload.decrypting')
                           : decryptStage === 'downloading'
-                            ? 'Downloading...'
+                            ? t('shareDownload.downloadingEncrypted')
                             : isRequestingAccess
-                              ? 'Requesting approval...'
-                              : 'Unlock & Save'}
+                              ? t('shareDownload.waitingApproval')
+                              : t('shareDownload.decryptAndDownload')}
                       </span>
                     </button>
 
@@ -1461,7 +1449,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                             aria-label={`Download ${item.name}`}
                           >
                             <Download className="w-3 h-3" />
-                            <span>Download</span>
+                            <span>{t('shareDownload.downloadNow')}</span>
                           </button>
                         </div>
                       ))}
@@ -1483,14 +1471,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     )}
                     <span>
                       {isPreflighting
-                        ? 'Preparing download…'
+                        ? t('common.loading')
                         : isSingleUseCompleted
-                          ? 'Download Started'
+                          ? t('shareDownload.downloadStarted')
                           : isBundle
-                            ? `Download All (${meta.items.length} items ZIP)`
+                            ? t('shareDownload.downloadAll')
                             : meta.isDirectory
-                              ? 'Download ZIP'
-                              : 'Download'}
+                              ? t('fileTransfer.downloadZip')
+                              : t('shareDownload.downloadNow')}
                     </span>
                   </button>
 

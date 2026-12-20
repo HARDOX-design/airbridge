@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Download, MoreVertical } from 'lucide-react';
+import { useTranslation } from '../i18n';
 import {
   canActivateMenuItem,
   focusMenuItem,
@@ -23,6 +24,7 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
   onDownloadEncrypted,
   closeSignal = 0,
 }) => {
+  const { t } = useTranslation();
   const [openedAtSignal, setOpenedAtSignal] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -140,8 +142,8 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
         onKeyDown={handleTriggerKeyDown}
         className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
         style={{ color: 'var(--text-secondary)' }}
-        title="More options"
-        aria-label={`More options for ${fileName}`}
+        title={t('encryptedMenu.moreActions')}
+        aria-label={`${t('encryptedMenu.moreActions')}: ${fileName}`}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
@@ -155,7 +157,7 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
           role="menu"
           aria-labelledby={triggerId}
           onKeyDown={handleMenuKeyDown}
-          className="absolute right-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
+          className="absolute end-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
           style={{
             background: 'var(--surface)',
             border: '1px solid var(--border)',
@@ -167,11 +169,11 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
             tabIndex={-1}
             aria-disabled={disabled || undefined}
             onClick={handleDownloadClick}
-            className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
+            className="w-full text-start px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
             style={{ color: 'var(--text-primary)' }}
           >
             <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-            <span>Download encrypted file</span>
+            <span>{t('encryptedMenu.downloadRaw')}</span>
           </button>
         </div>
       )}

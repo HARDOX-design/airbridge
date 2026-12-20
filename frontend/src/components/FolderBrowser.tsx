@@ -26,6 +26,7 @@ import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
 import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
+import { useTranslation } from '../i18n';
 import {
   shouldRefreshFolderForFileDeleted,
   shouldRefreshFolderForFilesArrived,
@@ -74,6 +75,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   showToast,
   onRefreshVault,
 }) => {
+  const { t } = useTranslation();
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
   const [searchStatusMessage, setSearchStatusMessage] = useState('');
@@ -271,8 +273,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             onClick={onBack}
             className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back</span>
+            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+            <span>{t('common.back')}</span>
           </button>
           <M3FolderIcon className="w-4 h-4 text-amber-500 shrink-0" />
           <div className="min-w-0">
@@ -280,8 +282,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
               {folder.name}
             </p>
             <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-              {folder.files.length} {folder.files.length === 1 ? 'file' : 'files'} · {formatByteCount(folder.totalBytes)}
-              {trimmedQuery ? ` · ${filteredEntries.length} shown` : ''}
+              {folder.files.length} {folder.files.length === 1 ? t('common.file') : t('common.files')} · {formatByteCount(folder.totalBytes)}
+              {trimmedQuery ? ` · ${filteredEntries.length}` : ''}
             </p>
           </div>
         </div>
@@ -297,31 +299,31 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           ) : (
             <Download className="w-3.5 h-3.5" />
           )}
-          <span>Download Folder ZIP</span>
+          <span>{t('folderBrowser.downloadFolder')}</span>
         </button>
       </div>
 
       {folder.files.length > 0 && (
         <div className="relative w-full sm:w-72">
           <Search
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
+            className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
             style={{ color: 'var(--text-tertiary)' }}
           />
           <input
             type="text"
-            placeholder={`Search inside ${folder.name}...`}
-            aria-label={`Search files in ${folder.name}`}
+            placeholder={t('folderBrowser.searchInFolder')}
+            aria-label={t('folder.searchAriaLabel', { name: folder.name })}
             value={folderSearchQuery}
             onChange={(e) => setFolderSearchQuery(e.target.value)}
-            className="ab-input pl-9 pr-9 h-9 text-xs w-full"
+            className="ab-input ps-9 pe-9 h-9 text-xs w-full"
           />
           {folderSearchQuery && (
             <button
               type="button"
               onClick={() => setFolderSearchQuery('')}
-              className="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 min-w-6 min-h-6 rounded-md flex items-center justify-center"
+              className="absolute end-1 top-1/2 -translate-y-1/2 w-7 h-7 min-w-6 min-h-6 rounded-md flex items-center justify-center"
               style={{ color: 'var(--text-tertiary)' }}
-              aria-label="Clear folder search"
+              aria-label={t('folder.clearSearch')}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -350,18 +352,18 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             <FolderOpen className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
           </div>
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            This folder is empty
+            {t('folderBrowser.emptyFolder')}
           </p>
           <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
-            No files are currently inside {folder.name}. New files added to this folder will appear automatically.
+            {folder.name}
           </p>
           <button
             type="button"
             onClick={onBack}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs mt-2"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to vault</span>
+            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+            <span>{t('folderBrowser.backToVault')}</span>
           </button>
         </div>
       ) : filteredEntries.length === 0 ? (
@@ -387,7 +389,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs mt-2"
           >
             <X className="w-3.5 h-3.5" />
-            <span>Clear search</span>
+            <span>{t('common.clear')}</span>
           </button>
         </div>
       ) : (
@@ -508,8 +510,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                     onClick={() => setRenamingEntry(entry.name)}
                     className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                     style={{ color: 'var(--text-secondary)' }}
-                    title="Rename file"
-                    aria-label={`Rename ${leafName}`}
+                    title={t('common.rename')}
+                    aria-label={`${t('common.rename')} ${leafName}`}
                   >
                     <SquarePen className="w-4 h-4" />
                   </button>
@@ -519,7 +521,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       onClick={() => onPreviewFile({ ...entry, name: leafName })}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center"
                       style={{ color: 'var(--text-secondary)' }}
-                      title="Preview"
+                      title={t('common.preview')}
                     >
                       <Eye className="w-4 h-4" />
                     </button>
@@ -529,10 +531,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       type="button"
                       onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
                       className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                      title="Unlock and save decrypted file"
+                      title={t('encryptedMenu.decryptDownload')}
                     >
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Decrypt &amp; Save</span>
+                      <span>{t('encryptedMenu.decryptDownload')}</span>
                     </button>
                   ) : (
                     <button
@@ -546,8 +548,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                         {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
                           ? `${Math.round(activeEntryDownload.percent)}%`
                           : isEntryDownloading
-                            ? 'Queued'
-                            : 'Save'}
+                            ? t('transferTray.active')
+                            : t('common.save')}
                       </span>
                     </button>
                   )}
@@ -584,7 +586,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                         <Link2 className="w-4 h-4" />
                         {hasActiveLink && (
                           <span
-                            className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                            className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
                             aria-hidden="true"
                           />
                         )}

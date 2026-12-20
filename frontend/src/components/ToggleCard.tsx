@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { useTranslation } from '../i18n';
 
 export interface ToggleCardProps {
   title: string;
@@ -29,7 +30,9 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
   ariaLabel,
   className = '',
 }) => {
+  const { dir } = useTranslation();
   const [isPressed, setIsPressed] = useState(false);
+  const thumbDirection = dir === 'rtl' ? -1 : 1;
 
   return (
     <button
@@ -45,7 +48,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       onClick={() => {
         if (!disabled) onChange();
       }}
-      className={`bento-card w-full text-left rounded-2xl p-4 flex items-center justify-between gap-3 border border-black/[0.06] dark:border-white/[0.08] hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150 ${INTERACTIVE_FOCUS_RING_CLASS} ${
+      className={`bento-card w-full text-start rounded-2xl p-4 flex items-center justify-between gap-3 border border-black/[0.06] dark:border-white/[0.08] hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150 ${INTERACTIVE_FOCUS_RING_CLASS} ${
         disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
       } ${className}`.trim()}
     >
@@ -67,7 +70,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       >
         <motion.span
           animate={{
-            x: checked ? (isPressed ? 17 : 20) : 0,
+            x: checked ? thumbDirection * (isPressed ? 17 : 20) : 0,
             width: isPressed ? 27 : 24,
           }}
           transition={{

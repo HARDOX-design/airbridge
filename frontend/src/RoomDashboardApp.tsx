@@ -49,6 +49,7 @@ import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQu
 import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
+import { useTranslation, normalizeLanguagePreference } from './i18n/index.ts';
 import {
   scanDataTransferItems,
   extractFilesFromList,
@@ -68,6 +69,7 @@ import {
 
 const RoomDashboardContent: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
+  const { t, languagePreference, setLanguagePreference } = useTranslation();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
 
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
@@ -80,6 +82,7 @@ const RoomDashboardContent: React.FC = () => {
           confettiEnabled: parsed.confettiEnabled !== false,
           soundEnabled: parsed.soundEnabled !== false,
           compactStage: Boolean(parsed.compactStage),
+          language: normalizeLanguagePreference(parsed.language),
           desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
           autoClearCompletedTransfers: Boolean(parsed.autoClearCompletedTransfers),
         };
@@ -90,12 +93,16 @@ const RoomDashboardContent: React.FC = () => {
       confettiEnabled: true,
       soundEnabled: true,
       compactStage: false,
+      language: 'auto',
       desktopNotificationsEnabled: false,
       autoClearCompletedTransfers: false,
     };
   });
 
   const updateUiPrefs = (patch: Partial<UiPreferences>) => {
+    if (patch.language !== undefined) {
+      setLanguagePreference(patch.language);
+    }
     setUiPrefs((prev) => {
       const next = { ...prev, ...patch };
       try {
@@ -243,6 +250,9 @@ const RoomDashboardContent: React.FC = () => {
     },
     [decidingShareRequestId, decideShareLinkRequest, showToast]
   );
+
+  const effectiveUiPrefs: UiPreferences =
+    uiPrefs.language === languagePreference ? uiPrefs : { ...uiPrefs, language: languagePreference };
 
   useEffect(() => {
     const preset = ACCENT_PRESETS[uiPrefs.accentColor] || ACCENT_PRESETS.blue;
@@ -923,7 +933,7 @@ const RoomDashboardContent: React.FC = () => {
         officeSecurityEnabled={officeSecurityEnabled}
         officePin={officePin}
         roomSettings={roomSettings}
-        uiPrefs={uiPrefs}
+        uiPrefs={effectiveUiPrefs}
         onUpdateUiPrefs={updateUiPrefs}
         onUpdateRoomSettings={updateRoomSettings}
         onKickDevice={kickDevice}
@@ -974,10 +984,10 @@ const RoomDashboardContent: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  Removed by host
+                  {t('app.kickedTitle')}
                 </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {kickedInfo?.message || lastCloseEvent?.reason || 'The room host removed this device from the session.'}{' '}
+                  {kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}{' '}
                   <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
                 </p>
               </div>
@@ -989,7 +999,7 @@ const RoomDashboardContent: React.FC = () => {
                 className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
               >
                 <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Rejoin</span>
+                <span>{t('app.rejoin')}</span>
               </button>
               <button
                 type="button"
@@ -997,7 +1007,7 @@ const RoomDashboardContent: React.FC = () => {
                 className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
               >
                 <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Run Diagnostics</span>
+                <span>{t('header.diagnostics')}</span>
               </button>
             </div>
           </div>
@@ -1007,7 +1017,7 @@ const RoomDashboardContent: React.FC = () => {
         {(roomFullInfo || (!isConnected && connectionState === 'room_full')) && (
           <div
             role="region"
-            aria-label="Room capacity reached"
+            aria-label={t('app.roomFullTitle')}
             className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
           >
             <div className="flex items-center gap-3 min-w-0">
@@ -1020,13 +1030,13 @@ const RoomDashboardContent: React.FC = () => {
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
                   {roomFullInfo
-                    ? `Room Capacity Reached (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
-                    : 'Room Capacity Reached'}
+                    ? `${t('app.roomFullTitle')} (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
+                    : t('app.roomFullTitle')}
                 </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                   {roomFullInfo
-                    ? `This AirBridge room is currently limited to ${roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.`
-                    : lastCloseEvent?.reason || 'This AirBridge room is currently full. Ask the host to raise the participant limit.'}
+                    ? t('app.roomFullDesc', { limit: roomFullInfo.maxParticipants })
+                    : lastCloseEvent?.reason || t('app.roomFullDesc', { limit: '' })}
                 </p>
               </div>
             </div>
@@ -1037,7 +1047,7 @@ const RoomDashboardContent: React.FC = () => {
                 className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
               >
                 <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Retry</span>
+                <span>{t('common.retry')}</span>
               </button>
               <button
                 type="button"
@@ -1045,7 +1055,7 @@ const RoomDashboardContent: React.FC = () => {
                 className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
               >
                 <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Run Diagnostics</span>
+                <span>{t('header.diagnostics')}</span>
               </button>
             </div>
           </div>
@@ -1055,7 +1065,7 @@ const RoomDashboardContent: React.FC = () => {
         {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
           <div
             role="status"
-            aria-label="Connection disconnected"
+            aria-label={t('common.disconnected')}
             className="ab-card p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
           >
             <div className="flex items-center gap-3 min-w-0">
@@ -1070,12 +1080,12 @@ const RoomDashboardContent: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {connectionState === 'offline' ? 'Offline: Local network unavailable' : 'Reconnecting to AirBridge'}
+                  {connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}
                 </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {lastCloseEvent?.reason || 'Live WebSocket connection is currently unavailable.'}
+                  {lastCloseEvent?.reason || t('app.offlineBanner')}
                   {lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}
-                  {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · Attempt ${reconnectAttempt}` : ''}
+                  {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}
                 </p>
               </div>
             </div>
@@ -1086,7 +1096,7 @@ const RoomDashboardContent: React.FC = () => {
                 className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
               >
                 <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Reconnect</span>
+                <span>{t('troubleshooter.reconnect')}</span>
               </button>
               <button
                 type="button"
@@ -1094,7 +1104,7 @@ const RoomDashboardContent: React.FC = () => {
                 className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
               >
                 <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Run Diagnostics</span>
+                <span>{t('header.diagnostics')}</span>
               </button>
             </div>
           </div>
@@ -1326,7 +1336,7 @@ const RoomDashboardContent: React.FC = () => {
                     title="Toggle automatic clipboard sync"
                   >
                     <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-                    <span>{autoClipSync ? 'Live Clip ON' : 'Live Clip OFF'}</span>
+                    <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
                   </button>
                   {clipboardItems[0] && (
                     <button
@@ -1384,7 +1394,7 @@ const RoomDashboardContent: React.FC = () => {
                     placeholder={
                       clipboardItems[0]
                         ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
-                        : 'Paste text, screenshots, or files to instant-sync...'
+                        : t('app.quickPastePlaceholder')
                     }
                     className="ab-input h-9 text-xs flex-1 min-w-0"
                   />
@@ -1520,7 +1530,7 @@ const RoomDashboardContent: React.FC = () => {
 
       {/* Mobile Bottom Navigation */}
       <nav
-        aria-label="Mobile navigation"
+        aria-label={t('nav.mobileLabel')}
         className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none"
       >
         <div
@@ -1532,10 +1542,10 @@ const RoomDashboardContent: React.FC = () => {
         >
           {(
             [
-              { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
-              { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
-              { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
-              { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
+              { id: 'files', label: t('nav.transfer'), icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
+              { id: 'clipboard', label: t('nav.clipboard'), icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
+              { id: 'chat', label: t('nav.chat'), icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
+              { id: 'tools', label: t('nav.tools'), icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
             ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
           ).map((tab) => {
             const active = activeTab === tab.id;
@@ -1563,7 +1573,7 @@ const RoomDashboardContent: React.FC = () => {
                   {tab.icon}
                   {tab.badge && tab.badge > 0 ? (
                     <span
-                      className={`ml-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
+                      className={`ms-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
                         active ? 'bg-white/20 dark:bg-black/15' : 'bg-black/[0.06] dark:bg-white/[0.08]'
                       }`}
                     >
