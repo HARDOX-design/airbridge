@@ -6,7 +6,9 @@ import {
   groupStagedItems,
   formatRecipientSummary,
   normalizeStagedPath,
+  evaluateStagingCapacity,
   LARGE_BATCH_GROUP_THRESHOLD,
+  NEAR_CAPACITY_THRESHOLD,
 } from '../src/utils/stagingQueue.ts';
 
 function makeFile(name: string, sizeBytes: number, type = 'application/octet-stream'): File {
@@ -91,5 +93,63 @@ describe('stagingQueue utilities', () => {
     assert.equal(formatRecipientSummary(['d1'], peers), 'Pixel 9');
     assert.equal(formatRecipientSummary(['d1', 'd2'], peers), 'Pixel 9, MacBook Pro');
     assert.equal(formatRecipientSummary(['d1', 'd2', 'd3', 'd4'], peers), 'Pixel 9, MacBook Pro +2 more');
+  });
+
+  it('evaluates staging capacity across normal, near-capacity (>=85%), over-capacity, and unknown states', () => {
+    const GB = 1024 * 1024 * 1024;
+    const available = 10 * GB;
+
+    // 1. Normal state (< 85%)
+    const normal = evaluateStagingCapacity(4 * GB, available);
+    assert.equal(normal.status, 'normal');
+    assert.equal(normal.isOverCapacity, false);
+    assert.equal(normal.isNearCapacity, false);
+    assert.equal(Math.round(normal.percentUsed), 40);
+    assert.equal(normal.shortfallBytes, 0);
+    assert.equal(normal.remainingBytes, 6 * GB);
+    assert.equal(normal.availableUploadBytes, available);
+
+    // 2. Near-capacity state (exactly 85% and above up to 100%)
+    const atThreshold = evaluateStagingCapacity(available * NEAR_CAPACITY_THRESHOLD, available);
+    assert.equal(atThreshold.status, 'near');
+    assert.equal(atThreshold.isOverCapacity, false);
+    assert.equal(atThreshold.isNearCapacity, true);
+    assert.equal(Math.round(atThreshold.percentUsed), 85);
+    assert.equal(atThreshold.shortfallBytes, 0);
+    assert.equal(atThreshold.remainingBytes, available - available * NEAR_CAPACITY_THRESHOLD);
+
+    const exactFull = evaluateStagingCapacity(available, available);
+    assert.equal(exactFull.status, 'near');
+    assert.equal(exactFull.isOverCapacity, false);
+    assert.equal(exactFull.isNearCapacity, true);
+    assert.equal(exactFull.percentUsed, 100);
+    assert.equal(exactFull.remainingBytes, 0);
+
+    // 3. Over-capacity state (blocks send and computes shortfall)
+    const over = evaluateStagingCapacity(14.8 * GB, 10.2 * GB);
+    assert.equal(over.status, 'over');
+    assert.equal(over.isOverCapacity, true);
+    assert.equal(over.isNearCapacity, false);
+    assert.equal(over.percentUsed, 100);
+    assert.equal(over.remainingBytes, 0);
+    assert.ok(Math.abs(over.shortfallBytes - 4.6 * GB) < 1024);
+
+    // 4. Zero available upload space with non-empty staged batch
+    const zeroAvail = evaluateStagingCapacity(1024, 0);
+    assert.equal(zeroAvail.status, 'over');
+    assert.equal(zeroAvail.isOverCapacity, true);
+    assert.equal(zeroAvail.percentUsed, 100);
+    assert.equal(zeroAvail.shortfallBytes, 1024);
+
+    // 5. Unknown-capacity fallback (omitted, null, NaN, negative)
+    for (const unknownAvail of [undefined, null, Number.NaN, -1]) {
+      const unknown = evaluateStagingCapacity(5 * GB, unknownAvail);
+      assert.equal(unknown.status, 'unknown');
+      assert.equal(unknown.isOverCapacity, false);
+      assert.equal(unknown.isNearCapacity, false);
+      assert.equal(unknown.percentUsed, 0);
+      assert.equal(unknown.shortfallBytes, 0);
+      assert.equal(unknown.availableUploadBytes, null);
+    }
   });
 });

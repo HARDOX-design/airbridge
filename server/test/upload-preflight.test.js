@@ -692,4 +692,53 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
+
+  it('includes disk capacity on HTTP 200 preflight and rejects oversized batches with HTTP 507', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    try {
+      // 1. Small batch returns HTTP 200 with freeDiskBytes and availableUploadBytes
+      const okRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_quota_1', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          sender: 'Pixel 9',
+          files: [{ relativePath: 'small_quota_check.txt', size: 1024 }],
+        }),
+      });
+      assert.equal(okRes.status, 200);
+      const okData = await okRes.json();
+      assert.equal(okData.success, true);
+      assert.equal(typeof okData.freeDiskBytes, 'number');
+      assert.equal(typeof okData.availableUploadBytes, 'number');
+      assert.ok(okData.freeDiskBytes >= okData.availableUploadBytes);
+
+      // 2. Oversized multi-file batch exceeds availableUploadBytes and returns HTTP 507
+      const partA = Math.floor(okData.availableUploadBytes / 2) + 1024 * 1024;
+      const partB = Math.ceil(okData.availableUploadBytes / 2) + 2 * 1024 * 1024;
+      const requiredBytes = partA + partB;
+
+      const overRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_quota_1', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          sender: 'Pixel 9',
+          files: [
+            { relativePath: 'huge_part_a.bin', size: partA },
+            { relativePath: 'huge_part_b.bin', size: partB },
+          ],
+        }),
+      });
+      assert.equal(overRes.status, 507);
+      const overData = await overRes.json();
+      assert.match(overData.error, /insufficient disk space/i);
+      assert.equal(typeof overData.freeDiskBytes, 'number');
+      assert.equal(typeof overData.availableUploadBytes, 'number');
+      assert.equal(overData.requiredBytes, requiredBytes);
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
 });

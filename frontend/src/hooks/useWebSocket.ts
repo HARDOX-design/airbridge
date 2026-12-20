@@ -135,6 +135,8 @@ export interface ServerInfo {
   httpsUrl?: string;
   hostname: string;
   downloadsDir: string;
+  freeDiskBytes?: number;
+  availableUploadBytes?: number;
   platform?: string;
   os?: string;
   isWindows?: boolean;
@@ -1868,6 +1870,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     deviceName,
     updateDeviceName,
     serverInfo,
+    refreshInfo,
     roomSettings,
     roomFullInfo,
     updateRoomSettings,

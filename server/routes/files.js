@@ -364,11 +364,18 @@ function createFilesRouter(options) {
   }
 
   function handleVaultDestinationChanged(nextDir) {
+    diskSpaceCacheEpoch += 1;
     cachedFreeDiskBytes = null;
     cachedFreeDiskAt = 0;
+    inflightDiskSpacePromise = null;
     invalidateCache(null);
     startVaultWatcher(nextDir);
   }
+
+  let diskSpaceCacheEpoch = 0;
+  let cachedFreeDiskBytes = null;
+  let cachedFreeDiskAt = 0;
+  let inflightDiskSpacePromise = null;
 
   startVaultWatcher(resolveUploadsDir());
   if (storageManager && typeof storageManager.onChange === 'function') {
@@ -376,10 +383,6 @@ function createFilesRouter(options) {
       handleVaultDestinationChanged(nextDir);
     });
   }
-
-  let cachedFreeDiskBytes = null;
-  let cachedFreeDiskAt = 0;
-  let inflightDiskSpacePromise = null;
 
   async function getFreeDiskBytes() {
     const now = Date.now();
@@ -389,20 +392,36 @@ function createFilesRouter(options) {
     if (inflightDiskSpacePromise) {
       return inflightDiskSpacePromise;
     }
-    inflightDiskSpacePromise = (async () => {
+    const epoch = diskSpaceCacheEpoch;
+    const promise = (async () => {
       try {
         const st = await fs.promises.statfs(resolveUploadsDir());
         const freeBytes = Number(st.bavail) * Number(st.bsize);
-        cachedFreeDiskBytes = freeBytes;
-        cachedFreeDiskAt = Date.now();
+        if (epoch === diskSpaceCacheEpoch) {
+          cachedFreeDiskBytes = freeBytes;
+          cachedFreeDiskAt = Date.now();
+        }
         return freeBytes;
       } catch (_) {
         return null;
       } finally {
-        inflightDiskSpacePromise = null;
+        if (inflightDiskSpacePromise === promise) {
+          inflightDiskSpacePromise = null;
+        }
       }
     })();
-    return inflightDiskSpacePromise;
+    inflightDiskSpacePromise = promise;
+    return promise;
+  }
+
+  async function getDiskSpaceInfo() {
+    const freeDiskBytes = await getFreeDiskBytes();
+    if (freeDiskBytes === null) return null;
+    return {
+      freeDiskBytes,
+      minFreeDiskBytes: MIN_FREE_DISK_BYTES,
+      availableUploadBytes: Math.max(0, freeDiskBytes - MIN_FREE_DISK_BYTES),
+    };
   }
 
   async function hasSufficientDiskSpace(requiredBytes = 0) {
@@ -766,6 +785,28 @@ function createFilesRouter(options) {
       const requireReceiveReview = Boolean(state?.roomSettings?.requireReceiveReview);
       const activeDir = path.resolve(resolveUploadsDir());
 
+      const filesList = Array.isArray(body.files) ? body.files : null;
+      let diskSpace = null;
+      if (filesList && filesList.length > 0) {
+        let totalRequestedBytes = 0;
+        for (const fileEntry of filesList) {
+          const rawSize = Number(fileEntry && fileEntry.size);
+          if (Number.isFinite(rawSize) && rawSize > 0) {
+            totalRequestedBytes += rawSize;
+          }
+        }
+        const sufficient = await hasSufficientDiskSpace(totalRequestedBytes);
+        diskSpace = await getDiskSpaceInfo();
+        if (!sufficient) {
+          return res.status(507).json({
+            error: 'Insufficient disk space on host storage',
+            freeDiskBytes: diskSpace ? diskSpace.freeDiskBytes : null,
+            availableUploadBytes: diskSpace ? diskSpace.availableUploadBytes : 0,
+            requiredBytes: totalRequestedBytes,
+          });
+        }
+      }
+
       const result = await uploadPreflightManager.createPreflightSession({
         files: body.files,
         sender: typeof body.sender === 'string' && body.sender.trim() ? body.sender.trim() : 'Unknown Device',
@@ -797,6 +838,10 @@ function createFilesRouter(options) {
         ...(result.timeoutMs ? { timeoutMs: result.timeoutMs } : {}),
         collisionCount: result.collisionCount,
         files: result.files,
+        ...(diskSpace ? {
+          freeDiskBytes: diskSpace.freeDiskBytes,
+          availableUploadBytes: diskSpace.availableUploadBytes,
+        } : {}),
       });
     } catch (err) {
       console.error('Error in /api/upload-preflight:', err);
@@ -4281,6 +4326,7 @@ function createFilesRouter(options) {
       cacheControl: 'no-store, no-cache, must-revalidate, private',
     });
 
+  router.getDiskSpaceInfo = getDiskSpaceInfo;
   router.hasSufficientDiskSpace = hasSufficientDiskSpace;
   router.invalidateCache = invalidateCache;
   router.parseTargetedOptions = parseTargetedOptions;
