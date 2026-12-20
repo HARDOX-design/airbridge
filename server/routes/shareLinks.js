@@ -1501,7 +1501,10 @@ function createShareLinksPublicRouter({
 
   // Public guest request-status polling endpoint
   router.get('/:token/request-status/:requestId', async (req, res) => {
-    const guarded = await guardPublicShareRequest(req, res, { requirePin: true });
+    const guarded = await guardPublicShareRequest(req, res, {
+      checkLiveTarget: false,
+      requirePin: true,
+    });
     if (!guarded) return;
     const { link, clientIp } = guarded;
 
