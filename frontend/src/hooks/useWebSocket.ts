@@ -127,6 +127,7 @@ export interface ServerInfo {
     isHotspot?: boolean;
     isVirtual?: boolean;
     isVpn?: boolean;
+    ignored?: boolean;
   }>;
   port: number;
   httpsPort?: number | null;
@@ -698,6 +699,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               } else if (nextDownloadsDir) {
                 setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
               }
+              break;
+            }
+
+            case 'network_settings_updated': {
+              setServerInfo((prev) => prev ? {
+                ...prev,
+                ...(typeof data.primaryIp === 'string' && data.primaryIp ? { primaryIp: data.primaryIp } : {}),
+                ...(Array.isArray(data.allIps) ? { allIps: data.allIps } : {}),
+                ...(typeof data.url === 'string' && data.url ? { url: data.url } : {}),
+                ...(typeof data.httpsUrl === 'string' ? { httpsUrl: data.httpsUrl } : {}),
+              } : prev);
               break;
             }
 

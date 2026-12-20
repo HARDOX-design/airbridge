@@ -1300,6 +1300,7 @@ export const Header: React.FC<HeaderProps> = ({
                             { key: 'confettiEnabled', label: 'Confetti', onLabel: 'On', offLabel: 'Off', val: uiPrefs.confettiEnabled },
                             { key: 'soundEnabled', label: 'Alert Vibration', onLabel: 'On', offLabel: 'Off', val: uiPrefs.soundEnabled },
                             { key: 'compactStage', label: 'Drop Zone', onLabel: 'Compact', offLabel: 'Spacious', val: uiPrefs.compactStage },
+                            { key: 'autoClearCompletedTransfers', label: 'Auto-clear tray', onLabel: 'On', offLabel: 'Off', val: uiPrefs.autoClearCompletedTransfers },
                           ] as const
                         ).map((pref) => (
                           <motion.button

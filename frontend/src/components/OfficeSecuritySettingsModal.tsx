@@ -1,7 +1,7 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useCallback, useId } from 'react';
+import React, { useState, useEffect, useCallback, useId, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -9,6 +9,20 @@ import type { RoomSettings } from '../hooks/useWebSocket';
 import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { useTabList } from '../hooks/useTabList';
+import {
+  evaluateAdapterPreview,
+  formatRestartSummary,
+  isPortRestartRequired,
+  isValidInterfacePattern,
+  validateNetworkSettingsDraft,
+  type InterfaceFilterMode,
+  type NetworkAdapterEntry,
+  type NetworkRuntimeInfo,
+} from '../utils/networkInterfaceFilter';
+
+type HostSettingsTabId = 'security' | 'network';
+const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network'];
 
 interface SecurityAuditEvent {
   id: string;
@@ -60,7 +74,45 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
 
+  // Host Settings tab state (Security & Room vs Network & Interfaces)
+  const [activeHostTab, setActiveHostTab] = useState<HostSettingsTabId>('security');
+  const [netHttpPort, setNetHttpPort] = useState<string>(String(serverInfo?.port || 5050));
+  const [netHttpsEnabled, setNetHttpsEnabled] = useState<boolean>(serverInfo?.httpsPort !== null && serverInfo?.httpsPort !== undefined ? true : true);
+  const [netHttpsPort, setNetHttpsPort] = useState<string>(String(serverInfo?.httpsPort || 5443));
+  const [netFilterMode, setNetFilterMode] = useState<InterfaceFilterMode>('none');
+  const [netPatterns, setNetPatterns] = useState<string[]>([]);
+  const [netPatternInput, setNetPatternInput] = useState<string>('');
+  const [netActiveRuntime, setNetActiveRuntime] = useState<NetworkRuntimeInfo | null>(() => {
+    if (!serverInfo?.port) return null;
+    const httpsPort = typeof serverInfo.httpsPort === 'number' ? serverInfo.httpsPort : null;
+    return {
+      httpPort: Number(serverInfo.port) || 5050,
+      httpsPort,
+      httpsEnabled: Boolean(httpsPort),
+    };
+  });
+  const [netSavedRestartRequired, setNetSavedRestartRequired] = useState<boolean>(false);
+  const [netAdapters, setNetAdapters] = useState<NetworkAdapterEntry[]>(() => (
+    Array.isArray(serverInfo?.allIps) ? serverInfo.allIps : []
+  ));
+  const [netError, setNetError] = useState<string>('');
+  const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
+  const [loadingNetwork, setLoadingNetwork] = useState<boolean>(false);
+
   const isHost = Boolean(serverInfo?.isHost);
+  const effectiveHostTab: HostSettingsTabId = isHost ? activeHostTab : 'security';
+
+  const {
+    getTabListProps: getHostTabListProps,
+    getTabProps: getHostTabProps,
+    getTabPanelProps: getHostTabPanelProps,
+  } = useTabList<HostSettingsTabId>({
+    tabs: HOST_SETTINGS_TABS,
+    activeTab: effectiveHostTab,
+    onChange: setActiveHostTab,
+    label: 'Host settings sections',
+    panelMode: 'per-tab',
+  });
   const currentDownloadsDir = serverInfo?.downloadsDir || '~/Downloads/AirBridge';
   const [prevDownloadsDir, setPrevDownloadsDir] = useState(currentDownloadsDir);
   if (currentDownloadsDir !== prevDownloadsDir) {
@@ -137,6 +189,180 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       controller.abort();
     };
   }, [shouldLoadAudit]);
+
+  // Fetch persisted network settings & live adapter list for host users when modal opens
+  useEffect(() => {
+    if (!shouldLoadAudit) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(buildServerUrl('/api/network-settings'), {
+      headers: getAuthHeaders(),
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const ns = data.networkSettings;
+        if (ns && typeof ns === 'object') {
+          if (typeof ns.httpPort === 'number') setNetHttpPort(String(ns.httpPort));
+          if (typeof ns.httpsEnabled === 'boolean') setNetHttpsEnabled(ns.httpsEnabled);
+          if (typeof ns.httpsPort === 'number') setNetHttpsPort(String(ns.httpsPort));
+          if (ns.interfaceFilterMode === 'none' || ns.interfaceFilterMode === 'allowlist' || ns.interfaceFilterMode === 'blocklist') {
+            setNetFilterMode(ns.interfaceFilterMode);
+          }
+          if (Array.isArray(ns.interfacePatterns)) {
+            setNetPatterns(ns.interfacePatterns.filter((p: unknown): p is string => typeof p === 'string'));
+          }
+        }
+        if (data.activeRuntime && typeof data.activeRuntime === 'object') {
+          setNetActiveRuntime({
+            httpPort: Number(data.activeRuntime.httpPort) || 5050,
+            httpsPort: typeof data.activeRuntime.httpsPort === 'number' ? data.activeRuntime.httpsPort : null,
+            httpsEnabled: Boolean(data.activeRuntime.httpsEnabled),
+          });
+        }
+        if (typeof data.restartRequired === 'boolean') {
+          setNetSavedRestartRequired(data.restartRequired);
+        }
+        if (Array.isArray(data.preview?.allIps)) {
+          setNetAdapters(data.preview.allIps);
+        }
+      })
+      .catch(() => {
+        // Fallback to serverInfo values when offline or unavailable
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingNetwork(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [shouldLoadAudit]);
+
+  const serverAllIps = serverInfo?.allIps;
+  const effectiveAdapters = useMemo<NetworkAdapterEntry[]>(() => {
+    if (netAdapters.length > 0) return netAdapters;
+    return Array.isArray(serverAllIps) ? serverAllIps : [];
+  }, [netAdapters, serverAllIps]);
+
+  const adapterPreview = useMemo(
+    () => evaluateAdapterPreview(effectiveAdapters, netFilterMode, netPatterns),
+    [effectiveAdapters, netFilterMode, netPatterns]
+  );
+
+  const parsedPendingHttp = Number(netHttpPort.trim());
+  const parsedPendingHttps = Number(netHttpsPort.trim());
+  const draftDiffersFromRuntime = useMemo(() => {
+    if (!Number.isInteger(parsedPendingHttp) || !Number.isInteger(parsedPendingHttps)) {
+      return netSavedRestartRequired;
+    }
+    return isPortRestartRequired(
+      {
+        httpPort: parsedPendingHttp,
+        httpsEnabled: netHttpsEnabled,
+        httpsPort: parsedPendingHttps,
+      },
+      netActiveRuntime
+    );
+  }, [netActiveRuntime, netHttpsEnabled, netSavedRestartRequired, parsedPendingHttp, parsedPendingHttps]);
+
+  const showRestartBanner = netSavedRestartRequired || draftDiffersFromRuntime;
+
+  const handleAddPattern = () => {
+    const trimmed = netPatternInput.trim();
+    if (!trimmed) return;
+    if (!isValidInterfacePattern(trimmed)) {
+      setNetError('Invalid pattern. Use IP wildcards (e.g. 172.17.*) or adapter names (e.g. docker0).');
+      return;
+    }
+    const lower = trimmed.toLowerCase();
+    if (netPatterns.some((p) => p.toLowerCase() === lower)) {
+      setNetPatternInput('');
+      setNetError('');
+      return;
+    }
+    setNetPatterns((prev) => [...prev, trimmed]);
+    setNetPatternInput('');
+    setNetError('');
+  };
+
+  const handleRemovePattern = (patternToRemove: string) => {
+    setNetPatterns((prev) => prev.filter((p) => p !== patternToRemove));
+    if (netError) setNetError('');
+  };
+
+  const handleSaveNetworkSettings = async () => {
+    if (isSavingNetwork) return;
+    let patternsToSave = netPatterns;
+    const pendingInput = netPatternInput.trim();
+    if (pendingInput) {
+      if (!isValidInterfacePattern(pendingInput)) {
+        setNetError('Invalid pattern. Use IP wildcards (e.g. 172.17.*) or adapter names (e.g. docker0).');
+        return;
+      }
+      if (!patternsToSave.some((p) => p.toLowerCase() === pendingInput.toLowerCase())) {
+        patternsToSave = [...patternsToSave, pendingInput];
+        setNetPatterns(patternsToSave);
+      }
+      setNetPatternInput('');
+    }
+
+    const validation = validateNetworkSettingsDraft({
+      httpPort: netHttpPort,
+      httpsEnabled: netHttpsEnabled,
+      httpsPort: netHttpsPort,
+      interfaceFilterMode: netFilterMode,
+      interfacePatterns: patternsToSave,
+    });
+    if (!validation.ok) {
+      setNetError(validation.error);
+      return;
+    }
+
+    setIsSavingNetwork(true);
+    setNetError('');
+    try {
+      const res = await fetch(buildServerUrl('/api/network-settings'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify(validation.settings),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNetError(data?.error || 'Could not save network settings');
+        return;
+      }
+      if (data?.networkSettings) {
+        setNetHttpPort(String(data.networkSettings.httpPort));
+        setNetHttpsEnabled(Boolean(data.networkSettings.httpsEnabled));
+        setNetHttpsPort(String(data.networkSettings.httpsPort));
+        setNetFilterMode(data.networkSettings.interfaceFilterMode);
+        setNetPatterns(Array.isArray(data.networkSettings.interfacePatterns) ? data.networkSettings.interfacePatterns : []);
+      }
+      if (data?.activeRuntime) {
+        setNetActiveRuntime(data.activeRuntime);
+      }
+      if (typeof data?.restartRequired === 'boolean') {
+        setNetSavedRestartRequired(data.restartRequired);
+      }
+      if (Array.isArray(data?.preview?.allIps)) {
+        setNetAdapters(data.preview.allIps);
+      }
+      showToast(
+        data?.restartRequired
+          ? 'Network settings saved. Restart AirBridge to apply port changes.'
+          : 'Network settings saved'
+      );
+    } catch {
+      setNetError('Failed to save network settings');
+    } finally {
+      setIsSavingNetwork(false);
+    }
+  };
 
   const requireApproval = Boolean(serverInfo?.officeSecurity?.requireApproval);
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
@@ -304,19 +530,327 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       </button>
 
       {/* Header */}
-      <div className="flex items-center gap-3 mb-5">
-        <div className="w-12 h-12 rounded-2xl bg-[#10B981]/15 text-[#10B981] flex items-center justify-center shrink-0">
-          <ShieldCheck className="w-6 h-6" />
+      <div className="flex items-start gap-3 mb-4 pr-8">
+        <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[#059669] dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+          <ShieldCheck className="w-5 h-5" />
         </div>
         <div>
-          <h3 id={titleId} className="font-display text-lg font-black tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
-            Office Space Security & Isolation
+          <h3 id={titleId} className="font-display text-[17px] font-bold tracking-tight text-[#0F1115] dark:text-[#F3F4F6] leading-snug">
+            {isHost ? 'Host Settings' : 'Office Space Security & Isolation'}
           </h3>
-                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                  Restricts file transfer to only approved colleagues on your Wi-Fi.
-                </p>
+          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5 leading-relaxed">
+            {isHost
+              ? 'Configure room security, listening ports, and network adapters.'
+              : 'Restricts file transfer to only approved colleagues on your Wi-Fi.'}
+          </p>
+        </div>
+      </div>
+
+      {/* Host-only Two-Tab Segmented Switcher */}
+      {isHost && (
+        <div
+          {...getHostTabListProps()}
+          className="w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-2 gap-1 mb-4"
+        >
+          {(
+            [
+              { id: 'security' as const, label: 'Security & Room' },
+              { id: 'network' as const, label: 'Network & Interfaces' },
+            ]
+          ).map((tab) => {
+            const selected = effectiveHostTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                {...getHostTabProps(tab.id)}
+                className={`py-1.5 px-3 rounded-full text-xs text-center transition-colors cursor-pointer ${
+                  selected
+                    ? 'bg-[#111827] text-white dark:bg-white dark:text-zinc-950 font-semibold shadow-sm'
+                    : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {effectiveHostTab === 'network' && isHost ? (
+        <div {...getHostTabPanelProps('network')} className="space-y-3">
+          {/* Server Ports & HTTPS Card */}
+          <section className="bento-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+              Server Ports &amp; HTTPS
+            </h4>
+
+            {/* HTTP Port Row */}
+            <div className="flex items-center justify-between gap-4">
+              <label htmlFor="airbridge-http-port" className="text-sm font-medium text-[#0F1115] dark:text-white">
+                HTTP Port
+              </label>
+              <input
+                id="airbridge-http-port"
+                type="text"
+                inputMode="numeric"
+                value={netHttpPort}
+                onChange={(e) => {
+                  setNetHttpPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5));
+                  if (netError) setNetError('');
+                }}
+                disabled={loadingNetwork}
+                className="bento-input w-24 px-3 py-1.5 text-sm font-mono text-right"
+              />
+            </div>
+
+            <div className="border-t border-black/[0.06] dark:border-white/[0.06]" />
+
+            {/* HTTPS Encryption Toggle & Port */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-sm font-medium text-[#0F1115] dark:text-white">
+                  HTTPS Encryption
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={netHttpsEnabled}
+                  aria-label="Toggle HTTPS Encryption"
+                  onClick={() => {
+                    setNetHttpsEnabled((prev) => !prev);
+                    if (netError) setNetError('');
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
+                    netHttpsEnabled ? 'bg-emerald-500' : 'bg-black/20 dark:bg-zinc-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      netHttpsEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <label
+                  htmlFor="airbridge-https-port"
+                  className={`text-sm font-medium ${
+                    netHttpsEnabled
+                      ? 'text-[#334155] dark:text-zinc-300'
+                      : 'text-[#64748B] dark:text-zinc-500'
+                  }`}
+                >
+                  HTTPS Port
+                </label>
+                <input
+                  id="airbridge-https-port"
+                  type="text"
+                  inputMode="numeric"
+                  value={netHttpsPort}
+                  onChange={(e) => {
+                    setNetHttpsPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5));
+                    if (netError) setNetError('');
+                  }}
+                  disabled={!netHttpsEnabled || loadingNetwork}
+                  className="bento-input w-24 px-3 py-1.5 text-sm font-mono text-right disabled:opacity-50"
+                />
               </div>
             </div>
+          </section>
+
+          {/* Adapter Filtering Card */}
+          <section className="bento-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+              Adapter Filtering
+            </h4>
+
+            {/* 3-Way Mode Selector */}
+            <div
+              role="group"
+              aria-label="Adapter filtering mode"
+              className="w-full bg-black/[0.05] dark:bg-zinc-950/80 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-xl grid grid-cols-3 gap-1"
+            >
+              {(
+                [
+                  { id: 'none' as const, label: 'Off' },
+                  { id: 'allowlist' as const, label: 'Allowlist' },
+                  { id: 'blocklist' as const, label: 'Blocklist' },
+                ]
+              ).map((mode) => {
+                const active = netFilterMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setNetFilterMode(mode.id);
+                      if (netError) setNetError('');
+                    }}
+                    className={`py-1.5 px-2 rounded-lg text-xs transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#111827] text-white dark:bg-white dark:text-zinc-950 font-semibold shadow-sm'
+                        : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Pattern Input */}
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                aria-label="Add IP pattern or adapter"
+                value={netPatternInput}
+                onChange={(e) => {
+                  setNetPatternInput(e.target.value);
+                  if (netError) setNetError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddPattern();
+                  }
+                }}
+                placeholder="Add IP pattern or adapter (e.g. 172.17.*)"
+                className="bento-input flex-1 px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleAddPattern}
+                disabled={!netPatternInput.trim()}
+                className="bento-btn-secondary px-3 py-2 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+              >
+                Add
+              </button>
+            </div>
+
+            {/* Removable Filter Chips */}
+            {netPatterns.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {netPatterns.map((pattern) => (
+                  <span
+                    key={pattern}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/[0.06] dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/10 text-xs font-mono text-[#0F1115] dark:text-zinc-200"
+                  >
+                    {pattern}
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePattern(pattern)}
+                      aria-label={`Remove ${pattern}`}
+                      className="text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Live Adapter Preview */}
+            <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+                Live Preview
+              </p>
+
+              {adapterPreview.allIgnored && (
+                <div
+                  role="status"
+                  className="p-2.5 rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/30 text-[#92400E] dark:text-amber-300 text-[11px] leading-relaxed"
+                >
+                  All detected adapters are excluded by this filter. AirBridge will fall back to{' '}
+                  <span className="font-mono font-semibold">{adapterPreview.primaryIp}</span>.
+                </div>
+              )}
+
+              {adapterPreview.adapters.length === 0 ? (
+                <p className="text-xs font-mono text-[#64748B] dark:text-zinc-400">
+                  No external IPv4 adapters detected (using localhost).
+                </p>
+              ) : (
+                <ul className="space-y-1.5 text-xs font-mono">
+                  {adapterPreview.adapters.map((entry) => (
+                    <li
+                      key={`${entry.interface}-${entry.address}`}
+                      className={`flex items-center gap-2 ${
+                        entry.ignored
+                          ? 'text-[#64748B] dark:text-zinc-500 line-through'
+                          : 'text-[#0F1115] dark:text-white'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          entry.ignored
+                            ? 'bg-[#94A3B8] dark:bg-zinc-600'
+                            : entry.isPrimary
+                              ? 'bg-emerald-500 dark:bg-emerald-400'
+                              : 'bg-[#64748B] dark:bg-zinc-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {entry.interface} · {entry.address}
+                        {entry.isPrimary && !entry.ignored ? ' (Primary)' : ''}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+
+          {/* Restart Required Notice Card */}
+          {showRestartBanner && (
+            <section
+              role="status"
+              className="bg-[#FFFBEB] dark:bg-amber-950/25 border border-[#F59E0B]/35 dark:border-amber-500/25 rounded-2xl p-3.5"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <h4 className="text-xs font-semibold text-[#92400E] dark:text-amber-400">
+                    Restart required
+                  </h4>
+                  <p className="text-xs text-[#92400E] dark:text-amber-200/90 mt-1 leading-relaxed">
+                    {formatRestartSummary(
+                      {
+                        httpPort: Number.isInteger(parsedPendingHttp) ? parsedPendingHttp : (netActiveRuntime?.httpPort || 5050),
+                        httpsEnabled: netHttpsEnabled,
+                        httpsPort: Number.isInteger(parsedPendingHttps) ? parsedPendingHttps : (netActiveRuntime?.httpsPort || 5443),
+                      },
+                      netActiveRuntime,
+                      adapterPreview.primaryIp
+                    )}
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {netError && (
+            <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400 px-1">
+              {netError}
+            </p>
+          )}
+
+          {/* Modal Footer */}
+          <div className="flex items-center justify-end pt-1">
+            <button
+              type="button"
+              onClick={handleSaveNetworkSettings}
+              disabled={isSavingNetwork}
+              className="apple-press px-5 py-2.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              {isSavingNetwork ? 'Saving...' : 'Save Network Settings'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div {...(isHost ? getHostTabPanelProps('security') : {})}>
 
             {/* Main Toggle Card */}
             <ToggleCard
@@ -719,6 +1253,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
               </p>
             </div>
+        </div>
+      )}
     </AccessibleModal>
   );
 };

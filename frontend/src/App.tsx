@@ -83,6 +83,7 @@ const RoomDashboardApp: React.FC = () => {
           soundEnabled: parsed.soundEnabled !== false,
           compactStage: Boolean(parsed.compactStage),
           desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
+          autoClearCompletedTransfers: Boolean(parsed.autoClearCompletedTransfers),
         };
       }
     } catch {}
@@ -92,6 +93,7 @@ const RoomDashboardApp: React.FC = () => {
       soundEnabled: true,
       compactStage: false,
       desktopNotificationsEnabled: false,
+      autoClearCompletedTransfers: false,
     };
   });
 
@@ -1575,6 +1577,7 @@ const RoomDashboardApp: React.FC = () => {
       {/* Collapsible Dockable Transfer Queue Tray */}
       <TransferTray
         showToast={showToast}
+        autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
         onUnlockEncryptedDownload={(target) => {
           setActiveTab('files');
           setDecryptTarget({ ...target });

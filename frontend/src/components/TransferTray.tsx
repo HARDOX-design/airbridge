@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   AlertCircle,
@@ -31,6 +31,7 @@ import type {
 } from '../utils/transferManager';
 import { isMobileDevice } from '../utils/download';
 import { formatByteCount, formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { createAutoClearTimerController, type AutoClearTimerController } from '../utils/autoClearTransfers';
 
 function getStatusBadge(job: TransferJob): {
   label: string;
@@ -92,11 +93,13 @@ function getStatusBadge(job: TransferJob): {
 interface TransferTrayProps {
   onUnlockEncryptedDownload?: (target: TransferEncryptedSource) => void;
   showToast?: (msg: string) => void;
+  autoClearCompletedTransfers?: boolean;
 }
 
 export const TransferTray: React.FC<TransferTrayProps> = ({
   onUnlockEncryptedDownload,
   showToast,
+  autoClearCompletedTransfers = false,
 }) => {
   const {
     jobs,
@@ -117,6 +120,26 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
+  const autoClearRef = useRef<AutoClearTimerController | null>(null);
+  const dismissTransferRef = useRef(dismissTransfer);
+  useEffect(() => {
+    dismissTransferRef.current = dismissTransfer;
+  }, [dismissTransfer]);
+
+  useEffect(() => {
+    const controller = createAutoClearTimerController((jobId) => {
+      dismissTransferRef.current(jobId);
+    });
+    autoClearRef.current = controller;
+    return () => {
+      controller.clearAll();
+      autoClearRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    autoClearRef.current?.sync(jobs, autoClearCompletedTransfers);
+  }, [jobs, autoClearCompletedTransfers]);
 
   if (jobs.length === 0) return null;
 
