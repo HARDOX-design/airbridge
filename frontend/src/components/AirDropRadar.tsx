@@ -207,6 +207,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             <StagingQueueCard
               items={stagedItems}
               recipientSummary={recipientSummary}
+              hostName={serverInfo?.hostname}
+              freeDiskBytes={serverInfo?.freeDiskBytes}
+              availableUploadBytes={serverInfo?.availableUploadBytes}
               isDraggingStage={isDraggingStage}
               uploadsDisabled={uploadsDisabled}
               isSending={isSendingStaged}

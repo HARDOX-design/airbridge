@@ -189,11 +189,18 @@ export function tokenizeTextWithLinks(text: string): TextSegment[] {
 }
 
 export function extractFirstSafeUrl(text: string): SafeUrlMatch | null {
-  const segments = tokenizeTextWithLinks(text);
-  for (const segment of segments) {
-    if (segment.type === 'link') {
-      return { text: segment.text, href: segment.href };
+  if (!text) return null;
+
+  const tokenRe = /\S+/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    const { core } = splitTokenWrappers(match[0]);
+    const href = validateSafeUrl(core);
+    if (href) {
+      return { text: core, href };
     }
   }
+
   return null;
 }

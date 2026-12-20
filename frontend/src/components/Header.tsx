@@ -53,6 +53,8 @@ import {
   appendJoinTicket,
   buildPairingBaseUrl,
   formatPairingQrLabel,
+  resolveDefaultAddressMode,
+  type PairingAddressMode,
 } from '../utils/pairing';
 import { formatSecondsCompact } from '../utils/formatDuration';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
@@ -145,6 +147,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
   const [showIslandQr, setShowIslandQr] = useState(false);
   const [pairingProtocol, setPairingProtocol] = useState<'https' | 'http'>('http');
+  const [pairingAddressOverride, setPairingAddressOverride] = useState<PairingAddressMode | null>(null);
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
@@ -193,8 +196,16 @@ export const Header: React.FC<HeaderProps> = ({
 
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && pairingProtocol === 'https';
+  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
+  const pairingAddressMode: PairingAddressMode = hasMdns
+    ? (pairingAddressOverride ?? resolveDefaultAddressMode(serverInfo))
+    : 'ip';
+  const useMdns = hasMdns && pairingAddressMode === 'mdns';
 
-  const rawPairingUrl = buildPairingBaseUrl(serverInfo, { protocol: pairingProtocol });
+  const rawPairingUrl = buildPairingBaseUrl(serverInfo, {
+    protocol: pairingProtocol,
+    addressMode: pairingAddressMode,
+  });
   const pairingUrl = appendJoinTicket(rawPairingUrl, shouldFetchIslandTicket ? islandTicket : '');
   const quickQrLabel = formatPairingQrLabel(pairingUrl);
 
@@ -916,33 +927,65 @@ export const Header: React.FC<HeaderProps> = ({
                                 <div className="space-y-1.5 text-center sm:text-left min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
                                     <p className="text-xs font-semibold">Scan to join room</p>
-                                    {hasHttps && (
-                                      <div
-                                        className={`inline-flex items-center p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
-                                        role="group"
-                                        aria-label="Quick QR protocol"
-                                      >
-                                        <button
-                                          type="button"
-                                          onClick={() => setPairingProtocol('https')}
-                                          aria-pressed={useHttps}
-                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
-                                            useHttps ? islandPillActive : islandMuted
-                                          }`}
-                                        >
-                                          <Lock className="w-2.5 h-2.5" />
-                                          <span>HTTPS</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setPairingProtocol('http')}
-                                          aria-pressed={!useHttps}
-                                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
-                                            !useHttps ? islandPillActive : islandMuted
-                                          }`}
-                                        >
-                                          HTTP
-                                        </button>
+                                    {(hasHttps || hasMdns) && (
+                                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                                        {hasHttps && (
+                                          <div
+                                            className={`inline-flex items-center p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
+                                            role="group"
+                                            aria-label="Quick QR protocol"
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => setPairingProtocol('https')}
+                                              aria-pressed={useHttps}
+                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                                useHttps ? islandPillActive : islandMuted
+                                              }`}
+                                            >
+                                              <Lock className="w-2.5 h-2.5" />
+                                              <span>HTTPS</span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setPairingProtocol('http')}
+                                              aria-pressed={!useHttps}
+                                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                                !useHttps ? islandPillActive : islandMuted
+                                              }`}
+                                            >
+                                              HTTP
+                                            </button>
+                                          </div>
+                                        )}
+                                        {hasMdns && (
+                                          <div
+                                            className={`inline-flex items-center p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
+                                            role="group"
+                                            aria-label="Quick QR address mode"
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => setPairingAddressOverride('mdns')}
+                                              aria-pressed={useMdns}
+                                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                                useMdns ? islandPillActive : islandMuted
+                                              }`}
+                                            >
+                                              .local
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setPairingAddressOverride('ip')}
+                                              aria-pressed={!useMdns}
+                                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                                !useMdns ? islandPillActive : islandMuted
+                                              }`}
+                                            >
+                                              IP
+                                            </button>
+                                          </div>
+                                        )}
                                       </div>
                                     )}
                                   </div>
@@ -1261,6 +1304,7 @@ export const Header: React.FC<HeaderProps> = ({
                             { key: 'confettiEnabled', label: 'Confetti', onLabel: 'On', offLabel: 'Off', val: uiPrefs.confettiEnabled },
                             { key: 'soundEnabled', label: 'Alert Vibration', onLabel: 'On', offLabel: 'Off', val: uiPrefs.soundEnabled },
                             { key: 'compactStage', label: 'Drop Zone', onLabel: 'Compact', offLabel: 'Spacious', val: uiPrefs.compactStage },
+                            { key: 'autoClearCompletedTransfers', label: 'Auto-clear tray', onLabel: 'On', offLabel: 'Off', val: uiPrefs.autoClearCompletedTransfers },
                           ] as const
                         ).map((pref) => (
                           <motion.button

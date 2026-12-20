@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { DEFAULT_NETWORK_SETTINGS, normalizeNetworkSettings } = require('./networkSettings');
 
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
@@ -196,6 +197,10 @@ class StateStore {
         allowClipboard: true,
         collisionPolicy: DEFAULT_COLLISION_POLICY,
         requireReceiveReview: false,
+      },
+      networkSettings: {
+        ...DEFAULT_NETWORK_SETTINGS,
+        interfacePatterns: [],
       },
       vaultDestination: null, // Optional custom absolute save directory persisted by host
       approvedDevices: [], // Array of approved device IDs: ['dev_xxx', ...]
@@ -662,6 +667,9 @@ class StateStore {
           this.state.roomSettings.requireReceiveReview = parsed.roomSettings.requireReceiveReview;
         }
       }
+      if (parsed.networkSettings && typeof parsed.networkSettings === 'object') {
+        this.state.networkSettings = normalizeNetworkSettings(parsed.networkSettings);
+      }
       if (typeof parsed.vaultDestination === 'string' && parsed.vaultDestination.trim()) {
         this.state.vaultDestination = parsed.vaultDestination.trim();
       }
@@ -889,6 +897,7 @@ class StateStore {
           : DEFAULT_COLLISION_POLICY,
         requireReceiveReview: Boolean(this.state.roomSettings?.requireReceiveReview),
       },
+      networkSettings: normalizeNetworkSettings(this.state.networkSettings),
       vaultDestination: typeof this.state.vaultDestination === 'string' && this.state.vaultDestination.trim()
         ? this.state.vaultDestination.trim()
         : null,

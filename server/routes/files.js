@@ -17,13 +17,13 @@ const {
 } = require('../lib/uploadPreflight');
 const {
   isSafeVaultPathAsync,
-  realpathNativeAsync,
+  resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
   hasHiddenPathSegment,
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isRestrictedTargetedMeta, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
-const { invalidateShareLinksForPath } = require('../security/shareLinks');
+const { invalidateShareLinksForPath, invalidateShareLinksForPaths } = require('../security/shareLinks');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -36,6 +36,7 @@ const {
   createThumbnailService,
   normalizeThumbnailWidth,
 } = require('../lib/thumbnails');
+const { mapWithConcurrency } = require('../lib/concurrency');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
@@ -60,33 +61,6 @@ const FOLDER_CATALOG_CACHE_TTL_MS = 30 * 1000;
 const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
 
-async function mapWithConcurrency(items, concurrency, worker) {
-  const results = new Array(items.length);
-  if (items.length === 0) return results;
-  const workerCount = Math.min(concurrency, items.length);
-  let nextIndex = 0;
-  const runners = Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const idx = nextIndex;
-      if (idx >= items.length) break;
-      nextIndex = idx + 1;
-      results[idx] = await worker(items[idx], idx);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
-
-async function resolveVaultRealRootAsync(rootDir) {
-  try {
-    return await realpathNativeAsync(rootDir);
-  } catch (err) {
-    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-      return null;
-    }
-    throw err;
-  }
-}
 
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate = value !== undefined ? Number(value) : Number(process.env[envVar]);
@@ -364,11 +338,18 @@ function createFilesRouter(options) {
   }
 
   function handleVaultDestinationChanged(nextDir) {
+    diskSpaceCacheEpoch += 1;
     cachedFreeDiskBytes = null;
     cachedFreeDiskAt = 0;
+    inflightDiskSpacePromise = null;
     invalidateCache(null);
     startVaultWatcher(nextDir);
   }
+
+  let diskSpaceCacheEpoch = 0;
+  let cachedFreeDiskBytes = null;
+  let cachedFreeDiskAt = 0;
+  let inflightDiskSpacePromise = null;
 
   startVaultWatcher(resolveUploadsDir());
   if (storageManager && typeof storageManager.onChange === 'function') {
@@ -376,10 +357,6 @@ function createFilesRouter(options) {
       handleVaultDestinationChanged(nextDir);
     });
   }
-
-  let cachedFreeDiskBytes = null;
-  let cachedFreeDiskAt = 0;
-  let inflightDiskSpacePromise = null;
 
   async function getFreeDiskBytes() {
     const now = Date.now();
@@ -389,20 +366,36 @@ function createFilesRouter(options) {
     if (inflightDiskSpacePromise) {
       return inflightDiskSpacePromise;
     }
-    inflightDiskSpacePromise = (async () => {
+    const epoch = diskSpaceCacheEpoch;
+    const promise = (async () => {
       try {
         const st = await fs.promises.statfs(resolveUploadsDir());
         const freeBytes = Number(st.bavail) * Number(st.bsize);
-        cachedFreeDiskBytes = freeBytes;
-        cachedFreeDiskAt = Date.now();
+        if (epoch === diskSpaceCacheEpoch) {
+          cachedFreeDiskBytes = freeBytes;
+          cachedFreeDiskAt = Date.now();
+        }
         return freeBytes;
       } catch (_) {
         return null;
       } finally {
-        inflightDiskSpacePromise = null;
+        if (inflightDiskSpacePromise === promise) {
+          inflightDiskSpacePromise = null;
+        }
       }
     })();
-    return inflightDiskSpacePromise;
+    inflightDiskSpacePromise = promise;
+    return promise;
+  }
+
+  async function getDiskSpaceInfo() {
+    const freeDiskBytes = await getFreeDiskBytes();
+    if (freeDiskBytes === null) return null;
+    return {
+      freeDiskBytes,
+      minFreeDiskBytes: MIN_FREE_DISK_BYTES,
+      availableUploadBytes: Math.max(0, freeDiskBytes - MIN_FREE_DISK_BYTES),
+    };
   }
 
   async function hasSufficientDiskSpace(requiredBytes = 0) {
@@ -766,6 +759,28 @@ function createFilesRouter(options) {
       const requireReceiveReview = Boolean(state?.roomSettings?.requireReceiveReview);
       const activeDir = path.resolve(resolveUploadsDir());
 
+      const filesList = Array.isArray(body.files) ? body.files : null;
+      let diskSpace = null;
+      if (filesList && filesList.length > 0) {
+        let totalRequestedBytes = 0;
+        for (const fileEntry of filesList) {
+          const rawSize = Number(fileEntry && fileEntry.size);
+          if (Number.isFinite(rawSize) && rawSize > 0) {
+            totalRequestedBytes += rawSize;
+          }
+        }
+        const sufficient = await hasSufficientDiskSpace(totalRequestedBytes);
+        diskSpace = await getDiskSpaceInfo();
+        if (!sufficient) {
+          return res.status(507).json({
+            error: 'Insufficient disk space on host storage',
+            freeDiskBytes: diskSpace ? diskSpace.freeDiskBytes : null,
+            availableUploadBytes: diskSpace ? diskSpace.availableUploadBytes : 0,
+            requiredBytes: totalRequestedBytes,
+          });
+        }
+      }
+
       const result = await uploadPreflightManager.createPreflightSession({
         files: body.files,
         sender: typeof body.sender === 'string' && body.sender.trim() ? body.sender.trim() : 'Unknown Device',
@@ -797,6 +812,10 @@ function createFilesRouter(options) {
         ...(result.timeoutMs ? { timeoutMs: result.timeoutMs } : {}),
         collisionCount: result.collisionCount,
         files: result.files,
+        ...(diskSpace ? {
+          freeDiskBytes: diskSpace.freeDiskBytes,
+          availableUploadBytes: diskSpace.availableUploadBytes,
+        } : {}),
       });
     } catch (err) {
       console.error('Error in /api/upload-preflight:', err);
@@ -973,6 +992,7 @@ function createFilesRouter(options) {
 
     if (expectedSha256s) {
       let checksumFailed = false;
+      const fallbackChecks = [];
       for (let i = 0; i < req.files.length; i++) {
         const file = req.files[i];
         if (!file || !file.path) continue;
@@ -990,11 +1010,32 @@ function createFilesRouter(options) {
           checksumFailed = true;
           break;
         }
-        const actualSha256 = await computeFileSha256(resolvedFilePath);
-        if (actualSha256.toLowerCase() !== expected.toLowerCase()) {
-          checksumFailed = true;
-          break;
+        if (typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(file.sha256)) {
+          if (file.sha256.toLowerCase() !== expected.toLowerCase()) {
+            checksumFailed = true;
+            break;
+          }
+        } else {
+          fallbackChecks.push({
+            resolvedFilePath,
+            fileUploadsRoot,
+            expected: expected.toLowerCase(),
+          });
         }
+      }
+
+      if (!checksumFailed && fallbackChecks.length > 0) {
+        await mapWithConcurrency(fallbackChecks, BATCH_FS_CONCURRENCY, async ({ resolvedFilePath, fileUploadsRoot, expected }) => {
+          if (checksumFailed) return;
+          if (!resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
+            checksumFailed = true;
+            return;
+          }
+          const actualSha256 = await computeFileSha256(resolvedFilePath);
+          if (actualSha256.toLowerCase() !== expected) {
+            checksumFailed = true;
+          }
+        });
       }
 
       if (checksumFailed) {
@@ -1076,6 +1117,7 @@ function createFilesRouter(options) {
       };
     });
 
+    const targetedRelPaths = [];
     for (const item of processedFiles) {
       if (item.skipped) {
         skippedFiles.push(item.record);
@@ -1091,9 +1133,7 @@ function createFilesRouter(options) {
           expiresAt: targetedMeta.expiresAt,
         };
         stateStore.setTargetedFile(relFromUploads, clonedMeta);
-        invalidateShareLinksForPath(relFromUploads, {
-          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-        });
+        targetedRelPaths.push(relFromUploads);
       }
 
       uploadedFiles.push({
@@ -1107,6 +1147,12 @@ function createFilesRouter(options) {
         uploadedAt: Date.now(),
         targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
         collisionAction: fileMeta?.suffixed ? 'auto_suffix' : (fileMeta?.policy || 'none'),
+      });
+    }
+
+    if (targetedRelPaths.length > 0) {
+      invalidateShareLinksForPaths(targetedRelPaths, {
+        caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
       });
     }
 
@@ -3885,9 +3931,6 @@ function createFilesRouter(options) {
     for (const outcome of outcomes) {
       if (outcome.status === 'deleted') {
         deleted.push(outcome.safeName);
-        invalidateShareLinksForPath(outcome.canonicalRelFromUploads, {
-          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-        });
         if (outcome.topFolder) {
           affectedFolders.add(outcome.topFolder);
         }
@@ -3898,6 +3941,9 @@ function createFilesRouter(options) {
     }
 
     if (deletedCanonicalPaths.length > 0) {
+      invalidateShareLinksForPaths(deletedCanonicalPaths, {
+        caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+      });
       if (typeof stateStore.removeTargetedFiles === 'function') {
         stateStore.removeTargetedFiles(deletedCanonicalPaths);
       } else if (stateStore.removeTargetedFile) {
@@ -4281,6 +4327,7 @@ function createFilesRouter(options) {
       cacheControl: 'no-store, no-cache, must-revalidate, private',
     });
 
+  router.getDiskSpaceInfo = getDiskSpaceInfo;
   router.hasSufficientDiskSpace = hasSufficientDiskSpace;
   router.invalidateCache = invalidateCache;
   router.parseTargetedOptions = parseTargetedOptions;

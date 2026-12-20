@@ -7,13 +7,14 @@ const rateLimit = require('express-rate-limit');
 const {
   isSafeVaultPath,
   isSafeVaultPathAsync,
-  realpathNativeAsync,
+  resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
   resolveUploadTarget,
   getCachedUploadPaths,
   hasHiddenPathSegment,
 } = require('../lib/uploadPaths');
 const { collectArchiveEntriesAsync } = require('../lib/fastZip');
+const { mapWithConcurrency } = require('../lib/concurrency');
 const {
   isHostRequest,
   getNormalizedRemoteAddress,
@@ -55,30 +56,6 @@ const SHARE_BUNDLE_FS_CONCURRENCY = 16;
 const shareUploadContextMap = new WeakMap();
 const shareUploadFileTargetMap = new WeakMap();
 
-async function mapWithConcurrency(items, concurrency, worker) {
-  const results = new Array(items.length);
-  if (items.length === 0) return results;
-  const workerCount = Math.min(concurrency, items.length);
-  let nextIndex = 0;
-  const runners = Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const idx = nextIndex;
-      if (idx >= items.length) break;
-      nextIndex = idx + 1;
-      results[idx] = await worker(items[idx], idx);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
-
-async function resolveVaultRealRootAsync(rootDir) {
-  try {
-    return await realpathNativeAsync(rootDir);
-  } catch {
-    return null;
-  }
-}
 
 function formatBytesCompact(bytes) {
   const num = Number(bytes) || 0;
@@ -1524,7 +1501,10 @@ function createShareLinksPublicRouter({
 
   // Public guest request-status polling endpoint
   router.get('/:token/request-status/:requestId', async (req, res) => {
-    const guarded = await guardPublicShareRequest(req, res, { requirePin: true });
+    const guarded = await guardPublicShareRequest(req, res, {
+      checkLiveTarget: false,
+      requirePin: true,
+    });
     if (!guarded) return;
     const { link, clientIp } = guarded;
 

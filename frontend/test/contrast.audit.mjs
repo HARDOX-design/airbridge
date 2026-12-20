@@ -101,6 +101,12 @@ function ContrastHarness() {
       { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
       React.createElement(IncomingTransferModal, {
         session: MOCK_INCOMING_SESSION,
+        onPreview: async () => ({
+          ok: true,
+          destinationDisplay: MOCK_INCOMING_SESSION.defaultDestinationDisplay,
+          collisionCount: MOCK_INCOMING_SESSION.collisionCount,
+          files: MOCK_INCOMING_SESSION.files,
+        }),
         onRespond: async () => ({ ok: true }),
       })
     );

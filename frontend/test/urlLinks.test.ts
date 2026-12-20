@@ -125,6 +125,64 @@ describe('urlLinks utilities', () => {
       });
     });
 
+    it('returns the first URL from multi-URL inputs without scanning to later links', () => {
+      assert.deepEqual(
+        extractFirstSafeUrl(
+          'Primary: https://first.example.com/a?x=1 Secondary: https://second.example.org/b Tertiary: www.third.io',
+        ),
+        {
+          text: 'https://first.example.com/a?x=1',
+          href: 'https://first.example.com/a?x=1',
+        },
+      );
+    });
+
+    it('strips wrappers and trailing punctuation while preserving balanced parentheses', () => {
+      assert.deepEqual(
+        extractFirstSafeUrl('See (https://en.wikipedia.org/wiki/Air_(band)), and [https://example.com/a].'),
+        {
+          text: 'https://en.wikipedia.org/wiki/Air_(band)',
+          href: 'https://en.wikipedia.org/wiki/Air_(band)',
+        },
+      );
+
+      assert.deepEqual(
+        extractFirstSafeUrl('Quoted "<example.com:8080/api>"! Then https://fallback.dev'),
+        {
+          text: 'example.com:8080/api',
+          href: 'https://example.com:8080/api',
+        },
+      );
+    });
+
+    it('skips unsafe schemes, emails, and malformed prefixes before returning a later safe URL', () => {
+      assert.deepEqual(
+        extractFirstSafeUrl(
+          'javascript:alert(1) data:text/html,<b>x</b> file:///etc/passwd mailto:a@b.com user@example.com https:// www. http://192.168.1.42:5050/?ticket=abc',
+        ),
+        {
+          text: 'http://192.168.1.42:5050/?ticket=abc',
+          href: 'http://192.168.1.42:5050/?ticket=abc',
+        },
+      );
+    });
+
+    it('matches the first link segment produced by tokenizeTextWithLinks', () => {
+      const samples = [
+        '',
+        'plain text only',
+        'javascript:alert(1) ftp://files.example.com/pub',
+        'Visit (www.example.org/guide)! Or https://second.example.com',
+        'Docs at docs.airbridge.dev/setup:8080 and example.com:8080/api',
+      ];
+
+      for (const sample of samples) {
+        const firstLink = tokenizeTextWithLinks(sample).find((segment) => segment.type === 'link');
+        const expected = firstLink ? { text: firstLink.text, href: firstLink.href } : null;
+        assert.deepEqual(extractFirstSafeUrl(sample), expected);
+      }
+    });
+
     it('returns null when no safe URL is present', () => {
       assert.equal(extractFirstSafeUrl('javascript:alert(1) data:text/plain,hi file:///tmp/a'), null);
       assert.equal(extractFirstSafeUrl('just plain text'), null);

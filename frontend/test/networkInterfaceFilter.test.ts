@@ -1,0 +1,90 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  evaluateAdapterPreview,
+  formatRestartSummary,
+  isPortRestartRequired,
+  isValidInterfacePattern,
+  isValidNetworkPort,
+  matchWildcard,
+  validateNetworkSettingsDraft,
+} from '../src/utils/networkInterfaceFilter.ts';
+
+const ADAPTERS = [
+  { interface: 'en0', address: '192.168.1.42', isWifi: true, isVirtual: false },
+  { interface: 'eth0', address: '10.0.0.15', isEthernet: true, isVirtual: false },
+  { interface: 'docker0', address: '172.17.0.1', isVirtual: true },
+  { interface: 'utun3', address: '100.64.0.8', isVirtual: true, isVpn: true },
+];
+
+describe('networkInterfaceFilter', () => {
+  it('matches wildcards and adapter names case-insensitively', () => {
+    assert.equal(matchWildcard('172.17.0.1', '172.17.*'), true);
+    assert.equal(matchWildcard('172.18.0.1', '172.17.*'), false);
+    assert.equal(matchWildcard('docker0', 'DOCKER*'), true);
+    assert.equal(matchWildcard('utun3', 'utun3'), true);
+  });
+
+  it('validates ports and interface patterns', () => {
+    assert.equal(isValidNetworkPort('5055'), true);
+    assert.equal(isValidNetworkPort(1024), true);
+    assert.equal(isValidNetworkPort(65535), true);
+    assert.equal(isValidNetworkPort(80), false);
+    assert.equal(isValidNetworkPort(''), false);
+
+    assert.equal(isValidInterfacePattern('172.17.*'), true);
+    assert.equal(isValidInterfacePattern('utun3'), true);
+    assert.equal(isValidInterfacePattern('**'), false);
+    assert.equal(isValidInterfacePattern('172.17.[0-9]+'), false);
+
+    const samePort = validateNetworkSettingsDraft({
+      httpPort: '5055',
+      httpsEnabled: true,
+      httpsPort: '5055',
+      interfaceFilterMode: 'none',
+      interfacePatterns: [],
+    });
+    assert.equal(samePort.ok, false);
+
+    const valid = validateNetworkSettingsDraft({
+      httpPort: '5055',
+      httpsEnabled: false,
+      httpsPort: '5443',
+      interfaceFilterMode: 'blocklist',
+      interfacePatterns: ['172.17.*', 'utun3'],
+    });
+    assert.equal(valid.ok, true);
+  });
+
+  it('evaluates blocklist and allowlist live previews with all-ignored fallback', () => {
+    const blocked = evaluateAdapterPreview(ADAPTERS, 'blocklist', ['172.17.*', 'utun3']);
+    assert.equal(blocked.primaryIp, '192.168.1.42');
+    assert.equal(blocked.allIgnored, false);
+    assert.equal(blocked.adapters.find((a) => a.interface === 'en0')?.isPrimary, true);
+    assert.equal(blocked.adapters.find((a) => a.interface === 'docker0')?.ignored, true);
+    assert.equal(blocked.adapters.find((a) => a.interface === 'utun3')?.ignored, true);
+
+    const allowed = evaluateAdapterPreview(ADAPTERS, 'allowlist', ['eth0']);
+    assert.equal(allowed.primaryIp, '10.0.0.15');
+    assert.equal(allowed.allIgnored, false);
+    assert.equal(allowed.adapters.find((a) => a.interface === 'eth0')?.isPrimary, true);
+    assert.equal(allowed.adapters.find((a) => a.interface === 'en0')?.ignored, true);
+
+    const allExcluded = evaluateAdapterPreview(ADAPTERS, 'allowlist', ['198.51.100.*']);
+    assert.equal(allExcluded.allIgnored, true);
+    assert.equal(allExcluded.primaryIp, '192.168.1.42');
+  });
+
+  it('detects restart requirements and formats restart summary with active and pending ports', () => {
+    const runtime = { httpPort: 5050, httpsPort: 5443, httpsEnabled: true };
+    assert.equal(isPortRestartRequired({ httpPort: 5050, httpsEnabled: true, httpsPort: 5443 }, runtime), false);
+    assert.equal(isPortRestartRequired({ httpPort: 5055, httpsEnabled: true, httpsPort: 5443 }, runtime), true);
+    assert.equal(isPortRestartRequired({ httpPort: 5050, httpsEnabled: false, httpsPort: 5443 }, runtime), true);
+
+    const msg = formatRestartSummary({ httpPort: 5055, httpsEnabled: false, httpsPort: 5443 }, runtime, '192.168.1.42');
+    assert.match(msg, /HTTP 5050/);
+    assert.match(msg, /HTTP 5055/);
+    assert.match(msg, /http:\/\/192\.168\.1\.42:5055/);
+    assert.match(msg, /HTTPS disabled/);
+  });
+});

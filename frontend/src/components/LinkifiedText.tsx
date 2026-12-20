@@ -1,17 +1,21 @@
-import React from 'react';
-import { tokenizeTextWithLinks } from '../utils/urlLinks';
+import React, { useMemo } from 'react';
+import { tokenizeTextWithLinks, type TextSegment } from '../utils/urlLinks';
 
 interface LinkifiedTextProps {
   text: string;
   linkClassName?: string;
+  segments?: TextSegment[];
 }
 
-export const LinkifiedText: React.FC<LinkifiedTextProps> = ({ text, linkClassName }) => {
-  const segments = tokenizeTextWithLinks(text);
+export const LinkifiedText: React.FC<LinkifiedTextProps> = React.memo(({ text, linkClassName, segments }) => {
+  const resolvedSegments = useMemo(
+    () => segments ?? tokenizeTextWithLinks(text),
+    [segments, text],
+  );
 
   return (
     <>
-      {segments.map((segment, index) =>
+      {resolvedSegments.map((segment, index) =>
         segment.type === 'link' ? (
           <a
             key={index}
@@ -28,4 +32,6 @@ export const LinkifiedText: React.FC<LinkifiedTextProps> = ({ text, linkClassNam
       )}
     </>
   );
-};
+});
+
+LinkifiedText.displayName = 'LinkifiedText';

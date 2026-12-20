@@ -45,6 +45,8 @@ import {
 } from './hooks/useShareLinks';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useStagingQueue } from './hooks/useStagingQueue';
+import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQueue';
+import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import {
@@ -79,6 +81,7 @@ const RoomDashboardContent: React.FC = () => {
           soundEnabled: parsed.soundEnabled !== false,
           compactStage: Boolean(parsed.compactStage),
           desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
+          autoClearCompletedTransfers: Boolean(parsed.autoClearCompletedTransfers),
         };
       }
     } catch {}
@@ -88,6 +91,7 @@ const RoomDashboardContent: React.FC = () => {
       soundEnabled: true,
       compactStage: false,
       desktopNotificationsEnabled: false,
+      autoClearCompletedTransfers: false,
     };
   });
 
@@ -112,6 +116,7 @@ const RoomDashboardContent: React.FC = () => {
     deviceName,
     updateDeviceName,
     serverInfo,
+    refreshInfo,
     roomSettings,
     roomFullInfo,
     updateRoomSettings,
@@ -453,6 +458,7 @@ const RoomDashboardContent: React.FC = () => {
     }
 
     const { addedCount, duplicateCount } = stageFiles(shareable);
+    void refreshInfo();
     const switchedFromOtherTab = activeTabRef.current !== 'files';
     if (switchedFromOtherTab) {
       handleTabChange('files');
@@ -481,7 +487,7 @@ const RoomDashboardContent: React.FC = () => {
         'info',
       );
     }
-  }, [isOfficeLocked, serverInfo?.isHost, roomSettings.allowUploads, stageFiles, handleTabChange, showToast]);
+  }, [isOfficeLocked, serverInfo?.isHost, roomSettings.allowUploads, stageFiles, refreshInfo, handleTabChange, showToast]);
 
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
@@ -697,6 +703,16 @@ const RoomDashboardContent: React.FC = () => {
     }
     if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
       showToast('File uploads are disabled by the room host', 'error');
+      return;
+    }
+
+    const { totalBytes } = summarizeStagedItems(stagedItems);
+    const capacity = evaluateStagingCapacity(totalBytes, serverInfo?.availableUploadBytes);
+    if (capacity.isOverCapacity) {
+      showToast(
+        `Not enough space on host. Remove ${formatByteCount(capacity.shortfallBytes)} or free disk space before sending.`,
+        'error',
+      );
       return;
     }
 
@@ -1565,6 +1581,7 @@ const RoomDashboardContent: React.FC = () => {
       {/* Collapsible Dockable Transfer Queue Tray */}
       <TransferTray
         showToast={showToast}
+        autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
         onUnlockEncryptedDownload={(target) => {
           setActiveTab('files');
           setDecryptTarget({ ...target });

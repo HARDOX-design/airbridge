@@ -2,6 +2,7 @@ import { getAuthHeaders } from './device.ts';
 import { serverOrigin, serverUrl } from './serverUrl.ts';
 
 export type PairingProtocol = 'http' | 'https';
+export type PairingAddressMode = 'mdns' | 'ip';
 
 export interface PairingNetworkIp {
   interface: string;
@@ -18,6 +19,16 @@ export interface PairingServerInfo {
   allIps?: PairingNetworkIp[];
   port: number;
   httpsPort?: number | null;
+  localHostname?: string;
+  mdnsUrl?: string;
+  mdnsHttpsUrl?: string;
+  mdnsActive?: boolean;
+}
+
+export function resolveDefaultAddressMode(
+  serverInfo: PairingServerInfo | null | undefined
+): PairingAddressMode {
+  return serverInfo?.mdnsActive && serverInfo?.localHostname ? 'mdns' : 'ip';
 }
 
 export async function mintJoinTicket(signal?: AbortSignal): Promise<string> {
@@ -51,16 +62,29 @@ export function buildPairingBaseUrl(
   options: {
     selectedIp?: string;
     protocol?: PairingProtocol;
+    addressMode?: PairingAddressMode;
     fallbackOrigin?: string;
   } = {}
 ): string {
-  const { selectedIp, protocol = 'http', fallbackOrigin } = options;
-  const activeIp = resolveActiveIp(serverInfo, selectedIp);
-  if (serverInfo && activeIp) {
+  const { selectedIp, protocol = 'http', addressMode, fallbackOrigin } = options;
+  if (serverInfo) {
     const useHttps = protocol === 'https' && Boolean(serverInfo.httpsPort);
-    return useHttps
-      ? `https://${activeIp}:${serverInfo.httpsPort}`
-      : `http://${activeIp}:${serverInfo.port}`;
+    const effectiveMode: PairingAddressMode = addressMode ?? resolveDefaultAddressMode(serverInfo);
+    const localHostname = serverInfo.localHostname?.trim() || '';
+
+    if (effectiveMode === 'mdns' && localHostname) {
+      if (useHttps) {
+        return serverInfo.mdnsHttpsUrl || `https://${localHostname}:${serverInfo.httpsPort}`;
+      }
+      return serverInfo.mdnsUrl || `http://${localHostname}:${serverInfo.port}`;
+    }
+
+    const activeIp = resolveActiveIp(serverInfo, selectedIp);
+    if (activeIp) {
+      return useHttps
+        ? `https://${activeIp}:${serverInfo.httpsPort}`
+        : `http://${activeIp}:${serverInfo.port}`;
+    }
   }
   if (fallbackOrigin !== undefined) {
     return fallbackOrigin;

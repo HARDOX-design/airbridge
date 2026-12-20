@@ -1,16 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Download,
   ExternalLink,
+  FolderUp,
   Loader2,
   Lock,
   Pause,
@@ -18,12 +20,18 @@ import {
   RotateCcw,
   Share2,
   Slash,
+  Upload,
   X,
 } from 'lucide-react';
 import { useTransferManager } from '../hooks/useTransferManager';
-import type { TransferEncryptedSource, TransferJob } from '../utils/transferManager';
+import type {
+  TransferEncryptedSource,
+  TransferFileEntry,
+  TransferJob,
+} from '../utils/transferManager';
 import { isMobileDevice } from '../utils/download';
 import { formatByteCount, formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { createAutoClearTimerController, type AutoClearTimerController } from '../utils/autoClearTransfers';
 
 function getStatusBadge(job: TransferJob): {
   label: string;
@@ -85,11 +93,13 @@ function getStatusBadge(job: TransferJob): {
 interface TransferTrayProps {
   onUnlockEncryptedDownload?: (target: TransferEncryptedSource) => void;
   showToast?: (msg: string) => void;
+  autoClearCompletedTransfers?: boolean;
 }
 
 export const TransferTray: React.FC<TransferTrayProps> = ({
   onUnlockEncryptedDownload,
   showToast,
+  autoClearCompletedTransfers = false,
 }) => {
   const {
     jobs,
@@ -101,12 +111,35 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
     resumeTransfer,
     cancelTransfer,
     retryTransfer,
+    retryTransferFile,
+    skipTransferFile,
     redownloadTransfer,
     dismissTransfer,
     clearCompleted,
   } = useTransferManager();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
+  const autoClearRef = useRef<AutoClearTimerController | null>(null);
+  const dismissTransferRef = useRef(dismissTransfer);
+  useEffect(() => {
+    dismissTransferRef.current = dismissTransfer;
+  }, [dismissTransfer]);
+
+  useEffect(() => {
+    const controller = createAutoClearTimerController((jobId) => {
+      dismissTransferRef.current(jobId);
+    });
+    autoClearRef.current = controller;
+    return () => {
+      controller.clearAll();
+      autoClearRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    autoClearRef.current?.sync(jobs, autoClearCompletedTransfers);
+  }, [jobs, autoClearCompletedTransfers]);
 
   if (jobs.length === 0) return null;
 
@@ -158,7 +191,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
     <aside
       aria-label="Transfer queue"
       data-testid="transfer-tray"
-      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:right-4 md:w-[23rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:right-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
     >
       <div
         className="rounded-2xl shadow-2xl overflow-hidden backdrop-blur-xl transition-colors"
@@ -240,13 +273,21 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
               className="overflow-hidden"
             >
               <ul
-                className="max-h-52 md:max-h-80 overflow-y-auto divide-y"
+                className="max-h-[60vh] md:max-h-[30rem] overflow-y-auto divide-y"
                 style={{ borderColor: 'var(--border)' }}
               >
                 {jobs.map((job) => {
                   const badge = getStatusBadge(job);
                   const isRunning = job.status === 'active' || job.status === 'queued';
                   const isPaused = job.status === 'paused';
+                  const hasPerFileDrawer =
+                    job.kind === 'upload' &&
+                    (job.totalFiles ?? 0) > 1 &&
+                    Boolean(job.files && job.files.length > 0);
+                  const hasFileFailures = job.status === 'partial' || job.status === 'failed';
+                  const isJobExpanded =
+                    hasPerFileDrawer && (expandedOverrides[job.id] ?? hasFileFailures);
+                  const drawerId = `transfer-files-${job.id}`;
                   const isResumableInterrupted =
                     job.kind === 'upload' &&
                     Boolean(job.canPause) &&
@@ -268,7 +309,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                       key={job.id}
                       data-testid="transfer-tray-item"
                       data-transfer-status={job.status}
-                      className="px-3.5 py-2.5 space-y-1.5"
+                      className="px-3.5 py-2.5 space-y-2"
                       style={{ borderColor: 'var(--border)' }}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -292,7 +333,11 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                             {job.status === 'failed' ? (
                               <AlertCircle className="w-3.5 h-3.5" />
                             ) : job.status === 'partial' ? (
-                              <AlertTriangle className="w-3.5 h-3.5" />
+                              hasPerFileDrawer ? (
+                                <FolderUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                              )
                             ) : job.status === 'paused' ? (
                               <Pause className="w-3.5 h-3.5" />
                             ) : job.status === 'cancelled' ? (
@@ -300,7 +345,11 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                             ) : job.status === 'started_native' ? (
                               <ExternalLink className="w-3.5 h-3.5" />
                             ) : job.kind === 'upload' ? (
-                              <ArrowUp className="w-3.5 h-3.5" />
+                              hasPerFileDrawer ? (
+                                <FolderUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              )
                             ) : (
                               <ArrowDown className="w-3.5 h-3.5" />
                             )}
@@ -321,6 +370,33 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               >
                                 {badge.label}
                               </span>
+                              {hasPerFileDrawer && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedOverrides((prev) => ({
+                                      ...prev,
+                                      [job.id]: !isJobExpanded,
+                                    }))
+                                  }
+                                  aria-expanded={isJobExpanded}
+                                  aria-controls={drawerId}
+                                  aria-label={
+                                    isJobExpanded
+                                      ? `Collapse file details for ${job.label}`
+                                      : `Expand file details for ${job.label}`
+                                  }
+                                  data-testid="transfer-job-toggle"
+                                  className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  {isJobExpanded ? (
+                                    <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                                  )}
+                                </button>
+                              )}
                             </div>
 
                             {/* Secondary metadata line */}
@@ -382,8 +458,14 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
 
                             {job.status === 'completed' && job.kind === 'upload' && (
                               <p className="text-[11px] mt-0.5 font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                                {job.durationMs ? `in ${formatDurationMs(job.durationMs)}` : 'Done'}
-                                {job.avgSpeedMBs && job.avgSpeedMBs > 0 ? ` · ${job.avgSpeedMBs} MB/s` : ''}
+                                {job.skippedCount && job.skippedCount > 0
+                                  ? `${job.uploadedCount ?? 0} uploaded · ${job.skippedCount} skipped`
+                                  : job.durationMs
+                                    ? `in ${formatDurationMs(job.durationMs)}`
+                                    : 'Done'}
+                                {!job.skippedCount && job.avgSpeedMBs && job.avgSpeedMBs > 0
+                                  ? ` · ${job.avgSpeedMBs} MB/s`
+                                  : ''}
                               </p>
                             )}
 
@@ -394,19 +476,36 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               </p>
                             )}
 
-                            {(job.status === 'failed' || job.status === 'partial') && job.error && (
+                            {hasPerFileDrawer && (job.status === 'failed' || job.status === 'partial') && (
                               <p
-                                className="text-[11px] mt-0.5 leading-snug break-words"
-                                style={{
-                                  color:
-                                    job.status === 'failed'
-                                      ? 'var(--status-danger-text)'
-                                      : 'var(--status-warning-text)',
-                                }}
+                                className="text-[11px] mt-0.5 font-mono tabular-nums truncate"
+                                style={{ color: 'var(--text-tertiary)' }}
                               >
-                                {job.error}
+                                {job.uploadedCount ?? 0} of {job.totalFiles} uploaded
+                                {job.skippedCount && job.skippedCount > 0
+                                  ? ` · ${job.skippedCount} skipped`
+                                  : ''}
+                                {job.totalBytes && job.totalBytes > 0
+                                  ? ` · ${formatByteCount(job.totalBytes)}`
+                                  : ''}
                               </p>
                             )}
+
+                            {(job.status === 'failed' || job.status === 'partial') &&
+                              job.error &&
+                              !isJobExpanded && (
+                                <p
+                                  className="text-[11px] mt-0.5 leading-snug break-words"
+                                  style={{
+                                    color:
+                                      job.status === 'failed'
+                                        ? 'var(--status-danger-text)'
+                                        : 'var(--status-warning-text)',
+                                  }}
+                                >
+                                  {job.error}
+                                </p>
+                              )}
                           </div>
                         </div>
 
@@ -565,6 +664,224 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                           />
                         </div>
                       )}
+
+                      {/* Expandable per-file drawer for multi-file upload jobs */}
+                      <AnimatePresence initial={false}>
+                        {hasPerFileDrawer && isJobExpanded && job.files && (
+                          <motion.div
+                            initial={{ height: 0, opacity: 0 }}
+                            animate={{ height: 'auto', opacity: 1 }}
+                            exit={{ height: 0, opacity: 0 }}
+                            transition={{ duration: 0.16, ease: 'easeOut' }}
+                            className="overflow-hidden"
+                          >
+                            <div
+                              id={drawerId}
+                              role="region"
+                              aria-label={`Files in ${job.label}`}
+                              tabIndex={0}
+                              data-testid="transfer-file-drawer"
+                              className="max-h-52 md:max-h-60 overflow-y-auto rounded-xl border"
+                              style={{
+                                background: 'var(--surface-alt)',
+                                borderColor: 'var(--border)',
+                              }}
+                            >
+                              <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                                {job.files.map((file: TransferFileEntry) => {
+                                  const displayName = file.relativePath || file.name;
+                                  const isFileActive =
+                                    file.status === 'uploading' || file.status === 'encrypting';
+                                  return (
+                                    <li
+                                      key={file.fileKey}
+                                      data-testid="transfer-file-row"
+                                      data-file-status={file.status}
+                                      className="px-3 py-2 flex flex-col gap-1.5"
+                                      style={{ borderColor: 'var(--border)' }}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          {file.status === 'completed' ? (
+                                            <Check
+                                              className="w-3.5 h-3.5 shrink-0"
+                                              style={{ color: 'var(--status-success-text)' }}
+                                              aria-hidden="true"
+                                            />
+                                          ) : file.status === 'uploading' ? (
+                                            <Upload
+                                              className="w-3.5 h-3.5 shrink-0"
+                                              style={{ color: 'var(--accent)' }}
+                                              aria-hidden="true"
+                                            />
+                                          ) : file.status === 'encrypting' ? (
+                                            <Lock
+                                              className="w-3.5 h-3.5 shrink-0"
+                                              style={{ color: 'var(--accent-purple-text)' }}
+                                              aria-hidden="true"
+                                            />
+                                          ) : file.status === 'failed' ? (
+                                            <AlertCircle
+                                              className="w-3.5 h-3.5 shrink-0"
+                                              style={{ color: 'var(--status-danger-text)' }}
+                                              aria-hidden="true"
+                                            />
+                                          ) : file.status === 'skipped' ? (
+                                            <Slash
+                                              className="w-3.5 h-3.5 shrink-0"
+                                              style={{ color: 'var(--text-tertiary)' }}
+                                              aria-hidden="true"
+                                            />
+                                          ) : (
+                                            <Clock
+                                              className="w-3.5 h-3.5 shrink-0"
+                                              style={{ color: 'var(--text-tertiary)' }}
+                                              aria-hidden="true"
+                                            />
+                                          )}
+                                          <span
+                                            className="text-xs font-medium truncate"
+                                            style={{
+                                              color:
+                                                file.status === 'skipped'
+                                                  ? 'var(--text-tertiary)'
+                                                  : 'var(--text-primary)',
+                                            }}
+                                            title={displayName}
+                                          >
+                                            {displayName}
+                                          </span>
+                                          <span
+                                            className="font-mono tabular-nums text-[11px] shrink-0"
+                                            style={{ color: 'var(--text-tertiary)' }}
+                                          >
+                                            {formatByteCount(file.size)}
+                                          </span>
+                                        </div>
+
+                                        {file.status === 'completed' ? (
+                                          <span
+                                            className="text-[11px] font-medium shrink-0"
+                                            style={{ color: 'var(--status-success-text)' }}
+                                          >
+                                            Uploaded
+                                          </span>
+                                        ) : file.status === 'uploading' ? (
+                                          <span
+                                            className="font-mono tabular-nums text-[11px] font-medium shrink-0"
+                                            style={{ color: 'var(--accent)' }}
+                                          >
+                                            {Math.round(file.percent)}%
+                                          </span>
+                                        ) : file.status === 'encrypting' ? (
+                                          <span
+                                            className="text-[11px] font-medium shrink-0"
+                                            style={{ color: 'var(--accent-purple-text)' }}
+                                          >
+                                            Encrypting
+                                          </span>
+                                        ) : file.status === 'failed' ? (
+                                          <span
+                                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
+                                            style={{
+                                              background: 'rgba(244, 63, 94, 0.12)',
+                                              color: 'var(--status-danger-text)',
+                                              border: '1px solid rgba(244, 63, 94, 0.22)',
+                                            }}
+                                          >
+                                            Failed
+                                          </span>
+                                        ) : file.status === 'skipped' ? (
+                                          <span
+                                            className="text-[11px] font-medium shrink-0"
+                                            style={{ color: 'var(--text-tertiary)' }}
+                                          >
+                                            Skipped
+                                          </span>
+                                        ) : (
+                                          <span
+                                            className="text-[11px] font-medium shrink-0"
+                                            style={{ color: 'var(--text-tertiary)' }}
+                                          >
+                                            Queued
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {isFileActive && (
+                                        <div
+                                          role="progressbar"
+                                          aria-valuemin={0}
+                                          aria-valuemax={100}
+                                          aria-valuenow={Math.round(Math.min(100, Math.max(0, file.percent)))}
+                                          aria-label={`${
+                                            file.status === 'encrypting' ? 'Encrypting' : 'Uploading'
+                                          } ${displayName}`}
+                                          className="w-full h-1 rounded-full overflow-hidden"
+                                          style={{ background: 'var(--border)' }}
+                                        >
+                                          <div
+                                            className="h-full rounded-full transition-[width] duration-150"
+                                            style={{
+                                              width: `${Math.min(100, Math.max(4, file.percent))}%`,
+                                              background:
+                                                file.status === 'encrypting'
+                                                  ? 'var(--accent-purple-text)'
+                                                  : 'var(--accent)',
+                                            }}
+                                          />
+                                        </div>
+                                      )}
+
+                                      {file.status === 'failed' && (
+                                        <div className="flex items-start justify-between gap-2 pl-5">
+                                          <p
+                                            className="text-[11px] leading-snug break-words min-w-0 flex-1"
+                                            style={{ color: 'var(--status-danger-text)' }}
+                                          >
+                                            {file.error || 'Upload failed'}
+                                          </p>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            {file.canRetry && (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => retryTransferFile(job.id, file.fileKey)}
+                                                  aria-label={`Retry ${displayName}`}
+                                                  className="text-[11px] font-semibold underline underline-offset-2 rounded px-1 py-0.5 transition-colors hover:opacity-80"
+                                                  style={{ color: 'var(--text-primary)' }}
+                                                >
+                                                  Retry
+                                                </button>
+                                                <span
+                                                  className="text-[10px]"
+                                                  style={{ color: 'var(--text-tertiary)' }}
+                                                  aria-hidden="true"
+                                                >
+                                                  ·
+                                                </span>
+                                              </>
+                                            )}
+                                            <button
+                                              type="button"
+                                              onClick={() => skipTransferFile(job.id, file.fileKey)}
+                                              aria-label={`Skip ${displayName}`}
+                                              className="text-[11px] font-medium rounded px-1 py-0.5 transition-colors hover:underline"
+                                              style={{ color: 'var(--text-secondary)' }}
+                                            >
+                                              Skip
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </li>
                   );
                 })}
