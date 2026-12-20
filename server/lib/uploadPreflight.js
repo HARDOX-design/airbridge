@@ -8,7 +8,7 @@ const {
 const {
   resolveUploadTarget,
   hasHiddenPathSegment,
-  realpathNativeAsync,
+  resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
   validateFilenameSegment,
 } = require('./uploadPaths');
@@ -41,17 +41,6 @@ async function mapWithConcurrency(items, concurrency, worker) {
   });
   await Promise.all(runners);
   return results;
-}
-
-async function resolveVaultRealRootAsync(rootDir) {
-  try {
-    return await realpathNativeAsync(rootDir);
-  } catch (err) {
-    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-      return null;
-    }
-    throw err;
-  }
 }
 
 function resolvePositiveTimeout(optionVal, envName, fallback) {

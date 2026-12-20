@@ -7,7 +7,7 @@ const rateLimit = require('express-rate-limit');
 const {
   isSafeVaultPath,
   isSafeVaultPathAsync,
-  realpathNativeAsync,
+  resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
   resolveUploadTarget,
   getCachedUploadPaths,
@@ -70,14 +70,6 @@ async function mapWithConcurrency(items, concurrency, worker) {
   });
   await Promise.all(runners);
   return results;
-}
-
-async function resolveVaultRealRootAsync(rootDir) {
-  try {
-    return await realpathNativeAsync(rootDir);
-  } catch {
-    return null;
-  }
 }
 
 function formatBytesCompact(bytes) {

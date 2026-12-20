@@ -99,6 +99,17 @@ function isMissingPathError(err) {
   return Boolean(err && (err.code === 'ENOENT' || err.code === 'ENOTDIR'));
 }
 
+async function resolveVaultRealRootAsync(rootDir, fsImpl = fs) {
+  try {
+    return await realpathNativeAsync(rootDir, fsImpl);
+  } catch (err) {
+    if (isMissingPathError(err)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 /**
  * Resolves a vault path to its canonical on-disk casing using fs.realpathSync.native
  * after verifying vault containment and rejecting symbolic links via isSafeVaultPath.
@@ -551,6 +562,7 @@ module.exports = {
   isSafeVaultPath,
   isSafeVaultPathAsync,
   realpathNativeAsync,
+  resolveVaultRealRootAsync,
   canonicalizeVaultPath,
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
