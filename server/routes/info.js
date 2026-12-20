@@ -17,6 +17,7 @@ const {
   getHostAddresses,
 } = require('../middleware/auth');
 const { getLocalCertInfo } = require('../security');
+const { getLocalHostname } = require('../lib/mdnsResponder');
 
 function normalizePort(value, fallback = null) {
   const num = Number(value);
@@ -38,6 +39,10 @@ function buildFirewallCommands(httpPort, httpsPort) {
         ? `lsof -nP -iTCP:${safeHttp},${safeHttps} -sTCP:LISTEN`
         : `lsof -nP -iTCP:${safeHttp} -sTCP:LISTEN`,
     },
+    {
+      label: 'Verify mDNS (.local discovery) on UDP port 5353',
+      command: 'lsof -nP -iUDP:5353',
+    },
   ];
 
   const windows = [
@@ -52,23 +57,27 @@ function buildFirewallCommands(httpPort, httpsPort) {
       command: `New-NetFirewallRule -DisplayName "AirBridge HTTPS (${safeHttps})" -Direction Inbound -Protocol TCP -LocalPort ${safeHttps} -Action Allow`,
     });
   }
+  windows.push({
+    label: 'Allow inbound mDNS (.local discovery) UDP port 5353 (PowerShell Admin)',
+    command: 'New-NetFirewallRule -DisplayName "AirBridge mDNS (5353)" -Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow',
+  });
 
   const linux = [
     {
       label: safeHttps
-        ? `Allow ports ${safeHttp} and ${safeHttps} with UFW`
-        : `Allow port ${safeHttp} with UFW`,
+        ? `Allow ports ${safeHttp}, ${safeHttps}, and mDNS (5353/udp) with UFW`
+        : `Allow port ${safeHttp} and mDNS (5353/udp) with UFW`,
       command: safeHttps
-        ? `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP" && sudo ufw allow ${safeHttps}/tcp comment "AirBridge HTTPS"`
-        : `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP"`,
+        ? `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP" && sudo ufw allow ${safeHttps}/tcp comment "AirBridge HTTPS" && sudo ufw allow 5353/udp comment "AirBridge mDNS"`
+        : `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP" && sudo ufw allow 5353/udp comment "AirBridge mDNS"`,
     },
     {
       label: safeHttps
-        ? `Allow ports ${safeHttp} and ${safeHttps} with firewalld`
-        : `Allow port ${safeHttp} with firewalld`,
+        ? `Allow ports ${safeHttp}, ${safeHttps}, and mDNS (5353/udp) with firewalld`
+        : `Allow port ${safeHttp} and mDNS (5353/udp) with firewalld`,
       command: safeHttps
-        ? `sudo firewall-cmd --add-port=${safeHttp}/tcp --add-port=${safeHttps}/tcp --permanent && sudo firewall-cmd --reload`
-        : `sudo firewall-cmd --add-port=${safeHttp}/tcp --permanent && sudo firewall-cmd --reload`,
+        ? `sudo firewall-cmd --add-port=${safeHttp}/tcp --add-port=${safeHttps}/tcp --add-port=5353/udp --permanent && sudo firewall-cmd --reload`
+        : `sudo firewall-cmd --add-port=${safeHttp}/tcp --add-port=5353/udp --permanent && sudo firewall-cmd --reload`,
     },
   ];
 
@@ -83,6 +92,7 @@ function createInfoRouter(options) {
     getHttpPort,
     getHttpsPort,
     getCertInfo,
+    getMdnsInfo,
     getSanitizedHostname,
     isWindows,
     isMac,
@@ -93,6 +103,7 @@ function createInfoRouter(options) {
     maxWsClients,
     stateStore,
     getHostBattery,
+    getDiskSpaceInfo,
   } = options;
 
   const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
@@ -107,7 +118,7 @@ function createInfoRouter(options) {
     return 'macOS ' + os.release();
   }
 
-  router.get('/info', (req, res) => {
+  router.get('/info', async (req, res) => {
     const net = getNetworkIps();
     const isHost = isHostRequest(req);
     const state = stateStore.getState();
@@ -157,6 +168,27 @@ function createInfoRouter(options) {
       httpPort: activeHttpPort,
       httpsPort: activeHttpsPort,
     });
+    let diskSpace = null;
+    if (isAuthed && typeof getDiskSpaceInfo === 'function') {
+      try {
+        diskSpace = await getDiskSpaceInfo();
+      } catch (_) {
+        diskSpace = null;
+      }
+    }
+    const hasDiskSpace = Boolean(
+      diskSpace &&
+      Number.isFinite(diskSpace.freeDiskBytes) &&
+      Number.isFinite(diskSpace.availableUploadBytes)
+    );
+
+    const mdnsInfo = typeof getMdnsInfo === 'function' ? getMdnsInfo() : null;
+    const localHostname = (mdnsInfo && typeof mdnsInfo.localHostname === 'string' && mdnsInfo.localHostname)
+      ? mdnsInfo.localHostname
+      : getLocalHostname();
+    const mdnsActive = Boolean(mdnsInfo && mdnsInfo.active);
+    const mdnsUrl = `http://${localHostname}:${activeHttpPort}`;
+    const mdnsHttpsUrl = activeHttpsPort ? `https://${localHostname}:${activeHttpsPort}` : undefined;
     res.json({
       primaryIp: net.primaryIp,
       allIps: net.allIps,
@@ -165,6 +197,10 @@ function createInfoRouter(options) {
       tlsFingerprint: certInfo?.fingerprint256 || undefined,
       url: `http://${net.primaryIp}:${activeHttpPort}`,
       httpsUrl: activeHttpsPort ? `https://${net.primaryIp}:${activeHttpsPort}` : undefined,
+      localHostname,
+      mdnsUrl,
+      mdnsHttpsUrl,
+      mdnsActive,
       hostname: getSanitizedHostname(),
       platform: process.platform,
       os: osDisplay,
@@ -176,6 +212,10 @@ function createInfoRouter(options) {
       deviceToken: isAllowedOrigin ? deviceTokenToReturn : undefined,
       hostToken: (isHost && isAllowedOrigin) ? BOOT_HOST_SECRET : undefined,
       downloadsDir: getSanitizedDownloadsDir(),
+      ...(hasDiskSpace ? {
+        freeDiskBytes: diskSpace.freeDiskBytes,
+        availableUploadBytes: diskSpace.availableUploadBytes,
+      } : {}),
       connectedCount: getUniqueDevices().length,
       roomSettings: state.roomSettings || {
         roomName: 'AirBridge Room',
@@ -227,6 +267,7 @@ function createInfoRouter(options) {
           isHotspot: Boolean(entry.isHotspot),
           isVirtual: Boolean(entry.isVirtual),
           isVpn: Boolean(entry.isVpn),
+          ignored: Boolean(entry.ignored),
           isPrimary: entry.address === net.primaryIp,
         }))
       : [];

@@ -1,0 +1,208 @@
+export type InterfaceFilterMode = 'none' | 'allowlist' | 'blocklist';
+
+export interface NetworkSettings {
+  httpPort: number;
+  httpsEnabled: boolean;
+  httpsPort: number;
+  interfaceFilterMode: InterfaceFilterMode;
+  interfacePatterns: string[];
+}
+
+export interface NetworkRuntimeInfo {
+  httpPort: number;
+  httpsPort: number | null;
+  httpsEnabled: boolean;
+}
+
+export interface NetworkAdapterEntry {
+  interface: string;
+  address: string;
+  isWifi?: boolean;
+  isEthernet?: boolean;
+  isHotspot?: boolean;
+  isVirtual?: boolean;
+  isVpn?: boolean;
+  ignored?: boolean;
+}
+
+export interface AdapterPreviewResult {
+  primaryIp: string;
+  allIgnored: boolean;
+  adapters: Array<NetworkAdapterEntry & { ignored: boolean; isPrimary: boolean }>;
+}
+
+export const MIN_NETWORK_PORT = 1024;
+export const MAX_NETWORK_PORT = 65535;
+export const MAX_INTERFACE_PATTERNS = 64;
+const MAX_PATTERN_LENGTH = 64;
+const ALLOWED_PATTERN_REGEX = /^[a-zA-Z0-9.*:_\-\s]+$/;
+
+export function isValidNetworkPort(value: number | string): boolean {
+  const str = String(value).trim();
+  if (!str || !/^\d+$/.test(str)) return false;
+  const num = Number(str);
+  return Number.isInteger(num) && num >= MIN_NETWORK_PORT && num <= MAX_NETWORK_PORT;
+}
+
+export function isValidInterfacePattern(pattern: string): boolean {
+  if (typeof pattern !== 'string') return false;
+  const trimmed = pattern.trim();
+  if (!trimmed || trimmed.length > MAX_PATTERN_LENGTH) return false;
+  if (!ALLOWED_PATTERN_REGEX.test(trimmed)) return false;
+  if (!/[a-zA-Z0-9]/.test(trimmed)) return false;
+  if (trimmed.includes('**')) return false;
+  return true;
+}
+
+export function matchWildcard(text: string, pattern: string): boolean {
+  const s = String(text || '').toLowerCase();
+  const p = String(pattern || '').trim().toLowerCase();
+  if (!p) return false;
+
+  let si = 0;
+  let pi = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (si < s.length) {
+    if (pi < p.length && p[pi] === s[si]) {
+      si++;
+      pi++;
+    } else if (pi < p.length && p[pi] === '*') {
+      starIdx = pi;
+      matchIdx = si;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      si = matchIdx;
+    } else {
+      return false;
+    }
+  }
+
+  while (pi < p.length && p[pi] === '*') {
+    pi++;
+  }
+
+  return pi === p.length;
+}
+
+export function matchesAnyInterfacePattern(
+  entry: Pick<NetworkAdapterEntry, 'interface' | 'address'>,
+  patterns: readonly string[]
+): boolean {
+  if (!Array.isArray(patterns) || patterns.length === 0) return false;
+  for (const rawPattern of patterns) {
+    const pattern = rawPattern.trim();
+    if (!pattern) continue;
+    if (matchWildcard(entry.address, pattern) || matchWildcard(entry.interface, pattern)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function evaluateAdapterPreview(
+  adapters: readonly NetworkAdapterEntry[],
+  mode: InterfaceFilterMode,
+  patterns: readonly string[]
+): AdapterPreviewResult {
+  const list = Array.isArray(adapters) ? adapters : [];
+  const hasActiveFilter = (mode === 'allowlist' || mode === 'blocklist') && patterns.length > 0;
+
+  const evaluated = list.map((entry) => {
+    let ignored = false;
+    if (hasActiveFilter) {
+      const matched = matchesAnyInterfacePattern(entry, patterns);
+      ignored = mode === 'blocklist' ? matched : !matched;
+    }
+    return {
+      ...entry,
+      ignored,
+      isPrimary: false,
+    };
+  });
+
+  const active = evaluated.filter((entry) => !entry.ignored);
+  const allIgnored = evaluated.length > 0 && active.length === 0;
+
+  const primaryEntry = active.length > 0
+    ? (active.find((entry) => !entry.isVirtual) || active[0])
+    : (evaluated.find((entry) => !entry.isVirtual) || evaluated[0]);
+
+  const primaryIp = primaryEntry?.address || 'localhost';
+
+  return {
+    primaryIp,
+    allIgnored,
+    adapters: evaluated.map((entry) => ({
+      ...entry,
+      isPrimary: Boolean(primaryEntry && entry.interface === primaryEntry.interface && entry.address === primaryEntry.address),
+    })),
+  };
+}
+
+export function validateNetworkSettingsDraft(draft: {
+  httpPort: string | number;
+  httpsEnabled: boolean;
+  httpsPort: string | number;
+  interfaceFilterMode: InterfaceFilterMode;
+  interfacePatterns: readonly string[];
+}): { ok: true; settings: NetworkSettings } | { ok: false; error: string } {
+  if (!isValidNetworkPort(draft.httpPort)) {
+    return { ok: false, error: `HTTP port must be an integer between ${MIN_NETWORK_PORT} and ${MAX_NETWORK_PORT}.` };
+  }
+  if (!isValidNetworkPort(draft.httpsPort)) {
+    return { ok: false, error: `HTTPS port must be an integer between ${MIN_NETWORK_PORT} and ${MAX_NETWORK_PORT}.` };
+  }
+  const httpPort = Number(String(draft.httpPort).trim());
+  const httpsPort = Number(String(draft.httpsPort).trim());
+  if (httpPort === httpsPort) {
+    return { ok: false, error: 'HTTP port and HTTPS port must be different.' };
+  }
+  if (draft.interfacePatterns.length > MAX_INTERFACE_PATTERNS) {
+    return { ok: false, error: `At most ${MAX_INTERFACE_PATTERNS} interface patterns are allowed.` };
+  }
+  for (const pattern of draft.interfacePatterns) {
+    if (!isValidInterfacePattern(pattern)) {
+      return { ok: false, error: `Invalid interface pattern "${pattern}". Use IP wildcards (e.g. 172.17.*) or adapter names (e.g. docker0).` };
+    }
+  }
+  return {
+    ok: true,
+    settings: {
+      httpPort,
+      httpsEnabled: Boolean(draft.httpsEnabled),
+      httpsPort,
+      interfaceFilterMode: draft.interfaceFilterMode,
+      interfacePatterns: draft.interfacePatterns.map((p) => p.trim()),
+    },
+  };
+}
+
+export function isPortRestartRequired(
+  pending: Pick<NetworkSettings, 'httpPort' | 'httpsEnabled' | 'httpsPort'>,
+  activeRuntime: NetworkRuntimeInfo | null
+): boolean {
+  if (!activeRuntime) return false;
+  if (pending.httpPort !== activeRuntime.httpPort) return true;
+  if (pending.httpsEnabled !== activeRuntime.httpsEnabled) return true;
+  if (pending.httpsEnabled && pending.httpsPort !== activeRuntime.httpsPort) return true;
+  return false;
+}
+
+export function formatRestartSummary(
+  pending: Pick<NetworkSettings, 'httpPort' | 'httpsEnabled' | 'httpsPort'>,
+  activeRuntime: NetworkRuntimeInfo | null,
+  primaryIp: string
+): string {
+  const host = primaryIp || 'localhost';
+  const activePart = activeRuntime
+    ? `Active: HTTP ${activeRuntime.httpPort}${activeRuntime.httpsPort ? ` · HTTPS ${activeRuntime.httpsPort}` : ' · HTTPS off'}. `
+    : '';
+  const nextPart = pending.httpsEnabled
+    ? `Server will bind to HTTP ${pending.httpPort} (http://${host}:${pending.httpPort}) and HTTPS ${pending.httpsPort} on next launch.`
+    : `Server will bind to HTTP ${pending.httpPort} (http://${host}:${pending.httpPort}) with HTTPS disabled on next launch.`;
+  return `${activePart}${nextPart} Adapter filters apply immediately.`;
+}

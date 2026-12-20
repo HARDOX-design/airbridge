@@ -3,8 +3,6 @@ import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle }
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
-import { serverUrl } from '../utils/serverUrl';
-import { getAuthHeaders } from '../utils/device';
 import { formatByteCount } from '../utils/formatDuration';
 import type {
   IncomingTransferReview,
@@ -18,7 +16,7 @@ import type {
 interface IncomingTransferModalProps {
   session: IncomingTransferReview;
   queueCount?: number;
-  onPreview?: (
+  onPreview: (
     sessionId: string,
     payload: TransferReviewPreviewPayload
   ) => Promise<TransferReviewPreviewResult>;
@@ -27,36 +25,6 @@ interface IncomingTransferModalProps {
     decision: TransferReviewDecisionPayload
   ) => Promise<{ ok: boolean; status?: string; error?: string; errorCode?: string }>;
 }
-
-async function defaultPreviewTransferReview(
-  sessionId: string,
-  payload: TransferReviewPreviewPayload
-): Promise<TransferReviewPreviewResult> {
-  try {
-    const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch(
-      serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/preview`),
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-      }
-    );
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
-      return {
-        ok: true,
-        destinationDisplay: data.destinationDisplay,
-        collisionCount: data.collisionCount,
-        files: Array.isArray(data.files) ? data.files : undefined,
-      };
-    }
-    return { ok: false, error: data.error || 'Failed to check file conflicts' };
-  } catch {
-    return { ok: false, error: 'Network error while checking file conflicts' };
-  }
-}
-
 
 function isImagePath(filePath: string): boolean {
   return /\.(png|jpe?g|gif|webp|avif|bmp|heic|svg)$/i.test(filePath);
@@ -128,8 +96,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   ) => {
     const seq = ++previewSeqRef.current;
     setIsRechecking(true);
-    const previewFn = onPreview || defaultPreviewTransferReview;
-    const result = await previewFn(session.sessionId, {
+    const result = await onPreview(session.sessionId, {
       destinationOverride: nextOverride,
       renames: nextRenames,
     });

@@ -134,14 +134,21 @@ export interface ServerInfo {
     isHotspot?: boolean;
     isVirtual?: boolean;
     isVpn?: boolean;
+    ignored?: boolean;
   }>;
   port: number;
   httpsPort?: number | null;
   tlsFingerprint?: string;
   url: string;
   httpsUrl?: string;
+  localHostname?: string;
+  mdnsUrl?: string;
+  mdnsHttpsUrl?: string;
+  mdnsActive?: boolean;
   hostname: string;
   downloadsDir: string;
+  freeDiskBytes?: number;
+  availableUploadBytes?: number;
   platform?: string;
   os?: string;
   isWindows?: boolean;
@@ -699,6 +706,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               } else if (nextDownloadsDir) {
                 setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
               }
+              break;
+            }
+
+            case 'network_settings_updated': {
+              setServerInfo((prev) => prev ? {
+                ...prev,
+                ...(typeof data.primaryIp === 'string' && data.primaryIp ? { primaryIp: data.primaryIp } : {}),
+                ...(Array.isArray(data.allIps) ? { allIps: data.allIps } : {}),
+                ...(typeof data.url === 'string' && data.url ? { url: data.url } : {}),
+                ...(typeof data.httpsUrl === 'string' ? { httpsUrl: data.httpsUrl } : {}),
+              } : prev);
               break;
             }
 
@@ -1881,6 +1899,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     deviceName,
     updateDeviceName,
     serverInfo,
+    refreshInfo,
     roomSettings,
     roomFullInfo,
     updateRoomSettings,

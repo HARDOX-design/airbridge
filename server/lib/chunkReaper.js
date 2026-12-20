@@ -4,11 +4,15 @@ const crypto = require('crypto');
 const { getAppDataDir } = require('./stateStore');
 
 const CHUNKS_TEMP_DIR = path.join(getAppDataDir(), 'chunks');
+const DEFAULT_REAPER_CONCURRENCY = 16;
 
-function enforcePrivateDirMode(dir) {
+async function enforcePrivateDirMode(dir) {
   if (process.platform !== 'win32') {
     try {
-      fs.chmodSync(dir, 0o700);
+      const stat = await fs.promises.lstat(dir);
+      if ((stat.mode & 0o777) !== 0o700) {
+        await fs.promises.chmod(dir, 0o700);
+      }
     } catch (_) {}
   }
 }
@@ -17,32 +21,62 @@ function enforcePrivateDirMode(dir) {
  * Reaps abandoned chunks older than maxAgeMs (default: 2 hours).
  * Runs on startup and periodically (every 15 minutes).
  */
-function cleanupAbandonedChunks(dir = CHUNKS_TEMP_DIR, maxAgeMs = 2 * 60 * 60 * 1000) {
+async function cleanupAbandonedChunks(
+  dir = CHUNKS_TEMP_DIR,
+  maxAgeMs = 2 * 60 * 60 * 1000,
+  concurrency = DEFAULT_REAPER_CONCURRENCY
+) {
   try {
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      enforcePrivateDirMode(dir);
-      return { cleaned: 0, errors: 0 };
+    let files;
+    try {
+      files = await fs.promises.readdir(dir);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+        await enforcePrivateDirMode(dir);
+        return { cleaned: 0, errors: 0 };
+      }
+      throw err;
     }
 
-    enforcePrivateDirMode(dir);
+    await enforcePrivateDirMode(dir);
 
-    const files = fs.readdirSync(dir);
     const now = Date.now();
     let cleaned = 0;
     let errors = 0;
 
-    for (const file of files) {
-      const fullPath = path.join(dir, file);
-      try {
-        const stat = fs.lstatSync(fullPath);
-        if (!stat.isDirectory() && now - stat.mtimeMs > maxAgeMs) {
-          fs.unlinkSync(fullPath);
-          cleaned++;
+    if (files.length > 0) {
+      const parsedConcurrency = Number(concurrency);
+      const maxWorkers =
+        Number.isFinite(parsedConcurrency) && parsedConcurrency >= 1
+          ? Math.floor(parsedConcurrency)
+          : DEFAULT_REAPER_CONCURRENCY;
+      const workerCount = Math.min(files.length, maxWorkers);
+      let nextIndex = 0;
+
+      const worker = async () => {
+        while (nextIndex < files.length) {
+          const currentIndex = nextIndex++;
+          const fullPath = path.join(dir, files[currentIndex]);
+          try {
+            const stat = await fs.promises.lstat(fullPath);
+            if (!stat.isDirectory() && now - stat.mtimeMs > maxAgeMs) {
+              await fs.promises.unlink(fullPath);
+              cleaned++;
+            }
+          } catch (err) {
+            if (!err || err.code !== 'ENOENT') {
+              errors++;
+            }
+          }
         }
-      } catch (err) {
-        errors++;
+      };
+
+      const workers = [];
+      for (let i = 0; i < workerCount; i++) {
+        workers.push(worker());
       }
+      await Promise.all(workers);
     }
 
     if (cleaned > 0) {
@@ -59,11 +93,34 @@ function cleanupAbandonedChunks(dir = CHUNKS_TEMP_DIR, maxAgeMs = 2 * 60 * 60 * 
  * Starts periodic reaper timer
  */
 function startChunkReaper(dir = CHUNKS_TEMP_DIR, intervalMs = 15 * 60 * 1000, maxAgeMs = 2 * 60 * 60 * 1000) {
+  // Ensure the chunk directory exists with private permissions before returning
+  // so startup callers (e.g. fs.watch or boot checks) do not race with the first async sweep.
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(dir, 0o700);
+    }
+  } catch (_) {}
+
+  let inFlight = false;
+
+  const runSweep = async () => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      await cleanupAbandonedChunks(dir, maxAgeMs);
+    } catch (err) {
+      console.error('[ChunkReaper] Unexpected sweep error:', err && err.message ? err.message : err);
+    } finally {
+      inFlight = false;
+    }
+  };
+
   // Run once immediately on startup
-  cleanupAbandonedChunks(dir, maxAgeMs);
+  runSweep();
 
   const timer = setInterval(() => {
-    cleanupAbandonedChunks(dir, maxAgeMs);
+    runSweep();
   }, intervalMs);
 
   if (timer.unref) {

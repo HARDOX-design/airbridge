@@ -21,7 +21,30 @@ import {
   translate,
   translatePreflightError,
 } from '../i18n/locale';
-import { computeFileSha256 } from './sha256';
+import { computeFileSha256, sha256HexSync, getSha256WorkerPoolConcurrency } from './sha256';
+
+export type UploadFileStatus =
+  | 'queued'
+  | 'encrypting'
+  | 'uploading'
+  | 'completed'
+  | 'failed'
+  | 'skipped';
+
+export interface UploadFileProgressUpdate {
+  fileKey: string;
+  name: string;
+  relativePath: string;
+  size: number;
+  status: UploadFileStatus;
+  percent: number;
+  loadedBytes: number;
+  error?: string;
+}
+
+export function getUploadFileKey(item: TraversedFile): string {
+  return (item.relativePath || item.file.name || '').replace(/\\/g, '/');
+}
 
 function getActiveLocale() {
   return resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
@@ -85,6 +108,7 @@ const MAX_CONCURRENT_ENCRYPTIONS = 2;
 const UPLOAD_IDLE_TIMEOUT_MS = 60000;
 const MAX_THROTTLE_RETRIES = 6;
 const MAX_THROTTLE_WAIT_MS = 30000;
+const FILE_PROGRESS_FLUSH_MS = 80;
 
 let sharedEncryptionSemaphore: AsyncSemaphore | null = null;
 
@@ -233,11 +257,14 @@ export interface UploadOptions {
   onChunkedFileId?: (fileId: string) => void;
   encryptionSessionNonce?: string;
   preparedFilesCache?: Map<string, TraversedFile>;
+  digestCache?: Map<string, string>;
   socketSemaphore?: AsyncSemaphore;
   encryptionSemaphore?: AsyncSemaphore;
   e2ee?: UploadE2eeOptions;
   throttle?: ThrottleCoordinator;
   preflightToken?: string;
+  onFileProgress?: (updates: UploadFileProgressUpdate[]) => void;
+  fileKeyResolver?: (item: TraversedFile) => string;
 }
 
 export interface ChunkedUploadStatus {
@@ -703,90 +730,6 @@ function uploadOneChunk(
   return attempt();
 }
 
-const SHA256_K = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
-
-function sha256HexSync(input: string): string {
-  const bytes = new TextEncoder().encode(input);
-  const bitLen = bytes.length * 8;
-  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
-  const padded = new Uint8Array(paddedLen);
-  padded.set(bytes);
-  padded[bytes.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
-  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-
-  const w = new Uint32Array(64);
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i++) {
-      w[i] = view.getUint32(offset + i * 4, false);
-    }
-    for (let i = 16; i < 64; i++) {
-      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
-      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-    }
-
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-
-    for (let i = 0; i < 64; i++) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (S0 + maj) >>> 0;
-
-      h = g;
-      g = f;
-      f = e;
-      e = (d + temp1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (temp1 + temp2) >>> 0;
-    }
-
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
-  }
-
-  return [h0, h1, h2, h3, h4, h5, h6, h7]
-    .map((n) => n.toString(16).padStart(8, '0'))
-    .join('');
-}
-
 function generateShortRandomHex(byteLength = 4): string {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     const bytes = new Uint8Array(byteLength);
@@ -828,6 +771,11 @@ export function generateTransferFileId(params: TransferFileIdParams): string {
   }
   const digest = sha256HexSync(parts.join('\u001f')).slice(0, 32);
   return `chunk_${digest}`;
+}
+
+function getFileDigestCacheKey(item: TraversedFile): string {
+  const relPath = item.relativePath || item.file.name || '';
+  return `${relPath}\u001f${item.file.size}\u001f${item.file.lastModified}`;
 }
 
 /**
@@ -912,12 +860,17 @@ async function uploadSingleFileChunked(
   let abortedNotified = false;
   let pausedNotified = false;
 
+  const digestCacheKey = getFileDigestCacheKey(item);
+  const cachedSha256 = options?.digestCache?.get(digestCacheKey) ?? null;
   const hashAbortController = new AbortController();
-  let resolvedSha256: string | null = null;
-  const hashPromise = computeFileSha256(file, hashAbortController.signal).then((hash) => {
-    resolvedSha256 = hash;
-    return hash;
-  });
+  let resolvedSha256: string | null = cachedSha256;
+  const hashPromise = cachedSha256
+    ? Promise.resolve(cachedSha256)
+    : computeFileSha256(file, hashAbortController.signal).then((hash) => {
+        resolvedSha256 = hash;
+        options?.digestCache?.set(digestCacheKey, hash);
+        return hash;
+      });
   // Avoid unhandled rejection if a chunk fails or upload is cancelled before hashPromise is awaited.
   hashPromise.catch(() => {});
 
@@ -1025,10 +978,40 @@ async function uploadSmallBatch(
   const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
 
   if (signal?.aborted) throw createAbortError();
-  const expectedSha256s: string[] = [];
-  for (const item of batch) {
-    if (signal?.aborted) throw createAbortError();
-    expectedSha256s.push(await computeFileSha256(item.file, signal));
+  const expectedSha256s = new Array<string>(batch.length);
+  const uncachedEntries: Array<{ index: number; item: TraversedFile; cacheKey: string }> = [];
+
+  for (let i = 0; i < batch.length; i++) {
+    const item = batch[i];
+    const cacheKey = getFileDigestCacheKey(item);
+    const cachedDigest = options?.digestCache?.get(cacheKey);
+    if (cachedDigest) {
+      expectedSha256s[i] = cachedDigest;
+    } else {
+      uncachedEntries.push({ index: i, item, cacheKey });
+    }
+  }
+
+  if (uncachedEntries.length > 0) {
+    let nextIdx = 0;
+    const hashWorkerCount = Math.min(
+      uncachedEntries.length,
+      Math.max(1, getSha256WorkerPoolConcurrency())
+    );
+    const hashWorker = async (): Promise<void> => {
+      while (nextIdx < uncachedEntries.length) {
+        if (signal?.aborted) throw createAbortError();
+        const entry = uncachedEntries[nextIdx++];
+        const digest = await computeFileSha256(entry.item.file, signal);
+        expectedSha256s[entry.index] = digest;
+        options?.digestCache?.set(entry.cacheKey, digest);
+      }
+    };
+    const hashWorkers: Promise<void>[] = [];
+    for (let w = 0; w < hashWorkerCount; w++) {
+      hashWorkers.push(hashWorker());
+    }
+    await Promise.all(hashWorkers);
   }
   if (signal?.aborted) throw createAbortError();
   await options?.throttle?.waitIfThrottled(signal);
@@ -1153,12 +1136,82 @@ export async function uploadFilesSmartly(
 
   return withTransferGuard(async () => {
     const startTime = performance.now();
+    const resolveFileKey = options?.fileKeyResolver ?? getUploadFileKey;
+    const onFileProgress = options?.onFileProgress;
+    const pendingFileUpdates = new Map<string, UploadFileProgressUpdate>();
+    const lastFileStatuses = new Map<string, UploadFileStatus>();
+    let fileProgressTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    let lastFileFlushAt = 0;
+
+    const flushFileProgress = () => {
+      if (fileProgressTimer !== undefined) {
+        globalThis.clearTimeout(fileProgressTimer);
+        fileProgressTimer = undefined;
+      }
+      if (!onFileProgress || pendingFileUpdates.size === 0) return;
+      const updates = Array.from(pendingFileUpdates.values());
+      pendingFileUpdates.clear();
+      lastFileFlushAt = performance.now();
+      onFileProgress(updates);
+    };
+
+    const emitFileProgress = (
+      item: TraversedFile,
+      status: UploadFileStatus,
+      percent: number,
+      loadedBytes: number,
+      optionsPatch?: { error?: string; size?: number; immediate?: boolean }
+    ) => {
+      if (!onFileProgress) return;
+      const fileKey = resolveFileKey(item);
+      const prevStatus = lastFileStatuses.get(fileKey);
+      lastFileStatuses.set(fileKey, status);
+      const size = optionsPatch?.size ?? getPlannedItemSize(item, options?.e2ee);
+      const clampedPercent = Math.min(100, Math.max(0, Math.round(percent)));
+      pendingFileUpdates.set(fileKey, {
+        fileKey,
+        name: item.file.name,
+        relativePath: item.relativePath || item.file.name,
+        size,
+        status,
+        percent: clampedPercent,
+        loadedBytes: Math.min(size, Math.max(0, loadedBytes)),
+        ...(optionsPatch?.error !== undefined ? { error: optionsPatch.error } : {}),
+      });
+
+      const isStatusTransition = prevStatus !== status;
+      const shouldFlushNow =
+        optionsPatch?.immediate === true ||
+        status === 'completed' ||
+        status === 'failed' ||
+        status === 'skipped' ||
+        status === 'encrypting' ||
+        isStatusTransition ||
+        performance.now() - lastFileFlushAt >= FILE_PROGRESS_FLUSH_MS;
+
+      if (shouldFlushNow) {
+        flushFileProgress();
+      } else if (fileProgressTimer === undefined) {
+        const delayMs = Math.max(10, FILE_PROGRESS_FLUSH_MS - (performance.now() - lastFileFlushAt));
+        fileProgressTimer = globalThis.setTimeout(() => {
+          fileProgressTimer = undefined;
+          flushFileProgress();
+        }, delayMs);
+      }
+    };
+
+    try {
     const preflight = await requestUploadPreflight(items, sender, onProgress, options);
     if (!preflight.proceed) {
       const durationMs = Math.max(1, performance.now() - startTime);
       const outcomeStatus = preflight.outcomeStatus === 'cancelled' && isPauseAbort(signal, options)
         ? 'paused'
         : (preflight.outcomeStatus ?? 'failed');
+      if (outcomeStatus === 'failed' && preflight.error) {
+        for (const item of items) {
+          emitFileProgress(item, 'failed', 0, 0, { error: preflight.error });
+        }
+      }
       return {
         ok: false,
         status: outcomeStatus,
@@ -1172,6 +1225,14 @@ export async function uploadFilesSmartly(
           : [],
         error: preflight.error,
       };
+    }
+
+    if (preflight.skippedPaths.size > 0) {
+      for (const item of items) {
+        if (preflight.skippedPaths.has(getEffectiveManifestRelPath(item, options?.e2ee))) {
+          emitFileProgress(item, 'skipped', 0, 0);
+        }
+      }
     }
 
     const activeItems = preflight.skippedPaths.size > 0
@@ -1203,6 +1264,7 @@ export async function uploadFilesSmartly(
 
     const uploadOptions: UploadOptions = {
       ...options,
+      digestCache: options?.digestCache ?? new Map<string, string>(),
       throttle: options?.throttle ?? createThrottleCoordinator(),
       preflightToken: preflight.transferToken ?? options?.preflightToken,
     };
@@ -1215,6 +1277,7 @@ export async function uploadFilesSmartly(
       let preparedItem: TraversedFile | null = null;
       try {
         if (uploadOptions.e2ee && !isEncryptedPayloadFilename(activeItems[0].file.name)) {
+          emitFileProgress(activeItems[0], 'encrypting', 0, 0);
           onProgress?.({
             percent: 0,
             currentFileName: `Encrypting ${activeItems[0].file.name}...`,
@@ -1226,12 +1289,14 @@ export async function uploadFilesSmartly(
         }
         preparedItem = await prepareItemForUpload(activeItems[0], uploadOptions);
         effectiveTotalBytes = preparedItem.file.size || 0;
+        emitFileProgress(activeItems[0], 'uploading', 0, 0, { size: effectiveTotalBytes });
         let singleThrottleAttempts = 0;
         while (true) {
           try {
             await uploadSmallBatch([preparedItem], sender, (loaded) => {
               loadedBytes = Math.min(effectiveTotalBytes, loaded);
               const percent = effectiveTotalBytes > 0 ? Math.min(99, Math.round((loadedBytes / effectiveTotalBytes) * 100)) : 50;
+              emitFileProgress(activeItems[0], 'uploading', percent, loadedBytes, { size: effectiveTotalBytes });
               const elapsedSecs = (performance.now() - startTime) / 1000;
               const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
               const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
@@ -1250,6 +1315,7 @@ export async function uploadFilesSmartly(
                 etaSecs,
               });
             }, uploadOptions);
+            uploadOptions.digestCache?.delete(getFileDigestCacheKey(preparedItem));
             break;
           } catch (err) {
             if (!isThrottleHttpError(err) || signal?.aborted || isAbortError(err)) {
@@ -1277,6 +1343,10 @@ export async function uploadFilesSmartly(
           };
         }
         const message = err instanceof Error ? err.message : 'Upload failed';
+        emitFileProgress(activeItems[0], 'failed', 0, 0, {
+          size: effectiveTotalBytes,
+          error: message,
+        });
         return {
           ok: false,
           status: 'failed',
@@ -1292,6 +1362,7 @@ export async function uploadFilesSmartly(
         preparedItem = null;
       }
 
+      emitFileProgress(activeItems[0], 'completed', 100, effectiveTotalBytes, { size: effectiveTotalBytes });
       const durationMs = Math.max(1, performance.now() - startTime);
       const elapsedSecs = durationMs / 1000;
       const avgSpeedMBs = effectiveTotalBytes > 0 ? parseFloat((effectiveTotalBytes / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
@@ -1405,6 +1476,7 @@ export async function uploadFilesSmartly(
           let preparedItem: TraversedFile | null = null;
           try {
             if (options?.e2ee && !isEncryptedPayloadFilename(item.file.name)) {
+              emitFileProgress(item, 'encrypting', 0, 0, { size: plannedSize });
               updateProgress(key, 0, `Encrypting ${item.file.name}...`, completedLargeCount + 1);
             }
             preparedItem = await prepareItemForUpload(item, uploadOptions, true);
@@ -1412,10 +1484,15 @@ export async function uploadFilesSmartly(
             if (actualSize !== plannedSize) {
               totalBytesAll += actualSize - plannedSize;
             }
+            emitFileProgress(item, 'uploading', 0, 0, { size: actualSize });
             await uploadSingleFileChunked(preparedItem, sender, (loadedBytes, totalChunks, resumedBytes) => {
-              updateProgress(key, Math.min(actualSize, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1, resumedBytes);
+              const clampedLoaded = Math.min(actualSize, loadedBytes);
+              const filePercent = actualSize > 0 ? Math.min(99, Math.round((clampedLoaded / actualSize) * 100)) : 50;
+              emitFileProgress(item, 'uploading', filePercent, clampedLoaded, { size: actualSize });
+              updateProgress(key, clampedLoaded, `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1, resumedBytes);
             }, uploadOptions);
             uploadOptions.preparedFilesCache?.delete(item.relativePath || item.file.name);
+            uploadOptions.digestCache?.delete(getFileDigestCacheKey(preparedItem));
           } catch (err) {
             activeBytes.delete(key);
             activeResumedBytes.delete(key);
@@ -1424,6 +1501,7 @@ export async function uploadFilesSmartly(
             }
             console.warn(`Failed to upload ${item.file.name}, continuing rest of batch:`, err);
             const message = err instanceof Error ? err.message : 'Upload failed';
+            emitFileProgress(item, 'failed', 0, 0, { size: actualSize, error: message });
             failedItems.push(item);
             failures.push({ item, error: message });
             if (!firstFailure) firstFailure = message;
@@ -1432,6 +1510,7 @@ export async function uploadFilesSmartly(
           } finally {
             preparedItem = null;
           }
+          emitFileProgress(item, 'completed', 100, actualSize, { size: actualSize });
           cumulativeLoadedBytes += actualSize;
           cumulativeResumedBytes += activeResumedBytes.get(key) || 0;
           uploadedCount++;
@@ -1472,6 +1551,9 @@ export async function uploadFilesSmartly(
               }
               const nextBatch: TraversedFile[] = [];
               for (const item of batch) {
+                if (!isEncryptedPayloadFilename(item.file.name)) {
+                  emitFileProgress(item, 'encrypting', 0, 0);
+                }
                 nextBatch.push(await prepareItemForUpload(item, uploadOptions));
               }
               preparedBatch = nextBatch;
@@ -1490,10 +1572,16 @@ export async function uploadFilesSmartly(
             const encErrorMessage = err instanceof Error ? err.message : 'Client-side encryption failed';
             if (!firstFailure) firstFailure = encErrorMessage;
             for (const item of batch) {
+              emitFileProgress(item, 'failed', 0, 0, { error: encErrorMessage });
               failedItems.push(item);
               failures.push({ item, error: encErrorMessage });
             }
             continue;
+          }
+
+          const batchItemSizes = preparedBatch.map((entry) => entry.file.size || 0);
+          for (let i = 0; i < batch.length; i++) {
+            emitFileProgress(batch[i], 'uploading', 0, 0, { size: batchItemSizes[i] });
           }
 
           let batchAttempts = 0;
@@ -1506,15 +1594,26 @@ export async function uploadFilesSmartly(
               try {
                 await uploadSmallBatch(preparedBatch, sender, (loaded) => {
                   batchLoaded = loaded;
+                  const clampedBatchLoaded = Math.min(actualBatchSize, batchLoaded);
+                  const batchRatio = actualBatchSize > 0 ? clampedBatchLoaded / actualBatchSize : 0.5;
+                  const filePercent = Math.min(99, Math.round(batchRatio * 100));
+                  for (let i = 0; i < batch.length; i++) {
+                    const itemSize = batchItemSizes[i];
+                    const itemLoaded = Math.min(itemSize, Math.round(itemSize * batchRatio));
+                    emitFileProgress(batch[i], 'uploading', filePercent, itemLoaded, { size: itemSize });
+                  }
                   const display = batch.length === 1 ? batch[0].file.name : `Batch (${batch.length} files)`;
                   updateProgress(
                     key,
-                    Math.min(actualBatchSize, batchLoaded),
+                    clampedBatchLoaded,
                     display,
                     Math.min(items.length, largeFiles.length + uploadedCount + 1),
                   );
                 }, uploadOptions);
                 uploaded = true;
+                for (const item of preparedBatch) {
+                  uploadOptions.digestCache?.delete(getFileDigestCacheKey(item));
+                }
                 break;
               } catch (err) {
                 activeBytes.delete(key);
@@ -1563,6 +1662,9 @@ export async function uploadFilesSmartly(
 
           if (!uploaded) {
             if (batch.length > 1 && isBatchBisectableError(lastError)) {
+              for (let i = 0; i < batch.length; i++) {
+                emitFileProgress(batch[i], 'queued', 0, 0, { size: batchItemSizes[i] });
+              }
               const mid = Math.ceil(batch.length / 2);
               const firstHalf = batch.slice(0, mid);
               const secondHalf = batch.slice(mid);
@@ -1573,11 +1675,18 @@ export async function uploadFilesSmartly(
               continue;
             }
             if (!firstFailure) firstFailure = batchErrorMessage;
-            for (const item of batch) {
-              failedItems.push(item);
-              failures.push({ item, error: batchErrorMessage });
+            for (let i = 0; i < batch.length; i++) {
+              emitFileProgress(batch[i], 'failed', 0, 0, {
+                size: batchItemSizes[i],
+                error: batchErrorMessage,
+              });
+              failedItems.push(batch[i]);
+              failures.push({ item: batch[i], error: batchErrorMessage });
             }
             continue;
+          }
+          for (let i = 0; i < batch.length; i++) {
+            emitFileProgress(batch[i], 'completed', 100, batchItemSizes[i], { size: batchItemSizes[i] });
           }
           cumulativeLoadedBytes += actualBatchSize;
           uploadedCount += batch.length;
@@ -1659,5 +1768,8 @@ export async function uploadFilesSmartly(
       failedItems: [],
       failures: [],
     };
+    } finally {
+      flushFileProgress();
+    }
   });
 }

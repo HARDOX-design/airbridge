@@ -181,27 +181,75 @@ test('POST /api/upload-parallel verifies expectedSha256 before placement and pre
   }
 });
 
-test('POST /api/upload verifies optional expectedSha256s and unlinks mismatched files', async () => {
+test('POST /api/upload verifies optional expectedSha256s inline without post-write disk reads and unlinks mismatched files', async () => {
   const crypto = require('crypto');
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}/api/upload`;
+  const uploadsRoot = path.resolve(root, 'uploads');
+  const origCreateReadStream = fs.createReadStream;
+  const readStreamTargets = [];
+  fs.createReadStream = function spyCreateReadStream(target, ...args) {
+    if (typeof target === 'string' && path.resolve(target).startsWith(uploadsRoot + path.sep)) {
+      readStreamTargets.push(path.resolve(target));
+    }
+    return origCreateReadStream.call(this, target, ...args);
+  };
+  const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
 
   try {
-    // 1. Valid expectedSha256s succeeds
+    // 1. Valid multi-file batch (including uppercase hex & empty 0-byte file) succeeds with zero post-write reads
     const okForm = new FormData();
     const okHashA = crypto.createHash('sha256').update('hello-a').digest('hex');
-    const okHashB = crypto.createHash('sha256').update('hello-b').digest('hex');
-    okForm.append('paths', JSON.stringify(['batch-ok-a.txt', 'batch-ok-b.txt']));
-    okForm.append('expectedSha256s', JSON.stringify([okHashA, okHashB]));
+    const okHashB = crypto.createHash('sha256').update('hello-b').digest('hex').toUpperCase();
+    const emptyHash = crypto.createHash('sha256').update('').digest('hex');
+    assert.equal(emptyHash, 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    okForm.append('paths', JSON.stringify(['batch-ok-a.txt', 'batch-ok-b.txt', 'batch-empty.txt']));
+    okForm.append('expectedSha256s', JSON.stringify([okHashA, okHashB, emptyHash]));
     okForm.append('files', new Blob(['hello-a']), 'batch-ok-a.txt');
     okForm.append('files', new Blob(['hello-b']), 'batch-ok-b.txt');
+    okForm.append('files', new Blob([]), 'batch-empty.txt');
     const okRes = await fetch(url, { method: 'POST', body: okForm });
     assert.equal(okRes.status, 200);
-    assert.equal(fs.readFileSync(path.join(root, 'uploads', 'batch-ok-a.txt'), 'utf8'), 'hello-a');
-    assert.equal(fs.readFileSync(path.join(root, 'uploads', 'batch-ok-b.txt'), 'utf8'), 'hello-b');
+    assert.equal(readStreamTargets.length, 0, `Expected 0 post-write reads, got ${readStreamTargets.length}`);
+    assert.equal(fs.readFileSync(path.join(uploadsRoot, 'batch-ok-a.txt'), 'utf8'), 'hello-a');
+    assert.equal(fs.readFileSync(path.join(uploadsRoot, 'batch-ok-b.txt'), 'utf8'), 'hello-b');
+    assert.equal(fs.readFileSync(path.join(uploadsRoot, 'batch-empty.txt'), 'utf8'), '');
 
-    // 2. Mismatched expectedSha256s returns 400 and unlinks uploaded batch files
+    // 2. Empty 0-byte file with mismatched SHA-256 returns 400 and unlinks file without post-write reads
+    const badEmptyForm = new FormData();
+    badEmptyForm.append('paths', JSON.stringify(['batch-empty-bad.txt']));
+    badEmptyForm.append('expectedSha256s', JSON.stringify(['a'.repeat(64)]));
+    badEmptyForm.append('files', new Blob([]), 'batch-empty-bad.txt');
+    const badEmptyRes = await fetch(url, { method: 'POST', body: badEmptyForm });
+    assert.equal(badEmptyRes.status, 400);
+    assert.equal((await badEmptyRes.json()).error, 'Checksum mismatch: file corrupted in transit');
+    assert.equal(fs.existsSync(path.join(uploadsRoot, 'batch-empty-bad.txt')), false);
+    assert.equal(readStreamTargets.length, 0);
+
+    // 3. Mixed batch with skipped file under collisionPolicy='skip' succeeds without post-write reads
+    stateStore.getState().roomSettings.collisionPolicy = 'skip';
+    const skipExistingPath = path.join(uploadsRoot, 'batch-skip-existing.txt');
+    fs.writeFileSync(skipExistingPath, 'original-existing');
+    const newPayload = 'fresh-non-skipped-payload';
+    const newHash = crypto.createHash('sha256').update(newPayload).digest('hex');
+    const skipForm = new FormData();
+    skipForm.append('paths', JSON.stringify(['batch-skip-existing.txt', 'batch-skip-new.txt']));
+    // Supply a non-matching hash for the skipped entry to confirm skipped files bypass checksum verification
+    skipForm.append('expectedSha256s', JSON.stringify(['0'.repeat(64), newHash]));
+    skipForm.append('files', new Blob(['incoming-ignored']), 'batch-skip-existing.txt');
+    skipForm.append('files', new Blob([newPayload]), 'batch-skip-new.txt');
+    const skipRes = await fetch(url, { method: 'POST', body: skipForm });
+    assert.equal(skipRes.status, 200);
+    const skipBody = await skipRes.json();
+    assert.equal(skipBody.skippedFiles.length, 1);
+    assert.equal(skipBody.files.length, 1);
+    assert.equal(fs.readFileSync(skipExistingPath, 'utf8'), 'original-existing');
+    assert.equal(fs.readFileSync(path.join(uploadsRoot, 'batch-skip-new.txt'), 'utf8'), newPayload);
+    assert.equal(readStreamTargets.length, 0);
+    stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+
+    // 4. Mismatched expectedSha256s returns 400 and unlinks all uploaded batch files without post-write reads
     const badForm = new FormData();
     badForm.append('paths', JSON.stringify(['batch-bad-a.txt', 'batch-bad-b.txt']));
     badForm.append('expectedSha256s', JSON.stringify([okHashA, 'f'.repeat(64)]));
@@ -211,9 +259,64 @@ test('POST /api/upload verifies optional expectedSha256s and unlinks mismatched 
     assert.equal(badRes.status, 400);
     const badBody = await badRes.json();
     assert.equal(badBody.error, 'Checksum mismatch: file corrupted in transit');
-    assert.equal(fs.existsSync(path.join(root, 'uploads', 'batch-bad-a.txt')), false);
-    assert.equal(fs.existsSync(path.join(root, 'uploads', 'batch-bad-b.txt')), false);
+    assert.equal(fs.existsSync(path.join(uploadsRoot, 'batch-bad-a.txt')), false);
+    assert.equal(fs.existsSync(path.join(uploadsRoot, 'batch-bad-b.txt')), false);
+    assert.equal(readStreamTargets.length, 0);
   } finally {
+    stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+    fs.createReadStream = origCreateReadStream;
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('POST /api/upload cleans up partial file on mid-stream client disconnect without unhandled errors', async () => {
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const uploadsRoot = path.resolve(root, 'uploads');
+  const unhandledErrors = [];
+  const onUnhandledRejection = (err) => unhandledErrors.push(err);
+  process.on('unhandledRejection', onUnhandledRejection);
+
+  try {
+    const boundary = '----AirBridgeAbortBoundary';
+    const headerPart =
+      `--${boundary}\r\n` +
+      'Content-Disposition: form-data; name="files"; filename="aborted-partial.bin"\r\n' +
+      'Content-Type: application/octet-stream\r\n\r\n';
+    const partialChunk = Buffer.alloc(256 * 1024, 0x41);
+
+    await new Promise((resolve) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/api/upload',
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Content-Length': String(Buffer.byteLength(headerPart) + partialChunk.length + 1024 * 1024),
+        },
+      });
+      req.on('error', () => resolve());
+      req.on('close', () => resolve());
+      req.write(headerPart);
+      req.write(partialChunk, () => {
+        setTimeout(() => {
+          req.destroy();
+        }, 30);
+      });
+    });
+
+    // Give Multer's _removeFile a brief window to finish unlinking the partial file
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (!fs.existsSync(path.join(uploadsRoot, 'aborted-partial.bin'))) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    assert.equal(fs.existsSync(path.join(uploadsRoot, 'aborted-partial.bin')), false);
+    assert.equal(unhandledErrors.length, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandledRejection);
     await new Promise(resolve => server.close(resolve));
   }
 });

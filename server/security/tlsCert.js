@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { sanitizeMdnsLabel, isValidDnsName } = require('../lib/mdnsResponder');
 
 let cachedCertInfo = null;
 
@@ -42,11 +43,33 @@ function extractCertMetadata(certBuf) {
 }
 
 /**
+ * Builds the deduplicated OpenSSL subjectAltName list including IPv4 addresses,
+ * localhost, sanitized `<hostname>.local`, and valid raw OS hostname entries.
+ */
+function buildCertSanList(ips, rawHostname = os.hostname()) {
+  const safeIps = Array.isArray(ips)
+    ? ips.filter((addr) => typeof addr === 'string' && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(addr))
+    : [];
+  const rawOsHost = String(rawHostname || '').trim().toLowerCase();
+  const sanitizedLabel = sanitizeMdnsLabel(rawOsHost);
+  const localDnsName = `${sanitizedLabel}.local`;
+
+  const sanList = ['IP:127.0.0.1', 'DNS:localhost', `DNS:${localDnsName}`, `DNS:${sanitizedLabel}`];
+  if (isValidDnsName(rawOsHost)) {
+    sanList.push(`DNS:${rawOsHost.replace(/\.$/, '')}`);
+  }
+  for (const ip of safeIps) {
+    sanList.push(`IP:${ip}`);
+  }
+  return Array.from(new Set(sanList));
+}
+
+/**
  * Creates or loads a local self-signed X.509 certificate for HTTPS pairing & PWA/Share Target support.
  */
-function ensureSelfSignedCert(ips) {
+function ensureSelfSignedCert(ips, options = {}) {
   try {
-    const sslDir = path.join(os.homedir(), '.airbridge_ssl');
+    const sslDir = options.sslDir || path.join(os.homedir(), '.airbridge_ssl');
     if (!isSymlinkSafe(sslDir)) return null;
 
     fs.mkdirSync(sslDir, { recursive: true, mode: 0o700 });
@@ -60,8 +83,8 @@ function ensureSelfSignedCert(ips) {
       return null;
     }
 
-    const sanList = ['IP:127.0.0.1', 'DNS:localhost', ...ips.map((i) => `IP:${i}`)];
-    const sanStr = Array.from(new Set(sanList)).join(',');
+    const sanList = buildCertSanList(ips, options.hostname !== undefined ? options.hostname : os.hostname());
+    const sanStr = sanList.join(',');
     let prevSan = '';
     try {
       prevSan = fs.readFileSync(metaPath, 'utf8').trim();
@@ -148,6 +171,7 @@ function getLocalCertInfo() {
 }
 
 module.exports = {
+  buildCertSanList,
   ensureSelfSignedCert,
   getLocalCertInfo,
 };

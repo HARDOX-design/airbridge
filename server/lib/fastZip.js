@@ -9,6 +9,7 @@ const ZIP_STREAM_HWM = 4 * 1024 * 1024;
 const PREFETCH_ENTRY_MAX_BYTES = 4 * 1024 * 1024;
 const STORED_PREFETCH_MAX_BYTES = PREFETCH_ENTRY_MAX_BYTES;
 const STORED_PREFETCH_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+const COMPRESSED_PREFETCH_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const STORED_PREFETCH_CONCURRENCY = 16;
 const PREFETCH_CONCURRENCY = 28;
 const COALESCE_WRITE_BYTES = 1024 * 1024;
@@ -1074,11 +1075,16 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
  * Prepares a <= 8MB entry in parallel across libuv worker threads using selective DEFLATE.
  * Automatically falls back to Method 0 (Stored) if incompressible or if compression does not shrink it.
  */
-async function preparePrefetchEntry(entry, offsetGuess = 0n) {
+async function preparePrefetchEntry(entry, offsetGuess = 0n, signal = null) {
+  if (signal?.aborted) return null;
   const cleanName = String(entry.archiveName || 'file').replace(/^\/+/, '');
   const nameBuf = Buffer.from(cleanName, 'utf8');
   const dos = toDosTimeDate(entry.mtimeMs);
-  const rawBuf = await fs.promises.readFile(entry.fullPath);
+  let rawBuf = await fs.promises.readFile(entry.fullPath);
+  if (signal?.aborted) {
+    rawBuf = null;
+    return null;
+  }
   const crc = zlib.crc32(rawBuf) >>> 0;
   const sizeNum = rawBuf.length;
   let method = 0;
@@ -1086,9 +1092,14 @@ async function preparePrefetchEntry(entry, offsetGuess = 0n) {
 
   if (sizeNum > 0 && isCompressiblePath(entry.fullPath)) {
     const deflated = await deflateRawAsync(rawBuf, { level: DEFLATE_LEVEL });
-    if (deflated.length < rawBuf.length) {
+    if (signal?.aborted) {
+      rawBuf = null;
+      return null;
+    }
+    if (deflated.length < sizeNum) {
       method = 8;
       payload = deflated;
+      rawBuf = null;
     }
   }
 
@@ -1126,8 +1137,19 @@ async function streamCompressedZipResponse(entries, req, res) {
 
   const signal = { aborted: false };
   let activeStreams = [];
+  // Launch sliding prefetch window of small/medium files across CPU cores, bounded by entry count and bytes
+  const prefetchPromises = new Map();
+  let nextPrefetchIdx = 0;
+  let queuedBytes = 0;
+
+  const clearPrefetchState = () => {
+    prefetchPromises.clear();
+    queuedBytes = 0;
+  };
+
   const onAbort = () => {
     signal.aborted = true;
+    clearPrefetchState();
     for (const s of activeStreams) {
       try { s.destroy(); } catch (_) {}
     }
@@ -1141,20 +1163,26 @@ async function streamCompressedZipResponse(entries, req, res) {
   // Coalesce thousands of small headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead
   const { write: writeCoalesced, flush: flushCoalesced } = createCoalescedWriter(res, signal);
 
-  // Launch sliding prefetch window of small/medium files across CPU cores
-  const prefetchPromises = new Map();
-  let nextPrefetchIdx = 0;
-
   const pumpPrefetch = () => {
-    while (prefetchPromises.size < PREFETCH_CONCURRENCY && nextPrefetchIdx < entries.length && !signal.aborted) {
-      const idx = nextPrefetchIdx++;
-      const entry = entries[idx];
+    while (
+      prefetchPromises.size < PREFETCH_CONCURRENCY &&
+      nextPrefetchIdx < entries.length &&
+      !signal.aborted
+    ) {
+      const entry = entries[nextPrefetchIdx];
       const sz = Math.max(0, Number(entry.size) || 0);
-      if (sz > 0 && sz <= PREFETCH_ENTRY_MAX_BYTES) {
-        const p = preparePrefetchEntry(entry, cursorOffset);
-        p.catch(() => {}); // handled when awaited in order
-        prefetchPromises.set(idx, p);
+      if (sz <= 0 || sz > PREFETCH_ENTRY_MAX_BYTES) {
+        nextPrefetchIdx++;
+        continue;
       }
+      if (queuedBytes + sz > COMPRESSED_PREFETCH_MAX_TOTAL_BYTES && prefetchPromises.size > 0) {
+        break;
+      }
+      const idx = nextPrefetchIdx++;
+      queuedBytes += sz;
+      const p = preparePrefetchEntry(entry, cursorOffset, signal);
+      p.catch(() => {}); // handled when awaited in order
+      prefetchPromises.set(idx, { promise: p, bytes: sz });
     }
   };
 
@@ -1167,10 +1195,22 @@ async function streamCompressedZipResponse(entries, req, res) {
       const sizeNum = Math.max(0, Number(entry.size) || 0);
 
       if (prefetchPromises.has(idx)) {
-        const prepared = await prefetchPromises.get(idx);
+        const slot = prefetchPromises.get(idx);
         prefetchPromises.delete(idx);
-        pumpPrefetch();
-        if (signal.aborted) break;
+        let prepared;
+        let failed = false;
+        try {
+          prepared = await slot.promise;
+        } catch (err) {
+          failed = true;
+          throw err;
+        } finally {
+          queuedBytes = Math.max(0, queuedBytes - slot.bytes);
+          if (!failed && !signal.aborted) {
+            pumpPrefetch();
+          }
+        }
+        if (signal.aborted || !prepared) break;
 
         prepared.offset = cursorOffset;
         prepared.needZip64 = prepared.size >= 0xffffffffn || prepared.offset >= 0xffffffffn;
@@ -1185,6 +1225,9 @@ async function streamCompressedZipResponse(entries, req, res) {
         continue;
       }
 
+      if (nextPrefetchIdx <= idx) {
+        nextPrefetchIdx = idx + 1;
+      }
       pumpPrefetch();
       const cleanName = String(entry.archiveName || 'file').replace(/^\/+/, '');
       const nameBuf = Buffer.from(cleanName, 'utf8');
@@ -1290,10 +1333,13 @@ async function streamCompressedZipResponse(entries, req, res) {
       res.end();
     }
   } finally {
+    signal.aborted = true;
     res.off('close', onAbort);
+    clearPrefetchState();
     for (const s of activeStreams) {
       try { s.destroy(); } catch (_) {}
     }
+    activeStreams = [];
   }
 }
 

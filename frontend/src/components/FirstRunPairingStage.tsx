@@ -10,6 +10,8 @@ import {
   formatNetworkIpOptionLabel,
   formatPairingQrLabel,
   resolveActiveIp,
+  resolveDefaultAddressMode,
+  type PairingAddressMode,
 } from '../utils/pairing';
 import { useTranslation } from '../i18n';
 
@@ -31,6 +33,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
+  const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
 
   const isHost = Boolean(serverInfo?.isHost);
   const shouldFetchTicket = officeSecurityEnabled && isHost;
@@ -39,8 +42,16 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     resetKey: officePin,
   });
 
+  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
+  const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
+  const addressMode: PairingAddressMode = hasMdns
+    ? (addressModeOverride ?? defaultAddressMode)
+    : 'ip';
+  const useMdns = hasMdns && addressMode === 'mdns';
+
   const activeIp = resolveActiveIp(serverInfo, selectedIp);
-  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp });
+  const fallbackIpPort = activeIp && serverInfo?.port ? `${activeIp}:${serverInfo.port}` : '';
+  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, addressMode });
   const activeJoinTicket = shouldFetchTicket ? joinTicket : '';
   const currentUrl = appendJoinTicket(baseUrl, activeJoinTicket);
   const qrLabel = formatPairingQrLabel(currentUrl);
@@ -101,6 +112,39 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </div>
           )}
 
+          {hasMdns && (
+            <div
+              className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
+              role="group"
+              aria-label="Pairing address mode"
+            >
+              <button
+                type="button"
+                onClick={() => setAddressModeOverride('mdns')}
+                aria-pressed={useMdns}
+                className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                  useMdns
+                    ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                    : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
+                }`}
+              >
+                .local
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddressModeOverride('ip')}
+                aria-pressed={!useMdns}
+                className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                  !useMdns
+                    ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                    : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
+                }`}
+              >
+                IP
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-col items-center gap-2 w-full max-w-xs">
             <div
               className="w-full text-center px-3 py-1.5 rounded-full font-mono text-xs tabular-nums truncate select-all"
@@ -113,6 +157,12 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             >
               {baseUrl || t('pairing.detectingAddress')}
             </div>
+
+            {useMdns && fallbackIpPort && (
+              <p className="text-[11px] text-ab-textSecondary font-mono tabular-nums text-center">
+                Fallback IP: {fallbackIpPort}
+              </p>
+            )}
 
             <button
               type="button"
@@ -143,7 +193,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               <select
                 id="first-run-ip-select"
                 value={activeIp}
-                onChange={(e) => setSelectedIp(e.target.value)}
+                onChange={(e) => {
+                  setSelectedIp(e.target.value);
+                  setAddressModeOverride('ip');
+                }}
                 className="ab-input h-8 px-2.5 py-1 text-xs font-mono tabular-nums"
               >
                 {serverInfo.allIps.map((ip) => (

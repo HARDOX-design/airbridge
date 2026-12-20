@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const { createConcurrencyLimiter } = require('./concurrency');
 
 const EXIF_HEADER_READ_BYTES = 64 * 1024; // Only read the initial 64 KB header
 const MAX_EXIF_THUMB_BYTES = 64 * 1024;
@@ -308,37 +309,6 @@ async function extractExifThumbnailFromFile(filePath, { vaultRoot = null } = {})
   }
 }
 
-function createConcurrencyLimiter(maxConcurrency) {
-  const limit = Math.max(1, Number(maxConcurrency) || DEFAULT_OS_RESIZE_CONCURRENCY);
-  let active = 0;
-  const queue = [];
-
-  return function runLimited(fn) {
-    return new Promise((resolve, reject) => {
-      const execute = async () => {
-        active++;
-        try {
-          resolve(await fn());
-        } catch (err) {
-          reject(err);
-        } finally {
-          active--;
-          if (queue.length > 0) {
-            const next = queue.shift();
-            next();
-          }
-        }
-      };
-
-      if (active < limit) {
-        execute();
-      } else {
-        queue.push(execute);
-      }
-    });
-  };
-}
-
 function createThumbnailService({
   isMac = process.platform === 'darwin',
   isWindows = process.platform === 'win32',
@@ -351,7 +321,9 @@ function createThumbnailService({
   const cache = new Map();
   const inflight = new Map();
   let cachedBytes = 0;
-  const runOsLimited = createConcurrencyLimiter(maxConcurrency);
+  const runOsLimited = createConcurrencyLimiter(maxConcurrency, {
+    defaultLimit: DEFAULT_OS_RESIZE_CONCURRENCY,
+  });
 
   function getCached(key) {
     if (!cache.has(key)) return undefined;

@@ -14,11 +14,13 @@ import {
   ChevronDown,
   Lock,
   Unlock,
+  AlertTriangle,
 } from 'lucide-react';
 import { formatByteCount } from '../utils/formatDuration';
 import { isWebCryptoAvailable } from '../utils/e2ee';
 import {
   LARGE_BATCH_GROUP_THRESHOLD,
+  evaluateStagingCapacity,
   groupStagedItems,
   summarizeStagedItems,
   type StagedItem,
@@ -32,6 +34,9 @@ const EXPANDED_GROUP_PAGE_SIZE = 50;
 export interface StagingQueueCardProps {
   items: StagedItem[];
   recipientSummary: string;
+  hostName?: string;
+  freeDiskBytes?: number;
+  availableUploadBytes?: number;
   isDraggingStage: boolean;
   uploadsDisabled?: boolean;
   isSending?: boolean;
@@ -122,6 +127,8 @@ const StagedItemIcon: React.FC<{ item: StagedItem }> = ({ item }) => {
 export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   items,
   recipientSummary,
+  hostName,
+  availableUploadBytes,
   isDraggingStage,
   uploadsDisabled = false,
   isSending = false,
@@ -172,6 +179,29 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
 
   const formattedTotalSize = formatByteCount(totalBytes);
   const fileCountLabel = `${fileCount.toLocaleString(locale)} ${fileCount === 1 ? t('common.file') : t('common.files')}`;
+  const capacity = useMemo(
+    () => evaluateStagingCapacity(totalBytes, availableUploadBytes),
+    [totalBytes, availableUploadBytes],
+  );
+  const formattedAvailableSpace = capacity.availableUploadBytes !== null
+    ? formatByteCount(capacity.availableUploadBytes)
+    : null;
+  const formattedShortfall = capacity.isOverCapacity
+    ? formatByteCount(capacity.shortfallBytes)
+    : null;
+  const formattedRemaining = capacity.isNearCapacity
+    ? formatByteCount(capacity.remainingBytes)
+    : null;
+  const capacityTextColor = capacity.isOverCapacity
+    ? 'var(--status-danger-text)'
+    : capacity.isNearCapacity
+      ? 'var(--status-warning-text)'
+      : 'var(--text-primary)';
+  const capacityBarColor = capacity.isOverCapacity
+    ? 'var(--danger)'
+    : capacity.isNearCapacity
+      ? '#D97706'
+      : 'var(--text-primary)';
 
   return (
     <div className="p-4 sm:p-6" data-testid="staging-queue-card">
@@ -234,6 +264,49 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Host Storage Capacity Strip */}
+      {capacity.status !== 'unknown' && formattedAvailableSpace && (
+        <div
+          className="py-3 px-3 -mx-1 rounded-xl mt-3 mb-1"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
+          data-testid="staging-capacity-bar"
+          data-capacity-status={capacity.status}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {hostName ? `Host storage on ${hostName}` : 'Host storage'}
+            </span>
+            <span
+              className="text-xs font-semibold tabular-nums"
+              style={{ color: capacityTextColor }}
+              data-testid="staging-capacity-text"
+            >
+              {formattedTotalSize} / {formattedAvailableSpace} available
+            </span>
+          </div>
+          <div
+            className="w-full h-1.5 rounded-full overflow-hidden"
+            style={{ background: 'var(--border)' }}
+            role="progressbar"
+            aria-label="Host storage capacity"
+            aria-valuenow={Math.round(capacity.percentUsed)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className="h-full rounded-full transition-all duration-300"
+              style={{
+                width: `${capacity.percentUsed}%`,
+                background: capacityBarColor,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Scrollable Staged Files List */}
       {isGroupedMode ? (
@@ -436,6 +509,41 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         </div>
       )}
 
+      {/* Inline Storage Capacity Warning / Overflow Alert */}
+      {capacity.isOverCapacity && formattedShortfall && (
+        <div
+          role="alert"
+          className="mb-4 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30"
+          data-testid="staging-capacity-alert"
+        >
+          <AlertTriangle
+            className="w-4 h-4 shrink-0"
+            style={{ color: 'var(--status-danger-text)' }}
+            aria-hidden="true"
+          />
+          <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-danger-text)' }}>
+            Not enough space on host. Remove {formattedShortfall} or free disk space before sending.
+          </p>
+        </div>
+      )}
+
+      {capacity.isNearCapacity && formattedRemaining && (
+        <div
+          role="status"
+          className="mb-4 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30"
+          data-testid="staging-capacity-warning"
+        >
+          <AlertTriangle
+            className="w-4 h-4 shrink-0"
+            style={{ color: 'var(--status-warning-text)' }}
+            aria-hidden="true"
+          />
+          <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-warning-text)' }}>
+            Host storage is nearly full ({Math.round(capacity.percentUsed)}% of available space). {formattedRemaining} will remain after this transfer.
+          </p>
+        </div>
+      )}
+
       {/* Staging Footer Row */}
       <div
         className="flex flex-wrap items-center justify-between gap-3 pt-4"
@@ -471,7 +579,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         <button
           type="button"
           onClick={onSend}
-          disabled={uploadsDisabled || isSending || fileCount === 0}
+          disabled={uploadsDisabled || isSending || fileCount === 0 || capacity.isOverCapacity}
           className="ab-btn ab-btn-primary h-10 px-4 sm:px-5 text-xs sm:text-sm tabular-nums w-full sm:w-auto"
           data-testid="staging-send-btn"
         >

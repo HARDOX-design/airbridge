@@ -34,6 +34,70 @@ export interface StagedFolderGroup {
 }
 
 export const LARGE_BATCH_GROUP_THRESHOLD = 200;
+export const NEAR_CAPACITY_THRESHOLD = 0.85;
+
+export type StagingCapacityStatus = 'unknown' | 'normal' | 'near' | 'over';
+
+export interface StagingCapacityState {
+  status: StagingCapacityStatus;
+  isOverCapacity: boolean;
+  isNearCapacity: boolean;
+  percentUsed: number;
+  shortfallBytes: number;
+  remainingBytes: number;
+  availableUploadBytes: number | null;
+}
+
+export function evaluateStagingCapacity(
+  totalBytes: number,
+  availableUploadBytes?: number | null,
+): StagingCapacityState {
+  if (
+    availableUploadBytes === null ||
+    availableUploadBytes === undefined ||
+    !Number.isFinite(availableUploadBytes) ||
+    availableUploadBytes < 0
+  ) {
+    return {
+      status: 'unknown',
+      isOverCapacity: false,
+      isNearCapacity: false,
+      percentUsed: 0,
+      shortfallBytes: 0,
+      remainingBytes: 0,
+      availableUploadBytes: null,
+    };
+  }
+
+  const safeTotal = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
+  const safeAvailable = availableUploadBytes;
+
+  if (safeTotal > safeAvailable) {
+    return {
+      status: 'over',
+      isOverCapacity: true,
+      isNearCapacity: false,
+      percentUsed: 100,
+      shortfallBytes: safeTotal - safeAvailable,
+      remainingBytes: 0,
+      availableUploadBytes: safeAvailable,
+    };
+  }
+
+  const ratio = safeAvailable > 0 ? safeTotal / safeAvailable : 0;
+  const percentUsed = Math.min(100, Math.max(0, ratio * 100));
+  const isNearCapacity = safeAvailable > 0 && ratio >= NEAR_CAPACITY_THRESHOLD;
+
+  return {
+    status: isNearCapacity ? 'near' : 'normal',
+    isOverCapacity: false,
+    isNearCapacity,
+    percentUsed,
+    shortfallBytes: 0,
+    remainingBytes: Math.max(0, safeAvailable - safeTotal),
+    availableUploadBytes: safeAvailable,
+  };
+}
 
 let stagedSeq = 0;
 

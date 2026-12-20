@@ -115,43 +115,48 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
     try {
       const out = runIsolatedNode(
         `
-        const fs = require('fs');
-        const path = require('path');
-        const { CHUNKS_TEMP_DIR, cleanupAbandonedChunks } = require('./lib/chunkReaper');
-        const { getAppDataDir } = require('./lib/stateStore');
+        (async () => {
+          const fs = require('fs');
+          const path = require('path');
+          const { CHUNKS_TEMP_DIR, cleanupAbandonedChunks } = require('./lib/chunkReaper');
+          const { getAppDataDir } = require('./lib/stateStore');
 
-        cleanupAbandonedChunks();
-        const createdMode = fs.lstatSync(CHUNKS_TEMP_DIR).mode & 0o777;
+          await cleanupAbandonedChunks();
+          const createdMode = fs.lstatSync(CHUNKS_TEMP_DIR).mode & 0o777;
 
-        // Loosen permissions and ensure cleanup tightens back to 0o700
-        if (process.platform !== 'win32') {
-          fs.chmodSync(CHUNKS_TEMP_DIR, 0o755);
-        }
+          // Loosen permissions and ensure cleanup tightens back to 0o700
+          if (process.platform !== 'win32') {
+            fs.chmodSync(CHUNKS_TEMP_DIR, 0o755);
+          }
 
-        // Create an old target file outside CHUNKS_TEMP_DIR and a fresh symlink inside it.
-        // With lstatSync, the symlink's own mtime is fresh so it is NOT unlinked;
-        // with statSync it would follow the symlink to the old target's mtime.
-        const outsideTarget = path.join(process.env.TMPDIR, 'outside-target.txt');
-        fs.writeFileSync(outsideTarget, 'keep-me');
-        const threeHoursAgo = (Date.now() - 3 * 60 * 60 * 1000) / 1000;
-        fs.utimesSync(outsideTarget, threeHoursAgo, threeHoursAgo);
+          // Create an old target file outside CHUNKS_TEMP_DIR and a fresh symlink inside it.
+          // With lstat, the symlink's own mtime is fresh so it is NOT unlinked;
+          // with stat it would follow the symlink to the old target's mtime.
+          const outsideTarget = path.join(process.env.TMPDIR, 'outside-target.txt');
+          fs.writeFileSync(outsideTarget, 'keep-me');
+          const threeHoursAgo = (Date.now() - 3 * 60 * 60 * 1000) / 1000;
+          fs.utimesSync(outsideTarget, threeHoursAgo, threeHoursAgo);
 
-        const symlinkPath = path.join(CHUNKS_TEMP_DIR, 'fresh_link.tmp');
-        fs.symlinkSync(outsideTarget, symlinkPath);
+          const symlinkPath = path.join(CHUNKS_TEMP_DIR, 'fresh_link.tmp');
+          fs.symlinkSync(outsideTarget, symlinkPath);
 
-        const { cleaned } = cleanupAbandonedChunks(CHUNKS_TEMP_DIR, 2 * 60 * 60 * 1000);
-        const tightenedMode = fs.lstatSync(CHUNKS_TEMP_DIR).mode & 0o777;
+          const { cleaned } = await cleanupAbandonedChunks(CHUNKS_TEMP_DIR, 2 * 60 * 60 * 1000);
+          const tightenedMode = fs.lstatSync(CHUNKS_TEMP_DIR).mode & 0o777;
 
-        console.log(JSON.stringify({
-          chunksDir: CHUNKS_TEMP_DIR,
-          expectedDir: path.join(getAppDataDir(), 'chunks'),
-          sharedTmpExists: fs.existsSync(path.join(process.env.TMPDIR, 'airbridge_chunks')),
-          createdMode,
-          tightenedMode,
-          cleaned,
-          symlinkExists: fs.lstatSync(symlinkPath).isSymbolicLink(),
-          outsideTargetExists: fs.existsSync(outsideTarget),
-        }));
+          console.log(JSON.stringify({
+            chunksDir: CHUNKS_TEMP_DIR,
+            expectedDir: path.join(getAppDataDir(), 'chunks'),
+            sharedTmpExists: fs.existsSync(path.join(process.env.TMPDIR, 'airbridge_chunks')),
+            createdMode,
+            tightenedMode,
+            cleaned,
+            symlinkExists: fs.lstatSync(symlinkPath).isSymbolicLink(),
+            outsideTargetExists: fs.existsSync(outsideTarget),
+          }));
+        })().catch((err) => {
+          console.error(err);
+          process.exit(1);
+        });
         `,
         {
           HOME: homeDir,

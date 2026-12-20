@@ -9,6 +9,7 @@ const { WebSocketServer, WebSocket } = require('ws');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { Transform } = require('stream');
 const { execFile, spawn } = require('child_process');
 const multer = require('multer');
 let compression = null;
@@ -18,6 +19,10 @@ try {
 const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore } = require('./lib/stateStore');
+const {
+  evaluateNetworkInterfaces,
+  resolveStartupNetworkConfig,
+} = require('./lib/networkSettings');
 const { createStorageManager } = require('./lib/storageManager');
 const {
   createUploadPreflightManager,
@@ -27,6 +32,7 @@ const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
+const { createMdnsResponder } = require('./lib/mdnsResponder');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -68,6 +74,7 @@ const {
 } = require('./security');
 
 const { createInfoRouter } = require('./routes/info');
+const { createNetworkSettingsRouter } = require('./routes/networkSettings');
 const { createOfficeRouter } = require('./routes/office');
 const { createChatRouter } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
@@ -82,24 +89,6 @@ const {
   createShareLinksPublicRouter,
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
-
-const PORT = process.env.PORT || 5050;
-const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
-let activeHttpPort = Number(PORT) || 5050;
-let activeHttpsPort = null;
-let httpsServer = null;
-
-setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
-
-function getActiveOriginPorts(req, socket) {
-  const sock = socket || (req && req.socket) || null;
-  const localPort = sock && sock.localPort ? sock.localPort : null;
-  const isEncrypted = Boolean(sock && sock.encrypted);
-  return {
-    httpPort: (!isEncrypted && localPort) ? localPort : activeHttpPort,
-    httpsPort: (isEncrypted && localPort) ? localPort : activeHttpsPort,
-  };
-}
 
 // Host OS detection
 const isWindows = process.platform === 'win32';
@@ -116,6 +105,27 @@ const FALLBACK_UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
 const stateStore = new StateStore({
   legacyUploadsDir: DEFAULT_DOWNLOADS_DIR,
 });
+
+// Resolve startup ports & HTTPS state (env vars override persisted networkSettings)
+const startupNetworkConfig = resolveStartupNetworkConfig(process.env, stateStore.getState().networkSettings);
+const PORT = startupNetworkConfig.httpPort;
+const HTTPS_ENABLED = startupNetworkConfig.httpsEnabled;
+const REQUESTED_HTTPS_PORT = startupNetworkConfig.httpsPort;
+let activeHttpPort = Number(PORT) || 5050;
+let activeHttpsPort = null;
+let httpsServer = null;
+
+setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+
+function getActiveOriginPorts(req, socket) {
+  const sock = socket || (req && req.socket) || null;
+  const localPort = sock && sock.localPort ? sock.localPort : null;
+  const isEncrypted = Boolean(sock && sock.encrypted);
+  return {
+    httpPort: (!isEncrypted && localPort) ? localPort : activeHttpPort,
+    httpsPort: (isEncrypted && localPort) ? localPort : activeHttpsPort,
+  };
+}
 
 // Dynamic storage manager backed by stateStore (resolves active save folder at request time)
 const storageManager = createStorageManager({
@@ -152,62 +162,13 @@ function getSanitizedDownloadsDir() {
   return storageManager.getSanitizedDownloadsDir();
 }
 
-// IP detection helper with Wi-Fi, Hotspot, USB Tethering & virtual interface filtering
+// IP detection helper with Wi-Fi, Hotspot, USB Tethering & persisted adapter filter rules
 function getNetworkIps() {
-  const interfaces = os.networkInterfaces();
-  const validIps = [];
-
-  for (const name of Object.keys(interfaces)) {
-    const lowerName = name.toLowerCase();
-    const isVpn = /(^utun\d*$|^tun\d*$|^tap\d*$|^wg\d*$|tailscale|zerotier|wireguard|openvpn|nordlynx|mullvad|cloudflare|anyconnect|cisco|vpn|^ppp\d*$)/i.test(lowerName);
-    const isVirtual = isVpn
-      || /vethernet|virtual|vmnet|wsl|docker|loopback|awdl|llw|anpi|^gif|^stf/i.test(lowerName)
-      || (lowerName.startsWith('bridge') && lowerName !== 'bridge100');
-
-    for (const iface of interfaces[name]) {
-      if (iface.family !== 'IPv4' || iface.internal) continue;
-      if (iface.address.startsWith('169.254.')) continue; // Skip link-local APIPA fallbacks
-
-      const isWifi = /^(en0|wl|wi-fi|wireless)/i.test(lowerName);
-      const isBridgeHotspot = lowerName === 'bridge100';
-      const isHotspotSubnet = /^(172\.20\.10\.|192\.168\.43\.|192\.168\.42\.|192\.168\.137\.)/.test(iface.address);
-      const isHotspot = isBridgeHotspot || isHotspotSubnet;
-      const isEthernet = !isWifi && !isBridgeHotspot && /^(en\d+|eth|ethernet|local area connection|usb|rndis)/i.test(lowerName);
-      const isPrivateLan = /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(iface.address);
-
-      let score = 0;
-      if (!isVirtual) {
-        if (lowerName === 'en0' || isWifi) score = 100;
-        else if (isHotspot) score = 90;
-        else if (isEthernet) score = 80;
-        else if (isPrivateLan) score = 60;
-        else score = 40;
-      }
-
-      validIps.push({
-        interface: name,
-        address: iface.address,
-        isWifi,
-        isEthernet,
-        isHotspot,
-        isVirtual,
-        isVpn,
-        score,
-      });
-    }
-  }
-
-  validIps.sort((a, b) => b.score - a.score);
-  let preferredIp = validIps.find((x) => !x.isVirtual)?.address || validIps[0]?.address || 'localhost';
-
-  if (process.env.AIRBRIDGE_DEMO_IP) {
-    preferredIp = process.env.AIRBRIDGE_DEMO_IP;
-  }
-
-  return {
-    primaryIp: preferredIp,
-    allIps: validIps.map(({ score: _score, ...rest }) => rest),
-  };
+  return evaluateNetworkInterfaces(
+    os.networkInterfaces(),
+    stateStore.getState().networkSettings,
+    { demoIp: process.env.AIRBRIDGE_DEMO_IP }
+  );
 }
 
 // Battery state helper for macOS
@@ -497,6 +458,115 @@ const storage = multer.diskStorage({
     }
   },
 });
+
+const originalHandleFile = storage._handleFile.bind(storage);
+storage._handleFile = function handleFileWithSha256(req, file, cb) {
+  const sourceStream = file && file.stream;
+  if (!sourceStream) {
+    return originalHandleFile(req, file, cb);
+  }
+
+  const metaMap = getUploadMetaMap(req);
+  const hash = crypto.createHash('sha256');
+  let isSkipped = false;
+  let piped = false;
+
+  const hashStream = new Transform({
+    transform(chunk, _encoding, callback) {
+      if (!isSkipped) {
+        const entry = metaMap.get(file);
+        if (entry && entry.skipped) {
+          isSkipped = true;
+        } else {
+          hash.update(chunk);
+        }
+      }
+      callback(null, chunk);
+    },
+  });
+
+  // Prevent unhandled 'error' events if hashStream is destroyed before DiskStorage attaches pipeline()
+  hashStream.on('error', () => {});
+
+  const onSourceError = (err) => {
+    if (!hashStream.destroyed) {
+      hashStream.destroy(err);
+    }
+  };
+  const onSourceClose = () => {
+    if (!sourceStream.readableEnded && !hashStream.destroyed) {
+      hashStream.destroy(new Error('Upload stream closed prematurely'));
+    }
+  };
+  const onHashClose = () => {
+    if (piped) {
+      sourceStream.unpipe(hashStream);
+    }
+    if (!sourceStream.destroyed && !sourceStream.readableEnded) {
+      sourceStream.destroy();
+    }
+  };
+  const onHashResume = () => {
+    if (piped || hashStream.destroyed) return;
+    piped = true;
+    const entry = metaMap.get(file);
+    if (entry && entry.skipped) {
+      isSkipped = true;
+    }
+    if (sourceStream.destroyed) {
+      hashStream.destroy(new Error('Upload stream destroyed'));
+      return;
+    }
+    if (sourceStream.readableEnded) {
+      hashStream.end();
+      return;
+    }
+    sourceStream.pipe(hashStream);
+  };
+
+  const cleanupListeners = () => {
+    sourceStream.off('error', onSourceError);
+    sourceStream.off('close', onSourceClose);
+    hashStream.off('close', onHashClose);
+    hashStream.off('resume', onHashResume);
+  };
+
+  if (sourceStream.destroyed) {
+    hashStream.destroy();
+  } else {
+    sourceStream.on('error', onSourceError);
+    sourceStream.on('close', onSourceClose);
+    hashStream.once('close', onHashClose);
+    hashStream.once('resume', onHashResume);
+  }
+
+  Object.defineProperty(file, 'stream', {
+    configurable: true,
+    enumerable: false,
+    value: hashStream,
+  });
+
+  return originalHandleFile(req, file, (err, info) => {
+    cleanupListeners();
+    if (err) {
+      if (piped) {
+        sourceStream.unpipe(hashStream);
+      }
+      if (!hashStream.destroyed) {
+        hashStream.destroy();
+      }
+      return cb(err);
+    }
+    const entry = metaMap.get(file);
+    if (isSkipped || (entry && entry.skipped)) {
+      return cb(null, info);
+    }
+    return cb(null, {
+      ...info,
+      sha256: hash.digest('hex'),
+    });
+  });
+};
 
 const upload = multer({
   storage: storage,
@@ -1184,10 +1254,6 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const requestedId = payload.id != null ? String(payload.id).trim() : null;
           const persistentId = current.id || clientId;
           if (requestedId && requestedId !== persistentId) break;
-          if (current.id && persistentId !== current.id) {
-            unregisterActiveDeviceIp(current.id, ws.remoteIp || ip);
-            registerActiveDeviceIp(persistentId, ws.remoteIp || ip);
-          }
 
           let clientBattery = sanitizeBattery(payload.battery);
           if (!clientBattery && ws.isHost) {
@@ -1419,6 +1485,13 @@ wss.on('close', () => {
 // Middleware for routes requiring Office PIN authorization
 const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
 
+const mdnsResponder = createMdnsResponder({
+  getNetworkIps,
+  getHttpPort: () => activeHttpPort,
+  getHttpsPort: () => activeHttpsPort,
+  getDisplayName: () => getSanitizedHostname(),
+});
+
 // Wire modular routes
 app.use('/api', createInfoRouter({
   getNetworkIps,
@@ -1426,6 +1499,7 @@ app.use('/api', createInfoRouter({
   getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getCertInfo: getLocalCertInfo,
+  getMdnsInfo: () => mdnsResponder.getStatus(),
   getSanitizedHostname,
   isWindows,
   isMac,
@@ -1436,6 +1510,15 @@ app.use('/api', createInfoRouter({
   maxWsClients: MAX_WS_CLIENTS,
   stateStore,
   getHostBattery,
+  getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
+}));
+
+app.use('/api', createNetworkSettingsRouter({
+  stateStore,
+  getNetworkIps,
+  getHttpPort: () => activeHttpPort,
+  getHttpsPort: () => activeHttpsPort,
+  broadcast,
 }));
 
 app.use('/api/office', createOfficeRouter({
@@ -1665,6 +1748,7 @@ server.on('listening', () => {
 });
 
 server.on('close', () => {
+  mdnsResponder.stop().catch(() => {});
   if (writtenRuntimeTokenPort !== null) {
     try {
       removeHostRuntimeToken({
@@ -1681,11 +1765,33 @@ server.on('error', failToStart);
 
 // Start Server if invoked directly
 if (require.main === module) {
+  let shuttingDown = false;
+  const handleShutdownSignal = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceExit = setTimeout(() => process.exit(0), 1500);
+    forceExit.unref?.();
+    Promise.resolve(mdnsResponder.stop())
+      .catch(() => {})
+      .finally(() => {
+        try { httpsServer?.close(); } catch (_) {}
+        try {
+          server.close(() => process.exit(0));
+        } catch (_) {
+          process.exit(0);
+        }
+      });
+  };
+  process.once('SIGINT', handleShutdownSignal);
+  process.once('SIGTERM', handleShutdownSignal);
+
   try {
     server.listen(PORT, '0.0.0.0', () => {
       const net = getNetworkIps();
+      mdnsResponder.start();
+      const localHostname = mdnsResponder.localHostname;
       const allIpAddrs = [net.primaryIp, ...(net.allIps || []).map((a) => a.address)].filter(Boolean);
-      const creds = process.env.DISABLE_HTTPS === '1' ? null : ensureSelfSignedCert(allIpAddrs);
+      const creds = !HTTPS_ENABLED ? null : ensureSelfSignedCert(allIpAddrs);
       if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
         try {
           httpsServer = https.createServer({
@@ -1711,7 +1817,11 @@ if (require.main === module) {
               ? httpsAddr.port
               : REQUESTED_HTTPS_PORT;
             setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+            mdnsResponder.refresh();
             console.log(`  Secure HTTPS URL:        https://${net.primaryIp}:${activeHttpsPort}`);
+            if (localHostname) {
+              console.log(`  Secure mDNS URL:         https://${localHostname}:${activeHttpsPort}`);
+            }
           });
         } catch (_) {
           activeHttpsPort = null;
@@ -1720,6 +1830,7 @@ if (require.main === module) {
       }
 
       const primaryUrl = `http://${net.primaryIp}:${PORT}`;
+      const mdnsUrl = localHostname ? `http://${localHostname}:${PORT}` : null;
       const localUrl = `http://localhost:${PORT}`;
       const hostPlatform = isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux';
 
@@ -1728,6 +1839,9 @@ if (require.main === module) {
       console.log('============================================================');
       console.log(`\n  Host (${hostPlatform}):     ${localUrl}`);
       console.log(`  Office / Mobile Devices: ${primaryUrl}`);
+      if (mdnsUrl) {
+        console.log(`  Stable .local URL:       ${mdnsUrl}`);
+      }
       console.log(`  Save Directory:          ${getUploadsDir()}\n`);
       console.log('  Scan this QR Code with your phone camera to connect:\n');
 
