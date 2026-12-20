@@ -26,7 +26,11 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   const [pinInput, setPinInput] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [isWaitingApproval, setIsWaitingApproval] = useState(false);
+  const serverSecurityEnabled = serverInfo?.officeSecurity ? Boolean(serverInfo.officeSecurity.enabled) : true;
+  const serverPendingApproval = Boolean(serverInfo?.officeSecurity?.isPendingApproval);
+  const [isWaitingApproval, setIsWaitingApproval] = useState(
+    () => Boolean(isOpen && serverSecurityEnabled && serverPendingApproval)
+  );
   const { announceAssertive } = useAnnouncer();
   const pinErrorId = 'office-pin-error';
 
@@ -35,8 +39,6 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     announceAssertive(msg);
   };
 
-  const serverSecurityEnabled = serverInfo?.officeSecurity ? Boolean(serverInfo.officeSecurity.enabled) : true;
-  const serverPendingApproval = Boolean(serverInfo?.officeSecurity?.isPendingApproval);
   const [prevModalSync, setPrevModalSync] = useState({
     isOpen,
     serverSecurityEnabled,

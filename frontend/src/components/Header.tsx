@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useEffect, useId, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { QRCodeSVG } from 'qrcode.react';
 import {
   Check,
   Command,
@@ -43,6 +42,10 @@ import { AirBridgeEmblem } from './AirBridgeLogo';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
+
+const HeaderQuickQr = lazy(() =>
+  import('./HeaderQuickQr').then((m) => ({ default: m.HeaderQuickQr }))
+);
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePairingTicket } from '../hooks/usePairingTicket';
@@ -911,15 +914,16 @@ export const Header: React.FC<HeaderProps> = ({
                               className="overflow-hidden"
                             >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
-                                <div className="p-2 bg-white rounded-xl border border-black/10 shrink-0">
-                                  <QRCodeSVG
-                                    value={pairingUrl}
-                                    size={92}
-                                    level="M"
-                                    title={quickQrLabel}
-                                    aria-label={quickQrLabel}
-                                  />
-                                </div>
+                                <Suspense
+                                  fallback={
+                                    <div
+                                      className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  }
+                                >
+                                  <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
+                                </Suspense>
                                 <div className="space-y-1.5 text-center sm:text-left min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
                                     <p className="text-xs font-semibold">Scan to join room</p>

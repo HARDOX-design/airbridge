@@ -34,7 +34,6 @@ import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
-import { FilePreviewModal } from './FilePreviewModal';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { PassphraseInput } from './PassphraseInput';
@@ -48,6 +47,7 @@ import {
   type ShareLinkRecord,
 } from '../hooks/useShareLinks';
 
+const FilePreviewModal = lazy(() => import('./FilePreviewModal').then((m) => ({ default: m.FilePreviewModal })));
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
 const ActiveLinksDrawer = lazy(() => import('./ActiveLinksDrawer').then((m) => ({ default: m.ActiveLinksDrawer })));
@@ -1688,14 +1688,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       )}
 
-      <FilePreviewModal
-        file={previewFile}
-        files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
-        onSelectFile={setPreviewFile}
-        onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
-        onClose={() => setPreviewFile(null)}
-        showToast={showToast}
-      />
+      {previewFile && (
+        <Suspense fallback={null}>
+          <FilePreviewModal
+            file={previewFile}
+            files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
+            onSelectFile={setPreviewFile}
+            onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
+            onClose={() => setPreviewFile(null)}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       {shareModalConfig && (
         <Suspense fallback={null}>

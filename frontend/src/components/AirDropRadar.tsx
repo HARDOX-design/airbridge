@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, lazy, Suspense } from 'react';
 import { FolderUp, Upload, Clock, Lock, Unlock, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
@@ -11,7 +11,9 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface } from './InteractiveSurface';
-import { StagingQueueCard } from './StagingQueueCard';
+const StagingQueueCard = lazy(() =>
+  import('./StagingQueueCard').then((m) => ({ default: m.StagingQueueCard }))
+);
 import { PassphraseInput } from './PassphraseInput';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
@@ -201,27 +203,29 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         }}
       >
         {hasStagedItems ? (
-          <StagingQueueCard
-            items={stagedItems}
-            recipientSummary={recipientSummary}
-            hostName={serverInfo?.hostname}
-            freeDiskBytes={serverInfo?.freeDiskBytes}
-            availableUploadBytes={serverInfo?.availableUploadBytes}
-            isDraggingStage={isDraggingStage}
-            uploadsDisabled={uploadsDisabled}
-            isSending={isSendingStaged}
-            encryptEnabled={encryptEnabled}
-            encryptPassphrase={encryptPassphrase}
-            onToggleEncrypt={onToggleEncrypt}
-            onChangeEncryptPassphrase={onChangeEncryptPassphrase}
-            onPickFiles={() => fileInputRef.current?.click()}
-            onPickFolder={handlePickFolder}
-            onPickPhotos={() => mediaInputRef.current?.click()}
-            onRemoveItem={(id) => onRemoveStagedItem?.(id)}
-            onRemoveItems={(ids) => onRemoveStagedItems?.(ids)}
-            onClearAll={() => onClearStagedItems?.()}
-            onSend={() => onSendStaged?.()}
-          />
+          <Suspense fallback={null}>
+            <StagingQueueCard
+              items={stagedItems}
+              recipientSummary={recipientSummary}
+              hostName={serverInfo?.hostname}
+              freeDiskBytes={serverInfo?.freeDiskBytes}
+              availableUploadBytes={serverInfo?.availableUploadBytes}
+              isDraggingStage={isDraggingStage}
+              uploadsDisabled={uploadsDisabled}
+              isSending={isSendingStaged}
+              encryptEnabled={encryptEnabled}
+              encryptPassphrase={encryptPassphrase}
+              onToggleEncrypt={onToggleEncrypt}
+              onChangeEncryptPassphrase={onChangeEncryptPassphrase}
+              onPickFiles={() => fileInputRef.current?.click()}
+              onPickFolder={handlePickFolder}
+              onPickPhotos={() => mediaInputRef.current?.click()}
+              onRemoveItem={(id) => onRemoveStagedItem?.(id)}
+              onRemoveItems={(ids) => onRemoveStagedItems?.(ids)}
+              onClearAll={() => onClearStagedItems?.()}
+              onSend={() => onSendStaged?.()}
+            />
+          </Suspense>
         ) : (
         <div className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}>
           <div
