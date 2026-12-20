@@ -165,6 +165,16 @@ export class Sha256Hasher {
   }
 }
 
+const utf8Encoder = new TextEncoder();
+
+/**
+ * Computes the lowercase hex SHA-256 digest of a UTF-8 string synchronously.
+ * Safe for plain-HTTP LAN origins where WebCrypto `crypto.subtle` is unavailable.
+ */
+export function sha256HexSync(input: string): string {
+  return new Sha256Hasher().update(utf8Encoder.encode(input)).digestHex();
+}
+
 export interface ComputeSha256Options {
   signal?: AbortSignal;
   chunkSize?: number;

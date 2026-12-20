@@ -131,6 +131,135 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     }
   });
 
+  it('computes synchronous SHA-256 hex digests via sha256HexSync across NIST vectors, UTF-8 text, and 56-byte boundaries', () => {
+    const vectors: Array<[string, string]> = [
+      ['', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
+      ['abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
+      [
+        'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq',
+        '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
+      ],
+      ['café naïve résumé', nodeSha256('café naïve résumé')],
+      ['日本語/ファイル/🚀✨.mov', nodeSha256('日本語/ファイル/🚀✨.mov')],
+      ['a'.repeat(55), nodeSha256('a'.repeat(55))],
+      ['a'.repeat(56), nodeSha256('a'.repeat(56))],
+      ['a'.repeat(57), nodeSha256('a'.repeat(57))],
+      ['a'.repeat(63), nodeSha256('a'.repeat(63))],
+      ['a'.repeat(64), nodeSha256('a'.repeat(64))],
+      ['a'.repeat(65), nodeSha256('a'.repeat(65))],
+      // Multi-byte UTF-8 sequence landing right across the 56-byte padding boundary (54 ASCII + 2-byte 'é' = 56 bytes)
+      ['a'.repeat(54) + 'é', nodeSha256('a'.repeat(54) + 'é')],
+      ['a'.repeat(55) + 'é', nodeSha256('a'.repeat(55) + 'é')],
+    ];
+
+    for (const [input, expected] of vectors) {
+      assert.equal(shaMod.sha256HexSync(input), expected);
+    }
+  });
+
+  it('produces identical generateTransferFileId digests across empty fields, UTF-8 paths, Windows paths with E2EE nonces, and 56-byte boundaries', () => {
+    const cases: Array<{
+      label: string;
+      params: Parameters<typeof uploadMod.generateTransferFileId>[0];
+      expectedPayload: string;
+    }> = [
+      {
+        label: 'empty fields',
+        params: {
+          deviceId: '',
+          sender: '',
+          relativePath: '',
+          fileSize: 0,
+          lastModified: 0,
+          chunkSize: 0,
+        },
+        expectedPayload: ['ab-v1', '|', '', '0', '0', '0'].join('\u001f'),
+      },
+      {
+        label: 'standard metadata',
+        params: {
+          deviceId: 'dev_abc1234567',
+          sender: 'MacBook',
+          relativePath: 'Videos/4K_Wedding.mov',
+          fileSize: 100 * 1024 * 1024,
+          lastModified: 1700000000000,
+          chunkSize: 8 * 1024 * 1024,
+        },
+        expectedPayload: [
+          'ab-v1',
+          'dev_abc1234567|MacBook',
+          'Videos/4K_Wedding.mov',
+          String(100 * 1024 * 1024),
+          '1700000000000',
+          String(8 * 1024 * 1024),
+        ].join('\u001f'),
+      },
+      {
+        label: 'UTF-8 path',
+        params: {
+          deviceId: 'dev_utf8',
+          sender: 'JoséのMac',
+          relativePath: '/写真/2026/旅行🚀.png',
+          fileSize: 42_000,
+          lastModified: 1700000000123,
+          chunkSize: 4 * 1024 * 1024,
+        },
+        expectedPayload: [
+          'ab-v1',
+          'dev_utf8|JoséのMac',
+          '写真/2026/旅行🚀.png',
+          '42000',
+          '1700000000123',
+          String(4 * 1024 * 1024),
+        ].join('\u001f'),
+      },
+      {
+        label: 'Windows path with E2EE nonce',
+        params: {
+          deviceId: 'dev_win',
+          sender: 'WinPC',
+          relativePath: '\\\\Docs\\Secret\\report.pdf',
+          fileSize: 123456,
+          lastModified: 1700000000999,
+          chunkSize: 4 * 1024 * 1024,
+          encryptionSessionNonce: 'deadbeef12345678',
+        },
+        expectedPayload: [
+          'ab-v1',
+          'dev_win|WinPC',
+          'Docs/Secret/report.pdf',
+          '123456',
+          '1700000000999',
+          String(4 * 1024 * 1024),
+          'e2ee:deadbeef12345678',
+        ].join('\u001f'),
+      },
+      {
+        label: '56-byte payload boundary',
+        params: {
+          deviceId: 'dev1',
+          sender: 's',
+          relativePath: 'a'.repeat(28),
+          fileSize: 1024,
+          lastModified: 1000,
+          chunkSize: 4096,
+        },
+        expectedPayload: ['ab-v1', 'dev1|s', 'a'.repeat(28), '1024', '1000', '4096'].join('\u001f'),
+      },
+    ];
+
+    assert.equal(
+      new TextEncoder().encode(cases[cases.length - 1].expectedPayload).length,
+      56,
+      '56-byte boundary case payload must be exactly 56 UTF-8 bytes',
+    );
+
+    for (const { label, params, expectedPayload } of cases) {
+      const expected = `chunk_${nodeSha256(expectedPayload).slice(0, 32)}`;
+      assert.equal(uploadMod.generateTransferFileId(params), expected, `Mismatch for ${label}`);
+    }
+  });
+
   it('falls back to the pure-TS streaming hasher on plain-HTTP origins without crypto.subtle', async () => {
     Object.defineProperty(globalThis, 'crypto', {
       value: {
