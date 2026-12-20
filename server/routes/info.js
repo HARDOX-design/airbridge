@@ -93,6 +93,7 @@ function createInfoRouter(options) {
     maxWsClients,
     stateStore,
     getHostBattery,
+    getDiskSpaceInfo,
   } = options;
 
   const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
@@ -107,7 +108,7 @@ function createInfoRouter(options) {
     return 'macOS ' + os.release();
   }
 
-  router.get('/info', (req, res) => {
+  router.get('/info', async (req, res) => {
     const net = getNetworkIps();
     const isHost = isHostRequest(req);
     const state = stateStore.getState();
@@ -157,6 +158,20 @@ function createInfoRouter(options) {
       httpPort: activeHttpPort,
       httpsPort: activeHttpsPort,
     });
+    let diskSpace = null;
+    if (isAuthed && typeof getDiskSpaceInfo === 'function') {
+      try {
+        diskSpace = await getDiskSpaceInfo();
+      } catch (_) {
+        diskSpace = null;
+      }
+    }
+    const hasDiskSpace = Boolean(
+      diskSpace &&
+      Number.isFinite(diskSpace.freeDiskBytes) &&
+      Number.isFinite(diskSpace.availableUploadBytes)
+    );
+
     res.json({
       primaryIp: net.primaryIp,
       allIps: net.allIps,
@@ -176,6 +191,10 @@ function createInfoRouter(options) {
       deviceToken: isAllowedOrigin ? deviceTokenToReturn : undefined,
       hostToken: (isHost && isAllowedOrigin) ? BOOT_HOST_SECRET : undefined,
       downloadsDir: getSanitizedDownloadsDir(),
+      ...(hasDiskSpace ? {
+        freeDiskBytes: diskSpace.freeDiskBytes,
+        availableUploadBytes: diskSpace.availableUploadBytes,
+      } : {}),
       connectedCount: getUniqueDevices().length,
       roomSettings: state.roomSettings || {
         roomName: 'AirBridge Room',

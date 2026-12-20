@@ -191,4 +191,70 @@ describe('API & WebSocket Integration Tests', () => {
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
+
+  it('exposes freeDiskBytes and availableUploadBytes on /api/info only to authenticated clients', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => {
+      testServer.listen(0, '127.0.0.1', resolve);
+    });
+
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+    const state = stateStore.getState();
+    const prevEnabled = state.officeSecurity.enabled;
+    const prevPin = state.officeSecurity.pin;
+    const testPin = '7373';
+
+    try {
+      // 1. Authenticated host sees freeDiskBytes and availableUploadBytes
+      const hostRes = await fetch(`${baseUrl}/api/info`);
+      assert.equal(hostRes.status, 200);
+      const hostInfo = await hostRes.json();
+      assert.equal(typeof hostInfo.freeDiskBytes, 'number');
+      assert.equal(typeof hostInfo.availableUploadBytes, 'number');
+      assert.ok(hostInfo.freeDiskBytes >= hostInfo.availableUploadBytes);
+
+      // 2. With Office Security enabled, unauthenticated peer must NOT receive disk space fields
+      state.officeSecurity.enabled = true;
+      state.officeSecurity.pin = testPin;
+
+      const unauthRes = await fetch(`${baseUrl}/api/info`, {
+        headers: { 'X-AirBridge-Simulated-Peer': '1' },
+      });
+      assert.equal(unauthRes.status, 200);
+      const unauthInfo = await unauthRes.json();
+      assert.equal(unauthInfo.officeSecurity.requiresAuth, true);
+      assert.equal(unauthInfo.freeDiskBytes, undefined);
+      assert.equal(unauthInfo.availableUploadBytes, undefined);
+
+      // 3. After authenticating via PIN, peer receives disk space fields
+      const verifyRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Simulated-Peer': '1',
+        },
+        body: JSON.stringify({ pin: testPin }),
+      });
+      assert.equal(verifyRes.status, 200);
+      const verifyData = await verifyRes.json();
+      assert.ok(verifyData.token);
+
+      const authedPeerRes = await fetch(`${baseUrl}/api/info`, {
+        headers: {
+          'X-AirBridge-Simulated-Peer': '1',
+          Authorization: `Bearer ${verifyData.token}`,
+        },
+      });
+      assert.equal(authedPeerRes.status, 200);
+      const authedPeerInfo = await authedPeerRes.json();
+      assert.equal(authedPeerInfo.officeSecurity.requiresAuth, false);
+      assert.equal(typeof authedPeerInfo.freeDiskBytes, 'number');
+      assert.equal(typeof authedPeerInfo.availableUploadBytes, 'number');
+      assert.ok(authedPeerInfo.freeDiskBytes >= authedPeerInfo.availableUploadBytes);
+    } finally {
+      state.officeSecurity.enabled = prevEnabled;
+      state.officeSecurity.pin = prevPin;
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
 });

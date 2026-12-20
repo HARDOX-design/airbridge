@@ -1542,6 +1542,7 @@ app.use('/api', createInfoRouter({
   maxWsClients: MAX_WS_CLIENTS,
   stateStore,
   getHostBattery,
+  getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
 }));
 
 app.use('/api/office', createOfficeRouter({
