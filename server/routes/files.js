@@ -36,6 +36,7 @@ const {
   createThumbnailService,
   normalizeThumbnailWidth,
 } = require('../lib/thumbnails');
+const { mapWithConcurrency } = require('../lib/concurrency');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
@@ -59,23 +60,6 @@ const FOLDER_CATALOG_CACHE_MAX = 64;
 const FOLDER_CATALOG_CACHE_TTL_MS = 30 * 1000;
 const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
-
-async function mapWithConcurrency(items, concurrency, worker) {
-  const results = new Array(items.length);
-  if (items.length === 0) return results;
-  const workerCount = Math.min(concurrency, items.length);
-  let nextIndex = 0;
-  const runners = Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const idx = nextIndex;
-      if (idx >= items.length) break;
-      nextIndex = idx + 1;
-      results[idx] = await worker(items[idx], idx);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
 
 async function resolveVaultRealRootAsync(rootDir) {
   try {
