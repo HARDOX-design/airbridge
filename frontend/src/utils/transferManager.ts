@@ -204,6 +204,7 @@ interface InternalJobState {
   chunkedFileIds?: Set<string>;
   encryptionSessionNonce?: string;
   preparedFilesCache?: Map<string, TraversedFile>;
+  digestCache?: Map<string, string>;
 }
 
 export interface TransferManagerSnapshot {
@@ -379,6 +380,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
   const clearSensitiveState = (state: InternalJobState | undefined) => {
     if (!state) return;
     state.preparedFilesCache?.clear();
+    state.digestCache?.clear();
     state.chunkedFileIds?.clear();
     if (state.retryMeta.kind === 'upload' && state.retryMeta.options?.e2ee) {
       state.retryMeta.options.e2ee.passphrase = '';
@@ -507,6 +509,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       },
       encryptionSessionNonce: state.encryptionSessionNonce,
       preparedFilesCache: state.preparedFilesCache,
+      digestCache: state.digestCache,
       socketSemaphore,
       encryptionSemaphore,
     };
@@ -557,6 +560,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       if (result.status === 'cancelled' || myController.signal.aborted) {
         state.chunkedFileIds?.clear();
         state.preparedFilesCache?.clear();
+        state.digestCache?.clear();
         updateJob(id, {
           status: 'cancelled',
           speedMBs: undefined,
@@ -677,6 +681,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       if (myController.signal.aborted) {
         state.chunkedFileIds?.clear();
         state.preparedFilesCache?.clear();
+        state.digestCache?.clear();
         updateJob(id, {
           status: 'cancelled',
           speedMBs: undefined,
@@ -988,6 +993,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       chunkedFileIds: new Set(),
       encryptionSessionNonce: canPause && clonedOptions?.e2ee ? generateEncryptionSessionNonce() : undefined,
       preparedFilesCache: canPause && clonedOptions?.e2ee ? new Map() : undefined,
+      digestCache: new Map(),
     });
 
     jobs = [job, ...jobs];
@@ -1218,6 +1224,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         state.chunkedFileIds.clear();
       }
       state.preparedFilesCache?.clear();
+      state.digestCache?.clear();
       state.started = true;
       updateJob(id, {
         status: 'cancelled',
@@ -1235,6 +1242,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
     state.controller.abort('cancel');
     if (job.status === 'queued') {
+      state.digestCache?.clear();
       state.started = true;
       updateJob(id, {
         status: 'cancelled',

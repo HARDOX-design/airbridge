@@ -14,7 +14,7 @@ import {
   getEncryptedFileSize,
   isEncryptedPayloadFilename,
 } from './e2ee';
-import { computeFileSha256 } from './sha256';
+import { computeFileSha256, getSha256WorkerPoolConcurrency } from './sha256';
 
 export interface UploadProgressInfo {
   percent: number;
@@ -222,6 +222,7 @@ export interface UploadOptions {
   onChunkedFileId?: (fileId: string) => void;
   encryptionSessionNonce?: string;
   preparedFilesCache?: Map<string, TraversedFile>;
+  digestCache?: Map<string, string>;
   socketSemaphore?: AsyncSemaphore;
   encryptionSemaphore?: AsyncSemaphore;
   e2ee?: UploadE2eeOptions;
@@ -803,6 +804,11 @@ export function generateTransferFileId(params: TransferFileIdParams): string {
   return `chunk_${digest}`;
 }
 
+function getFileDigestCacheKey(item: TraversedFile): string {
+  const relPath = item.relativePath || item.file.name || '';
+  return `${relPath}\u001f${item.file.size}\u001f${item.file.lastModified}`;
+}
+
 /**
  * Uploads a single large file using adaptive chunk sizing, server resume discovery, and a concurrent worker pool.
  */
@@ -885,12 +891,17 @@ async function uploadSingleFileChunked(
   let abortedNotified = false;
   let pausedNotified = false;
 
+  const digestCacheKey = getFileDigestCacheKey(item);
+  const cachedSha256 = options?.digestCache?.get(digestCacheKey) ?? null;
   const hashAbortController = new AbortController();
-  let resolvedSha256: string | null = null;
-  const hashPromise = computeFileSha256(file, hashAbortController.signal).then((hash) => {
-    resolvedSha256 = hash;
-    return hash;
-  });
+  let resolvedSha256: string | null = cachedSha256;
+  const hashPromise = cachedSha256
+    ? Promise.resolve(cachedSha256)
+    : computeFileSha256(file, hashAbortController.signal).then((hash) => {
+        resolvedSha256 = hash;
+        options?.digestCache?.set(digestCacheKey, hash);
+        return hash;
+      });
   // Avoid unhandled rejection if a chunk fails or upload is cancelled before hashPromise is awaited.
   hashPromise.catch(() => {});
 
@@ -998,10 +1009,40 @@ async function uploadSmallBatch(
   const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
 
   if (signal?.aborted) throw createAbortError();
-  const expectedSha256s: string[] = [];
-  for (const item of batch) {
-    if (signal?.aborted) throw createAbortError();
-    expectedSha256s.push(await computeFileSha256(item.file, signal));
+  const expectedSha256s = new Array<string>(batch.length);
+  const uncachedEntries: Array<{ index: number; item: TraversedFile; cacheKey: string }> = [];
+
+  for (let i = 0; i < batch.length; i++) {
+    const item = batch[i];
+    const cacheKey = getFileDigestCacheKey(item);
+    const cachedDigest = options?.digestCache?.get(cacheKey);
+    if (cachedDigest) {
+      expectedSha256s[i] = cachedDigest;
+    } else {
+      uncachedEntries.push({ index: i, item, cacheKey });
+    }
+  }
+
+  if (uncachedEntries.length > 0) {
+    let nextIdx = 0;
+    const hashWorkerCount = Math.min(
+      uncachedEntries.length,
+      Math.max(1, getSha256WorkerPoolConcurrency())
+    );
+    const hashWorker = async (): Promise<void> => {
+      while (nextIdx < uncachedEntries.length) {
+        if (signal?.aborted) throw createAbortError();
+        const entry = uncachedEntries[nextIdx++];
+        const digest = await computeFileSha256(entry.item.file, signal);
+        expectedSha256s[entry.index] = digest;
+        options?.digestCache?.set(entry.cacheKey, digest);
+      }
+    };
+    const hashWorkers: Promise<void>[] = [];
+    for (let w = 0; w < hashWorkerCount; w++) {
+      hashWorkers.push(hashWorker());
+    }
+    await Promise.all(hashWorkers);
   }
   if (signal?.aborted) throw createAbortError();
   await options?.throttle?.waitIfThrottled(signal);
@@ -1176,6 +1217,7 @@ export async function uploadFilesSmartly(
 
     const uploadOptions: UploadOptions = {
       ...options,
+      digestCache: options?.digestCache ?? new Map<string, string>(),
       throttle: options?.throttle ?? createThrottleCoordinator(),
       preflightToken: preflight.transferToken ?? options?.preflightToken,
     };
@@ -1223,6 +1265,7 @@ export async function uploadFilesSmartly(
                 etaSecs,
               });
             }, uploadOptions);
+            uploadOptions.digestCache?.delete(getFileDigestCacheKey(preparedItem));
             break;
           } catch (err) {
             if (!isThrottleHttpError(err) || signal?.aborted || isAbortError(err)) {
@@ -1389,6 +1432,7 @@ export async function uploadFilesSmartly(
               updateProgress(key, Math.min(actualSize, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1, resumedBytes);
             }, uploadOptions);
             uploadOptions.preparedFilesCache?.delete(item.relativePath || item.file.name);
+            uploadOptions.digestCache?.delete(getFileDigestCacheKey(preparedItem));
           } catch (err) {
             activeBytes.delete(key);
             activeResumedBytes.delete(key);
@@ -1488,6 +1532,9 @@ export async function uploadFilesSmartly(
                   );
                 }, uploadOptions);
                 uploaded = true;
+                for (const item of preparedBatch) {
+                  uploadOptions.digestCache?.delete(getFileDigestCacheKey(item));
+                }
                 break;
               } catch (err) {
                 activeBytes.delete(key);
