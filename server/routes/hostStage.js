@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { isHostRequest, getClientDeviceId, recordSecurityEvent } = require('../middleware/auth');
 const { normalizeCollisionPolicy, formatSuffixedFileName } = require('../lib/collisionPolicy');
+const { createConcurrencyLimiter, mapWithConcurrency } = require('../lib/concurrency');
 const {
   resolveUploadTarget,
   realpathNativeAsync,
@@ -31,74 +32,6 @@ function isSameOrSubpath(parentReal, childReal) {
   if (parentReal === childReal) return true;
   const prefix = parentReal.endsWith(path.sep) ? parentReal : parentReal + path.sep;
   return childReal.startsWith(prefix);
-}
-
-function createConcurrencyLimiter(limit) {
-  let active = 0;
-  let queueHead = 0;
-  const queue = [];
-
-  function next() {
-    while (active < limit && queueHead < queue.length) {
-      active += 1;
-      const { fn, resolve, reject } = queue[queueHead++];
-      if (queueHead > 64 && queueHead * 2 >= queue.length) {
-        queue.splice(0, queueHead);
-        queueHead = 0;
-      }
-      Promise.resolve()
-        .then(fn)
-        .then(
-          (value) => {
-            active -= 1;
-            next();
-            resolve(value);
-          },
-          (err) => {
-            active -= 1;
-            next();
-            reject(err);
-          }
-        );
-    }
-  }
-
-  return function runLimited(fn) {
-    return new Promise((resolve, reject) => {
-      queue.push({ fn, resolve, reject });
-      next();
-    });
-  };
-}
-
-async function mapWithConcurrency(items, concurrency, worker) {
-  const results = new Array(items.length);
-  if (items.length === 0) return results;
-  const workerCount = Math.min(concurrency, items.length);
-  let nextIndex = 0;
-  let aborted = false;
-  let firstError = null;
-  const runners = Array.from({ length: workerCount }, async () => {
-    while (!aborted) {
-      const idx = nextIndex;
-      if (idx >= items.length) break;
-      nextIndex = idx + 1;
-      try {
-        results[idx] = await worker(items[idx], idx);
-      } catch (err) {
-        if (!aborted) {
-          aborted = true;
-          firstError = err;
-        }
-        break;
-      }
-    }
-  });
-  await Promise.all(runners);
-  if (firstError) {
-    throw firstError;
-  }
-  return results;
 }
 
 async function copyFileFast(srcPath, destPath) {
@@ -452,7 +385,7 @@ function createHostStageRouter(options) {
           initialDestPath,
           existsOnDisk: Boolean(preCanonical.exists),
         };
-      });
+      }, { abortOnError: true });
 
       // Phase 2: Deterministic collision planning in input order before concurrent copies
       const claimedPaths = new Set();
@@ -630,7 +563,7 @@ function createHostStageRouter(options) {
         const next = prev.catch(() => {}).then(() => executeCopyPlan(plan));
         destCopyChains.set(plan.destKey, next);
         return next;
-      });
+      }, { abortOnError: true });
     } catch (err) {
       if (err && err.httpStatus) {
         return res.status(err.httpStatus).json({ error: err.message });

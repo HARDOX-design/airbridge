@@ -13,6 +13,7 @@ const {
   validateFilenameSegment,
 } = require('./uploadPaths');
 const { normalizeCollisionPolicy } = require('./collisionPolicy');
+const { mapWithConcurrency } = require('./concurrency');
 const {
   getNormalizedRemoteAddress,
   getClientDeviceId,
@@ -26,22 +27,6 @@ const MAX_MANIFEST_FILES = 5000;
 const PREFLIGHT_FS_CONCURRENCY = 16;
 const VALID_CONFLICT_ACTIONS = new Set(['keep_both', 'replace', 'skip']);
 
-async function mapWithConcurrency(items, concurrency, worker) {
-  const results = new Array(items.length);
-  if (items.length === 0) return results;
-  const workerCount = Math.min(concurrency, items.length);
-  let nextIndex = 0;
-  const runners = Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const idx = nextIndex;
-      if (idx >= items.length) break;
-      nextIndex = idx + 1;
-      results[idx] = await worker(items[idx]);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
 
 function resolvePositiveTimeout(optionVal, envName, fallback) {
   if (Number.isFinite(optionVal) && optionVal > 0) return Math.floor(optionVal);
