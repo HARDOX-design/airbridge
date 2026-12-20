@@ -26,6 +26,7 @@ export type Sha256WorkerResponse =
     };
 
 interface WorkerGlobalLike {
+  location?: { origin: string };
   addEventListener: (type: 'message', listener: (event: MessageEvent<Sha256WorkerRequest>) => void) => void;
   postMessage: (message: Sha256WorkerResponse) => void;
 }
@@ -97,6 +98,8 @@ async function handleHashRequest(id: number, file: Blob, rawChunkSize?: number):
 }
 
 workerScope.addEventListener('message', (event: MessageEvent<Sha256WorkerRequest>) => {
+  // Dedicated Workers receive empty origin from their owning context per HTML spec
+  if (event.origin && workerScope.location && event.origin !== workerScope.location.origin) return;
   const data = event.data;
   if (!data) return;
 
