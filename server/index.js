@@ -28,6 +28,7 @@ const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
+const { createMdnsResponder } = require('./lib/mdnsResponder');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -1525,6 +1526,13 @@ wss.on('close', () => {
 // Middleware for routes requiring Office PIN authorization
 const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
 
+const mdnsResponder = createMdnsResponder({
+  getNetworkIps,
+  getHttpPort: () => activeHttpPort,
+  getHttpsPort: () => activeHttpsPort,
+  getDisplayName: () => getSanitizedHostname(),
+});
+
 // Wire modular routes
 app.use('/api', createInfoRouter({
   getNetworkIps,
@@ -1532,6 +1540,7 @@ app.use('/api', createInfoRouter({
   getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getCertInfo: getLocalCertInfo,
+  getMdnsInfo: () => mdnsResponder.getStatus(),
   getSanitizedHostname,
   isWindows,
   isMac,
@@ -1772,6 +1781,7 @@ server.on('listening', () => {
 });
 
 server.on('close', () => {
+  mdnsResponder.stop().catch(() => {});
   if (writtenRuntimeTokenPort !== null) {
     try {
       removeHostRuntimeToken({
@@ -1788,9 +1798,31 @@ server.on('error', failToStart);
 
 // Start Server if invoked directly
 if (require.main === module) {
+  let shuttingDown = false;
+  const handleShutdownSignal = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceExit = setTimeout(() => process.exit(0), 1500);
+    forceExit.unref?.();
+    Promise.resolve(mdnsResponder.stop())
+      .catch(() => {})
+      .finally(() => {
+        try { httpsServer?.close(); } catch (_) {}
+        try {
+          server.close(() => process.exit(0));
+        } catch (_) {
+          process.exit(0);
+        }
+      });
+  };
+  process.once('SIGINT', handleShutdownSignal);
+  process.once('SIGTERM', handleShutdownSignal);
+
   try {
     server.listen(PORT, '0.0.0.0', () => {
       const net = getNetworkIps();
+      mdnsResponder.start();
+      const localHostname = mdnsResponder.localHostname;
       const allIpAddrs = [net.primaryIp, ...(net.allIps || []).map((a) => a.address)].filter(Boolean);
       const creds = process.env.DISABLE_HTTPS === '1' ? null : ensureSelfSignedCert(allIpAddrs);
       if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
@@ -1818,7 +1850,11 @@ if (require.main === module) {
               ? httpsAddr.port
               : REQUESTED_HTTPS_PORT;
             setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+            mdnsResponder.refresh();
             console.log(`  Secure HTTPS URL:        https://${net.primaryIp}:${activeHttpsPort}`);
+            if (localHostname) {
+              console.log(`  Secure mDNS URL:         https://${localHostname}:${activeHttpsPort}`);
+            }
           });
         } catch (_) {
           activeHttpsPort = null;
@@ -1827,6 +1863,7 @@ if (require.main === module) {
       }
 
       const primaryUrl = `http://${net.primaryIp}:${PORT}`;
+      const mdnsUrl = localHostname ? `http://${localHostname}:${PORT}` : null;
       const localUrl = `http://localhost:${PORT}`;
       const hostPlatform = isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux';
 
@@ -1835,6 +1872,9 @@ if (require.main === module) {
       console.log('============================================================');
       console.log(`\n  Host (${hostPlatform}):     ${localUrl}`);
       console.log(`  Office / Mobile Devices: ${primaryUrl}`);
+      if (mdnsUrl) {
+        console.log(`  Stable .local URL:       ${mdnsUrl}`);
+      }
       console.log(`  Save Directory:          ${getUploadsDir()}\n`);
       console.log('  Scan this QR Code with your phone camera to connect:\n');
 

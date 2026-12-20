@@ -7,6 +7,7 @@ import {
   formatPairingQrLabel,
   mintJoinTicket,
   resolveActiveIp,
+  resolveDefaultAddressMode,
   type PairingServerInfo,
 } from '../src/utils/pairing.ts';
 
@@ -96,6 +97,47 @@ describe('pairing utilities', () => {
         buildPairingBaseUrl(httpOnlyInfo, { protocol: 'https' }),
         'http://192.168.1.42:5050'
       );
+    });
+
+    it('defaults to mdns when mdnsActive is true and allows explicit switching to ip', () => {
+      const mdnsInfo: PairingServerInfo = {
+        ...sampleServerInfo,
+        localHostname: 'macbook-pro.local',
+        mdnsUrl: 'http://macbook-pro.local:5050',
+        mdnsHttpsUrl: 'https://macbook-pro.local:5443',
+        mdnsActive: true,
+      };
+
+      assert.equal(resolveDefaultAddressMode(mdnsInfo), 'mdns');
+      assert.equal(resolveDefaultAddressMode({ ...mdnsInfo, mdnsActive: false }), 'ip');
+      assert.equal(resolveDefaultAddressMode(sampleServerInfo), 'ip');
+
+      assert.equal(buildPairingBaseUrl(mdnsInfo), 'http://macbook-pro.local:5050');
+      assert.equal(
+        buildPairingBaseUrl(mdnsInfo, { protocol: 'https' }),
+        'https://macbook-pro.local:5443'
+      );
+      assert.equal(
+        buildPairingBaseUrl(mdnsInfo, { addressMode: 'ip', protocol: 'http' }),
+        'http://192.168.1.42:5050'
+      );
+      assert.equal(
+        buildPairingBaseUrl(mdnsInfo, { addressMode: 'ip', selectedIp: '10.0.0.15', protocol: 'https' }),
+        'https://10.0.0.15:5443'
+      );
+
+      // Falls back to IP when mdnsActive is false
+      const inactiveMdnsInfo: PairingServerInfo = { ...mdnsInfo, mdnsActive: false };
+      assert.equal(buildPairingBaseUrl(inactiveMdnsInfo), 'http://192.168.1.42:5050');
+
+      // Builds .local URL from localHostname even if mdnsUrl/mdnsHttpsUrl are omitted
+      const hostOnlyMdns: PairingServerInfo = {
+        ...sampleServerInfo,
+        localHostname: 'studio.local',
+        mdnsActive: true,
+      };
+      assert.equal(buildPairingBaseUrl(hostOnlyMdns), 'http://studio.local:5050');
+      assert.equal(buildPairingBaseUrl(hostOnlyMdns, { protocol: 'https' }), 'https://studio.local:5443');
     });
 
     it('falls back to fallbackOrigin, window origin, or empty string when serverInfo is unavailable', () => {
