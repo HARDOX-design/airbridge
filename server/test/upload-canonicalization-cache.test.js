@@ -7,6 +7,8 @@ const path = require('path');
 const express = require('express');
 
 const { createUploadPreflightManager } = require('../lib/uploadPreflight');
+const { resolveVaultRealRootAsync } = require('../lib/uploadPaths');
+const { resolveVaultRealRootAsync: vaultResolveVaultRealRootAsync } = require('../security/vaultPaths');
 const { createFilesRouter } = require('../routes/files');
 
 const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-canon-cache-'));
@@ -342,6 +344,61 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
     } finally {
       spy.restore();
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe('resolveVaultRealRootAsync', () => {
+  it('re-exports the shared helper from vaultPaths through uploadPaths', () => {
+    assert.strictEqual(resolveVaultRealRootAsync, vaultResolveVaultRealRootAsync);
+  });
+
+  it('resolves existing root directories to their canonical real path', async () => {
+    const existingRoot = path.join(TEST_ROOT_DIR, 'existing-real-root');
+    fs.mkdirSync(existingRoot, { recursive: true });
+    const expected = fs.realpathSync.native
+      ? fs.realpathSync.native(existingRoot)
+      : fs.realpathSync(existingRoot);
+
+    const resolved = await resolveVaultRealRootAsync(existingRoot);
+    assert.equal(resolved, expected);
+  });
+
+  it('returns null for ENOENT and ENOTDIR errors', async () => {
+    const missingRoot = path.join(TEST_ROOT_DIR, 'missing-real-root');
+    assert.equal(await resolveVaultRealRootAsync(missingRoot), null);
+
+    const regularFile = path.join(TEST_ROOT_DIR, 'not-a-dir.txt');
+    fs.writeFileSync(regularFile, 'file');
+    assert.equal(await resolveVaultRealRootAsync(path.join(regularFile, 'child')), null);
+
+    for (const code of ['ENOENT', 'ENOTDIR']) {
+      const err = Object.assign(new Error(`simulated ${code}`), { code });
+      const fakeFs = {
+        promises: {
+          realpath: async () => {
+            throw err;
+          },
+        },
+      };
+      assert.equal(await resolveVaultRealRootAsync('/simulated/root', fakeFs), null);
+    }
+  });
+
+  it('rejects for non-missing errors such as EACCES and ELOOP', async () => {
+    for (const code of ['EACCES', 'ELOOP']) {
+      const err = Object.assign(new Error(`simulated ${code}`), { code });
+      const fakeFs = {
+        promises: {
+          realpath: async () => {
+            throw err;
+          },
+        },
+      };
+      await assert.rejects(
+        () => resolveVaultRealRootAsync('/simulated/root', fakeFs),
+        (caught) => caught === err && caught.code === code
+      );
     }
   });
 });
