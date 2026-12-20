@@ -947,6 +947,7 @@ function createFilesRouter(options) {
 
     if (expectedSha256s) {
       let checksumFailed = false;
+      const fallbackChecks = [];
       for (let i = 0; i < req.files.length; i++) {
         const file = req.files[i];
         if (!file || !file.path) continue;
@@ -964,11 +965,32 @@ function createFilesRouter(options) {
           checksumFailed = true;
           break;
         }
-        const actualSha256 = await computeFileSha256(resolvedFilePath);
-        if (actualSha256.toLowerCase() !== expected.toLowerCase()) {
-          checksumFailed = true;
-          break;
+        if (typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(file.sha256)) {
+          if (file.sha256.toLowerCase() !== expected.toLowerCase()) {
+            checksumFailed = true;
+            break;
+          }
+        } else {
+          fallbackChecks.push({
+            resolvedFilePath,
+            fileUploadsRoot,
+            expected: expected.toLowerCase(),
+          });
         }
+      }
+
+      if (!checksumFailed && fallbackChecks.length > 0) {
+        await mapWithConcurrency(fallbackChecks, BATCH_FS_CONCURRENCY, async ({ resolvedFilePath, fileUploadsRoot, expected }) => {
+          if (checksumFailed) return;
+          if (!resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
+            checksumFailed = true;
+            return;
+          }
+          const actualSha256 = await computeFileSha256(resolvedFilePath);
+          if (actualSha256.toLowerCase() !== expected) {
+            checksumFailed = true;
+          }
+        });
       }
 
       if (checksumFailed) {
