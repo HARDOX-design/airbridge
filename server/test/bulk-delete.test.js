@@ -16,6 +16,7 @@ after(async () => {
 
 const { app, server, stateStore, UPLOADS_DIR } = require('../index');
 const { MAX_BULK_DELETE_FILES } = require('../routes/files');
+const { clearShareLinks, createShareLink, getShareLinkById } = require('../security/shareLinks');
 
 describe('Bulk Delete Integration Tests', () => {
   it('validates request format, protects against traversal, and deletes files/folders in batch', async () => {
@@ -473,6 +474,119 @@ describe('Bulk Delete Integration Tests', () => {
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
       fs.rmSync(path.join(UPLOADS_DIR, 'batch_perf'), { recursive: true, force: true });
+    }
+  });
+
+  it('batches share-link invalidation into a single share_links_updated broadcast on bulk delete and respects caseInsensitive', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const state = stateStore.getState();
+    const prevSec = state.officeSecurity.enabled;
+    const prevCaseInsensitive = stateStore.caseInsensitive;
+    state.officeSecurity.enabled = false;
+    clearShareLinks();
+
+    const received = [];
+    let ws = null;
+
+    try {
+      ws = await new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_bulk_share&name=BulkShareClient`);
+        sock.on('open', () => resolve(sock));
+        sock.on('error', reject);
+      });
+
+      ws.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'share_links_updated' && msg.action === 'invalidated') {
+            received.push(msg);
+          }
+        } catch (_) {}
+      });
+
+      const deletedNames = ['share_bulk_1.txt', 'share_bulk_2.txt', 'share_bulk_3.txt'];
+      const untouchedName = 'share_bulk_untouched.txt';
+      for (const name of [...deletedNames, untouchedName]) {
+        fs.writeFileSync(path.join(UPLOADS_DIR, name), `content ${name}`);
+      }
+
+      const link1 = createShareLink({ relPath: deletedNames[0], isDirectory: false, createdBy: { isHost: true } });
+      const link2 = createShareLink({ relPath: deletedNames[1], isDirectory: false, createdBy: { isHost: true } });
+      const bundleLink = createShareLink({
+        relPath: deletedNames[2],
+        name: 'bulk-bundle',
+        isDirectory: false,
+        items: [
+          { relPath: deletedNames[2], name: deletedNames[2], isDirectory: false, size: 10 },
+          { relPath: untouchedName, name: untouchedName, isDirectory: false, size: 10 },
+        ],
+        createdBy: { isHost: true },
+      });
+      const unrelatedLink = createShareLink({ relPath: untouchedName, isDirectory: false, createdBy: { isHost: true } });
+
+      // Bulk delete all 3 linked files -> all 3 matching links revoked, exactly 1 broadcast
+      const bulkRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames: deletedNames }),
+      });
+      assert.equal(bulkRes.status, 200);
+      const bulkData = await bulkRes.json();
+      assert.equal(bulkData.deletedCount, 3);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      assert.equal(getShareLinkById(link1.id).revoked, true);
+      assert.equal(getShareLinkById(link2.id).revoked, true);
+      assert.equal(getShareLinkById(bundleLink.id).revoked, true);
+      assert.equal(getShareLinkById(unrelatedLink.id).revoked, false);
+      assert.equal(received.length, 1, `Expected 1 batched share_links_updated event, got ${received.length}`);
+
+      // Bulk delete where all targets fail -> 0 additional invalidation broadcasts
+      const failRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames: ['missing_bulk_a.txt', 'missing_bulk_b.txt'] }),
+      });
+      assert.equal(failRes.status, 200);
+      const failData = await failRes.json();
+      assert.equal(failData.deletedCount, 0);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(received.length, 1);
+
+      // Case-insensitive matching when stateStore.caseInsensitive is enabled
+      stateStore.caseInsensitive = true;
+      const mixedName = 'MixedCase_Bulk_Target.txt';
+      fs.writeFileSync(path.join(UPLOADS_DIR, mixedName), 'mixed case');
+      const mixedLink = createShareLink({
+        relPath: mixedName.toLowerCase(),
+        isDirectory: false,
+        createdBy: { isHost: true },
+      });
+
+      const ciRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames: [mixedName] }),
+      });
+      assert.equal(ciRes.status, 200);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      assert.equal(getShareLinkById(mixedLink.id).revoked, true);
+      assert.equal(received.length, 2);
+    } finally {
+      stateStore.caseInsensitive = prevCaseInsensitive;
+      state.officeSecurity.enabled = prevSec;
+      clearShareLinks();
+      try { fs.unlinkSync(path.join(UPLOADS_DIR, 'share_bulk_untouched.txt')); } catch (_) {}
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });
