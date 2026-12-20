@@ -16,6 +16,29 @@ import {
 } from './e2ee';
 import { computeFileSha256, sha256HexSync, getSha256WorkerPoolConcurrency } from './sha256';
 
+export type UploadFileStatus =
+  | 'queued'
+  | 'encrypting'
+  | 'uploading'
+  | 'completed'
+  | 'failed'
+  | 'skipped';
+
+export interface UploadFileProgressUpdate {
+  fileKey: string;
+  name: string;
+  relativePath: string;
+  size: number;
+  status: UploadFileStatus;
+  percent: number;
+  loadedBytes: number;
+  error?: string;
+}
+
+export function getUploadFileKey(item: TraversedFile): string {
+  return (item.relativePath || item.file.name || '').replace(/\\/g, '/');
+}
+
 export interface UploadProgressInfo {
   percent: number;
   currentFileName: string;
@@ -74,6 +97,7 @@ const MAX_CONCURRENT_ENCRYPTIONS = 2;
 const UPLOAD_IDLE_TIMEOUT_MS = 60000;
 const MAX_THROTTLE_RETRIES = 6;
 const MAX_THROTTLE_WAIT_MS = 30000;
+const FILE_PROGRESS_FLUSH_MS = 80;
 
 let sharedEncryptionSemaphore: AsyncSemaphore | null = null;
 
@@ -228,6 +252,8 @@ export interface UploadOptions {
   e2ee?: UploadE2eeOptions;
   throttle?: ThrottleCoordinator;
   preflightToken?: string;
+  onFileProgress?: (updates: UploadFileProgressUpdate[]) => void;
+  fileKeyResolver?: (item: TraversedFile) => string;
 }
 
 export interface ChunkedUploadStatus {
@@ -1083,12 +1109,82 @@ export async function uploadFilesSmartly(
 
   return withTransferGuard(async () => {
     const startTime = performance.now();
+    const resolveFileKey = options?.fileKeyResolver ?? getUploadFileKey;
+    const onFileProgress = options?.onFileProgress;
+    const pendingFileUpdates = new Map<string, UploadFileProgressUpdate>();
+    const lastFileStatuses = new Map<string, UploadFileStatus>();
+    let fileProgressTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    let lastFileFlushAt = 0;
+
+    const flushFileProgress = () => {
+      if (fileProgressTimer !== undefined) {
+        globalThis.clearTimeout(fileProgressTimer);
+        fileProgressTimer = undefined;
+      }
+      if (!onFileProgress || pendingFileUpdates.size === 0) return;
+      const updates = Array.from(pendingFileUpdates.values());
+      pendingFileUpdates.clear();
+      lastFileFlushAt = performance.now();
+      onFileProgress(updates);
+    };
+
+    const emitFileProgress = (
+      item: TraversedFile,
+      status: UploadFileStatus,
+      percent: number,
+      loadedBytes: number,
+      optionsPatch?: { error?: string; size?: number; immediate?: boolean }
+    ) => {
+      if (!onFileProgress) return;
+      const fileKey = resolveFileKey(item);
+      const prevStatus = lastFileStatuses.get(fileKey);
+      lastFileStatuses.set(fileKey, status);
+      const size = optionsPatch?.size ?? getPlannedItemSize(item, options?.e2ee);
+      const clampedPercent = Math.min(100, Math.max(0, Math.round(percent)));
+      pendingFileUpdates.set(fileKey, {
+        fileKey,
+        name: item.file.name,
+        relativePath: item.relativePath || item.file.name,
+        size,
+        status,
+        percent: clampedPercent,
+        loadedBytes: Math.min(size, Math.max(0, loadedBytes)),
+        ...(optionsPatch?.error !== undefined ? { error: optionsPatch.error } : {}),
+      });
+
+      const isStatusTransition = prevStatus !== status;
+      const shouldFlushNow =
+        optionsPatch?.immediate === true ||
+        status === 'completed' ||
+        status === 'failed' ||
+        status === 'skipped' ||
+        status === 'encrypting' ||
+        isStatusTransition ||
+        performance.now() - lastFileFlushAt >= FILE_PROGRESS_FLUSH_MS;
+
+      if (shouldFlushNow) {
+        flushFileProgress();
+      } else if (fileProgressTimer === undefined) {
+        const delayMs = Math.max(10, FILE_PROGRESS_FLUSH_MS - (performance.now() - lastFileFlushAt));
+        fileProgressTimer = globalThis.setTimeout(() => {
+          fileProgressTimer = undefined;
+          flushFileProgress();
+        }, delayMs);
+      }
+    };
+
+    try {
     const preflight = await requestUploadPreflight(items, sender, onProgress, options);
     if (!preflight.proceed) {
       const durationMs = Math.max(1, performance.now() - startTime);
       const outcomeStatus = preflight.outcomeStatus === 'cancelled' && isPauseAbort(signal, options)
         ? 'paused'
         : (preflight.outcomeStatus ?? 'failed');
+      if (outcomeStatus === 'failed' && preflight.error) {
+        for (const item of items) {
+          emitFileProgress(item, 'failed', 0, 0, { error: preflight.error });
+        }
+      }
       return {
         ok: false,
         status: outcomeStatus,
@@ -1102,6 +1198,14 @@ export async function uploadFilesSmartly(
           : [],
         error: preflight.error,
       };
+    }
+
+    if (preflight.skippedPaths.size > 0) {
+      for (const item of items) {
+        if (preflight.skippedPaths.has(getEffectiveManifestRelPath(item, options?.e2ee))) {
+          emitFileProgress(item, 'skipped', 0, 0);
+        }
+      }
     }
 
     const activeItems = preflight.skippedPaths.size > 0
@@ -1146,6 +1250,7 @@ export async function uploadFilesSmartly(
       let preparedItem: TraversedFile | null = null;
       try {
         if (uploadOptions.e2ee && !isEncryptedPayloadFilename(activeItems[0].file.name)) {
+          emitFileProgress(activeItems[0], 'encrypting', 0, 0);
           onProgress?.({
             percent: 0,
             currentFileName: `Encrypting ${activeItems[0].file.name}...`,
@@ -1157,12 +1262,14 @@ export async function uploadFilesSmartly(
         }
         preparedItem = await prepareItemForUpload(activeItems[0], uploadOptions);
         effectiveTotalBytes = preparedItem.file.size || 0;
+        emitFileProgress(activeItems[0], 'uploading', 0, 0, { size: effectiveTotalBytes });
         let singleThrottleAttempts = 0;
         while (true) {
           try {
             await uploadSmallBatch([preparedItem], sender, (loaded) => {
               loadedBytes = Math.min(effectiveTotalBytes, loaded);
               const percent = effectiveTotalBytes > 0 ? Math.min(99, Math.round((loadedBytes / effectiveTotalBytes) * 100)) : 50;
+              emitFileProgress(activeItems[0], 'uploading', percent, loadedBytes, { size: effectiveTotalBytes });
               const elapsedSecs = (performance.now() - startTime) / 1000;
               const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
               const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
@@ -1209,6 +1316,10 @@ export async function uploadFilesSmartly(
           };
         }
         const message = err instanceof Error ? err.message : 'Upload failed';
+        emitFileProgress(activeItems[0], 'failed', 0, 0, {
+          size: effectiveTotalBytes,
+          error: message,
+        });
         return {
           ok: false,
           status: 'failed',
@@ -1224,6 +1335,7 @@ export async function uploadFilesSmartly(
         preparedItem = null;
       }
 
+      emitFileProgress(activeItems[0], 'completed', 100, effectiveTotalBytes, { size: effectiveTotalBytes });
       const durationMs = Math.max(1, performance.now() - startTime);
       const elapsedSecs = durationMs / 1000;
       const avgSpeedMBs = effectiveTotalBytes > 0 ? parseFloat((effectiveTotalBytes / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
@@ -1337,6 +1449,7 @@ export async function uploadFilesSmartly(
           let preparedItem: TraversedFile | null = null;
           try {
             if (options?.e2ee && !isEncryptedPayloadFilename(item.file.name)) {
+              emitFileProgress(item, 'encrypting', 0, 0, { size: plannedSize });
               updateProgress(key, 0, `Encrypting ${item.file.name}...`, completedLargeCount + 1);
             }
             preparedItem = await prepareItemForUpload(item, uploadOptions, true);
@@ -1344,8 +1457,12 @@ export async function uploadFilesSmartly(
             if (actualSize !== plannedSize) {
               totalBytesAll += actualSize - plannedSize;
             }
+            emitFileProgress(item, 'uploading', 0, 0, { size: actualSize });
             await uploadSingleFileChunked(preparedItem, sender, (loadedBytes, totalChunks, resumedBytes) => {
-              updateProgress(key, Math.min(actualSize, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1, resumedBytes);
+              const clampedLoaded = Math.min(actualSize, loadedBytes);
+              const filePercent = actualSize > 0 ? Math.min(99, Math.round((clampedLoaded / actualSize) * 100)) : 50;
+              emitFileProgress(item, 'uploading', filePercent, clampedLoaded, { size: actualSize });
+              updateProgress(key, clampedLoaded, `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1, resumedBytes);
             }, uploadOptions);
             uploadOptions.preparedFilesCache?.delete(item.relativePath || item.file.name);
             uploadOptions.digestCache?.delete(getFileDigestCacheKey(preparedItem));
@@ -1357,6 +1474,7 @@ export async function uploadFilesSmartly(
             }
             console.warn(`Failed to upload ${item.file.name}, continuing rest of batch:`, err);
             const message = err instanceof Error ? err.message : 'Upload failed';
+            emitFileProgress(item, 'failed', 0, 0, { size: actualSize, error: message });
             failedItems.push(item);
             failures.push({ item, error: message });
             if (!firstFailure) firstFailure = message;
@@ -1365,6 +1483,7 @@ export async function uploadFilesSmartly(
           } finally {
             preparedItem = null;
           }
+          emitFileProgress(item, 'completed', 100, actualSize, { size: actualSize });
           cumulativeLoadedBytes += actualSize;
           cumulativeResumedBytes += activeResumedBytes.get(key) || 0;
           uploadedCount++;
@@ -1405,6 +1524,9 @@ export async function uploadFilesSmartly(
               }
               const nextBatch: TraversedFile[] = [];
               for (const item of batch) {
+                if (!isEncryptedPayloadFilename(item.file.name)) {
+                  emitFileProgress(item, 'encrypting', 0, 0);
+                }
                 nextBatch.push(await prepareItemForUpload(item, uploadOptions));
               }
               preparedBatch = nextBatch;
@@ -1423,10 +1545,16 @@ export async function uploadFilesSmartly(
             const encErrorMessage = err instanceof Error ? err.message : 'Client-side encryption failed';
             if (!firstFailure) firstFailure = encErrorMessage;
             for (const item of batch) {
+              emitFileProgress(item, 'failed', 0, 0, { error: encErrorMessage });
               failedItems.push(item);
               failures.push({ item, error: encErrorMessage });
             }
             continue;
+          }
+
+          const batchItemSizes = preparedBatch.map((entry) => entry.file.size || 0);
+          for (let i = 0; i < batch.length; i++) {
+            emitFileProgress(batch[i], 'uploading', 0, 0, { size: batchItemSizes[i] });
           }
 
           let batchAttempts = 0;
@@ -1439,10 +1567,18 @@ export async function uploadFilesSmartly(
               try {
                 await uploadSmallBatch(preparedBatch, sender, (loaded) => {
                   batchLoaded = loaded;
+                  const clampedBatchLoaded = Math.min(actualBatchSize, batchLoaded);
+                  const batchRatio = actualBatchSize > 0 ? clampedBatchLoaded / actualBatchSize : 0.5;
+                  const filePercent = Math.min(99, Math.round(batchRatio * 100));
+                  for (let i = 0; i < batch.length; i++) {
+                    const itemSize = batchItemSizes[i];
+                    const itemLoaded = Math.min(itemSize, Math.round(itemSize * batchRatio));
+                    emitFileProgress(batch[i], 'uploading', filePercent, itemLoaded, { size: itemSize });
+                  }
                   const display = batch.length === 1 ? batch[0].file.name : `Batch (${batch.length} files)`;
                   updateProgress(
                     key,
-                    Math.min(actualBatchSize, batchLoaded),
+                    clampedBatchLoaded,
                     display,
                     Math.min(items.length, largeFiles.length + uploadedCount + 1),
                   );
@@ -1499,6 +1635,9 @@ export async function uploadFilesSmartly(
 
           if (!uploaded) {
             if (batch.length > 1 && isBatchBisectableError(lastError)) {
+              for (let i = 0; i < batch.length; i++) {
+                emitFileProgress(batch[i], 'queued', 0, 0, { size: batchItemSizes[i] });
+              }
               const mid = Math.ceil(batch.length / 2);
               const firstHalf = batch.slice(0, mid);
               const secondHalf = batch.slice(mid);
@@ -1509,11 +1648,18 @@ export async function uploadFilesSmartly(
               continue;
             }
             if (!firstFailure) firstFailure = batchErrorMessage;
-            for (const item of batch) {
-              failedItems.push(item);
-              failures.push({ item, error: batchErrorMessage });
+            for (let i = 0; i < batch.length; i++) {
+              emitFileProgress(batch[i], 'failed', 0, 0, {
+                size: batchItemSizes[i],
+                error: batchErrorMessage,
+              });
+              failedItems.push(batch[i]);
+              failures.push({ item: batch[i], error: batchErrorMessage });
             }
             continue;
+          }
+          for (let i = 0; i < batch.length; i++) {
+            emitFileProgress(batch[i], 'completed', 100, batchItemSizes[i], { size: batchItemSizes[i] });
           }
           cumulativeLoadedBytes += actualBatchSize;
           uploadedCount += batch.length;
@@ -1595,5 +1741,8 @@ export async function uploadFilesSmartly(
       failedItems: [],
       failures: [],
     };
+    } finally {
+      flushFileProgress();
+    }
   });
 }
