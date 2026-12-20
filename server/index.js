@@ -18,6 +18,10 @@ try {
 const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore } = require('./lib/stateStore');
+const {
+  evaluateNetworkInterfaces,
+  resolveStartupNetworkConfig,
+} = require('./lib/networkSettings');
 const { createStorageManager } = require('./lib/storageManager');
 const {
   createUploadPreflightManager,
@@ -68,6 +72,7 @@ const {
 } = require('./security');
 
 const { createInfoRouter } = require('./routes/info');
+const { createNetworkSettingsRouter } = require('./routes/networkSettings');
 const { createOfficeRouter } = require('./routes/office');
 const { createChatRouter } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
@@ -82,24 +87,6 @@ const {
   createShareLinksPublicRouter,
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
-
-const PORT = process.env.PORT || 5050;
-const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
-let activeHttpPort = Number(PORT) || 5050;
-let activeHttpsPort = null;
-let httpsServer = null;
-
-setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
-
-function getActiveOriginPorts(req, socket) {
-  const sock = socket || (req && req.socket) || null;
-  const localPort = sock && sock.localPort ? sock.localPort : null;
-  const isEncrypted = Boolean(sock && sock.encrypted);
-  return {
-    httpPort: (!isEncrypted && localPort) ? localPort : activeHttpPort,
-    httpsPort: (isEncrypted && localPort) ? localPort : activeHttpsPort,
-  };
-}
 
 // Host OS detection
 const isWindows = process.platform === 'win32';
@@ -116,6 +103,27 @@ const FALLBACK_UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
 const stateStore = new StateStore({
   legacyUploadsDir: DEFAULT_DOWNLOADS_DIR,
 });
+
+// Resolve startup ports & HTTPS state (env vars override persisted networkSettings)
+const startupNetworkConfig = resolveStartupNetworkConfig(process.env, stateStore.getState().networkSettings);
+const PORT = startupNetworkConfig.httpPort;
+const HTTPS_ENABLED = startupNetworkConfig.httpsEnabled;
+const REQUESTED_HTTPS_PORT = startupNetworkConfig.httpsPort;
+let activeHttpPort = Number(PORT) || 5050;
+let activeHttpsPort = null;
+let httpsServer = null;
+
+setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+
+function getActiveOriginPorts(req, socket) {
+  const sock = socket || (req && req.socket) || null;
+  const localPort = sock && sock.localPort ? sock.localPort : null;
+  const isEncrypted = Boolean(sock && sock.encrypted);
+  return {
+    httpPort: (!isEncrypted && localPort) ? localPort : activeHttpPort,
+    httpsPort: (isEncrypted && localPort) ? localPort : activeHttpsPort,
+  };
+}
 
 // Dynamic storage manager backed by stateStore (resolves active save folder at request time)
 const storageManager = createStorageManager({
@@ -152,62 +160,13 @@ function getSanitizedDownloadsDir() {
   return storageManager.getSanitizedDownloadsDir();
 }
 
-// IP detection helper with Wi-Fi, Hotspot, USB Tethering & virtual interface filtering
+// IP detection helper with Wi-Fi, Hotspot, USB Tethering & persisted adapter filter rules
 function getNetworkIps() {
-  const interfaces = os.networkInterfaces();
-  const validIps = [];
-
-  for (const name of Object.keys(interfaces)) {
-    const lowerName = name.toLowerCase();
-    const isVpn = /(^utun\d*$|^tun\d*$|^tap\d*$|^wg\d*$|tailscale|zerotier|wireguard|openvpn|nordlynx|mullvad|cloudflare|anyconnect|cisco|vpn|^ppp\d*$)/i.test(lowerName);
-    const isVirtual = isVpn
-      || /vethernet|virtual|vmnet|wsl|docker|loopback|awdl|llw|anpi|^gif|^stf/i.test(lowerName)
-      || (lowerName.startsWith('bridge') && lowerName !== 'bridge100');
-
-    for (const iface of interfaces[name]) {
-      if (iface.family !== 'IPv4' || iface.internal) continue;
-      if (iface.address.startsWith('169.254.')) continue; // Skip link-local APIPA fallbacks
-
-      const isWifi = /^(en0|wl|wi-fi|wireless)/i.test(lowerName);
-      const isBridgeHotspot = lowerName === 'bridge100';
-      const isHotspotSubnet = /^(172\.20\.10\.|192\.168\.43\.|192\.168\.42\.|192\.168\.137\.)/.test(iface.address);
-      const isHotspot = isBridgeHotspot || isHotspotSubnet;
-      const isEthernet = !isWifi && !isBridgeHotspot && /^(en\d+|eth|ethernet|local area connection|usb|rndis)/i.test(lowerName);
-      const isPrivateLan = /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(iface.address);
-
-      let score = 0;
-      if (!isVirtual) {
-        if (lowerName === 'en0' || isWifi) score = 100;
-        else if (isHotspot) score = 90;
-        else if (isEthernet) score = 80;
-        else if (isPrivateLan) score = 60;
-        else score = 40;
-      }
-
-      validIps.push({
-        interface: name,
-        address: iface.address,
-        isWifi,
-        isEthernet,
-        isHotspot,
-        isVirtual,
-        isVpn,
-        score,
-      });
-    }
-  }
-
-  validIps.sort((a, b) => b.score - a.score);
-  let preferredIp = validIps.find((x) => !x.isVirtual)?.address || validIps[0]?.address || 'localhost';
-
-  if (process.env.AIRBRIDGE_DEMO_IP) {
-    preferredIp = process.env.AIRBRIDGE_DEMO_IP;
-  }
-
-  return {
-    primaryIp: preferredIp,
-    allIps: validIps.map(({ score: _score, ...rest }) => rest),
-  };
+  return evaluateNetworkInterfaces(
+    os.networkInterfaces(),
+    stateStore.getState().networkSettings,
+    { demoIp: process.env.AIRBRIDGE_DEMO_IP }
+  );
 }
 
 // Battery state helper for macOS
@@ -1438,6 +1397,14 @@ app.use('/api', createInfoRouter({
   getHostBattery,
 }));
 
+app.use('/api', createNetworkSettingsRouter({
+  stateStore,
+  getNetworkIps,
+  getHttpPort: () => activeHttpPort,
+  getHttpsPort: () => activeHttpsPort,
+  broadcast,
+}));
+
 app.use('/api/office', createOfficeRouter({
   stateStore,
   broadcast,
@@ -1685,7 +1652,7 @@ if (require.main === module) {
     server.listen(PORT, '0.0.0.0', () => {
       const net = getNetworkIps();
       const allIpAddrs = [net.primaryIp, ...(net.allIps || []).map((a) => a.address)].filter(Boolean);
-      const creds = process.env.DISABLE_HTTPS === '1' ? null : ensureSelfSignedCert(allIpAddrs);
+      const creds = !HTTPS_ENABLED ? null : ensureSelfSignedCert(allIpAddrs);
       if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
         try {
           httpsServer = https.createServer({

@@ -227,6 +227,7 @@ function createInfoRouter(options) {
           isHotspot: Boolean(entry.isHotspot),
           isVirtual: Boolean(entry.isVirtual),
           isVpn: Boolean(entry.isVpn),
+          ignored: Boolean(entry.ignored),
           isPrimary: entry.address === net.primaryIp,
         }))
       : [];
