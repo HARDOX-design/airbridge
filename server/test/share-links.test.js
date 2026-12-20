@@ -2787,4 +2787,67 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
     });
   });
+
+  it('keeps internal share-link constants and helpers private on shareLinks and security barrel', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const securityBarrel = require('../security');
+
+    const privateSymbols = [
+      'EXPIRY_PRESETS_MS',
+      'MAX_SSE_PER_TOKEN',
+      'MAX_SSE_TOTAL',
+      'PENDING_REQUEST_TTL_MS',
+      'MAX_PENDING_REQUESTS_PER_LINK',
+      'issueShareApprovalToken',
+      'hasActiveShareDownloadLease',
+    ];
+
+    for (const symbol of privateSymbols) {
+      assert.strictEqual(shareLinksModule[symbol], undefined, `Expected shareLinks.${symbol} to be undefined`);
+      assert.strictEqual(securityBarrel[symbol], undefined, `Expected security.${symbol} to be undefined`);
+      assert.equal(Object.prototype.hasOwnProperty.call(shareLinksModule, symbol), false);
+      assert.equal(Object.prototype.hasOwnProperty.call(securityBarrel, symbol), false);
+    }
+
+    const expectedPublicSymbols = [
+      'MAX_ACTIVE_LINKS',
+      'MAX_ACTIVE_LINKS_PER_CLIENT',
+      'MAX_SSE_PER_IP',
+      'normalizeCanonicalRelPath',
+      'createShareLink',
+      'updateShareLink',
+      'getShareLinkById',
+      'resolveShareToken',
+      'verifyShareLinkPin',
+      'issueSharePinAccessToken',
+      'verifySharePinAccessToken',
+      'verifyShareApprovalToken',
+      'createShareAccessRequest',
+      'getShareAccessRequestStatus',
+      'decideShareAccessRequest',
+      'consumeShareDownload',
+      'consumeShareUpload',
+      'revokeShareLink',
+      'invalidateShareLinksForPath',
+      'invalidateShareLinksForPaths',
+      'listShareLinks',
+      'serializeShareLinkForOwner',
+      'clearShareLinks',
+      'setShareLinksChangeListener',
+      'emitShareLinksChanged',
+      'subscribeShareLinkSse',
+      'notifyShareLinkSubscribers',
+      'writeSseStatusEvent',
+    ];
+
+    assert.deepStrictEqual(Object.keys(shareLinksModule).sort(), [...expectedPublicSymbols].sort());
+    for (const symbol of expectedPublicSymbols) {
+      assert.notStrictEqual(shareLinksModule[symbol], undefined, `Expected shareLinks.${symbol} to be exported`);
+      assert.strictEqual(
+        securityBarrel[symbol],
+        shareLinksModule[symbol],
+        `Expected security.${symbol} to match shareLinks.${symbol}`
+      );
+    }
+  });
 });

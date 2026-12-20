@@ -1207,14 +1207,9 @@ function clearShareLinks() {
 }
 
 module.exports = {
-  EXPIRY_PRESETS_MS,
   MAX_ACTIVE_LINKS,
   MAX_ACTIVE_LINKS_PER_CLIENT,
-  MAX_SSE_PER_TOKEN,
   MAX_SSE_PER_IP,
-  MAX_SSE_TOTAL,
-  PENDING_REQUEST_TTL_MS,
-  MAX_PENDING_REQUESTS_PER_LINK,
   normalizeCanonicalRelPath,
   createShareLink,
   updateShareLink,
@@ -1223,12 +1218,10 @@ module.exports = {
   verifyShareLinkPin,
   issueSharePinAccessToken,
   verifySharePinAccessToken,
-  issueShareApprovalToken,
   verifyShareApprovalToken,
   createShareAccessRequest,
   getShareAccessRequestStatus,
   decideShareAccessRequest,
-  hasActiveShareDownloadLease,
   consumeShareDownload,
   consumeShareUpload,
   revokeShareLink,
