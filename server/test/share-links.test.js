@@ -3050,4 +3050,111 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
     });
   });
+
+  it('batches share-link invalidation into a single share_links_updated broadcast on targeted multi-file POST /api/upload', async () => {
+    const file1 = 'targeted_batch_1.txt';
+    const file2 = 'targeted_batch_2.txt';
+    const skipFile = 'targeted_batch_skip.txt';
+    const otherFile = 'targeted_batch_other.txt';
+
+    for (const name of [file1, file2, skipFile, otherFile]) {
+      fs.writeFileSync(path.join(UPLOADS_DIR, name), `initial-${name}`);
+    }
+
+    const state = stateStore.getState();
+    const prevCollisionPolicy = state.roomSettings.collisionPolicy;
+
+    await new Promise((resolve) => mainServer.listen(0, '127.0.0.1', resolve));
+    const port = mainServer.address().port;
+    const url = `http://127.0.0.1:${port}`;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`);
+    const invalidatedEvents = [];
+
+    try {
+      await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+      ws.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'share_links_updated' && msg.action === 'invalidated') {
+            invalidatedEvents.push(msg);
+          }
+        } catch (_) {}
+      });
+
+      const link1 = createShareLink({ relPath: file1, isDirectory: false, createdBy: { isHost: true } });
+      const link2 = createShareLink({ relPath: file2, isDirectory: false, createdBy: { isHost: true } });
+      const bundleLink = createShareLink({
+        relPath: file1,
+        name: 'targeted-upload-bundle',
+        isDirectory: false,
+        items: [
+          { relPath: file1, name: file1, isDirectory: false, size: 12 },
+          { relPath: otherFile, name: otherFile, isDirectory: false, size: 12 },
+        ],
+        createdBy: { isHost: true },
+      });
+      const skipLink = createShareLink({ relPath: skipFile, isDirectory: false, createdBy: { isHost: true } });
+      const otherLink = createShareLink({ relPath: otherFile, isDirectory: false, createdBy: { isHost: true } });
+
+      // Upload two targeted files overwriting existing linked files -> all matching links revoked, 1 broadcast
+      state.roomSettings.collisionPolicy = 'overwrite';
+      const form = new FormData();
+      form.append('recipients', JSON.stringify(['peer_target_batch']));
+      form.append('files', new Blob(['updated-1'], { type: 'text/plain' }), file1);
+      form.append('files', new Blob(['updated-2'], { type: 'text/plain' }), file2);
+
+      const uploadRes = await fetch(`${url}/api/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: form,
+      });
+      assert.equal(uploadRes.status, 200);
+      const uploadBody = await uploadRes.json();
+      assert.equal(uploadBody.files.length, 2);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      assert.equal(getShareLinkById(link1.id).revoked, true);
+      assert.equal(getShareLinkById(link2.id).revoked, true);
+      assert.equal(getShareLinkById(bundleLink.id).revoked, true);
+      assert.equal(getShareLinkById(skipLink.id).revoked, false);
+      assert.equal(getShareLinkById(otherLink.id).revoked, false);
+      assert.equal(
+        invalidatedEvents.length,
+        1,
+        `Expected 1 batched share_links_updated event for targeted upload, got ${invalidatedEvents.length}`
+      );
+
+      // Upload skipped by collisionPolicy=skip -> link remains active and 0 additional broadcasts
+      state.roomSettings.collisionPolicy = 'skip';
+      const skipForm = new FormData();
+      skipForm.append('recipients', JSON.stringify(['peer_target_batch']));
+      skipForm.append('files', new Blob(['should-skip'], { type: 'text/plain' }), skipFile);
+
+      const skipRes = await fetch(`${url}/api/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: skipForm,
+      });
+      assert.equal(skipRes.status, 200);
+      const skipBody = await skipRes.json();
+      assert.equal(skipBody.files.length, 0);
+      assert.equal(skipBody.skippedFiles.length, 1);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      assert.equal(getShareLinkById(skipLink.id).revoked, false);
+      assert.equal(invalidatedEvents.length, 1);
+    } finally {
+      state.roomSettings.collisionPolicy = prevCollisionPolicy;
+      ws.close();
+      await new Promise((resolve) => mainServer.close(resolve));
+      for (const name of [file1, file2, skipFile, otherFile]) {
+        try { fs.unlinkSync(path.join(UPLOADS_DIR, name)); } catch (_) {}
+      }
+    }
+  });
 });

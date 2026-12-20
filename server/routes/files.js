@@ -23,7 +23,7 @@ const {
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isRestrictedTargetedMeta, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
-const { invalidateShareLinksForPath } = require('../security/shareLinks');
+const { invalidateShareLinksForPath, invalidateShareLinksForPaths } = require('../security/shareLinks');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -1050,6 +1050,7 @@ function createFilesRouter(options) {
       };
     });
 
+    const targetedRelPaths = [];
     for (const item of processedFiles) {
       if (item.skipped) {
         skippedFiles.push(item.record);
@@ -1065,9 +1066,7 @@ function createFilesRouter(options) {
           expiresAt: targetedMeta.expiresAt,
         };
         stateStore.setTargetedFile(relFromUploads, clonedMeta);
-        invalidateShareLinksForPath(relFromUploads, {
-          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-        });
+        targetedRelPaths.push(relFromUploads);
       }
 
       uploadedFiles.push({
@@ -1081,6 +1080,12 @@ function createFilesRouter(options) {
         uploadedAt: Date.now(),
         targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
         collisionAction: fileMeta?.suffixed ? 'auto_suffix' : (fileMeta?.policy || 'none'),
+      });
+    }
+
+    if (targetedRelPaths.length > 0) {
+      invalidateShareLinksForPaths(targetedRelPaths, {
+        caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
       });
     }
 
@@ -3859,9 +3864,6 @@ function createFilesRouter(options) {
     for (const outcome of outcomes) {
       if (outcome.status === 'deleted') {
         deleted.push(outcome.safeName);
-        invalidateShareLinksForPath(outcome.canonicalRelFromUploads, {
-          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-        });
         if (outcome.topFolder) {
           affectedFolders.add(outcome.topFolder);
         }
@@ -3872,6 +3874,9 @@ function createFilesRouter(options) {
     }
 
     if (deletedCanonicalPaths.length > 0) {
+      invalidateShareLinksForPaths(deletedCanonicalPaths, {
+        caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+      });
       if (typeof stateStore.removeTargetedFiles === 'function') {
         stateStore.removeTargetedFiles(deletedCanonicalPaths);
       } else if (stateStore.removeTargetedFile) {
