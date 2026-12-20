@@ -7,18 +7,43 @@ const DEFAULT_TTL_SECONDS = 120;
 const DEFAULT_POLL_INTERVAL_MS = 10000;
 const IPV4_REGEX = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
+function trimEndChar(str, ch) {
+  const code = ch.charCodeAt(0);
+  let end = str.length;
+  while (end > 0 && str.charCodeAt(end - 1) === code) {
+    end -= 1;
+  }
+  return end === str.length ? str : str.slice(0, end);
+}
+
+function trimChar(str, ch) {
+  const code = ch.charCodeAt(0);
+  let start = 0;
+  let end = str.length;
+  while (start < end && str.charCodeAt(start) === code) {
+    start += 1;
+  }
+  while (end > start && str.charCodeAt(end - 1) === code) {
+    end -= 1;
+  }
+  return start === 0 && end === str.length ? str : str.slice(start, end);
+}
+
 /**
  * Sanitizes a raw OS hostname into a valid RFC 1035 DNS label ([a-z0-9-], max 63 chars).
  */
 function sanitizeMdnsLabel(rawHostname) {
   const raw = String(rawHostname || '').trim().toLowerCase();
-  const withoutLocal = raw.replace(/\.local\.?$/i, '').replace(/\.+$/, '');
-  const cleaned = withoutLocal
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 63)
-    .replace(/-+$/, '');
+  let withoutLocal = raw;
+  if (withoutLocal.endsWith('.local.')) {
+    withoutLocal = withoutLocal.slice(0, -7);
+  } else if (withoutLocal.endsWith('.local')) {
+    withoutLocal = withoutLocal.slice(0, -6);
+  }
+  withoutLocal = trimEndChar(withoutLocal, '.');
+
+  const collapsed = withoutLocal.replace(/[^a-z0-9]+/g, '-');
+  const cleaned = trimEndChar(trimChar(collapsed, '-').slice(0, 63), '-');
   return cleaned || 'airbridge';
 }
 

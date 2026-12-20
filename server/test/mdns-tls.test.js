@@ -68,6 +68,15 @@ describe('mDNS hostname sanitization', () => {
     assert.equal(isValidDnsName('office-mac.local'), true);
     assert.equal(isValidDnsName("bad host's name"), false);
   });
+
+  it('sanitizes long repeated dot and hyphen inputs in linear time without regex backtracking', () => {
+    const start = performance.now();
+    assert.equal(sanitizeMdnsLabel(`${'.'.repeat(50000)}host.local.`), 'host');
+    assert.equal(sanitizeMdnsLabel(`${'-'.repeat(50000)}host${'-'.repeat(50000)}`), 'host');
+    assert.equal(sanitizeMdnsLabel(`${'.'.repeat(50000)}`), 'airbridge');
+    const elapsedMs = performance.now() - start;
+    assert.ok(elapsedMs < 250, `expected linear-time sanitization (<250ms), got ${elapsedMs.toFixed(1)}ms`);
+  });
 });
 
 describe('mDNS responder lifecycle', () => {
