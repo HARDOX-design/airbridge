@@ -504,4 +504,192 @@ describe('Fast Stored ZIP Streamer', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('bounds compressed ZIP prefetch concurrency and buffered bytes to 32 MiB on throttled responses', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-comp-prefetch-cap-'));
+    const srcDir = path.join(tmpDir, 'docs');
+    fs.mkdirSync(srcDir, { recursive: true });
+
+    const fileSize = Math.floor(3.5 * 1024 * 1024); // 3.5 MiB each -> max 9 fit in 32 MiB
+    const fileCount = 14;
+    const baseLine = 'AirBridge compressed ZIP prefetch memory bound regression line 0123456789abcdef\n';
+    const baseChunk = Buffer.from(baseLine.repeat(Math.ceil(fileSize / baseLine.length))).subarray(0, fileSize);
+    const expectedFirst = Buffer.from(baseChunk);
+    const expectedLast = Buffer.from(baseChunk);
+
+    for (let i = 0; i < fileCount; i++) {
+      const content = Buffer.from(baseChunk);
+      content.write(`file-${String(i).padStart(2, '0')}`, 0, 'utf8');
+      if (i === 0) content.copy(expectedFirst);
+      if (i === fileCount - 1) content.copy(expectedLast);
+      fs.writeFileSync(path.join(srcDir, `doc_${String(i).padStart(2, '0')}.txt`), content);
+    }
+
+    const entries = await collectArchiveEntriesAsync(srcDir, 'docs');
+    assert.equal(entries.length, fileCount);
+
+    let inFlightReads = 0;
+    let peakInFlightReads = 0;
+    let inFlightBytes = 0;
+    let peakInFlightBytes = 0;
+    let totalReads = 0;
+    const origReadFile = fs.promises.readFile;
+
+    const rfMock = t.mock.method(fs.promises, 'readFile', async (p, ...rest) => {
+      totalReads++;
+      inFlightReads++;
+      inFlightBytes += fileSize;
+      if (inFlightReads > peakInFlightReads) peakInFlightReads = inFlightReads;
+      if (inFlightBytes > peakInFlightBytes) peakInFlightBytes = inFlightBytes;
+      try {
+        await new Promise((r) => setTimeout(r, 10));
+        return await origReadFile.call(fs.promises, p, ...rest);
+      } finally {
+        inFlightReads--;
+        inFlightBytes -= fileSize;
+      }
+    });
+
+    try {
+      const req = new EventEmitter();
+      req.method = 'GET';
+
+      const chunks = [];
+      const res = new EventEmitter();
+      res.headersSent = false;
+      res.destroyed = false;
+      res.writableEnded = false;
+      res.setHeader = () => {};
+      res.write = (chunk) => {
+        chunks.push(Buffer.from(chunk));
+        setTimeout(() => {
+          if (!res.destroyed && !res.writableEnded) res.emit('drain');
+        }, 5);
+        return false;
+      };
+      res.end = () => {
+        res.writableEnded = true;
+      };
+
+      await streamCompressedZipResponse(entries, req, res);
+
+      assert.equal(totalReads, fileCount);
+      assert.ok(peakInFlightReads >= 2, `Expected concurrent prefetching to stay active, got peak=${peakInFlightReads}`);
+      assert.ok(
+        peakInFlightReads <= 9,
+        `Expected peak concurrent readFile calls <= 9 within 32 MiB budget, got ${peakInFlightReads}`
+      );
+      assert.ok(
+        peakInFlightBytes <= 32 * 1024 * 1024,
+        `Expected peak in-flight read bytes <= 32 MiB, got ${peakInFlightBytes}`
+      );
+
+      const outZip = path.join(tmpDir, 'bounded.zip');
+      const extractDir = path.join(tmpDir, 'extracted');
+      fs.writeFileSync(outZip, Buffer.concat(chunks));
+      const unzipOut = execFileSync('/usr/bin/unzip', ['-t', outZip], { encoding: 'utf8' });
+      assert.match(unzipOut, /No errors detected/);
+      execFileSync('/usr/bin/unzip', ['-q', outZip, '-d', extractDir]);
+      assert.equal(fs.readFileSync(path.join(extractDir, 'docs', 'doc_00.txt')).equals(expectedFirst), true);
+      assert.equal(
+        fs.readFileSync(path.join(extractDir, 'docs', `doc_${String(fileCount - 1).padStart(2, '0')}.txt`)).equals(expectedLast),
+        true
+      );
+    } finally {
+      rfMock.mock.restore();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('stops pending compressed ZIP prefetch work and clears queue state on mid-stream abort', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-comp-prefetch-abort-'));
+    const srcDir = path.join(tmpDir, 'docs');
+    fs.mkdirSync(srcDir, { recursive: true });
+
+    // Entry 0 is >1 MiB incompressible so writeCoalesced flushes immediately to res.write()
+    const firstBuf = crypto.randomBytes(Math.floor(1.5 * 1024 * 1024));
+    fs.writeFileSync(path.join(srcDir, 'part_00.bin'), firstBuf);
+
+    const fileSize = Math.floor(3.5 * 1024 * 1024);
+    const fileCount = 18;
+    const payload = Buffer.from('repeatable-compressible-data-block\n'.repeat(Math.ceil(fileSize / 35))).subarray(0, fileSize);
+    for (let i = 1; i < fileCount; i++) {
+      fs.writeFileSync(path.join(srcDir, `part_${String(i).padStart(2, '0')}.txt`), payload);
+    }
+
+    const entries = await collectArchiveEntriesAsync(srcDir, 'docs');
+    assert.equal(entries.length, fileCount);
+
+    let totalReads = 0;
+    let releaseBlockedReads;
+    const blockedGate = new Promise((r) => {
+      releaseBlockedReads = r;
+    });
+    const origReadFile = fs.promises.readFile;
+
+    const rfMock = t.mock.method(fs.promises, 'readFile', async (p, ...rest) => {
+      const callNum = ++totalReads;
+      if (callNum > 1) {
+        await blockedGate;
+      }
+      return origReadFile.call(fs.promises, p, ...rest);
+    });
+
+    try {
+      const req = new EventEmitter();
+      req.method = 'GET';
+
+      const res = new EventEmitter();
+      res.headersSent = false;
+      res.destroyed = false;
+      res.writableEnded = false;
+      res.setHeader = () => {};
+
+      let endCalled = false;
+      res.end = () => {
+        endCalled = true;
+        res.writableEnded = true;
+      };
+
+      let aborted = false;
+      res.write = () => {
+        if (!aborted) {
+          aborted = true;
+          setImmediate(() => {
+            res.destroyed = true;
+            res.emit('close');
+            releaseBlockedReads();
+          });
+        }
+        return false;
+      };
+
+      let streamErr = null;
+      try {
+        await streamCompressedZipResponse(entries, req, res);
+      } catch (err) {
+        streamErr = err;
+      }
+      if (streamErr) {
+        assert.ok(
+          streamErr.message === 'Response closed' || streamErr.message === 'Stream aborted',
+          `Unexpected stream error: ${streamErr.message}`
+        );
+      }
+      // Allow any already-started reads to settle cleanly without unhandled rejections
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(aborted, true);
+      assert.equal(endCalled, false);
+      assert.equal(res.listenerCount('close'), 0);
+      assert.ok(
+        totalReads <= 10,
+        `Expected prefetching to stop at initial 32 MiB window (<= 10 reads) on abort, got ${totalReads} of ${fileCount}`
+      );
+    } finally {
+      releaseBlockedReads();
+      rfMock.mock.restore();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
