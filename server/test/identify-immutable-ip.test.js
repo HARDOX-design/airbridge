@@ -246,4 +246,74 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('ignores mismatched payload.id without calling unregisterActiveDeviceIp or altering device metadata', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const state = stateStore.getState();
+    const prevKnownDevices = [...state.knownDevices];
+    state.knownDevices = [];
+    unregisteredCalls.length = 0;
+
+    const sockets = [];
+    try {
+      const { ws } = await connectSocket(port, 'peer_immutable_id');
+      sockets.push(ws);
+
+      const initialUpdate = waitForMessage(
+        ws,
+        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === 'peer_immutable_id' && d.name === 'Original Name')
+      );
+      ws.send(JSON.stringify({
+        type: 'identify',
+        payload: { name: 'Original Name', os: 'Linux' },
+      }));
+      await initialUpdate;
+
+      unregisteredCalls.length = 0;
+
+      // Send identify with a mismatched payload.id; handler must ignore it early
+      ws.send(JSON.stringify({
+        type: 'identify',
+        payload: { id: 'spoofed_other_id', name: 'Spoofed Name', os: 'Windows' },
+      }));
+
+      // Send a subsequent valid identify to confirm the mismatched message was already processed
+      const followUpUpdate = waitForMessage(
+        ws,
+        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === 'peer_immutable_id' && d.battery?.level === 77)
+      );
+      ws.send(JSON.stringify({
+        type: 'identify',
+        payload: { battery: { level: 77, charging: true } },
+      }));
+
+      const afterFollowUp = await followUpUpdate;
+      const reported = afterFollowUp.devices.find((d) => d.id === 'peer_immutable_id');
+      assert.ok(reported, 'peer_immutable_id should remain registered');
+      assert.equal(reported.name, 'Original Name');
+      assert.equal(reported.os, 'Linux');
+      assert.equal(reported.ip, '127.0.0.1');
+      assert.deepEqual(reported.battery, { level: 77, charging: true });
+      assert.equal(
+        afterFollowUp.devices.some((d) => d.id === 'spoofed_other_id'),
+        false,
+        'spoofed_other_id must not appear in devices_update'
+      );
+      assert.equal(
+        state.knownDevices.some((d) => d.id === 'spoofed_other_id'),
+        false,
+        'spoofed_other_id must not be recorded in knownDevices'
+      );
+      assert.equal(
+        unregisteredCalls.length,
+        0,
+        'unregisterActiveDeviceIp must not be called for mismatched payload.id'
+      );
+    } finally {
+      sockets.forEach((ws) => ws.terminate());
+      state.knownDevices = prevKnownDevices;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });
