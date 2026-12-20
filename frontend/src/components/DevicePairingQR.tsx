@@ -25,6 +25,8 @@ import {
   formatNetworkIpOptionLabel,
   formatPairingQrLabel,
   resolveActiveIp,
+  resolveDefaultAddressMode,
+  type PairingAddressMode,
 } from '../utils/pairing';
 import { usePairingTicket } from '../hooks/usePairingTicket';
 import { AccessibleModal } from './AccessibleModal';
@@ -53,6 +55,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [protocol, setProtocol] = useState<'https' | 'http'>('http');
+  const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
 
   const isHost = Boolean(serverInfo?.isHost);
   const shouldFetchTicket = isOpen && officeSecurityEnabled && isHost;
@@ -63,9 +66,17 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && protocol === 'https';
+  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
+  const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
+  const addressMode: PairingAddressMode = hasMdns
+    ? (addressModeOverride ?? defaultAddressMode)
+    : 'ip';
+  const useMdns = hasMdns && addressMode === 'mdns';
 
   const activeIp = resolveActiveIp(serverInfo, selectedIp);
-  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol });
+  const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
+  const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
+  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
   const currentUrl = appendJoinTicket(baseUrl, shouldFetchTicket ? joinTicket : '');
   const qrLabel = formatPairingQrLabel(currentUrl);
 
@@ -131,44 +142,86 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               )}
             </div>
 
-            {/* HTTPS / HTTP Protocol Toggle */}
-            {hasHttps && (
-              <div className="mb-3 flex flex-col items-center gap-1.5">
-                <div
-                  className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
-                  role="group"
-                  aria-label="Pairing protocol"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setProtocol('https')}
-                    aria-pressed={useHttps}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                      useHttps
-                        ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
-                        : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
-                    }`}
-                  >
-                    <Lock className="w-3 h-3" />
-                    <span>HTTPS (PWA)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProtocol('http')}
-                    aria-pressed={!useHttps}
-                    className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                      !useHttps
-                        ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
-                        : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
-                    }`}
-                  >
-                    HTTP
-                  </button>
+            {/* Protocol & Address Mode Toggles */}
+            {(hasHttps || hasMdns) && (
+              <div className="mb-3 flex flex-col items-center gap-2">
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {hasHttps && (
+                    <div
+                      className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
+                      role="group"
+                      aria-label="Pairing protocol"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setProtocol('https')}
+                        aria-pressed={useHttps}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                          useHttps
+                            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                            : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
+                        }`}
+                      >
+                        <Lock className="w-3 h-3" />
+                        <span>HTTPS (PWA)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProtocol('http')}
+                        aria-pressed={!useHttps}
+                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                          !useHttps
+                            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                            : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
+                        }`}
+                      >
+                        HTTP
+                      </button>
+                    </div>
+                  )}
+
+                  {hasMdns && (
+                    <div
+                      className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
+                      role="group"
+                      aria-label="Pairing address mode"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setAddressModeOverride('mdns')}
+                        aria-pressed={useMdns}
+                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                          useMdns
+                            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                            : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
+                        }`}
+                      >
+                        .local
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAddressModeOverride('ip')}
+                        aria-pressed={!useMdns}
+                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                          !useMdns
+                            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                            : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
+                        }`}
+                      >
+                        IP
+                      </button>
+                    </div>
+                  )}
                 </div>
+
                 <p className="text-[11px] text-ab-textSecondary text-center max-w-xs leading-snug">
-                  {useHttps
-                    ? 'Required for PWA install & OS Share (slower over TLS; accept certificate prompt).'
-                    : 'Fastest local speed & native phone Downloads. Use HTTPS only for PWA install.'}
+                  {useMdns
+                    ? useHttps
+                      ? 'Required for PWA install & OS Share. Stable .local address survives Wi-Fi IP changes (accept certificate prompt).'
+                      : 'Stable .local address survives Wi-Fi IP changes. Switch to IP if your network blocks mDNS.'
+                    : useHttps
+                      ? 'Required for PWA install & OS Share (slower over TLS; accept certificate prompt).'
+                      : 'Fastest local speed & native phone Downloads. Use HTTPS only for PWA install.'}
                 </p>
               </div>
             )}
@@ -194,6 +247,11 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <span className="text-xs font-mono text-ab-accent font-medium truncate block tabular-nums mt-0.5">
                   {currentUrl}
                 </span>
+                {useMdns && fallbackIpPort && (
+                  <span className="text-[11px] text-ab-textSecondary truncate block tabular-nums mt-0.5">
+                    Fallback IP: {fallbackIpPort}
+                  </span>
+                )}
               </div>
               <button
                 onClick={handleCopy}
@@ -239,7 +297,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <span className="shrink-0">Network IP:</span>
                 <select
                   value={activeIp}
-                  onChange={(e) => setSelectedIp(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedIp(e.target.value);
+                    setAddressModeOverride('ip');
+                  }}
                   className="bento-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
                 >
                   {serverInfo.allIps.map((ip) => (

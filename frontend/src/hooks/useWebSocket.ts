@@ -133,6 +133,10 @@ export interface ServerInfo {
   tlsFingerprint?: string;
   url: string;
   httpsUrl?: string;
+  localHostname?: string;
+  mdnsUrl?: string;
+  mdnsHttpsUrl?: string;
+  mdnsActive?: boolean;
   hostname: string;
   downloadsDir: string;
   platform?: string;

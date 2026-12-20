@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const os = require('os');
 const { BOOT_HOST_SECRET } = require('./session');
+const { sanitizeMdnsLabel } = require('../lib/mdnsResponder');
 
 function normalizeIpAddress(ip) {
   if (!ip) return '';
@@ -161,7 +162,13 @@ function isAllowedBrowserOrigin(req, ports = null) {
     const host = parsed.hostname.toLowerCase();
     const osHostname = os.hostname().toLowerCase();
     const cleanOsHost = osHostname.replace(/\.local$/, '');
-    return getHostAddresses().has(host) || host === osHostname || host === `${cleanOsHost}.local`;
+    const sanitizedLocalHost = `${sanitizeMdnsLabel(osHostname)}.local`;
+    return (
+      getHostAddresses().has(host) ||
+      host === osHostname ||
+      host === `${cleanOsHost}.local` ||
+      host === sanitizedLocalHost
+    );
   } catch {
     return false;
   }
