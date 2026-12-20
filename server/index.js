@@ -1184,10 +1184,6 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const requestedId = payload.id != null ? String(payload.id).trim() : null;
           const persistentId = current.id || clientId;
           if (requestedId && requestedId !== persistentId) break;
-          if (current.id && persistentId !== current.id) {
-            unregisterActiveDeviceIp(current.id, ws.remoteIp || ip);
-            registerActiveDeviceIp(persistentId, ws.remoteIp || ip);
-          }
 
           let clientBattery = sanitizeBattery(payload.battery);
           if (!clientBattery && ws.isHost) {
