@@ -53,6 +53,13 @@ function IncomingTransferHarness() {
 
   window.__respondCalls = window.__respondCalls || [];
 
+  const handlePreview = async (_sessionId, payload) => ({
+    ok: true,
+    destinationDisplay: payload?.destinationOverride || MOCK_SESSION.defaultDestinationDisplay,
+    collisionCount: MOCK_SESSION.collisionCount,
+    files: MOCK_SESSION.files,
+  });
+
   const handleRespond = async (sessionId, decision) => {
     window.__respondCalls.push({ sessionId, decision });
     setIsOpen(false);
@@ -66,6 +73,7 @@ function IncomingTransferHarness() {
     isOpen
       ? React.createElement(IncomingTransferModal, {
           session: MOCK_SESSION,
+          onPreview: handlePreview,
           onRespond: handleRespond,
         })
       : React.createElement('p', { 'data-testid': 'modal-closed' }, 'Modal closed')
