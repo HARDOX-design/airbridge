@@ -11,6 +11,7 @@ const {
   verifyPinTimingSafe,
   extractVerifiedSession,
   verifyDownloadToken,
+  isDownloadTokenAllowedRoute,
   isSessionApproved,
   isCurrentSession,
 } = require('./session');
@@ -30,7 +31,7 @@ const {
  *    - Must pass PIN or valid session cookie/token.
  *    - AND if requireApproval is enabled: non-host deviceId must hold an approved current session.
  */
-function isAuthorizedRequest(req, state) {
+function isAuthorizedRequest(req, state, options = {}) {
   const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
   const isHost = isHostRequest(req) && !isSimulatedPeer;
 
@@ -48,9 +49,13 @@ function isAuthorizedRequest(req, state) {
     isPinAuthed = true;
   }
 
+  const allowDownloadTokenOption = options && options.allowDownloadToken;
+  const allowDownloadToken = typeof allowDownloadTokenOption === 'function'
+    ? Boolean(allowDownloadTokenOption(req))
+    : Boolean(allowDownloadTokenOption);
   const reqMethod = (req && req.method ? String(req.method) : 'GET').toUpperCase();
   const isReadRequest = reqMethod === 'GET' || reqMethod === 'HEAD';
-  const rawDlToken = (isReadRequest && req && req.query && typeof req.query.dlToken === 'string')
+  const rawDlToken = (allowDownloadToken && isReadRequest && req && req.query && typeof req.query.dlToken === 'string')
     ? req.query.dlToken
     : '';
   const dlPayload = (!isPinAuthed && rawDlToken)
@@ -97,10 +102,14 @@ function isAuthorizedRequest(req, state) {
 /**
  * Middleware enforcing Office Security on API routes.
  */
-function createRequireOfficeAuth(getState) {
+function createRequireOfficeAuth(getState, options = {}) {
+  const allowDownloadTokenOption = options && options.allowDownloadToken;
   return function requireOfficeAuth(req, res, next) {
     const state = typeof getState === 'function' ? getState() : getState;
-    if (isAuthorizedRequest(req, state)) {
+    const allowDownloadToken = typeof allowDownloadTokenOption === 'function'
+      ? Boolean(allowDownloadTokenOption(req))
+      : Boolean(allowDownloadTokenOption);
+    if (isAuthorizedRequest(req, state, { allowDownloadToken })) {
       return next();
     }
 
@@ -265,6 +274,7 @@ function resolveWsRequestAuth(req, state, deps = {}) {
 module.exports = {
   isAuthorizedRequest,
   createRequireOfficeAuth,
+  isDownloadTokenAllowedRoute,
   isRestrictedTargetedMeta,
   isClientPermittedForFile,
   resolveWsRequestAuth,

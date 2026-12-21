@@ -46,6 +46,7 @@ const {
   setAllowedOriginPorts,
   isAllowedBrowserOrigin,
   createRequireOfficeAuth,
+  isDownloadTokenAllowedRoute,
   verifySessionToken,
   getNormalizedRemoteAddress,
   getPinLockoutInfo,
@@ -1484,6 +1485,9 @@ wss.on('close', () => {
 
 // Middleware for routes requiring Office PIN authorization
 const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
+const requireOfficeAuthForFiles = createRequireOfficeAuth(() => stateStore.getState(), {
+  allowDownloadToken: isDownloadTokenAllowedRoute,
+});
 
 const mdnsResponder = createMdnsResponder({
   getNetworkIps,
@@ -1596,7 +1600,7 @@ app.use('/api/host', createHostStageRouter({
   getDefaultSenderName: () => getSanitizedHostname(),
 }));
 
-app.use('/api', requireOfficeAuth, filesRouter);
+app.use('/api', requireOfficeAuthForFiles, filesRouter);
 
 // Serve frontend in production (static build)
 const publicDir = path.join(__dirname, 'public');
