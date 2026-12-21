@@ -639,5 +639,18 @@
   "officeSecurity.auditEvent.symlink_blocked": "Symlink-Zugriff blockiert",
   "officeSecurity.auditEvent.host_stage_denied": "Host-Staging verweigert",
   "officeSecurity.auditEvent.network_settings_updated": "Netzwerkeinstellungen aktualisiert",
-  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "Geräteregistrierungs-Ratenlimit erreicht"
+  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "Geräteregistrierungs-Ratenlimit erreicht",
+  "chat.channelsLabel": "Chat-Kanäle",
+  "chat.roomBroadcast": "Raum-Broadcast",
+  "chat.roomBroadcastCount": "Raum-Broadcast ({count})",
+  "chat.roomSubtitle": "{count} verbunden · Direktes LAN",
+  "chat.privateSubtitle": "Privat 1:1 · Direktes LAN",
+  "chat.privateOfflineSubtitle": "Privat 1:1 · Offline",
+  "chat.broadcastPlaceholder": "Nachricht an alle im Raum...",
+  "chat.privatePlaceholder": "Private Nachricht an {name}...",
+  "chat.broadcastEmptyHint": "Sende Notizen oder Links an alle verbundenen Geräte in diesem Raum.",
+  "chat.privateEmptyTitle": "Privater Chat mit {name}",
+  "chat.privateEmptyHint": "Nachrichten hier sind nur für dich und {name} sichtbar.",
+  "chat.unreadLabel": "{count} ungelesen",
+  "radar.messagePeer": "Nachricht an {name}"
 }

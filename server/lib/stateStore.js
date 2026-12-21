@@ -446,7 +446,13 @@ class StateStore {
         break;
       }
       case 'chat_clear': {
-        this.state.chatHistory = [];
+        if (payload && payload.scope === 'broadcast') {
+          this.state.chatHistory = this.state.chatHistory.filter(
+            (m) => m && typeof m.targetId === 'string' && m.targetId.trim().length > 0
+          );
+        } else {
+          this.state.chatHistory = [];
+        }
         break;
       }
       case 'clipboard_add': {
@@ -738,8 +744,9 @@ class StateStore {
     return this.appendMutation('chat_add', chatMsg);
   }
 
-  recordChatClear() {
-    return this.appendMutation('chat_clear', null);
+  recordChatClear(options = null) {
+    const payload = options && typeof options === 'object' ? options : null;
+    return this.appendMutation('chat_clear', payload);
   }
 
   recordClipboardItem(clipItem) {

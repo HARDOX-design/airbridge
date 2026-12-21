@@ -123,7 +123,7 @@ function safeRemoveLegacyKey(key: string): void {
   }
 }
 
-function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
+export function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
   const map = new Map<string, ChatMessage>();
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
@@ -133,12 +133,22 @@ function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
       typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
         : 0;
+    const targetId =
+      typeof candidate.targetId === 'string' && candidate.targetId.trim().length > 0
+        ? candidate.targetId.trim()
+        : undefined;
+    const targetName =
+      targetId && typeof candidate.targetName === 'string' && candidate.targetName.trim().length > 0
+        ? candidate.targetName.trim()
+        : undefined;
     map.set(candidate.id, {
       id: candidate.id,
       text: typeof candidate.text === 'string' ? candidate.text : '',
       from: typeof candidate.from === 'string' ? candidate.from : '',
       fromId: typeof candidate.fromId === 'string' ? candidate.fromId : '',
       timestamp,
+      ...(targetId ? { targetId } : {}),
+      ...(targetName ? { targetName } : {}),
     });
   }
   const sorted = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
@@ -503,6 +513,37 @@ export async function clearChatHistory(): Promise<void> {
     try {
       const tx = db.transaction(STORE_CHAT, 'readwrite');
       tx.objectStore(STORE_CHAT).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function clearBroadcastChatHistory(): Promise<void> {
+  storeGenerations.chat += 1;
+  const gen = storeGenerations.chat;
+
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.chat !== gen) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CHAT, 'readwrite');
+      const store = tx.objectStore(STORE_CHAT);
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) return;
+        const msg = cursor.value as Partial<ChatMessage> | undefined;
+        const isPrivate = Boolean(msg && typeof msg.targetId === 'string' && msg.targetId.trim().length > 0);
+        if (!isPrivate) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

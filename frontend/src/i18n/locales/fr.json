@@ -639,5 +639,18 @@
   "officeSecurity.auditEvent.symlink_blocked": "Accès au lien symbolique bloqué",
   "officeSecurity.auditEvent.host_stage_denied": "Préparation hôte refusée",
   "officeSecurity.auditEvent.network_settings_updated": "Paramètres réseau mis à jour",
-  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "Limite d’enregistrement d’appareil atteinte"
+  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "Limite d’enregistrement d’appareil atteinte",
+  "chat.channelsLabel": "Canaux de discussion",
+  "chat.roomBroadcast": "Diffusion de salle",
+  "chat.roomBroadcastCount": "Diffusion de salle ({count})",
+  "chat.roomSubtitle": "{count} connecté(s) · LAN direct",
+  "chat.privateSubtitle": "Privé 1:1 · LAN direct",
+  "chat.privateOfflineSubtitle": "Privé 1:1 · Hors ligne",
+  "chat.broadcastPlaceholder": "Écrire à toute la salle...",
+  "chat.privatePlaceholder": "Message privé à {name}...",
+  "chat.broadcastEmptyHint": "Envoyez des notes ou des liens à tous les appareils connectés dans cette salle.",
+  "chat.privateEmptyTitle": "Discussion privée avec {name}",
+  "chat.privateEmptyHint": "Les messages envoyés ici ne sont visibles que par vous et {name}.",
+  "chat.unreadLabel": "{count} non lu(s)",
+  "radar.messagePeer": "Envoyer un message à {name}"
 }

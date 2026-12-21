@@ -639,5 +639,18 @@
   "officeSecurity.auditEvent.symlink_blocked": "符号链接访问已拦截",
   "officeSecurity.auditEvent.host_stage_denied": "主机暂存被拒绝",
   "officeSecurity.auditEvent.network_settings_updated": "网络设置已更新",
-  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "设备注册速率受限"
+  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "设备注册速率受限",
+  "chat.channelsLabel": "聊天频道",
+  "chat.roomBroadcast": "房间广播",
+  "chat.roomBroadcastCount": "房间广播 ({count})",
+  "chat.roomSubtitle": "{count} 台已连接 · 局域网直连",
+  "chat.privateSubtitle": "私密 1:1 · 局域网直连",
+  "chat.privateOfflineSubtitle": "私密 1:1 · 离线",
+  "chat.broadcastPlaceholder": "向房间内所有设备发送消息...",
+  "chat.privatePlaceholder": "向 {name} 发送私密消息...",
+  "chat.broadcastEmptyHint": "向房间内所有已连接设备发送笔记或链接。",
+  "chat.privateEmptyTitle": "与 {name} 的私密聊天",
+  "chat.privateEmptyHint": "此处发送的消息仅对你和 {name} 可见。",
+  "chat.unreadLabel": "{count} 条未读",
+  "radar.messagePeer": "给 {name} 发消息"
 }

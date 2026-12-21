@@ -639,5 +639,18 @@
   "officeSecurity.auditEvent.symlink_blocked": "シンボリックリンクのアクセスをブロック",
   "officeSecurity.auditEvent.host_stage_denied": "ホストのステージングを拒否",
   "officeSecurity.auditEvent.network_settings_updated": "ネットワーク設定を更新",
-  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "デバイス登録のレート制限"
+  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "デバイス登録のレート制限",
+  "chat.channelsLabel": "チャットチャンネル",
+  "chat.roomBroadcast": "ルームブロードキャスト",
+  "chat.roomBroadcastCount": "ルームブロードキャスト ({count})",
+  "chat.roomSubtitle": "{count} 台接続中 · 直接 LAN",
+  "chat.privateSubtitle": "プライベート 1:1 · 直接 LAN",
+  "chat.privateOfflineSubtitle": "プライベート 1:1 · オフライン",
+  "chat.broadcastPlaceholder": "ルーム全員にメッセージを送信...",
+  "chat.privatePlaceholder": "{name} にプライベートメッセージ...",
+  "chat.broadcastEmptyHint": "このルームに接続されているすべてのデバイスにメモやリンクを送信します。",
+  "chat.privateEmptyTitle": "{name} とのプライベートチャット",
+  "chat.privateEmptyHint": "ここで送信されたメッセージはあなたと {name} にのみ表示されます。",
+  "chat.unreadLabel": "{count} 件の未読",
+  "radar.messagePeer": "{name} にメッセージ"
 }

@@ -56,6 +56,7 @@ const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import { ROOM_BROADCAST_CHANNEL, getMessageChannelId } from './utils/chatChannels';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
   useShareLinks,
@@ -132,6 +133,31 @@ const RoomDashboardContent: React.FC = () => {
     });
   };
 
+  type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
+
+  const getInitialTab = (): TabType => {
+    try {
+      const hash = window.location.hash.replace('#', '').toLowerCase();
+      if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
+        return hash as TabType;
+      }
+      if (hash === 'airdrop') return 'files';
+
+      const saved = localStorage.getItem('airbridge_active_tab') as TabType;
+      if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
+        return saved;
+      }
+    } catch { }
+    return 'files';
+  };
+
+  const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
+  const activeTabRef = useRef<TabType>(activeTab);
+  const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
+  const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
+  const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
+  const myDeviceIdRef = useRef<string>('');
+
   const {
     isConnected,
     connectionState,
@@ -183,28 +209,28 @@ const RoomDashboardContent: React.FC = () => {
       const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
       announce(toast.message, politeness);
     },
+    onChatMessage: (message) => {
+      if (message.fromId === myDeviceIdRef.current) return;
+      const channelId = getMessageChannelId(message, myDeviceIdRef.current);
+      if (activeTabRef.current === 'chat' && activeChatChannelIdRef.current === channelId) {
+        return;
+      }
+      setUnreadByChannel((prev) => ({
+        ...prev,
+        [channelId]: (prev[channelId] || 0) + 1,
+      }));
+    },
     desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
   });
 
-  type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
+  useEffect(() => {
+    myDeviceIdRef.current = myDeviceId;
+  }, [myDeviceId]);
 
-  const getInitialTab = (): TabType => {
-    try {
-      const hash = window.location.hash.replace('#', '').toLowerCase();
-      if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
-        return hash as TabType;
-      }
-      if (hash === 'airdrop') return 'files';
+  useEffect(() => {
+    activeChatChannelIdRef.current = activeChatChannelId;
+  }, [activeChatChannelId]);
 
-      const saved = localStorage.getItem('airbridge_active_tab') as TabType;
-      if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
-        return saved;
-      }
-    } catch { }
-    return 'files';
-  };
-
-  const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
   const [pairingStageDismissed, setPairingStageDismissed] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
@@ -375,7 +401,6 @@ const RoomDashboardContent: React.FC = () => {
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
   const isConsumingShareRef = useRef(false);
   const stageIncomingFilesRef = useRef<((items: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void) | null>(null);
-  const activeTabRef = useRef<TabType>(activeTab);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
@@ -432,14 +457,39 @@ const RoomDashboardContent: React.FC = () => {
     return () => window.removeEventListener('keydown', handleCmdK);
   }, []);
 
+  const handleSelectChatChannel = useCallback((channelId: string) => {
+    setActiveChatChannelId(channelId);
+    activeChatChannelIdRef.current = channelId;
+    setUnreadByChannel((prev) => {
+      if (!prev[channelId]) return prev;
+      const next = { ...prev };
+      delete next[channelId];
+      return next;
+    });
+  }, []);
+
   const handleTabChange = useCallback((tab: TabType) => {
     setActiveTab(tab);
     activeTabRef.current = tab;
+    if (tab === 'chat') {
+      const ch = activeChatChannelIdRef.current;
+      setUnreadByChannel((prev) => {
+        if (!prev[ch]) return prev;
+        const next = { ...prev };
+        delete next[ch];
+        return next;
+      });
+    }
     try {
       localStorage.setItem('airbridge_active_tab', tab);
       window.history.replaceState(null, '', `#${tab}`);
     } catch { }
   }, []);
+
+  const handleMessagePeer = useCallback((deviceId: string) => {
+    handleSelectChatChannel(deviceId);
+    handleTabChange('chat');
+  }, [handleSelectChatChannel, handleTabChange]);
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -1327,6 +1377,7 @@ const RoomDashboardContent: React.FC = () => {
                   setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
+                onMessagePeer={handleMessagePeer}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
@@ -1544,6 +1595,9 @@ const RoomDashboardContent: React.FC = () => {
                 serverInfo={serverInfo}
                 initialDraft={sharedChatDraft}
                 onConsumeDraft={() => setSharedChatDraft('')}
+                activeChannelId={activeChatChannelId}
+                onSelectChannel={handleSelectChatChannel}
+                unreadByChannel={unreadByChannel}
               />
             </Suspense>
           </motion.div>

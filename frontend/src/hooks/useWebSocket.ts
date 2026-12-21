@@ -20,6 +20,7 @@ import {
 import {
   CHAT_HISTORY_LIMIT,
   CLIPBOARD_HISTORY_LIMIT,
+  clearBroadcastChatHistory,
   clearChatHistory,
   clearClipboardHistory,
   hydrateHistory,
@@ -202,6 +203,8 @@ export interface ChatMessage {
   from: string;
   fromId: string;
   timestamp: number;
+  targetId?: string | null;
+  targetName?: string | null;
 }
 
 export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
@@ -228,6 +231,7 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
 
 export interface UseWebSocketOptions {
   onToast?: (toast: ToastInfo) => void;
+  onChatMessage?: (message: ChatMessage) => void;
   desktopNotificationsEnabled?: boolean;
 }
 
@@ -236,6 +240,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     onToastRef.current = options?.onToast;
   }, [options?.onToast]);
+  const onChatMessageRef = useRef(options?.onChatMessage);
+  useEffect(() => {
+    onChatMessageRef.current = options?.onChatMessage;
+  }, [options?.onChatMessage]);
   const desktopNotificationsEnabledRef = useRef(Boolean(options?.desktopNotificationsEnabled));
   useEffect(() => {
     desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
@@ -988,7 +996,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'toast': {
               if (data.message) {
-                showToast(data.message);
+                showToast(data.message, data.toastType === 'error' ? 'error' : 'info');
               }
               break;
             }
@@ -1122,6 +1130,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 return capped;
               });
               void putChatMessage(incoming);
+              onChatMessageRef.current?.(incoming);
               if (
                 shouldNotifyPeerEvent({
                   myDeviceId: myDeviceIdRef.current,
@@ -1143,9 +1152,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'chat_cleared': {
               chatClearEpochRef.current += 1;
-              chatMessagesRef.current = [];
-              setChatMessages([]);
-              void clearChatHistory();
+              if (data.scope === 'broadcast') {
+                const remaining = chatMessagesRef.current.filter(
+                  (m) => typeof m.targetId === 'string' && m.targetId.trim().length > 0
+                );
+                chatMessagesRef.current = remaining;
+                setChatMessages(remaining);
+                void clearBroadcastChatHistory();
+              } else {
+                chatMessagesRef.current = [];
+                setChatMessages([]);
+                void clearChatHistory();
+              }
               showToast('Chat history cleared');
               break;
             }
@@ -1627,7 +1645,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, []);
 
-  const sendChatMessage = useCallback((text: string) => {
+  const sendChatMessage = useCallback((
+    text: string,
+    targetId?: string | null,
+    targetName?: string | null
+  ) => {
     if (!text.trim()) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
       showToast('Peer chat is disabled by the room host', 'error');
@@ -1637,12 +1659,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       showToast('Not connected to the room', 'error');
       return false;
     }
+    const cleanTargetId = typeof targetId === 'string' && targetId.trim().length > 0 ? targetId.trim() : undefined;
+    const cleanTargetName = cleanTargetId && typeof targetName === 'string' && targetName.trim().length > 0
+      ? targetName.trim()
+      : undefined;
     const newMsg: ChatMessage = {
       id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       text: text.trim(),
       from: deviceName,
       fromId: myDeviceId,
       timestamp: Date.now(),
+      ...(cleanTargetId ? { targetId: cleanTargetId } : {}),
+      ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
     };
 
     wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
@@ -1659,9 +1687,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         chatClearEpochRef.current += 1;
-        chatMessagesRef.current = [];
-        setChatMessages([]);
-        void clearChatHistory();
+        const remaining = chatMessagesRef.current.filter(
+          (m) => typeof m.targetId === 'string' && m.targetId.trim().length > 0
+        );
+        chatMessagesRef.current = remaining;
+        setChatMessages(remaining);
+        void clearBroadcastChatHistory();
         return true;
       }
       showToast(data.error || 'Failed to clear chat history', 'error');

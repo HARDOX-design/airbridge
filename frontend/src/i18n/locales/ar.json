@@ -639,5 +639,18 @@
   "officeSecurity.auditEvent.symlink_blocked": "تم حظر الوصول إلى الرابط الرمزي",
   "officeSecurity.auditEvent.host_stage_denied": "تم رفض تجهيز المضيف",
   "officeSecurity.auditEvent.network_settings_updated": "تم تحديث إعدادات الشبكة",
-  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "تم تقييد معدل تسجيل الأجهزة"
+  "officeSecurity.auditEvent.ws_device_reg_rate_limited": "تم تقييد معدل تسجيل الأجهزة",
+  "chat.channelsLabel": "قنوات الدردشة",
+  "chat.roomBroadcast": "بث الغرفة",
+  "chat.roomBroadcastCount": "بث الغرفة ({count})",
+  "chat.roomSubtitle": "{count} متصل · شبكة محلية مباشرة",
+  "chat.privateSubtitle": "خاص 1:1 · شبكة محلية مباشرة",
+  "chat.privateOfflineSubtitle": "خاص 1:1 · غير متصل",
+  "chat.broadcastPlaceholder": "أرسل رسالة للجميع في الغرفة...",
+  "chat.privatePlaceholder": "رسالة خاصة إلى {name}...",
+  "chat.broadcastEmptyHint": "أرسل ملاحظات أو روابط إلى جميع الأجهزة المتصلة في هذه الغرفة.",
+  "chat.privateEmptyTitle": "دردشة خاصة مع {name}",
+  "chat.privateEmptyHint": "الرسائل المرسلة هنا مرئية لك ولـ {name} فقط.",
+  "chat.unreadLabel": "{count} غير مقروءة",
+  "radar.messagePeer": "مراسلة {name}"
 }
