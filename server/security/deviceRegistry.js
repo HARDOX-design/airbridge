@@ -12,6 +12,7 @@ const {
   extractVerifiedDeviceToken,
   isCurrentSession,
   verifyDownloadToken,
+  isDownloadTokenAllowedRoute,
 } = require('./session');
 
 const shouldPersistLockouts =
@@ -443,14 +444,23 @@ const clientDeviceIdCache = new WeakMap();
  * Never trusts unsigned X-AirBridge-Device-Id headers, query, or body values.
  * Memoized per request via WeakMap so repeated permission checks avoid redundant HMAC work.
  */
-function getClientDeviceId(req) {
+function getClientDeviceId(req, options = {}) {
   if (!req || typeof req !== 'object') return null;
+
+  const allowDlTokenOption = options && options.allowDownloadToken;
+  const allowDlToken = allowDlTokenOption === true
+    ? true
+    : allowDlTokenOption === false
+      ? false
+      : isDownloadTokenAllowedRoute(req);
 
   const stateVersion = getSessionStateVersion();
   const cookieHeader = req.headers ? req.headers.cookie : undefined;
   const authHeader = req.headers ? req.headers.authorization : undefined;
   const deviceTokenHeader = req.headers ? req.headers['x-airbridge-device-token'] : undefined;
-  const dlToken = req.query && typeof req.query.dlToken === 'string' ? req.query.dlToken : '';
+  const dlToken = (allowDlToken && req.query && typeof req.query.dlToken === 'string')
+    ? req.query.dlToken
+    : '';
   const remoteIp = getNormalizedRemoteAddress(req);
 
   let result = null;
@@ -461,6 +471,7 @@ function getClientDeviceId(req) {
     cached.cookieHeader === cookieHeader &&
     cached.authHeader === authHeader &&
     cached.deviceTokenHeader === deviceTokenHeader &&
+    cached.allowDlToken === allowDlToken &&
     cached.dlToken === dlToken &&
     cached.remoteIp === remoteIp
   ) {
@@ -486,6 +497,7 @@ function getClientDeviceId(req) {
       cookieHeader,
       authHeader,
       deviceTokenHeader,
+      allowDlToken,
       dlToken,
       remoteIp,
       result,

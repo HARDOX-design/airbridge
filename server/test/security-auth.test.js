@@ -378,11 +378,13 @@ describe('Security & Auth Unit Tests', () => {
       assert.match(noStoreHeaders['Cache-Control'], /no-store/);
     });
 
-    it('issues and validates IP-bound scoped download tokens while blocking non-read methods and wrong IPs', () => {
+    it('issues and validates IP-bound scoped download tokens only when explicitly allowed on download routes', () => {
       const {
         issueDownloadToken,
         verifyDownloadToken,
         isAuthorizedRequest,
+        isDownloadTokenAllowedRoute,
+        getClientDeviceId,
         rotateSessions,
       } = require('../security');
 
@@ -398,31 +400,105 @@ describe('Security & Auth Unit Tests', () => {
       };
       const getReq = {
         method: 'GET',
+        baseUrl: '/api',
+        path: '/files/report.pdf',
         socket: { remoteAddress: '10.0.0.55' },
         headers: {},
         query: { dlToken: token },
       };
-      assert.equal(isAuthorizedRequest(getReq, state), true);
+      // Default behavior rejects dlToken unless explicitly opted in
+      assert.equal(isAuthorizedRequest(getReq, state), false);
+      assert.equal(isAuthorizedRequest(getReq, state, { allowDownloadToken: true }), true);
+      assert.equal(isAuthorizedRequest(getReq, state, { allowDownloadToken: isDownloadTokenAllowedRoute }), true);
+
+      const infoReq = {
+        method: 'GET',
+        baseUrl: '/api',
+        path: '/info',
+        socket: { remoteAddress: '10.0.0.55' },
+        headers: {},
+        query: { dlToken: token },
+      };
+      assert.equal(isAuthorizedRequest(infoReq, state), false);
+      assert.equal(isAuthorizedRequest(infoReq, state, { allowDownloadToken: isDownloadTokenAllowedRoute }), false);
+      // getClientDeviceId must not extract dlToken deviceId on non-download routes
+      assert.equal(getClientDeviceId(infoReq), null);
+      assert.equal(getClientDeviceId(getReq), 'dev_dl_1');
+      assert.equal(getClientDeviceId(infoReq, { allowDownloadToken: true }), 'dev_dl_1');
 
       const postReq = {
         method: 'POST',
+        baseUrl: '/api',
+        path: '/files/report.pdf',
         socket: { remoteAddress: '10.0.0.55' },
         headers: {},
         query: { dlToken: token },
       };
-      assert.equal(isAuthorizedRequest(postReq, state), false);
+      assert.equal(isAuthorizedRequest(postReq, state, { allowDownloadToken: true }), false);
+      assert.equal(isAuthorizedRequest(postReq, state, { allowDownloadToken: isDownloadTokenAllowedRoute }), false);
 
       const wrongIpReq = {
         method: 'GET',
+        baseUrl: '/api',
+        path: '/files/report.pdf',
         socket: { remoteAddress: '10.0.0.77' },
         headers: {},
         query: { dlToken: token },
       };
-      assert.equal(isAuthorizedRequest(wrongIpReq, state), false);
+      assert.equal(isAuthorizedRequest(wrongIpReq, state, { allowDownloadToken: true }), false);
 
       rotateSessions();
       assert.equal(verifyDownloadToken(token, '10.0.0.55'), null);
-      assert.equal(isAuthorizedRequest(getReq, state), false);
+      assert.equal(isAuthorizedRequest(getReq, state, { allowDownloadToken: true }), false);
+    });
+
+    it('matches only canonicalized GET/HEAD file download and preview routes in isDownloadTokenAllowedRoute', () => {
+      const { isDownloadTokenAllowedRoute } = require('../security');
+
+      const allowedCases = [
+        { method: 'GET', baseUrl: '/api', path: '/files/report.pdf' },
+        { method: 'HEAD', baseUrl: '/api', path: '/files/nested/report.pdf' },
+        { method: 'GET', baseUrl: '/api', path: '/files-ranged/video.mp4' },
+        { method: 'HEAD', baseUrl: '/api', path: '/files-raw/photo.png' },
+        { method: 'GET', baseUrl: '/api', path: '/thumbnails/photo.jpg' },
+        { method: 'GET', baseUrl: '/api', path: '/download-folder/MyFolder' },
+        { method: 'GET', baseUrl: '/api', path: '/download-zip' },
+        { method: 'HEAD', baseUrl: '/api', path: '/download-zip' },
+      ];
+      for (const reqCase of allowedCases) {
+        assert.equal(isDownloadTokenAllowedRoute(reqCase), true, `Expected allowed: ${reqCase.method} ${reqCase.baseUrl}${reqCase.path}`);
+      }
+
+      const disallowedCases = [
+        { method: 'GET', baseUrl: '/api', path: '/info' },
+        { method: 'GET', baseUrl: '/api', path: '/chat' },
+        { method: 'GET', baseUrl: '/api', path: '/clipboard' },
+        { method: 'GET', baseUrl: '/api', path: '/diagnostics' },
+        { method: 'GET', baseUrl: '/api', path: '/share-links' },
+        { method: 'GET', baseUrl: '/api', path: '/share-links/abc123' },
+        { method: 'GET', baseUrl: '/api', path: '/files' },
+        { method: 'GET', baseUrl: '/api', path: '/files/' },
+        { method: 'GET', baseUrl: '/api', path: '/files///' },
+        { method: 'GET', baseUrl: '/api', path: '/files/.' },
+        { method: 'GET', baseUrl: '/api', path: '/files/../info' },
+        { method: 'GET', baseUrl: '/api', path: '/files/sub/../../chat' },
+        { method: 'GET', baseUrl: '/api', path: '/files-raw/' },
+        { method: 'GET', baseUrl: '/api', path: '/files-ranged/' },
+        { method: 'GET', baseUrl: '/api', path: '/thumbnails/' },
+        { method: 'GET', baseUrl: '/api', path: '/download-folder/' },
+        { method: 'GET', baseUrl: '/api', path: '/download-zip/extra' },
+        { method: 'GET', baseUrl: '/api', path: '/folder-manifest' },
+        { method: 'GET', baseUrl: '/api', path: '/folder-manifest/MyFolder' },
+        { method: 'GET', baseUrl: '/api', path: '/upload-preflight/sess1/status' },
+        { method: 'GET', baseUrl: '/api', path: '/upload-parallel/file1/status' },
+        { method: 'POST', baseUrl: '/api', path: '/files/report.pdf' },
+        { method: 'DELETE', baseUrl: '/api', path: '/files/report.pdf' },
+        { method: 'POST', baseUrl: '/api', path: '/download-zip' },
+        { method: 'GET', baseUrl: '', path: '' },
+      ];
+      for (const reqCase of disallowedCases) {
+        assert.equal(isDownloadTokenAllowedRoute(reqCase), false, `Expected rejected: ${reqCase.method} ${reqCase.baseUrl}${reqCase.path}`);
+      }
     });
 
     it('protects POST /api/office/download-token with office authentication', async () => {

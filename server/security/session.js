@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const path = require('path');
 
 // Per-boot cryptographically secure random secrets for host-only routes and signed sessions
 const BOOT_HOST_SECRET = crypto.randomBytes(32).toString('hex');
@@ -317,6 +318,49 @@ function issueDownloadToken(ip, deviceId = null, approved = false, ttlMs = 2 * 6
   return signSessionToken(payload);
 }
 
+const DOWNLOAD_TOKEN_ALLOWED_PREFIXES = [
+  '/api/files/',
+  '/api/files-ranged/',
+  '/api/files-raw/',
+  '/api/thumbnails/',
+  '/api/download-folder/',
+];
+
+const DOWNLOAD_TOKEN_ALLOWED_EXACT_PATHS = new Set([
+  '/api/download-zip',
+]);
+
+/**
+ * Returns true only when the request is a GET or HEAD request targeting an
+ * explicit file download or media preview route where short-lived dlToken
+ * query authentication is permitted.
+ */
+function isDownloadTokenAllowedRoute(req) {
+  if (!req || typeof req !== 'object') return false;
+  const reqMethod = (req.method ? String(req.method) : '').toUpperCase();
+  if (reqMethod !== 'GET' && reqMethod !== 'HEAD') return false;
+
+  const baseUrl = typeof req.baseUrl === 'string' ? req.baseUrl : '';
+  const reqPath = typeof req.path === 'string' ? req.path : '';
+  const rawPath = `${baseUrl}${reqPath}`;
+  if (!rawPath || !rawPath.startsWith('/') || rawPath.includes('\0') || rawPath.includes('\\')) {
+    return false;
+  }
+
+  const normalizedPath = path.posix.normalize(rawPath);
+  if (DOWNLOAD_TOKEN_ALLOWED_EXACT_PATHS.has(normalizedPath)) {
+    return true;
+  }
+
+  for (const prefix of DOWNLOAD_TOKEN_ALLOWED_PREFIXES) {
+    if (normalizedPath.startsWith(prefix) && normalizedPath.length > prefix.length) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Verifies a short-lived download grant token and ensures IP and authVersion match.
  */
@@ -450,6 +494,7 @@ module.exports = {
   issueSession,
   issueDownloadToken,
   verifyDownloadToken,
+  isDownloadTokenAllowedRoute,
   issueJoinTicket,
   consumeJoinTicket,
   setSessionApproval,

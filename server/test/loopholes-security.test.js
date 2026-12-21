@@ -16,6 +16,7 @@ after(async () => {
 
 const { app, server, stateStore, UPLOADS_DIR, BOOT_HOST_SECRET } = require('../index');
 const {
+  DEVICE_TOKEN_COOKIE,
   isAllowedBrowserOrigin,
   isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
@@ -1141,6 +1142,15 @@ describe('Security Loophole Regression Tests', () => {
       });
       assert.equal(preKickFiles.status, 200);
 
+      const preKickDlTokenRes = await fetch(`${baseUrl}/api/download-zip?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+        },
+      });
+      assert.equal(preKickDlTokenRes.status, 200);
+      await preKickDlTokenRes.arrayBuffer();
+
       const preKickWs = await connectWs(kickedDeviceId, peer1Cookie);
       assert.equal(preKickWs.status, 101);
       assert.equal(preKickWs.type, 'init');
@@ -1175,7 +1185,7 @@ describe('Security Loophole Regression Tests', () => {
       });
       assert.equal(postKickBearerRes.status, 401);
 
-      const postKickDlTokenRes = await fetch(`${baseUrl}/api/files?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`, {
+      const postKickDlTokenRes = await fetch(`${baseUrl}/api/download-zip?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`, {
         headers: {
           'x-airbridge-simulated-peer': '1',
           'x-airbridge-device-id': kickedDeviceId,
@@ -1248,6 +1258,151 @@ describe('Security Loophole Regression Tests', () => {
       state.officeSecurity = prevSec;
       state.approvedDevices = prevApproved;
       state.pendingApprovalRequests = prevPending;
+      resetPinAttempts('127.0.0.1');
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('restricts dlToken authorization to download and preview routes and prevents PIN or deviceId leaks', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const testPin = '7391';
+    state.officeSecurity = { enabled: true, pin: testPin, requireApproval: false };
+    resetPinAttempts('127.0.0.1');
+
+    const testFileName = 'dltoken_scope_test.txt';
+    const testFilePath = path.join(UPLOADS_DIR, testFileName);
+    const targetedFileName = 'dltoken_scope_targeted.txt';
+    const targetedFilePath = path.join(UPLOADS_DIR, targetedFileName);
+    const testFolderName = 'dltoken_scope_dir';
+    const testFolderPath = path.join(UPLOADS_DIR, testFolderName);
+    const testNestedPath = path.join(testFolderPath, 'nested.txt');
+
+    fs.mkdirSync(testFolderPath, { recursive: true });
+    fs.writeFileSync(testFilePath, 'download-token-ok');
+    fs.writeFileSync(targetedFilePath, 'targeted-download-ok');
+    fs.writeFileSync(testNestedPath, 'folder-download-ok');
+
+    try {
+      // 1. Mint a dlToken as an authenticated simulated peer with a signed device identity
+      const peerDeviceId = 'dev_dltoken_owner_1';
+      const peerDeviceToken = issueDeviceToken(peerDeviceId);
+      stateStore.setTargetedFile(targetedFileName, {
+        recipientIds: [peerDeviceId],
+        maxDownloads: null,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+
+      const dlTokenRes = await fetch(`${baseUrl}/api/office/download-token`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-pin': testPin,
+          cookie: `${DEVICE_TOKEN_COOKIE}=${peerDeviceToken}`,
+        },
+      });
+      assert.equal(dlTokenRes.status, 200);
+      const { token: dlToken } = await dlTokenRes.json();
+      assert.ok(dlToken);
+
+      const qs = `?dlToken=${encodeURIComponent(dlToken)}`;
+
+      // 2. GET /api/info with ONLY dlToken must NOT authenticate, leak Room PIN, or impersonate peerDeviceId
+      const infoRes = await fetch(`${baseUrl}/api/info${qs}`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(infoRes.status, 200);
+      const infoBody = await infoRes.json();
+      assert.equal(infoBody.officeSecurity?.requiresAuth, true);
+      assert.equal(infoBody.officeSecurity?.pin, undefined);
+      assert.notEqual(infoBody.deviceId, peerDeviceId);
+
+      // 3. Non-download GET endpoints must reject dlToken-only requests with HTTP 401
+      const rejectedEndpoints = [
+        '/api/chat',
+        '/api/clipboard',
+        '/api/diagnostics',
+        '/api/share-links',
+        '/api/share-links/nonexistent-link',
+        '/api/files',
+        '/api/files/',
+        '/api/upload-preflight/nonexistent-session/status',
+        '/api/upload-parallel/nonexistent-file/status',
+        '/api/folder-manifest',
+        `/api/folder-manifest/${testFolderName}`,
+      ];
+      for (const ep of rejectedEndpoints) {
+        const res = await fetch(`${baseUrl}${ep}${qs}`, {
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        assert.equal(res.status, 401, `Expected 401 for ${ep} with dlToken only, got ${res.status}`);
+      }
+
+      // 4. Legitimate browser download and preview routes must still succeed with dlToken
+      const fileRes = await fetch(`${baseUrl}/api/files/${testFileName}${qs}`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(fileRes.status, 200);
+      assert.equal(await fileRes.text(), 'download-token-ok');
+
+      const headFileRes = await fetch(`${baseUrl}/api/files/${testFileName}${qs}`, {
+        method: 'HEAD',
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(headFileRes.status, 200);
+
+      const rawRes = await fetch(`${baseUrl}/api/files-raw/${testFileName}${qs}`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(rawRes.status, 200);
+      assert.equal(await rawRes.text(), 'download-token-ok');
+
+      const rangedRes = await fetch(`${baseUrl}/api/files-ranged/${testFileName}${qs}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          range: 'bytes=0-7',
+        },
+      });
+      assert.equal(rangedRes.status, 206);
+      assert.equal(await rangedRes.text(), 'download');
+
+      // Thumbnail route passes office auth (returns 404 for non-image text file, not 401)
+      const thumbRes = await fetch(`${baseUrl}/api/thumbnails/${testFileName}${qs}`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.notEqual(thumbRes.status, 401);
+      assert.equal(thumbRes.status, 404);
+
+      const folderZipRes = await fetch(`${baseUrl}/api/download-folder/${testFolderName}${qs}`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(folderZipRes.status, 200);
+      await folderZipRes.arrayBuffer();
+
+      const allZipRes = await fetch(`${baseUrl}/api/download-zip${qs}`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(allZipRes.status, 200);
+      await allZipRes.arrayBuffer();
+
+      // Targeted file download still resolves deviceId from dlToken on allowed download routes
+      const targetedRes = await fetch(`${baseUrl}/api/files/${targetedFileName}${qs}`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(targetedRes.status, 200);
+      assert.equal(await targetedRes.text(), 'targeted-download-ok');
+    } finally {
+      stateStore.removeTargetedFile(targetedFileName);
+      try { fs.unlinkSync(testFilePath); } catch (_) {}
+      try { fs.unlinkSync(targetedFilePath); } catch (_) {}
+      try { fs.rmSync(testFolderPath, { recursive: true, force: true }); } catch (_) {}
+      state.officeSecurity = prevSec;
       resetPinAttempts('127.0.0.1');
       if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
