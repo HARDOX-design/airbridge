@@ -6,19 +6,16 @@ import React, {
 } from 'react';
 import {
   formatDurationLocalized,
-  formatNumber as formatNumberForLocale,
   getBrowserLanguages,
   getLocaleDirection,
   normalizeLanguagePreference,
   resolveLocale,
-  selectPlural as selectPluralForLocale,
   translate,
   translatePreflightError as translatePreflightErrorForLocale,
 } from './locale.ts';
 import { I18nContext, type I18nContextValue } from './useTranslation.ts';
 import type {
   LanguagePreference,
-  PluralForms,
   SupportedLocale,
   TextDirection,
   TranslationKey,
@@ -95,19 +92,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [locale]
   );
 
-  const formatNumber = useCallback(
-    (value: number, options?: Intl.NumberFormatOptions) =>
-      formatNumberForLocale(locale, value, options),
-    [locale]
-  );
-
   const formatDuration = useCallback(
     (totalSeconds: number) => formatDurationLocalized(locale, totalSeconds),
-    [locale]
-  );
-
-  const selectPlural = useCallback(
-    (count: number, forms: PluralForms) => selectPluralForLocale(locale, count, forms),
     [locale]
   );
 
@@ -124,9 +110,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       languagePreference,
       setLanguagePreference,
       t,
-      formatNumber,
       formatDuration,
-      selectPlural,
       translatePreflightError,
     }),
     [
@@ -135,9 +119,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       languagePreference,
       setLanguagePreference,
       t,
-      formatNumber,
       formatDuration,
-      selectPlural,
       translatePreflightError,
     ]
   );

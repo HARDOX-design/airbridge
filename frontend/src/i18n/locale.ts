@@ -2,7 +2,6 @@ import { CATALOGS } from './catalogs.ts';
 import type {
   LanguagePreference,
   LocaleMetadata,
-  PluralForms,
   SupportedLocale,
   TextDirection,
   TranslationKey,
@@ -31,13 +30,13 @@ export const LOCALE_METADATA: readonly LocaleMetadata[] = [
   { code: 'ar', nativeName: 'العربية', englishName: 'Arabic', dir: 'rtl' },
 ] as const;
 
-export const RTL_LOCALES: ReadonlySet<SupportedLocale> = new Set(['ar']);
+const RTL_LOCALES: ReadonlySet<SupportedLocale> = new Set(['ar']);
 
 const SUPPORTED_LOCALE_LOOKUP: ReadonlyMap<string, SupportedLocale> = new Map(
   SUPPORTED_LOCALES.map((code) => [code.toLowerCase(), code])
 );
 
-export function isSupportedLocale(value: unknown): value is SupportedLocale {
+function isSupportedLocale(value: unknown): value is SupportedLocale {
   return typeof value === 'string' && SUPPORTED_LOCALE_LOOKUP.has(value.toLowerCase());
 }
 
@@ -145,33 +144,6 @@ export function translate(
   const catalog = CATALOGS[locale] ?? CATALOGS.en;
   const raw = catalog[key] ?? CATALOGS.en[key] ?? key;
   return interpolate(raw, params);
-}
-
-export function formatNumber(
-  locale: SupportedLocale,
-  value: number,
-  options?: Intl.NumberFormatOptions
-): string {
-  try {
-    return new Intl.NumberFormat(locale, options).format(value);
-  } catch {
-    return String(value);
-  }
-}
-
-export function selectPlural(
-  locale: SupportedLocale,
-  count: number,
-  forms: PluralForms
-): string {
-  try {
-    const rule = new Intl.PluralRules(locale).select(count);
-    const chosen = forms[rule] ?? forms.other;
-    return interpolate(chosen, { count: formatNumber(locale, count) });
-  } catch {
-    const chosen = count === 1 ? forms.one : forms.other;
-    return interpolate(chosen, { count });
-  }
 }
 
 export function formatDurationLocalized(

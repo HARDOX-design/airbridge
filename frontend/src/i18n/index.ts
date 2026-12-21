@@ -3,8 +3,6 @@ export { useTranslation, type I18nContextValue } from './useTranslation.ts';
 export {
   SUPPORTED_LOCALES,
   LOCALE_METADATA,
-  RTL_LOCALES,
-  isSupportedLocale,
   normalizeLanguagePreference,
   matchLocaleTag,
   matchBrowserLocale,
@@ -14,8 +12,6 @@ export {
   getLocaleMetadata,
   interpolate,
   translate,
-  formatNumber,
-  selectPlural,
   formatDurationLocalized,
   translatePreflightError,
   SECURITY_AUDIT_EVENT_KEY_MAP,
@@ -30,5 +26,4 @@ export type {
   TranslationCatalog,
   TranslationParams,
   LocaleMetadata,
-  PluralForms,
 } from './types.ts';
