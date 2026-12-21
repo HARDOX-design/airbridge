@@ -18,6 +18,8 @@ import {
   selectPlural,
   formatDurationLocalized,
   translatePreflightError,
+  SECURITY_AUDIT_EVENT_KEY_MAP,
+  translateSecurityAuditEventType,
 } from '../src/i18n/locale.ts';
 import type { TranslationKey } from '../src/i18n/types.ts';
 
@@ -118,6 +120,52 @@ describe('i18n core locale resolution & typed catalogs', () => {
       translatePreflightError('ja', 'UNKNOWN_CODE', 'Custom fallback'),
       'Custom fallback'
     );
+  });
+
+  it('maps all 22 server security audit event codes across all 8 locales and formats unknown codes cleanly', () => {
+    const expectedCodes = [
+      'origin_rejected',
+      'sec_fetch_blocked',
+      'ws_rate_limited',
+      'pin_failed',
+      'ip_locked',
+      'ticket_redeemed_pending',
+      'ticket_redeemed',
+      'ticket_rejected',
+      'device_approved',
+      'device_denied',
+      'office_security_updated',
+      'device_kicked',
+      'share_link_rate_limited',
+      'share_link_quota_exceeded',
+      'share_link_capacity_reached',
+      'share_link_created',
+      'share_link_updated',
+      'share_link_revoked',
+      'symlink_blocked',
+      'host_stage_denied',
+      'network_settings_updated',
+      'ws_device_reg_rate_limited',
+    ] as const;
+
+    assert.equal(Object.keys(SECURITY_AUDIT_EVENT_KEY_MAP).length, expectedCodes.length);
+
+    for (const code of expectedCodes) {
+      assert.ok(code in SECURITY_AUDIT_EVENT_KEY_MAP, `Missing mapping for ${code}`);
+      for (const locale of SUPPORTED_LOCALES) {
+        const label = translateSecurityAuditEventType(locale, code);
+        assert.ok(label.trim().length > 0, `Empty label for ${locale}.${code}`);
+        assert.notEqual(label, code, `${locale}.${code} should not print raw snake_case code`);
+      }
+    }
+
+    assert.equal(
+      translateSecurityAuditEventType('en', 'custom_firewall_rule_triggered'),
+      'Custom Firewall Rule Triggered'
+    );
+    assert.equal(translateSecurityAuditEventType('es', '  new_event_code  '), 'New Event Code');
+    assert.equal(translateSecurityAuditEventType('ar', ''), 'Unknown Event');
+    assert.equal(translateSecurityAuditEventType('ja', null), 'Unknown Event');
   });
 
   it('provides distinct semantic keys for previously miswired labels across all locales', () => {

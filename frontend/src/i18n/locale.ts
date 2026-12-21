@@ -260,3 +260,53 @@ export function translatePreflightError(
   }
   return translate(locale, 'preflight.error.UNKNOWN');
 }
+
+export const SECURITY_AUDIT_EVENT_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
+  origin_rejected: 'officeSecurity.auditEvent.origin_rejected',
+  sec_fetch_blocked: 'officeSecurity.auditEvent.sec_fetch_blocked',
+  ws_rate_limited: 'officeSecurity.auditEvent.ws_rate_limited',
+  pin_failed: 'officeSecurity.auditEvent.pin_failed',
+  ip_locked: 'officeSecurity.auditEvent.ip_locked',
+  ticket_redeemed_pending: 'officeSecurity.auditEvent.ticket_redeemed_pending',
+  ticket_redeemed: 'officeSecurity.auditEvent.ticket_redeemed',
+  ticket_rejected: 'officeSecurity.auditEvent.ticket_rejected',
+  device_approved: 'officeSecurity.auditEvent.device_approved',
+  device_denied: 'officeSecurity.auditEvent.device_denied',
+  office_security_updated: 'officeSecurity.auditEvent.office_security_updated',
+  device_kicked: 'officeSecurity.auditEvent.device_kicked',
+  share_link_rate_limited: 'officeSecurity.auditEvent.share_link_rate_limited',
+  share_link_quota_exceeded: 'officeSecurity.auditEvent.share_link_quota_exceeded',
+  share_link_capacity_reached: 'officeSecurity.auditEvent.share_link_capacity_reached',
+  share_link_created: 'officeSecurity.auditEvent.share_link_created',
+  share_link_updated: 'officeSecurity.auditEvent.share_link_updated',
+  share_link_revoked: 'officeSecurity.auditEvent.share_link_revoked',
+  symlink_blocked: 'officeSecurity.auditEvent.symlink_blocked',
+  host_stage_denied: 'officeSecurity.auditEvent.host_stage_denied',
+  network_settings_updated: 'officeSecurity.auditEvent.network_settings_updated',
+  ws_device_reg_rate_limited: 'officeSecurity.auditEvent.ws_device_reg_rate_limited',
+};
+
+function formatUnknownAuditEventType(rawType: string): string {
+  const words = rawType
+    .trim()
+    .split(/[_\-\s]+/)
+    .filter(Boolean);
+  if (words.length === 0) return 'Unknown Event';
+  return words
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(' ');
+}
+
+export function translateSecurityAuditEventType(
+  locale: SupportedLocale,
+  eventType?: string | null
+): string {
+  const normalized = typeof eventType === 'string' ? eventType.trim() : '';
+  if (!normalized) {
+    return 'Unknown Event';
+  }
+  if (Object.prototype.hasOwnProperty.call(SECURITY_AUDIT_EVENT_KEY_MAP, normalized)) {
+    return translate(locale, SECURITY_AUDIT_EVENT_KEY_MAP[normalized]);
+  }
+  return formatUnknownAuditEventType(normalized);
+}
