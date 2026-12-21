@@ -11,6 +11,11 @@ const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { normalizeCollisionPolicy, placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
 const {
+  resolveOwnedParallelTransfer,
+  assertTransferOwner,
+  cleanupBatchUploadFiles,
+} = require('../lib/parallelUploadHelpers');
+const {
   createUploadPreflightManager,
   getPreflightRequester,
   verifyUploadPreflightRequest,
@@ -983,20 +988,11 @@ function createFilesRouter(options) {
         parsedSha256s = null;
       }
       if (!Array.isArray(parsedSha256s)) {
-        await Promise.all(req.files.map(async (f) => {
-          if (!f || !f.path) return;
-          const resolvedPath = path.resolve(f.path);
-          const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
-          const fRoot = path.resolve(fMeta?.uploadsRoot || activeUploadsDir);
-          const skipEntry = metaMap ? metaMap.get(f.filename) : null;
-          if (skipEntry && skipEntry.skipped) {
-            if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
-              await fs.promises.unlink(resolvedPath).catch(() => {});
-            }
-          } else if (resolvedPath.startsWith(fRoot + path.sep)) {
-            await fs.promises.unlink(resolvedPath).catch(() => {});
-          }
-        }));
+        await cleanupBatchUploadFiles(req.files, {
+          metaMap,
+          activeUploadsDir,
+          safeChunksDir,
+        });
         return res.status(400).json({ error: 'Invalid expectedSha256s format' });
       }
       expectedSha256s = parsedSha256s;
@@ -1051,20 +1047,11 @@ function createFilesRouter(options) {
       }
 
       if (checksumFailed) {
-        await Promise.all(req.files.map(async (f) => {
-          if (!f || !f.path) return;
-          const resolvedPath = path.resolve(f.path);
-          const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
-          const fRoot = path.resolve(fMeta?.uploadsRoot || activeUploadsDir);
-          const skipEntry = metaMap ? metaMap.get(f.filename) : null;
-          if (skipEntry && skipEntry.skipped) {
-            if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
-              await fs.promises.unlink(resolvedPath).catch(() => {});
-            }
-          } else if (resolvedPath.startsWith(fRoot + path.sep)) {
-            await fs.promises.unlink(resolvedPath).catch(() => {});
-          }
-        }));
+        await cleanupBatchUploadFiles(req.files, {
+          metaMap,
+          activeUploadsDir,
+          safeChunksDir,
+        });
         return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
       }
     }
@@ -1555,9 +1542,7 @@ function createFilesRouter(options) {
 
     let transfer = activeTransfers.get(safeFileId);
     if (transfer) {
-      if (!isTransferOwner(transfer, req)) {
-        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
-      }
+      assertTransferOwner(transfer, req, isTransferOwner, createHttpError);
       if (transfer.aborted) {
         throw createHttpError(410, 'Upload was cancelled');
       }
@@ -1574,9 +1559,7 @@ function createFilesRouter(options) {
     const pendingInit = inflightTransferInits.get(safeFileId);
     if (pendingInit) {
       transfer = await pendingInit.promise;
-      if (!isTransferOwner(transfer, req)) {
-        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
-      }
+      assertTransferOwner(transfer, req, isTransferOwner, createHttpError);
       if (transfer.aborted || isAbortedForRequest(safeFileId, req)) {
         throw createHttpError(410, 'Upload was cancelled');
       }
@@ -1592,9 +1575,7 @@ function createFilesRouter(options) {
 
     const completed = completedTransfers.get(safeFileId);
     if (completed) {
-      if (!isTransferOwner(completed, req)) {
-        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
-      }
+      assertTransferOwner(completed, req, isTransferOwner, createHttpError);
       if (
         completed.filename !== filename ||
         completed.totalChunks !== tChunks ||
@@ -2394,26 +2375,21 @@ function createFilesRouter(options) {
   });
 
   async function handleAbortParallelUpload(req, res, rawFileId) {
-    const safeFileId = validateStrictFileId(rawFileId);
-    if (!safeFileId) {
-      return res.status(400).json({ error: 'Invalid fileId format' });
+    const lookup = resolveOwnedParallelTransfer({
+      rawFileId,
+      req,
+      activeTransfers,
+      inflightTransferInits,
+      completedTransfers,
+      validateStrictFileId,
+      isTransferOwner,
+    });
+    if (!lookup.ok) {
+      return res.status(lookup.status).json({ error: lookup.error });
     }
+    const { safeFileId, active, pendingInit, completed } = lookup;
 
-    const active = activeTransfers.get(safeFileId);
-    if (active && !isTransferOwner(active, req)) {
-      return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-    }
-
-    const pendingInit = inflightTransferInits.get(safeFileId);
-    if (pendingInit && !isTransferOwner(pendingInit, req)) {
-      return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-    }
-
-    const completed = completedTransfers.get(safeFileId);
     if (completed) {
-      if (!isTransferOwner(completed, req)) {
-        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-      }
       return res.status(200).json({
         success: true,
         aborted: false,
@@ -2463,16 +2439,22 @@ function createFilesRouter(options) {
   }
 
   router.get('/upload-parallel/:fileId/status', checkUploadAllowedMiddleware, (req, res) => {
-    const safeFileId = validateStrictFileId(req.params.fileId);
-    if (!safeFileId) {
-      return res.status(400).json({ error: 'Invalid fileId format' });
+    const lookup = resolveOwnedParallelTransfer({
+      rawFileId: req.params.fileId,
+      req,
+      activeTransfers,
+      inflightTransferInits,
+      completedTransfers,
+      validateStrictFileId,
+      isTransferOwner,
+      stopAtFirst: true,
+    });
+    if (!lookup.ok) {
+      return res.status(lookup.status).json({ error: lookup.error });
     }
+    const { safeFileId, active, pendingInit, completed } = lookup;
 
-    const active = activeTransfers.get(safeFileId);
     if (active) {
-      if (!isTransferOwner(active, req)) {
-        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-      }
       if (active.aborted || isAbortedForRequest(safeFileId, req)) {
         return res.status(200).json({
           exists: false,
@@ -2499,11 +2481,7 @@ function createFilesRouter(options) {
       });
     }
 
-    const pendingInit = inflightTransferInits.get(safeFileId);
     if (pendingInit) {
-      if (!isTransferOwner(pendingInit, req)) {
-        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-      }
       return res.status(200).json({
         exists: true,
         completed: false,
@@ -2516,11 +2494,7 @@ function createFilesRouter(options) {
       });
     }
 
-    const completed = completedTransfers.get(safeFileId);
     if (completed) {
-      if (!isTransferOwner(completed, req)) {
-        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-      }
       const receivedChunks = Array.from({ length: completed.totalChunks }, (_, idx) => idx);
       return res.status(200).json({
         exists: true,
@@ -2561,16 +2535,22 @@ function createFilesRouter(options) {
   });
 
   router.post('/upload-parallel/:fileId/pause', checkUploadAllowedMiddleware, (req, res) => {
-    const safeFileId = validateStrictFileId(req.params.fileId);
-    if (!safeFileId) {
-      return res.status(400).json({ error: 'Invalid fileId format' });
+    const lookup = resolveOwnedParallelTransfer({
+      rawFileId: req.params.fileId,
+      req,
+      activeTransfers,
+      inflightTransferInits,
+      completedTransfers,
+      validateStrictFileId,
+      isTransferOwner,
+      stopAtFirst: true,
+    });
+    if (!lookup.ok) {
+      return res.status(lookup.status).json({ error: lookup.error });
     }
+    const { safeFileId, active, pendingInit, completed } = lookup;
 
-    const active = activeTransfers.get(safeFileId);
     if (active) {
-      if (!isTransferOwner(active, req)) {
-        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-      }
       if (active.aborted || isAbortedForRequest(safeFileId, req)) {
         return res.status(410).json({ error: 'Upload was cancelled' });
       }
@@ -2588,11 +2568,7 @@ function createFilesRouter(options) {
       });
     }
 
-    const pendingInit = inflightTransferInits.get(safeFileId);
     if (pendingInit) {
-      if (!isTransferOwner(pendingInit, req)) {
-        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-      }
       return res.status(200).json({
         success: true,
         paused: true,
@@ -2602,11 +2578,7 @@ function createFilesRouter(options) {
       });
     }
 
-    const completed = completedTransfers.get(safeFileId);
     if (completed) {
-      if (!isTransferOwner(completed, req)) {
-        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
-      }
       return res.status(200).json({
         success: true,
         paused: false,
