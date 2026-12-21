@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
+  DEFAULT_JOIN_TICKET_TTL_MS,
+  TICKET_AUTO_REFRESH_LEAD_MS,
   appendJoinTicket,
   buildPairingBaseUrl,
+  computeAutoRefreshDelayMs,
+  computeRemainingSeconds,
+  derivePairingTicketStatus,
   formatNetworkIpOptionLabel,
   formatPairingQrLabel,
+  formatTicketCountdown,
   mintJoinTicket,
   resolveActiveIp,
   resolveDefaultAddressMode,
+  resolvePairingUrl,
   type PairingServerInfo,
 } from '../src/utils/pairing.ts';
 
@@ -256,23 +263,29 @@ describe('pairing utilities', () => {
       }
     });
 
-    it('posts to /api/office/join-ticket with auth headers and signal and returns string ticket', async () => {
+    it('posts to /api/office/join-ticket with auth headers and signal and preserves expiresInMs', async () => {
       let capturedUrl = '';
       let capturedInit: RequestInit | undefined;
       const controller = new AbortController();
+      const fixedNow = 1_700_000_000_000;
 
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         capturedUrl = String(input);
         capturedInit = init;
-        return new Response(JSON.stringify({ ticket: 'ticket_xyz_123' }), {
+        return new Response(JSON.stringify({ success: true, ticket: 'ticket_xyz_123', expiresInMs: 180_000 }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }) as typeof fetch;
 
-      const ticket = await mintJoinTicket(controller.signal);
+      const result = await mintJoinTicket(controller.signal, fixedNow);
 
-      assert.equal(ticket, 'ticket_xyz_123');
+      assert.deepEqual(result, {
+        ok: true,
+        ticket: 'ticket_xyz_123',
+        expiresInMs: 180_000,
+        expiresAt: fixedNow + 180_000,
+      });
       assert.equal(capturedUrl, 'http://localhost:5050/api/office/join-ticket');
       assert.equal(capturedInit?.method, 'POST');
       assert.equal(capturedInit?.signal, controller.signal);
@@ -281,26 +294,186 @@ describe('pairing utilities', () => {
       assert.equal(headers['x-airbridge-device-id'], 'dev_pair_test');
     });
 
-    it('returns empty string for non-string ticket payloads or malformed JSON', async () => {
-      for (const payload of [{ ticket: 12345 }, { ticket: true }, { ticket: null }, { ticket: {} }, {}]) {
+    it('falls back to default 5-minute TTL when expiresInMs is omitted or invalid', async () => {
+      const fixedNow = 1_700_000_000_000;
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ticket: 'ticket_no_ttl' }), { status: 200 })) as typeof fetch;
+
+      const result = await mintJoinTicket(undefined, fixedNow);
+      assert.deepEqual(result, {
+        ok: true,
+        ticket: 'ticket_no_ttl',
+        expiresInMs: DEFAULT_JOIN_TICKET_TTL_MS,
+        expiresAt: fixedNow + DEFAULT_JOIN_TICKET_TTL_MS,
+      });
+    });
+
+    it('returns failure result for non-string ticket payloads or malformed JSON', async () => {
+      for (const payload of [{ ticket: 12345 }, { ticket: true }, { ticket: null }, { ticket: '' }, { ticket: {} }, {}]) {
         globalThis.fetch = (async () =>
           new Response(JSON.stringify(payload), { status: 200 })) as typeof fetch;
-        assert.equal(await mintJoinTicket(), '');
+        const result = await mintJoinTicket();
+        assert.equal(result.ok, false);
+        assert.equal(result.ticket, '');
+        assert.equal(result.expiresAt, null);
+        assert.ok(result.error.length > 0);
       }
 
       globalThis.fetch = (async () => new Response('not json', { status: 200 })) as typeof fetch;
-      assert.equal(await mintJoinTicket(), '');
+      const malformed = await mintJoinTicket();
+      assert.equal(malformed.ok, false);
+      assert.equal(malformed.ticket, '');
+      assert.equal(malformed.expiresAt, null);
     });
 
-    it('returns empty string on non-OK HTTP responses and network/abort errors', async () => {
+    it('returns failure result on non-OK HTTP responses, network errors, and aborts', async () => {
       globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ ticket: 'should_ignore' }), { status: 403 })) as typeof fetch;
-      assert.equal(await mintJoinTicket(), '');
+        new Response(JSON.stringify({ error: 'Host only', ticket: 'should_ignore' }), { status: 403 })) as typeof fetch;
+      const forbidden = await mintJoinTicket();
+      assert.equal(forbidden.ok, false);
+      assert.equal(forbidden.ticket, '');
+      assert.equal(forbidden.error, 'Host only');
 
       globalThis.fetch = (async () => {
         throw new Error('Network unreachable');
       }) as typeof fetch;
-      assert.equal(await mintJoinTicket(), '');
+      const networkErr = await mintJoinTicket();
+      assert.equal(networkErr.ok, false);
+      assert.equal(networkErr.ticket, '');
+      assert.equal(networkErr.error, 'Network unreachable');
+
+      const controller = new AbortController();
+      controller.abort();
+      globalThis.fetch = (async () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        throw err;
+      }) as typeof fetch;
+      const aborted = await mintJoinTicket(controller.signal);
+      assert.equal(aborted.ok, false);
+      assert.equal(aborted.aborted, true);
+    });
+  });
+
+  describe('ticket countdown, status, auto-refresh, and URL resolution', () => {
+    it('formats countdowns in M:SS format', () => {
+      assert.equal(formatTicketCountdown(300), '5:00');
+      assert.equal(formatTicketCountdown(272), '4:32');
+      assert.equal(formatTicketCountdown(65), '1:05');
+      assert.equal(formatTicketCountdown(5), '0:05');
+      assert.equal(formatTicketCountdown(0), '0:00');
+      assert.equal(formatTicketCountdown(-10), '0:00');
+    });
+
+    it('computes remaining seconds and auto-refresh delay accurately', () => {
+      const now = 1_700_000_000_000;
+      const expiresAt = now + 300_000;
+      assert.equal(computeRemainingSeconds(expiresAt, now), 300);
+      assert.equal(computeRemainingSeconds(expiresAt, now + 299_100), 1);
+      assert.equal(computeRemainingSeconds(expiresAt, now + 300_000), 0);
+      assert.equal(computeRemainingSeconds(null, now), 0);
+
+      assert.equal(
+        computeAutoRefreshDelayMs(expiresAt, now, TICKET_AUTO_REFRESH_LEAD_MS, 300_000),
+        270_000
+      );
+      assert.equal(
+        computeAutoRefreshDelayMs(expiresAt, now + 280_000, TICKET_AUTO_REFRESH_LEAD_MS, 300_000),
+        0
+      );
+      assert.equal(
+        computeAutoRefreshDelayMs(now + 10_000, now, TICKET_AUTO_REFRESH_LEAD_MS, 10_000),
+        5_000
+      );
+      assert.equal(computeAutoRefreshDelayMs(null, now), null);
+    });
+
+    it('derives pairing ticket statuses across lifecycle states', () => {
+      assert.equal(
+        derivePairingTicketStatus({
+          enabled: false,
+          loading: false,
+          ticket: '',
+          expiresAt: null,
+          remainingSeconds: 0,
+          error: null,
+        }),
+        'idle'
+      );
+      assert.equal(
+        derivePairingTicketStatus({
+          enabled: true,
+          loading: true,
+          ticket: '',
+          expiresAt: null,
+          remainingSeconds: 0,
+          error: null,
+        }),
+        'loading'
+      );
+      assert.equal(
+        derivePairingTicketStatus({
+          enabled: true,
+          loading: false,
+          ticket: 'tkt_1',
+          expiresAt: 1000,
+          remainingSeconds: 120,
+          error: null,
+        }),
+        'ready'
+      );
+      assert.equal(
+        derivePairingTicketStatus({
+          enabled: true,
+          loading: false,
+          ticket: 'tkt_1',
+          expiresAt: 1000,
+          remainingSeconds: 25,
+          error: null,
+        }),
+        'expiring'
+      );
+      assert.equal(
+        derivePairingTicketStatus({
+          enabled: true,
+          loading: false,
+          ticket: 'tkt_1',
+          expiresAt: 1000,
+          remainingSeconds: 0,
+          error: null,
+        }),
+        'expired'
+      );
+      assert.equal(
+        derivePairingTicketStatus({
+          enabled: true,
+          loading: false,
+          ticket: '',
+          expiresAt: null,
+          remainingSeconds: 0,
+          error: 'HTTP 500',
+        }),
+        'error'
+      );
+    });
+
+    it('blocks bare baseUrl when requiresTicket is true and no ticket is available', () => {
+      assert.equal(
+        resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: true, ticket: '' }),
+        ''
+      );
+      assert.equal(
+        resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: true, ticket: '   ' }),
+        ''
+      );
+      assert.equal(
+        resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: true, ticket: 'abc_123' }),
+        'http://192.168.1.42:5050/?ticket=abc_123'
+      );
+      assert.equal(
+        resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: false, ticket: '' }),
+        'http://192.168.1.42:5050'
+      );
     });
   });
 });

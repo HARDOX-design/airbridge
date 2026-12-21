@@ -502,7 +502,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   const handleCopyLink = async () => {
     if (!baseJoinUrl) return;
-    const ticket = isHost && localEnabled ? await mintJoinTicket() : '';
+    let ticket = '';
+    if (isHost && localEnabled) {
+      const result = await mintJoinTicket();
+      if (!result.ok) {
+        showToast('Could not generate single-use join link');
+        return;
+      }
+      ticket = result.ticket;
+    }
     const urlToCopy = appendJoinTicket(baseJoinUrl, ticket);
     const ok = await copyToClipboard(urlToCopy);
     if (ok) {
