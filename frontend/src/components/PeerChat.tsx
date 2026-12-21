@@ -1,10 +1,11 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode } from 'lucide-react';
+import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
+import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
 import { LinkifiedText } from './LinkifiedText';
@@ -13,13 +14,17 @@ import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
+import {
+  ROOM_BROADCAST_CHANNEL,
+  filterMessagesForChannel,
+} from '../utils/chatChannels';
 
 interface PeerChatProps {
   devices: ConnectedDevice[];
   myDeviceId: string;
   deviceName: string;
   chatMessages: ChatMessage[];
-  onSendMessage: (text: string) => boolean;
+  onSendMessage: (text: string, targetId?: string | null, targetName?: string | null) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
   onOpenPairing?: () => void;
@@ -31,6 +36,9 @@ interface PeerChatProps {
   serverInfo?: ServerInfo | null;
   initialDraft?: string;
   onConsumeDraft?: () => void;
+  activeChannelId?: string;
+  onSelectChannel?: (channelId: string) => void;
+  unreadByChannel?: Record<string, number>;
 }
 
 export const PeerChat: React.FC<PeerChatProps> = ({
@@ -50,12 +58,25 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   serverInfo,
   initialDraft,
   onConsumeDraft,
+  activeChannelId: controlledChannelId,
+  onSelectChannel,
+  unreadByChannel = {},
 }) => {
   const { t, locale } = useTranslation();
   const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+  const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const activeChannelId = controlledChannelId ?? uncontrolledChannelId;
+  const handleSelectChannel = (channelId: string) => {
+    if (onSelectChannel) {
+      onSelectChannel(channelId);
+    } else {
+      setUncontrolledChannelId(channelId);
+    }
+  };
 
   const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
   if (initialDraft !== prevInitialDraft) {
@@ -83,23 +104,65 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     }
   }
 
+  const otherDevices = useMemo(
+    () => devices.filter((d) => d.id !== myDeviceId),
+    [devices, myDeviceId]
+  );
+
+  const isBroadcastChannel = !activeChannelId || activeChannelId === ROOM_BROADCAST_CHANNEL;
+  const selectedPeer = useMemo(
+    () => (isBroadcastChannel ? null : otherDevices.find((d) => d.id === activeChannelId) || null),
+    [isBroadcastChannel, otherDevices, activeChannelId]
+  );
+
+  // Fallback name if the selected peer went offline while viewing their 1:1 thread
+  const offlinePeerName = useMemo(() => {
+    if (isBroadcastChannel || selectedPeer) return '';
+    for (let i = chatMessages.length - 1; i >= 0; i--) {
+      const m = chatMessages[i];
+      if (m.fromId === activeChannelId && m.from) return m.from;
+      if (m.targetId === activeChannelId && m.targetName) return m.targetName;
+    }
+    return activeChannelId;
+  }, [isBroadcastChannel, selectedPeer, chatMessages, activeChannelId]);
+
+  const visibleMessages = useMemo(
+    () => filterMessagesForChannel(chatMessages, activeChannelId, myDeviceId),
+    [chatMessages, activeChannelId, myDeviceId]
+  );
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages]);
+  }, [visibleMessages.length, activeChannelId]);
 
-  const otherDevices = devices.filter((d) => d.id !== myDeviceId);
-  const peerDevice =
-    otherDevices.find((d) => d.name.toLowerCase() !== deviceName.toLowerCase()) || otherDevices[0] || null;
-
-  const isPeerOnline = !!peerDevice;
+  const hasAnyPeerOnline = otherDevices.length > 0;
   const hasMobilePeer = otherDevices.some((d) => d.os === 'Android' || d.os === 'iOS');
-  const peerOs = peerDevice?.os || (isHost ? 'Android' : hostLabel);
-  const peerDisplayName = peerDevice ? peerDevice.name : t('header.noPeers');
+  const isSelectedPeerOnline = isBroadcastChannel ? hasAnyPeerOnline : Boolean(selectedPeer);
+  const selectedPeerName = selectedPeer ? selectedPeer.name : offlinePeerName;
+  const selectedPeerOs = selectedPeer?.os || (isHost ? 'Android' : hostLabel);
+
+  const headerTitle = isBroadcastChannel
+    ? t('chat.roomBroadcast')
+    : selectedPeerName;
+  const headerSubtitle = isBroadcastChannel
+    ? (hasAnyPeerOnline
+        ? t('chat.roomSubtitle', { count: otherDevices.length })
+        : t('header.noPeers'))
+    : (isSelectedPeerOnline
+        ? t('chat.privateSubtitle')
+        : t('chat.privateOfflineSubtitle'));
+
+  const composerPlaceholder = isBroadcastChannel
+    ? t('chat.broadcastPlaceholder')
+    : t('chat.privatePlaceholder', { name: selectedPeerName });
 
   const handleSend = (e?: React.SubmitEvent<HTMLFormElement>) => {
     if (e) e.preventDefault();
     if (!inputText.trim()) return;
-    if (onSendMessage(inputText.trim())) setInputText('');
+    const sent = isBroadcastChannel
+      ? onSendMessage(inputText.trim())
+      : onSendMessage(inputText.trim(), activeChannelId, selectedPeerName);
+    if (sent) setInputText('');
   };
 
   const handleCopy = async (text: string, id: string) => {
@@ -137,9 +200,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     }
   };
 
+  const broadcastUnread = unreadByChannel[ROOM_BROADCAST_CHANNEL] || 0;
+
   return (
     <div className="max-w-3xl mx-auto w-full space-y-3">
-      {!isPeerOnline && onOpenPairing && (
+      {!hasAnyPeerOnline && onOpenPairing && (
         <div
           className="ab-card-flush px-4 py-3 flex flex-wrap items-center justify-between gap-3"
           role="region"
@@ -160,6 +225,106 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       )}
 
       <div className="ab-card overflow-hidden flex flex-col h-[calc(100dvh-185px)] sm:h-[68dvh] min-h-[360px] max-h-[680px]">
+        {/* Channel Switcher Bar */}
+        <div
+          role="tablist"
+          aria-label={t('chat.channelsLabel')}
+          className="px-4 sm:px-5 py-2.5 flex items-center gap-2 overflow-x-auto scrollbar-none shrink-0"
+          style={{ borderBottom: '1px solid var(--border)' }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isBroadcastChannel}
+            onClick={() => handleSelectChannel(ROOM_BROADCAST_CHANNEL)}
+            className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            style={
+              isBroadcastChannel
+                ? {
+                    background: 'var(--accent-soft)',
+                    border: '1px solid var(--accent)',
+                    color: 'var(--accent)',
+                    fontWeight: 600,
+                  }
+                : {
+                    background: 'var(--surface-alt)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-secondary)',
+                  }
+            }
+          >
+            {!isBroadcastChannel && broadcastUnread > 0 && (
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ background: 'var(--accent)' }}
+                aria-label={t('chat.unreadLabel', { count: broadcastUnread })}
+              />
+            )}
+            <span>
+              {otherDevices.length > 0
+                ? t('chat.roomBroadcastCount', { count: otherDevices.length })
+                : t('chat.roomBroadcast')}
+            </span>
+          </button>
+
+          {otherDevices.map((dev) => {
+            const isSelected = activeChannelId === dev.id;
+            const unread = unreadByChannel[dev.id] || 0;
+            return (
+              <button
+                key={dev.id}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => handleSelectChannel(dev.id)}
+                className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={
+                  isSelected
+                    ? {
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--accent)',
+                        color: 'var(--accent)',
+                        fontWeight: 600,
+                      }
+                    : {
+                        background: 'var(--surface-alt)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-secondary)',
+                      }
+                }
+              >
+                {isSelected && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                {!isSelected && unread > 0 && (
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ background: 'var(--accent)' }}
+                    aria-label={t('chat.unreadLabel', { count: unread })}
+                  />
+                )}
+                <span className="truncate max-w-[140px]">{dev.name}</span>
+              </button>
+            );
+          })}
+
+          {!isBroadcastChannel && !selectedPeer && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={true}
+              onClick={() => handleSelectChannel(activeChannelId)}
+              className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              style={{
+                background: 'var(--accent-soft)',
+                border: '1px solid var(--accent)',
+                color: 'var(--accent)',
+              }}
+            >
+              <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span className="truncate max-w-[140px]">{offlinePeerName}</span>
+            </button>
+          )}
+        </div>
+
         {/* Clean Minimal Chat Header */}
         <div
           className="px-5 py-3.5 flex items-center justify-between gap-3 shrink-0"
@@ -171,11 +336,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 className="w-9 h-9 rounded-xl flex items-center justify-center"
                 style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
               >
-                <DeviceOsIcon os={peerOs} className="w-5 h-5" active={isPeerOnline} />
+                {isBroadcastChannel ? (
+                  <Users
+                    className="w-4 h-4"
+                    style={{ color: hasAnyPeerOnline ? 'var(--accent)' : 'var(--text-tertiary)' }}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <DeviceOsIcon os={selectedPeerOs} className="w-5 h-5" active={isSelectedPeerOnline} />
+                )}
               </div>
               <span
                 className={`absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 rounded-full border-2 ${
-                  isPeerOnline ? 'bg-emerald-500' : 'bg-amber-400'
+                  isSelectedPeerOnline ? 'bg-emerald-500' : 'bg-amber-400'
                 }`}
                 style={{ borderColor: 'var(--surface)' }}
               />
@@ -183,10 +356,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
             <div className="min-w-0">
               <h1 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                {peerDisplayName}
+                {headerTitle}
               </h1>
-              <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
-                {isPeerOnline ? t('common.online') : t('chat.subtitle')}
+              <p className="text-[11px] font-mono truncate flex items-center gap-1" style={{ color: 'var(--text-tertiary)' }}>
+                {!isBroadcastChannel && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                <span className="truncate">{headerSubtitle}</span>
               </p>
             </div>
           </div>
@@ -207,7 +381,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               <button
                 type="button"
                 onClick={() => onRingDevice('mac')}
-                disabled={!isPeerOnline}
+                disabled={!hasAnyPeerOnline}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
                 title={t('tools.pingHost')}
               >
@@ -216,8 +390,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               </button>
             )}
 
-            {canClearChat && chatMessages.length > 0 && onClearChat && (
+            {canClearChat && isBroadcastChannel && visibleMessages.length > 0 && onClearChat && (
               <button
+                type="button"
                 onClick={() => setIsClearConfirmOpen(true)}
                 className="apple-press p-2 rounded-lg ab-icon-btn-muted transition-colors"
                 title={t('chat.clearConfirm')}
@@ -234,20 +409,28 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           role="log"
           aria-live="polite"
           aria-relevant="additions text"
-          aria-label={t('chat.title')}
+          aria-label={headerTitle}
           className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3"
         >
-          {chatMessages.length === 0 ? (
+          {visibleMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
-              <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+              {isBroadcastChannel ? (
+                <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+              ) : (
+                <Lock className="w-6 h-6 mb-3" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+              )}
               <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {t('chat.title')}
+                {isBroadcastChannel
+                  ? t('chat.roomBroadcast')
+                  : t('chat.privateEmptyTitle', { name: selectedPeerName })}
               </p>
               <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                {t('chat.emptyHint')}
+                {isBroadcastChannel
+                  ? t('chat.broadcastEmptyHint')
+                  : t('chat.privateEmptyHint', { name: selectedPeerName })}
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
-                {!isPeerOnline && onOpenPairing ? (
+                {!hasAnyPeerOnline && onOpenPairing ? (
                   <button
                     type="button"
                     onClick={onOpenPairing}
@@ -278,7 +461,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             </div>
           ) : (
             <AnimatePresence initial={false}>
-              {chatMessages.map((msg, idx) => {
+              {visibleMessages.map((msg, idx) => {
                 const isMine = msg.fromId === myDeviceId || msg.from.toLowerCase() === deviceName.toLowerCase();
                 const detectedUrl = extractFirstSafeUrl(msg.text);
                 const isCopied = copiedId === msg.id;
@@ -296,7 +479,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mb-0.5"
                         style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
                       >
-                        <DeviceOsIcon os={msg.from || peerOs} className="w-4 h-4" active />
+                        <DeviceOsIcon os={msg.from || selectedPeerOs} className="w-4 h-4" active />
                       </div>
                     )}
 
@@ -374,6 +557,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                             {new Date(msg.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
                           </span>
                           <button
+                            type="button"
                             onClick={() => handleCopy(msg.text, msg.id)}
                             className="apple-press min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded"
                             title={t('common.copy')}
@@ -406,7 +590,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   e.nativeEvent.stopPropagation();
                 }
               }}
-              placeholder={t('chat.placeholder')}
+              placeholder={composerPlaceholder}
               className="ab-input flex-1 h-10 px-3.5 text-sm"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -417,7 +601,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             />
             <button
               type="submit"
-              disabled={!inputText.trim()}
+              disabled={!inputText.trim() || (!isBroadcastChannel && !isSelectedPeerOnline)}
               className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
               title={t('chat.send')}
               aria-label={t('chat.send')}

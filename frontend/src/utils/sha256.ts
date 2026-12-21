@@ -1,7 +1,7 @@
 import { createAbortError } from './download';
 import { isWebCryptoAvailable } from './e2ee';
 
-export const WEBCRYPTO_SHA256_MAX_BYTES = 16 * 1024 * 1024; // 16 MB
+const WEBCRYPTO_SHA256_MAX_BYTES = 16 * 1024 * 1024; // 16 MB
 export const STREAM_SHA256_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB
 
 // FIPS 180-4 SHA-256 initial hash values (first 32 bits of fractional parts of square roots of first 8 primes)

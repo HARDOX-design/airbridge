@@ -1,20 +1,37 @@
-import en from './locales/en.json' with { type: 'json' };
-import es from './locales/es.json' with { type: 'json' };
-import fr from './locales/fr.json' with { type: 'json' };
-import de from './locales/de.json' with { type: 'json' };
-import zhHans from './locales/zh-Hans.json' with { type: 'json' };
-import ja from './locales/ja.json' with { type: 'json' };
-import hi from './locales/hi.json' with { type: 'json' };
-import ar from './locales/ar.json' with { type: 'json' };
 import type { SupportedLocale, TranslationCatalog } from './types.ts';
 
-export const CATALOGS: Record<SupportedLocale, TranslationCatalog> = {
-  en,
-  es,
-  fr,
-  de,
-  'zh-Hans': zhHans,
-  ja,
-  hi,
-  ar,
+interface CatalogModule {
+  default: TranslationCatalog;
+}
+
+const CATALOG_LOADERS: Record<SupportedLocale, () => Promise<CatalogModule>> = {
+  en: () => import('./locales/en.json'),
+  es: () => import('./locales/es.json'),
+  fr: () => import('./locales/fr.json'),
+  de: () => import('./locales/de.json'),
+  'zh-Hans': () => import('./locales/zh-Hans.json'),
+  ja: () => import('./locales/ja.json'),
+  hi: () => import('./locales/hi.json'),
+  ar: () => import('./locales/ar.json'),
 };
+
+export async function importLocaleCatalog(locale: SupportedLocale): Promise<TranslationCatalog> {
+  try {
+    const mod = await CATALOG_LOADERS[locale]();
+    return mod.default;
+  } catch (error) {
+    // Node.js native ESM (used by `node --test`) requires a JSON import attribute
+    // when importing `.json` files directly without Vite's module transform.
+    if (
+      import.meta.url.startsWith('file:') &&
+      (error as { code?: string } | null)?.code === 'ERR_IMPORT_ATTRIBUTE_MISSING'
+    ) {
+      const baseDir = import.meta.url.slice(0, import.meta.url.lastIndexOf('/') + 1);
+      const mod = (await import(/* @vite-ignore */ `${baseDir}locales/${locale}.json`, {
+        with: { type: 'json' },
+      })) as CatalogModule;
+      return mod.default;
+    }
+    throw error;
+  }
+}

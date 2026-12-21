@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useId, useRef, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -45,20 +45,32 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
 
-const HeaderQuickQr = lazy(() =>
-  import('./HeaderQuickQr').then((m) => ({ default: m.HeaderQuickQr }))
-);
-export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
-import { copyToClipboard } from '../utils/clipboard';
-import { usePairingTicket } from '../hooks/usePairingTicket';
 import {
-  buildPairingBaseUrl,
-  formatPairingQrLabel,
-  formatTicketCountdown,
-  resolveDefaultAddressMode,
-  resolvePairingUrl,
-  type PairingAddressMode,
-} from '../utils/pairing';
+  LazyCommandPaletteModal,
+  LazyDevicePairingQR,
+  LazyHeaderQuickQr,
+  LazyNetworkTroubleshooterModal,
+  LazyOfficeSecuritySettingsModal,
+  LazyOnTheGoModal,
+  createPrefetchHandlers,
+  preloadTab,
+} from '../utils/lazyRegistry';
+import { useSuspenseLoadingState } from '../utils/suspenseProgress';
+
+const HeaderQuickQr = LazyHeaderQuickQr.Component;
+export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
+import {
+  copyToClipboard,
+  copyImageToClipboard,
+  getClipboardImageSrc,
+} from '../utils/clipboard';
+import { usePairingState } from '../hooks/usePairingState';
+import {
+  PairingAddressModeToggle,
+  PairingProtocolToggle,
+  PairingQrFrame,
+  PairingTicketRefreshButton,
+} from './PairingControls';
 import { formatSecondsCompact } from '../utils/formatDuration';
 import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
@@ -150,16 +162,18 @@ export const Header: React.FC<HeaderProps> = ({
   const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
   const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
   const [showIslandQr, setShowIslandQr] = useState(false);
-  const [pairingProtocol, setPairingProtocol] = useState<'https' | 'http'>('http');
-  const [pairingAddressOverride, setPairingAddressOverride] = useState<PairingAddressMode | null>(null);
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
   const { t, dir, locale } = useTranslation();
   const activeLocaleMeta = getLocaleMetadata(locale);
   const idPrefix = useId();
+  const leftToggleRef = useRef<HTMLButtonElement | null>(null);
+  const rightToggleRef = useRef<HTMLButtonElement | null>(null);
+  const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
+  const { isLoading: isChunkLoading, label: chunkLoadingLabel } = useSuspenseLoadingState();
   const islandTabs: readonly { id: IslandTabId; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: t('header.tab.overview'), icon: <Users className="w-3 h-3 shrink-0" /> },
     { id: 'room', label: t('header.tab.room'), icon: <Sliders className="w-3 h-3 shrink-0" /> },
@@ -183,13 +197,23 @@ export const Header: React.FC<HeaderProps> = ({
 
   const shouldFetchIslandTicket = isExpanded && showIslandQr && officeSecurityEnabled && isHost;
   const {
-    joinTicket: islandTicket,
     loadingTicket: loadingIslandTicket,
-    status: islandTicketStatus,
-    remainingSeconds: islandTicketRemainingSeconds,
-    error: islandTicketError,
+    ticketStatus: islandTicketStatus,
+    ticketError: islandTicketError,
     refreshJoinTicket: refreshIslandTicket,
-  } = usePairingTicket({
+    setProtocol: setPairingProtocol,
+    setAddressMode: setPairingAddressMode,
+    hasHttps,
+    useHttps,
+    hasMdns,
+    useMdns,
+    hasValidTicket: hasValidIslandTicket,
+    baseUrl: rawPairingUrl,
+    currentUrl: pairingUrl,
+    qrLabel: quickQrLabel,
+    ticketButtonLabel: islandTicketLabel,
+  } = usePairingState({
+    serverInfo,
     enabled: shouldFetchIslandTicket,
     resetKey: officePin,
   });
@@ -207,41 +231,15 @@ export const Header: React.FC<HeaderProps> = ({
     setTempMaxLimit(syncedMaxLimit);
   }
 
-  const hasHttps = Boolean(serverInfo?.httpsPort);
-  const useHttps = hasHttps && pairingProtocol === 'https';
-  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
-  const pairingAddressMode: PairingAddressMode = hasMdns
-    ? (pairingAddressOverride ?? resolveDefaultAddressMode(serverInfo))
-    : 'ip';
-  const useMdns = hasMdns && pairingAddressMode === 'mdns';
-
-  const rawPairingUrl = buildPairingBaseUrl(serverInfo, {
-    protocol: pairingProtocol,
-    addressMode: pairingAddressMode,
-  });
-  const hasValidIslandTicket =
-    Boolean(islandTicket) && islandTicketStatus !== 'expired' && !islandTicketError;
-  const pairingUrl = resolvePairingUrl(rawPairingUrl, {
-    requiresTicket: shouldFetchIslandTicket,
-    ticket: hasValidIslandTicket ? islandTicket : '',
-  });
-  const quickQrLabel = formatPairingQrLabel(pairingUrl, locale);
-  const islandTicketCountdown = formatTicketCountdown(islandTicketRemainingSeconds);
-  const islandTicketLabel =
-    islandTicketStatus === 'error'
-      ? t('pairing.ticketRetry')
-      : islandTicketStatus === 'expired'
-        ? t('pairing.ticketExpired')
-        : hasValidIslandTicket
-          ? t('pairing.expiresIn', { time: islandTicketCountdown })
-          : t('pairing.ticketRefreshing');
-
   useEffect(() => {
     if (!isExpanded) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         setIsExpanded(false);
         setIsEditingName(false);
+        const trigger = lastToggleTriggerRef.current ?? rightToggleRef.current ?? leftToggleRef.current;
+        trigger?.focus({ preventScroll: true });
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -280,7 +278,21 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const handleCopyLatestClip = async () => {
-    if (!latestClipboard?.text) return;
+    if (!latestClipboard) return;
+    if (latestClipboard.kind === 'image' && latestClipboard.imageUrl) {
+      const res = await copyImageToClipboard(latestClipboard.imageUrl, latestClipboard.imageId, isHost);
+      if (res.ok) {
+        setCopiedClip(true);
+        onShowToast?.('Image copied to clipboard', 'success');
+        setTimeout(() => setCopiedClip(false), 1800);
+      } else if (res.method === 'unsupported') {
+        onShowToast?.('Use Download on HTTP or open HTTPS to copy images', 'warning');
+      } else {
+        onShowToast?.('Failed to copy image', 'error');
+      }
+      return;
+    }
+    if (!latestClipboard.text) return;
     const ok = await copyToClipboard(latestClipboard.text);
     if (ok) {
       setCopiedClip(true);
@@ -398,7 +410,7 @@ export const Header: React.FC<HeaderProps> = ({
               : '0 10px 28px -8px rgba(15, 23, 42, 0.12)',
           }}
           transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.8 }}
-          className={`pointer-events-auto overflow-hidden select-none border ${islandText} ${
+          className={`relative pointer-events-auto overflow-hidden select-none border ${islandText} ${
             isExpanded
               ? 'w-full max-w-[680px]'
               : 'w-auto md:w-[680px] max-w-[calc(100vw-24px)]'
@@ -413,8 +425,12 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="flex items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5">
             {/* Left: Brand / Room Identity + Live Occupancy Pill */}
             <button
+              ref={leftToggleRef}
               type="button"
-              onClick={() => setIsExpanded((p) => !p)}
+              onClick={() => {
+                lastToggleTriggerRef.current = leftToggleRef.current;
+                setIsExpanded((p) => !p);
+              }}
               aria-expanded={isExpanded}
               aria-controls={islandPanelId}
               className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
@@ -472,6 +488,7 @@ export const Header: React.FC<HeaderProps> = ({
                         key={tab.id}
                         type="button"
                         onClick={() => onTabChange(tab.id)}
+                        {...createPrefetchHandlers(() => preloadTab(tab.id))}
                         aria-current={active ? 'page' : undefined}
                         data-sliding-active={active ? 'true' : undefined}
                         className={`relative z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
@@ -515,6 +532,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDiagnostics}
+                  {...createPrefetchHandlers(LazyNetworkTroubleshooterModal.preload)}
                   className="apple-press w-7 h-7 rounded-full flex items-center justify-center border shrink-0"
                   style={{
                     background: 'rgba(245, 158, 11, 0.12)',
@@ -532,6 +550,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={onOpenSecuritySettings}
+                  {...createPrefetchHandlers(LazyOfficeSecuritySettingsModal.preload)}
                   className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
                   aria-label={t('pairing.roomPin', { pin: officePin })}
                   title={t('pairing.roomPin', { pin: officePin })}
@@ -543,6 +562,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={onOpenQR}
+                {...createPrefetchHandlers(LazyDevicePairingQR.preload)}
                 className={`apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 ${islandPillActive}`}
                 title={t('header.pairTitle')}
               >
@@ -551,8 +571,12 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
 
               <button
+                ref={rightToggleRef}
                 type="button"
-                onClick={() => setIsExpanded((p) => !p)}
+                onClick={() => {
+                  lastToggleTriggerRef.current = rightToggleRef.current;
+                  setIsExpanded((p) => !p);
+                }}
                 aria-expanded={isExpanded}
                 aria-controls={islandPanelId}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
@@ -702,6 +726,7 @@ export const Header: React.FC<HeaderProps> = ({
                             setIsExpanded(false);
                             onOpenCommandPalette();
                           }}
+                          {...createPrefetchHandlers(LazyCommandPaletteModal.preload)}
                           className={`apple-press hidden sm:inline-flex h-7 px-2.5 rounded-full text-[10px] font-mono items-center gap-1 ${islandSoftBg} ${islandHoverBg}`}
                           title={t('header.commandPaletteTitle')}
                         >
@@ -809,6 +834,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 setIsExpanded(false);
                                 onOpenDiagnostics();
                               }}
+                              {...createPrefetchHandlers(LazyNetworkTroubleshooterModal.preload)}
                               className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
                             >
                               <Activity className="w-3.5 h-3.5" aria-hidden="true" />
@@ -822,6 +848,7 @@ export const Header: React.FC<HeaderProps> = ({
                               setIsExpanded(false);
                               onOpenOnTheGo();
                             }}
+                            {...createPrefetchHandlers(LazyOnTheGoModal.preload)}
                             className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
                           >
                             <Plane className="w-3.5 h-3.5" aria-hidden="true" />
@@ -835,6 +862,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 setIsExpanded(false);
                                 onOpenSecuritySettings();
                               }}
+                              {...createPrefetchHandlers(LazyOfficeSecuritySettingsModal.preload)}
                               className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
                                 officeSecurityEnabled
                                   ? 'bg-emerald-500/15 border-emerald-500/30'
@@ -930,6 +958,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <button
                               type="button"
                               onClick={() => setShowIslandQr((q) => !q)}
+                              {...createPrefetchHandlers(LazyHeaderQuickQr.preload)}
                               aria-expanded={showIslandQr}
                               aria-controls={islandQrPanelId}
                               className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 inline-flex items-center ${islandSoftBg} ${islandHoverBg}`}
@@ -950,39 +979,20 @@ export const Header: React.FC<HeaderProps> = ({
                               className="overflow-hidden"
                             >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
-                                {shouldFetchIslandTicket && !hasValidIslandTicket ? (
-                                  islandTicketError ? (
-                                    <div
-                                      role="alert"
-                                      data-testid="quick-qr-error"
-                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
-                                    >
-                                      <AlertCircle className="w-4 h-4 text-ab-statusDanger shrink-0" aria-hidden="true" />
-                                      <span className="text-[10px] font-medium text-ab-statusDanger leading-tight">
-                                        {t('pairing.ticketError')}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => void refreshIslandTicket()}
-                                        className={`apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${islandPillActive}`}
-                                      >
-                                        <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
-                                        <span>{t('pairing.ticketRetry')}</span>
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <div
-                                      role="status"
-                                      data-testid="quick-qr-loading"
-                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
-                                    >
-                                      <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
-                                      <span className={`text-[10px] leading-tight ${islandMuted}`}>
-                                        {t('pairing.ticketRefreshing')}
-                                      </span>
-                                    </div>
-                                  )
-                                ) : (
+                                <PairingQrFrame
+                                  variant="island"
+                                  isPending={shouldFetchIslandTicket && !hasValidIslandTicket}
+                                  error={islandTicketError}
+                                  onRetry={refreshIslandTicket}
+                                  errorTestId="quick-qr-error"
+                                  loadingTestId="quick-qr-loading"
+                                  islandTheme={{
+                                    softBg: islandSoftBg,
+                                    border: islandBorder,
+                                    pillActive: islandPillActive,
+                                    muted: islandMuted,
+                                  }}
+                                >
                                   <Suspense
                                     fallback={
                                       <div
@@ -993,68 +1003,40 @@ export const Header: React.FC<HeaderProps> = ({
                                   >
                                     <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
                                   </Suspense>
-                                )}
+                                </PairingQrFrame>
                                 <div className="w-full space-y-1.5 text-center sm:text-start min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
                                     <p className="text-xs font-semibold">{t('header.scanToJoinRoom')}</p>
                                     {(hasHttps || hasMdns) && (
                                       <div className="flex flex-wrap items-center justify-center gap-1.5">
                                         {hasHttps && (
-                                          <div
-                                            className={`inline-flex items-center gap-1 p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
-                                            role="group"
-                                            aria-label={t('header.quickQrProtocol')}
-                                          >
-                                            <button
-                                              type="button"
-                                              onClick={() => setPairingProtocol('https')}
-                                              aria-pressed={useHttps}
-                                              className={`ab-target-pill gap-1 text-[11px] font-semibold transition-colors ${
-                                                useHttps ? islandPillActive : islandMuted
-                                              }`}
-                                            >
-                                              <Lock className="w-2.5 h-2.5" />
-                                              <span>HTTPS</span>
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => setPairingProtocol('http')}
-                                              aria-pressed={!useHttps}
-                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
-                                                !useHttps ? islandPillActive : islandMuted
-                                              }`}
-                                            >
-                                              HTTP
-                                            </button>
-                                          </div>
+                                          <PairingProtocolToggle
+                                            useHttps={useHttps}
+                                            onSelectProtocol={setPairingProtocol}
+                                            ariaLabel={t('header.quickQrProtocol')}
+                                            httpsLabel="HTTPS"
+                                            variant="island"
+                                            islandTheme={{
+                                              softBg: islandSoftBg,
+                                              border: islandBorder,
+                                              pillActive: islandPillActive,
+                                              muted: islandMuted,
+                                            }}
+                                          />
                                         )}
                                         {hasMdns && (
-                                          <div
-                                            className={`inline-flex items-center gap-1 p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
-                                            role="group"
-                                            aria-label={t('header.quickQrAddressMode')}
-                                          >
-                                            <button
-                                              type="button"
-                                              onClick={() => setPairingAddressOverride('mdns')}
-                                              aria-pressed={useMdns}
-                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
-                                                useMdns ? islandPillActive : islandMuted
-                                              }`}
-                                            >
-                                              .local
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => setPairingAddressOverride('ip')}
-                                              aria-pressed={!useMdns}
-                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
-                                                !useMdns ? islandPillActive : islandMuted
-                                              }`}
-                                            >
-                                              IP
-                                            </button>
-                                          </div>
+                                          <PairingAddressModeToggle
+                                            useMdns={useMdns}
+                                            onSelectAddressMode={setPairingAddressMode}
+                                            ariaLabel={t('header.quickQrAddressMode')}
+                                            variant="island"
+                                            islandTheme={{
+                                              softBg: islandSoftBg,
+                                              border: islandBorder,
+                                              pillActive: islandPillActive,
+                                              muted: islandMuted,
+                                            }}
+                                          />
                                         )}
                                       </div>
                                     )}
@@ -1090,21 +1072,14 @@ export const Header: React.FC<HeaderProps> = ({
                                       <span>{copiedUrl ? t('common.copied') : t('common.copyLink')}</span>
                                     </button>
                                     {shouldFetchIslandTicket && (
-                                      <button
-                                        type="button"
-                                        onClick={() => void refreshIslandTicket()}
-                                        disabled={loadingIslandTicket}
-                                        data-testid="quick-qr-ticket-refresh"
-                                        className={`ab-focus-inset apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums border transition-colors disabled:opacity-60 ${
-                                          islandTicketStatus === 'error'
-                                            ? 'bg-rose-500/10 text-ab-statusDanger border-rose-500/25'
-                                            : 'bg-[#2563EB]/10 text-ab-accent border-[#2563EB]/25 hover:bg-[#2563EB]/15'
-                                        }`}
-                                        title={t('pairing.ticketTitle')}
-                                      >
-                                        <RefreshCw className={`w-3 h-3 ${loadingIslandTicket ? 'animate-spin' : ''}`} aria-hidden="true" />
-                                        <span>{islandTicketLabel}</span>
-                                      </button>
+                                      <PairingTicketRefreshButton
+                                        loading={loadingIslandTicket}
+                                        status={islandTicketStatus}
+                                        label={islandTicketLabel}
+                                        onRefresh={refreshIslandTicket}
+                                        testId="quick-qr-ticket-refresh"
+                                        variant="island"
+                                      />
                                     )}
                                   </div>
                                 </div>
@@ -1118,8 +1093,23 @@ export const Header: React.FC<HeaderProps> = ({
                       {latestClipboard && (
                         <div className={`flex items-center justify-between gap-3 px-3 py-2 rounded-xl border ${islandCard}`}>
                           <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <M3ClipboardIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" filled />
-                            <span className="text-xs font-mono truncate">{latestClipboard.text}</span>
+                            {latestClipboard.kind === 'image' && latestClipboard.imageUrl ? (
+                              <>
+                                <img
+                                  src={getClipboardImageSrc(latestClipboard.imageUrl)}
+                                  alt={latestClipboard.filename || 'Clipboard image'}
+                                  className="w-7 h-7 rounded-md object-cover border border-black/10 dark:border-white/10 shrink-0"
+                                />
+                                <span className="text-xs font-mono truncate">
+                                  Image: {latestClipboard.filename || 'clipboard.png'}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <M3ClipboardIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" filled />
+                                <span className="text-xs font-mono truncate">{latestClipboard.text}</span>
+                              </>
+                            )}
                           </div>
                           <button
                             type="button"
@@ -1411,63 +1401,68 @@ export const Header: React.FC<HeaderProps> = ({
                               : activeLocaleMeta.nativeName}
                           </span>
                         </div>
-                        <div
-                          role="radiogroup"
-                          aria-label={t('header.language')}
-                          className="flex flex-wrap items-center gap-1.5"
-                        >
-                          <button
-                            type="button"
-                            role="radio"
-                            aria-checked={uiPrefs.language === 'auto'}
-                            onClick={() => onUpdateUiPrefs({ language: 'auto' })}
-                            className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                        <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0 m-0 min-w-0">
+                          <legend className="sr-only">{t('header.language')}</legend>
+                          <label
+                            className={`relative cursor-pointer apple-press inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
                               uiPrefs.language === 'auto'
                                 ? `${islandPillActive} border-transparent font-semibold`
                                 : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
                             }`}
                           >
-                            {t('header.languageAuto')}
-                          </button>
+                            <input
+                              type="radio"
+                              className="sr-only peer"
+                              name={`${idPrefix}-language`}
+                              value="auto"
+                              checked={uiPrefs.language === 'auto'}
+                              onChange={() => onUpdateUiPrefs({ language: 'auto' })}
+                            />
+                            <span>{t('header.languageAuto')}</span>
+                          </label>
                           {LOCALE_METADATA.map((item) => {
                             const active = uiPrefs.language === item.code;
                             return (
-                              <button
+                              <label
                                 key={item.code}
-                                type="button"
-                                role="radio"
-                                aria-checked={active}
-                                lang={item.code}
-                                dir={item.dir}
-                                onClick={() => onUpdateUiPrefs({ language: item.code })}
-                                className={`apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                                className={`relative cursor-pointer apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
                                   active
                                     ? `${islandPillActive} border-transparent font-semibold`
                                     : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
                                 }`}
                               >
-                                <span>{item.nativeName}</span>
-                                {item.dir === 'rtl' && (
-                                  <span
-                                    lang={locale}
-                                    dir={dir}
-                                    className={`text-[9px] font-mono uppercase px-1 py-0.25 rounded ${
-                                      active
-                                        ? isDark
-                                          ? 'bg-black/15 text-[#0B0B0E]'
-                                          : 'bg-white/20 text-white'
-                                        : isDark
-                                        ? 'bg-white/10 text-zinc-300'
-                                        : 'bg-black/[0.08] text-gray-700'
-                                    }`}
-                                  >
-                                    {t('header.languageRtlBadge')}
-                                  </span>
-                                )}
-                              </button>
+                                <input
+                                  type="radio"
+                                  className="sr-only peer"
+                                  name={`${idPrefix}-language`}
+                                  value={item.code}
+                                  checked={active}
+                                  onChange={() => onUpdateUiPrefs({ language: item.code })}
+                                />
+                                <span lang={item.code} dir={item.dir} className="inline-flex items-center gap-1.5">
+                                  <span>{item.nativeName}</span>
+                                  {item.dir === 'rtl' && (
+                                    <span
+                                      lang={locale}
+                                      dir={dir}
+                                      className={`text-[9px] font-mono uppercase px-1 py-0.25 rounded ${
+                                        active
+                                          ? isDark
+                                            ? 'bg-black/15 text-[#0B0B0E]'
+                                            : 'bg-white/20 text-white'
+                                          : isDark
+                                          ? 'bg-white/10 text-zinc-300'
+                                          : 'bg-black/[0.08] text-gray-700'
+                                      }`}
+                                    >
+                                      {t('header.languageRtlBadge')}
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
                             );
                           })}
-                        </div>
+                        </fieldset>
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -1581,6 +1576,21 @@ export const Header: React.FC<HeaderProps> = ({
               </motion.div>
             )}
           </AnimatePresence>
+
+          {isChunkLoading && (
+            <div
+              role="progressbar"
+              aria-label={chunkLoadingLabel ? `${t('common.loading')} ${chunkLoadingLabel}` : t('common.loading')}
+              data-testid="header-chunk-progress"
+              className="absolute bottom-0 inset-x-0 h-0.5 overflow-hidden pointer-events-none"
+              style={{ background: 'var(--accent-soft)' }}
+            >
+              <div
+                className="h-full w-2/5 rounded-full ab-indeterminate-bar"
+                style={{ background: 'var(--accent)' }}
+              />
+            </div>
+          )}
         </motion.div>
       </header>
     </>

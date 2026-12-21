@@ -1,6 +1,7 @@
 import { isLoopbackServer, serverUrl } from './serverUrl';
 import { appendAuthQueryParams, getAuthHeaders, getDownloadToken, ensureDownloadToken } from './device';
 import { withTransferGuard } from './transferGuard';
+import { computeFileSha256, Sha256Hasher } from './sha256';
 
 export interface DownloadProgressInfo {
   percent: number;
@@ -42,17 +43,40 @@ export interface DownloadOptions {
 
 const TERMINAL_DOWNLOAD_HTTP_STATUSES = new Set([401, 403, 404, 410]);
 
-export function isTerminalDownloadHttpStatus(status: number): boolean {
+function isTerminalDownloadHttpStatus(status: number): boolean {
   return TERMINAL_DOWNLOAD_HTTP_STATUSES.has(status);
 }
 
-export class DownloadHttpError extends Error {
+class DownloadHttpError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
     super(message);
     this.name = 'DownloadHttpError';
     this.status = status;
   }
+}
+
+export class DownloadChecksumError extends Error {
+  readonly expectedSha256?: string;
+  readonly actualSha256?: string;
+  constructor(
+    message = 'Download integrity check failed: file checksum mismatch',
+    expectedSha256?: string,
+    actualSha256?: string
+  ) {
+    super(message);
+    this.name = 'DownloadChecksumError';
+    this.expectedSha256 = expectedSha256;
+    this.actualSha256 = actualSha256;
+  }
+}
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+function normalizeSha256Header(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const normalized = value.trim().toLowerCase();
+  return SHA256_HEX_RE.test(normalized) ? normalized : null;
 }
 
 export function createAbortError(message = 'Transfer cancelled'): Error {
@@ -253,7 +277,7 @@ async function fetchRangePartsStreamed(
   authHeaders: Record<string, string>,
   onBytesLoaded?: (bytesInRange: number) => void,
   signal?: AbortSignal
-): Promise<{ parts: Uint8Array[]; totalLength: number }> {
+): Promise<{ parts: Uint8Array[]; totalLength: number; contentSha256: string | null }> {
   let attempts = 0;
   const maxAttempts = 3;
 
@@ -292,6 +316,7 @@ async function fetchRangePartsStreamed(
       if (!expectedRange || Number(expectedRange[1]) !== start || Number(expectedRange[2]) !== end) {
         throw new Error('Server returned an unexpected byte range');
       }
+      const contentSha256 = normalizeSha256Header(response.headers.get('X-Content-SHA256'));
 
       // Use native C++ response.arrayBuffer() on mobile or <=32MB slices to avoid JS reader microtask overhead
       const expectedLen = end - start + 1;
@@ -322,14 +347,14 @@ async function fetchRangePartsStreamed(
         }
         if (signal?.aborted) throw createAbortError();
         if (received !== expectedLen) throw new Error('Server returned an incomplete byte range');
-        return { parts: [buffer], totalLength: received };
+        return { parts: [buffer], totalLength: received, contentSha256 };
       }
 
       const buf = new Uint8Array(await response.arrayBuffer());
       if (signal?.aborted) throw createAbortError();
       if (buf.byteLength !== expectedLen) throw new Error('Server returned an incomplete byte range');
       if (onBytesLoaded) onBytesLoaded(buf.byteLength);
-      return { parts: [buf], totalLength: buf.byteLength };
+      return { parts: [buf], totalLength: buf.byteLength, contentSha256 };
     } catch (err) {
       if (onBytesLoaded) onBytesLoaded(0);
       if (isAbortError(err) || signal?.aborted) {
@@ -465,13 +490,14 @@ async function runParallelRangeDownloads(
   onRangeComplete: (
     range: DownloadRange,
     parts: Uint8Array[],
-    totalLength: number
+    totalLength: number,
+    expectedSha256: string | null
   ) => Promise<void> | void,
   onProgress?: (info: DownloadProgressInfo) => void,
   transferSemaphore?: AsyncSemaphore,
   signal?: AbortSignal,
   beforeRangeFetch?: (range: DownloadRange) => Promise<void> | void
-): Promise<void> {
+): Promise<string | null> {
   if (signal?.aborted) throw createAbortError();
 
   const authHeaders: Record<string, string> = getAuthHeaders({ Accept: '*/*' });
@@ -482,6 +508,8 @@ async function runParallelRangeDownloads(
 
   let cursor = 0;
   let aborted = false;
+  let sha256Initialized = false;
+  let expectedSha256: string | null = null;
   const onExternalAbort = () => {
     aborted = true;
   };
@@ -505,7 +533,7 @@ async function runParallelRangeDownloads(
           if (signal?.aborted) throw createAbortError();
           break;
         }
-        const { parts, totalLength } = await fetchRangePartsStreamed(
+        const { parts, totalLength, contentSha256 } = await fetchRangePartsStreamed(
           rangedUrl,
           range.start,
           range.end,
@@ -519,8 +547,18 @@ async function runParallelRangeDownloads(
           if (signal?.aborted) throw createAbortError();
           break;
         }
+        if (!sha256Initialized) {
+          sha256Initialized = true;
+          expectedSha256 = contentSha256;
+        } else if (contentSha256 !== expectedSha256) {
+          throw new DownloadChecksumError(
+            'Download integrity check failed: file changed on server during transfer',
+            expectedSha256 ?? undefined,
+            contentSha256 ?? undefined
+          );
+        }
         emitProgress(range.index, range.end - range.start + 1);
-        await onRangeComplete(range, parts, totalLength);
+        await onRangeComplete(range, parts, totalLength, expectedSha256);
       } catch (err) {
         aborted = true;
         throw err;
@@ -537,6 +575,7 @@ async function runParallelRangeDownloads(
     const workerCount = Math.min(maxWorkers, ranges.length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
     if (signal?.aborted) throw createAbortError();
+    return expectedSha256;
   } finally {
     signal?.removeEventListener('abort', onExternalAbort);
   }
@@ -600,8 +639,9 @@ export async function downloadParallelToDisk(
     p.catch(() => {});
   };
 
+  let closed = false;
   try {
-    await runParallelRangeDownloads(
+    const expectedSha256 = await runParallelRangeDownloads(
       url,
       fileSize,
       (range, parts, totalLength) =>
@@ -613,10 +653,25 @@ export async function downloadParallelToDisk(
     await writeChain;
     if (signal?.aborted) throw createAbortError();
     await writable.close();
+    closed = true;
+    if (expectedSha256 && typeof handle.getFile === 'function') {
+      const writtenFile = await handle.getFile();
+      const actualSha256 = await computeFileSha256(writtenFile, { signal });
+      if (signal?.aborted) throw createAbortError();
+      if (actualSha256 !== expectedSha256) {
+        throw new DownloadChecksumError(
+          'Download integrity check failed: written file checksum mismatch',
+          expectedSha256,
+          actualSha256
+        );
+      }
+    }
     if (onProgress) onProgress({ percent: 100 });
     return true;
   } catch (err) {
-    try { await writable.abort?.(); } catch {}
+    if (!closed) {
+      try { await writable.abort?.(); } catch {}
+    }
     throw err;
   }
 }
@@ -771,17 +826,78 @@ async function downloadFolderDirect(
                   }
                   throw new Error(`Failed to fetch ${entry.relativePath}`);
                 }
+                const expectedSha256 = normalizeSha256Header(resp.headers?.get?.('X-Content-SHA256'));
                 if (entry.size > 4 * 1024 * 1024 && resp.body && typeof resp.body.pipeTo === 'function') {
-                  // Keep writable open across pipeTo so socket permits release before atomic swap-file close() flush
-                  await resp.body.pipeTo(
-                    writable,
-                    signal ? { signal, preventClose: true } : { preventClose: true }
-                  );
+                  if (expectedSha256) {
+                    const hasher = new Sha256Hasher();
+                    if (typeof TransformStream !== 'undefined' && typeof resp.body.pipeThrough === 'function') {
+                      const hashTransform = new TransformStream<Uint8Array, Uint8Array>({
+                        transform(chunk, controller) {
+                          hasher.update(chunk);
+                          controller.enqueue(chunk);
+                        },
+                      });
+                      await resp.body
+                        .pipeThrough(hashTransform)
+                        .pipeTo(
+                          writable,
+                          signal ? { signal, preventClose: true } : { preventClose: true }
+                        );
+                    } else if (typeof resp.body.getReader === 'function') {
+                      const reader = resp.body.getReader();
+                      const onAbort = () => {
+                        reader.cancel().catch(() => {});
+                      };
+                      signal?.addEventListener('abort', onAbort, { once: true });
+                      try {
+                        while (true) {
+                          if (signal?.aborted) throw createAbortError();
+                          const { done, value } = await reader.read();
+                          if (done) break;
+                          if (value && value.byteLength > 0) {
+                            hasher.update(value);
+                            await writable.write(value);
+                          }
+                        }
+                      } finally {
+                        signal?.removeEventListener('abort', onAbort);
+                      }
+                    } else {
+                      const buf = await resp.arrayBuffer();
+                      if (signal?.aborted) throw createAbortError();
+                      hasher.update(new Uint8Array(buf));
+                      await writable.write(buf);
+                    }
+                    const actualSha256 = hasher.digestHex();
+                    if (actualSha256 !== expectedSha256) {
+                      throw new DownloadChecksumError(
+                        `Download integrity check failed for ${entry.relativePath}: checksum mismatch`,
+                        expectedSha256,
+                        actualSha256
+                      );
+                    }
+                  } else {
+                    // Keep writable open across pipeTo so socket permits release before atomic swap-file close() flush
+                    await resp.body.pipeTo(
+                      writable,
+                      signal ? { signal, preventClose: true } : { preventClose: true }
+                    );
+                  }
                 } else {
                   const buf = await resp.arrayBuffer();
                   if (signal?.aborted) throw createAbortError();
                   transferSemaphore.release();
                   transferHeld = false;
+                  if (expectedSha256) {
+                    const actualSha256 = new Sha256Hasher().update(new Uint8Array(buf)).digestHex();
+                    if (actualSha256 !== expectedSha256) {
+                      throw new DownloadChecksumError(
+                        `Download integrity check failed for ${entry.relativePath}: checksum mismatch`,
+                        expectedSha256,
+                        actualSha256
+                      );
+                    }
+                  }
                   await writable.write(buf);
                 }
               } finally {
@@ -831,7 +947,7 @@ async function downloadFileParallel(
   if (signal?.aborted) throw createAbortError();
   const rangeBlobs: Blob[] = [];
 
-  await runParallelRangeDownloads(
+  const expectedSha256 = await runParallelRangeDownloads(
     url,
     fileSize,
     (range, parts) => {
@@ -846,6 +962,17 @@ async function downloadFileParallel(
 
   const mimeType = getMimeTypeForFilename(filename);
   const blob = new Blob(rangeBlobs, { type: mimeType });
+  if (expectedSha256) {
+    const actualSha256 = await computeFileSha256(blob, { signal });
+    if (signal?.aborted) throw createAbortError();
+    if (actualSha256 !== expectedSha256) {
+      throw new DownloadChecksumError(
+        `Download integrity check failed for ${filename}: checksum mismatch`,
+        expectedSha256,
+        actualSha256
+      );
+    }
+  }
   const blobUrl = window.URL.createObjectURL(blob);
 
   if (deferBlobRevocation) {
@@ -973,6 +1100,8 @@ export async function downloadParallelViaServiceWorker(
   let activeFlush: Promise<void> | null = null;
   let activeFlushToken = 0;
   let cleanupStreamFrame: (() => void) | null = null;
+  let streamExpectedSha256: string | null = null;
+  let streamHasher: Sha256Hasher | null = null;
 
   const flushContiguous = async (): Promise<void> => {
     while (activeFlush) {
@@ -987,6 +1116,9 @@ export async function downloadParallelViaServiceWorker(
           if (combinedSignal.aborted) break;
           const buf = completedSlices.get(nextFlushIdx)!;
           completedSlices.delete(nextFlushIdx);
+          if (streamHasher) {
+            streamHasher.update(new Uint8Array(buf));
+          }
           swCredits--;
           nextFlushIdx++;
           port.postMessage({ type: 'chunk', data: buf }, [buf]);
@@ -1054,7 +1186,11 @@ export async function downloadParallelViaServiceWorker(
     await runParallelRangeDownloads(
       url,
       fileSize,
-      async (range, parts, totalLength) => {
+      async (range, parts, totalLength, expectedSha256) => {
+        if (expectedSha256 && !streamHasher) {
+          streamExpectedSha256 = expectedSha256;
+          streamHasher = new Sha256Hasher();
+        }
         const buf = concatUint8Arrays(parts, totalLength);
         completedSlices.set(range.index, buf);
         await flushContiguous();
@@ -1069,6 +1205,17 @@ export async function downloadParallelViaServiceWorker(
       await flushContiguous();
     }
     if (combinedSignal.aborted) throw createAbortError();
+    const activeHasher = streamHasher as Sha256Hasher | null;
+    if (streamExpectedSha256 && activeHasher) {
+      const actualSha256 = activeHasher.digestHex();
+      if (actualSha256 !== streamExpectedSha256) {
+        throw new DownloadChecksumError(
+          `Download integrity check failed for ${filename}: checksum mismatch`,
+          streamExpectedSha256,
+          actualSha256
+        );
+      }
+    }
     port.postMessage({ type: 'end' });
     await waitUntil(() => swDone, 3000).catch(() => {});
     if (onProgress) onProgress({ percent: 100 });
@@ -1282,6 +1429,13 @@ export async function downloadFileSafely(
       if (isAbortError(directErr) || signal?.aborted) {
         return { ok: false, status: 'cancelled' };
       }
+      if (directErr instanceof DownloadChecksumError) {
+        return {
+          ok: false,
+          status: 'failed',
+          error: directErr.message,
+        };
+      }
       if (directErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(directErr.status)) {
         return {
           ok: false,
@@ -1345,6 +1499,13 @@ export async function downloadFileSafely(
           if (isAbortError(mobileSwErr) || signal?.aborted) {
             return { ok: false, status: 'cancelled' };
           }
+          if (mobileSwErr instanceof DownloadChecksumError) {
+            return {
+              ok: false,
+              status: 'failed',
+              error: mobileSwErr.message,
+            };
+          }
           if (mobileSwErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileSwErr.status)) {
             return {
               ok: false,
@@ -1392,6 +1553,13 @@ export async function downloadFileSafely(
         } catch (mobileParallelErr) {
           if (isAbortError(mobileParallelErr) || signal?.aborted) {
             return { ok: false, status: 'cancelled' };
+          }
+          if (mobileParallelErr instanceof DownloadChecksumError) {
+            return {
+              ok: false,
+              status: 'failed',
+              error: mobileParallelErr.message,
+            };
           }
           if (mobileParallelErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileParallelErr.status)) {
             return {
@@ -1454,6 +1622,13 @@ export async function downloadFileSafely(
       if (isAbortError(pickerErr) || signal?.aborted) {
         return { ok: false, status: 'cancelled' };
       }
+      if (pickerErr instanceof DownloadChecksumError) {
+        return {
+          ok: false,
+          status: 'failed',
+          error: pickerErr.message,
+        };
+      }
       if (pickerErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(pickerErr.status)) {
         return {
           ok: false,
@@ -1497,6 +1672,13 @@ export async function downloadFileSafely(
     } catch (swErr) {
       if (isAbortError(swErr) || signal?.aborted) {
         return { ok: false, status: 'cancelled' };
+      }
+      if (swErr instanceof DownloadChecksumError) {
+        return {
+          ok: false,
+          status: 'failed',
+          error: swErr.message,
+        };
       }
       if (swErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(swErr.status)) {
         return {
@@ -1550,6 +1732,13 @@ export async function downloadFileSafely(
     } catch (parallelErr) {
       if (isAbortError(parallelErr) || signal?.aborted) {
         return { ok: false, status: 'cancelled' };
+      }
+      if (parallelErr instanceof DownloadChecksumError) {
+        return {
+          ok: false,
+          status: 'failed',
+          error: parallelErr.message,
+        };
       }
       if (parallelErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(parallelErr.status)) {
         return {

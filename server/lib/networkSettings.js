@@ -348,16 +348,10 @@ function isRestartRequired(savedSettings, activeRuntime) {
 }
 
 module.exports = {
-  MIN_PORT,
-  MAX_PORT,
-  MAX_INTERFACE_PATTERNS,
-  MAX_PATTERN_LENGTH,
-  VALID_INTERFACE_FILTER_MODES,
   DEFAULT_NETWORK_SETTINGS,
   isValidPort,
   isValidInterfacePattern,
   matchWildcard,
-  matchesAnyInterfacePattern,
   normalizeNetworkSettings,
   validateNetworkSettingsPayload,
   evaluateNetworkInterfaces,

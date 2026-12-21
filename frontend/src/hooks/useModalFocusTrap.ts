@@ -82,7 +82,7 @@ function syncBodyInert() {
   }
 }
 
-export function isElementVisible(el: HTMLElement): boolean {
+function isElementVisible(el: HTMLElement): boolean {
   if (el.hasAttribute('disabled') || el.closest('[inert]') || el.closest('[hidden]')) {
     return false;
   }
@@ -93,7 +93,7 @@ export function isElementVisible(el: HTMLElement): boolean {
   return el.getClientRects().length > 0;
 }
 
-export function getFocusableElements(container: HTMLElement): HTMLElement[] {
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const candidates = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   return candidates.filter((el) => {
     const tabIndexAttr = el.getAttribute('tabindex');
@@ -244,7 +244,10 @@ export function useModalFocusTrap({
       if (!container) return;
 
       const target = e.target;
-      if (target instanceof Node && container.contains(target)) {
+      if (
+        (target instanceof Node && container.contains(target)) ||
+        (target instanceof HTMLElement && target.dataset.clipboardHelper === 'true')
+      ) {
         return;
       }
 

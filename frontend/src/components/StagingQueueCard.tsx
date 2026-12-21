@@ -36,7 +36,6 @@ export interface StagingQueueCardProps {
   items: StagedItem[];
   recipientSummary: string;
   hostName?: string;
-  freeDiskBytes?: number;
   availableUploadBytes?: number;
   isDraggingStage: boolean;
   uploadsDisabled?: boolean;

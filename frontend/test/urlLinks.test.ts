@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { SUPPORTED_LOCALES, translate } from '../src/i18n/locale.ts';
+import { before, describe, it } from 'node:test';
+import { SUPPORTED_LOCALES, loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
 import {
   extractFirstSafeUrl,
   formatExternalOpenLinkLabel,
@@ -196,6 +196,10 @@ describe('urlLinks utilities', () => {
   });
 
   describe('formatExternalOpenLinkLabel', () => {
+    before(async () => {
+      await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+    });
+
     it('formats standard HTTP and HTTPS domains without default ports', () => {
       assert.equal(
         formatExternalOpenLinkLabel('https://example.com/docs?tab=1#top'),

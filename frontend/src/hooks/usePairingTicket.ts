@@ -47,23 +47,18 @@ export function usePairingTicket({
   const errorRef = useRef<string | null>(null);
   const loadingRef = useRef<boolean>(enabled);
 
+  const resetTicketState = useCallback((loading: boolean) => {
+    setJoinTicket('');
+    setExpiresAt(null);
+    setTtlMs(undefined);
+    setRemainingSeconds(0);
+    setError(null);
+    setLoadingTicket(loading);
+  }, []);
+
   if (syncKey !== prevSyncKey) {
     setPrevSyncKey(syncKey);
-    if (syncKey === null) {
-      setJoinTicket('');
-      setExpiresAt(null);
-      setTtlMs(undefined);
-      setRemainingSeconds(0);
-      setError(null);
-      setLoadingTicket(false);
-    } else {
-      setJoinTicket('');
-      setExpiresAt(null);
-      setTtlMs(undefined);
-      setRemainingSeconds(0);
-      setError(null);
-      setLoadingTicket(true);
-    }
+    resetTicketState(syncKey !== null);
   }
 
   useEffect(() => {
@@ -80,78 +75,24 @@ export function usePairingTicket({
     }
   }, []);
 
-  const fetchTicket = useCallback(async () => {
-    if (!enabled) {
-      clearRefreshTimer();
-      controllerRef.current?.abort();
-      controllerRef.current = null;
-      setJoinTicket('');
-      setExpiresAt(null);
-      setTtlMs(undefined);
-      setRemainingSeconds(0);
-      setError(null);
-      setLoadingTicket(false);
-      return;
-    }
-
-    clearRefreshTimer();
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    loadingRef.current = true;
-    setLoadingTicket(true);
-    setError(null);
-
-    const result = await mintJoinTicket(controller.signal);
-    if (controller.signal.aborted || controllerRef.current !== controller) {
-      return;
-    }
-
-    loadingRef.current = false;
-    setLoadingTicket(false);
-
-    if (result.ok) {
-      expiresAtRef.current = result.expiresAt;
-      ttlMsRef.current = result.expiresInMs;
-      errorRef.current = null;
-      setJoinTicket(result.ticket);
-      setExpiresAt(result.expiresAt);
-      setTtlMs(result.expiresInMs);
-      setRemainingSeconds(computeRemainingSeconds(result.expiresAt));
-      setError(null);
-    } else {
-      expiresAtRef.current = null;
-      ttlMsRef.current = undefined;
-      errorRef.current = result.error;
-      setJoinTicket('');
-      setExpiresAt(null);
-      setTtlMs(undefined);
-      setRemainingSeconds(0);
-      setError(result.error);
-    }
-  }, [clearRefreshTimer, enabled]);
-
-  // Initial fetch and resetKey-triggered fetch
-  useEffect(() => {
-    if (!enabled) {
-      clearRefreshTimer();
-      controllerRef.current?.abort();
-      controllerRef.current = null;
-      return;
-    }
-
+  const startTicketMint = useCallback((): {
+    controller: AbortController;
+    promise: Promise<void>;
+  } => {
     clearRefreshTimer();
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
     loadingRef.current = true;
 
-    void mintJoinTicket(controller.signal).then((result) => {
+    const promise = mintJoinTicket(controller.signal).then((result) => {
       if (controller.signal.aborted || controllerRef.current !== controller) {
         return;
       }
+
       loadingRef.current = false;
       setLoadingTicket(false);
+
       if (result.ok) {
         expiresAtRef.current = result.expiresAt;
         ttlMsRef.current = result.expiresInMs;
@@ -173,6 +114,35 @@ export function usePairingTicket({
       }
     });
 
+    return { controller, promise };
+  }, [clearRefreshTimer]);
+
+  const fetchTicket = useCallback(async () => {
+    if (!enabled) {
+      clearRefreshTimer();
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      resetTicketState(false);
+      return;
+    }
+
+    setLoadingTicket(true);
+    setError(null);
+    const { promise } = startTicketMint();
+    await promise;
+  }, [clearRefreshTimer, enabled, resetTicketState, startTicketMint]);
+
+  // Initial fetch and resetKey-triggered fetch
+  useEffect(() => {
+    if (!enabled) {
+      clearRefreshTimer();
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      return;
+    }
+
+    const { controller } = startTicketMint();
+
     return () => {
       clearRefreshTimer();
       controller.abort();
@@ -181,7 +151,7 @@ export function usePairingTicket({
       }
       controllerRef.current = null;
     };
-  }, [clearRefreshTimer, enabled, resetKey]);
+  }, [clearRefreshTimer, enabled, resetKey, startTicketMint]);
 
   // Live 1-second countdown ticker while a valid expiry timestamp is active
   useEffect(() => {

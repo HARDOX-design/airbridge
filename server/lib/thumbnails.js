@@ -500,11 +500,7 @@ function createThumbnailService({
 }
 
 module.exports = {
-  EXIF_HEADER_READ_BYTES,
-  MAX_EXIF_THUMB_BYTES,
-  DEFAULT_THUMBNAIL_WIDTH,
   normalizeThumbnailWidth,
-  isSupportedThumbnailExtension,
   extractExifThumbnailFromBuffer,
   extractExifThumbnailFromFile,
   createThumbnailService,

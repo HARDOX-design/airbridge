@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ExternalLink, Clock, Trash2 } from 'lucide-react';
+import { ExternalLink, Clock, Trash2, ImagePlus, Download, X } from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
@@ -9,27 +9,39 @@ import { ConfirmModal } from './ConfirmModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
-import { copyToClipboard } from '../utils/clipboard';
+import {
+  copyToClipboard,
+  copyImageToClipboard,
+  extractImageFilesFromClipboardData,
+  getClipboardImageSrc,
+} from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
 
 interface ClipboardComposerProps {
   onSendClipboard: (text: string) => boolean;
+  onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
+  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
 }
 
 const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
   onSendClipboard,
+  onSendClipboardImage,
   onPasteFiles,
+  showToast,
   initialDraft,
   onConsumeDraft,
 }) => {
   const { t } = useTranslation();
   const [inputText, setInputText] = useState(initialDraft || '');
   const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   if (initialDraft !== prevInitialDraft) {
     setPrevInitialDraft(initialDraft);
@@ -43,6 +55,28 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
       onConsumeDraft?.();
     }
   }, [initialDraft, onConsumeDraft]);
+
+  const handleUploadImageFiles = async (files: File[]) => {
+    if (!onSendClipboardImage || files.length === 0) return;
+    setIsUploadingImage(true);
+    try {
+      let syncedCount = 0;
+      for (const file of files) {
+        const res = await onSendClipboardImage(file, file.name);
+        if (res) syncedCount++;
+      }
+      if (syncedCount > 0) {
+        showToast(
+          syncedCount === 1
+            ? 'Image synced to clipboard'
+            : `${syncedCount} images synced to clipboard`,
+          'success'
+        );
+      }
+    } finally {
+      setIsUploadingImage(false);
+    }
+  };
 
   const handleSubmit = (
     e: React.SubmitEvent<HTMLFormElement> | React.KeyboardEvent<HTMLTextAreaElement>
@@ -67,6 +101,16 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           onPaste={(e) => {
+            if (onSendClipboardImage) {
+              const pastedImages = extractImageFilesFromClipboardData(e.clipboardData);
+              if (pastedImages.length > 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.nativeEvent.stopPropagation();
+                void handleUploadImageFiles(pastedImages);
+                return;
+              }
+            }
             if (onPasteFiles?.(e.clipboardData)) {
               e.preventDefault();
               e.stopPropagation();
@@ -88,14 +132,41 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
             ⌘ / Ctrl + Enter
           </span>
 
-          <button
-            type="submit"
-            disabled={!inputText.trim()}
-            className="ab-btn ab-btn-primary ms-auto text-xs h-9 px-4"
-          >
-            <M3SendIcon className="w-3.5 h-3.5" />
-            <span>{t('clipboard.syncButton')}</span>
-          </button>
+          <div className="flex items-center gap-2 ms-auto">
+            {onSendClipboardImage && (
+              <>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files || []);
+                    e.target.value = '';
+                    if (files.length > 0) void handleUploadImageFiles(files);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={isUploadingImage}
+                  onClick={() => imageInputRef.current?.click()}
+                  className="ab-btn ab-btn-ghost text-xs h-9 px-3"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{isUploadingImage ? 'Syncing...' : 'Add Image'}</span>
+                </button>
+              </>
+            )}
+            <button
+              type="submit"
+              disabled={!inputText.trim()}
+              className="ab-btn ab-btn-primary text-xs h-9 px-4"
+            >
+              <M3SendIcon className="w-3.5 h-3.5" />
+              <span>{t('clipboard.syncButton')}</span>
+            </button>
+          </div>
         </div>
       </form>
     </div>
@@ -108,6 +179,7 @@ interface ClipboardHistoryCardProps {
   isHost: boolean;
   resolvedHostLabel: string;
   onCopyItem: (item: ClipboardItem) => void;
+  onPreviewImage: (item: ClipboardItem) => void;
   onOpenRemoteMacUrl: (url: string) => void;
 }
 
@@ -117,6 +189,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   isHost,
   resolvedHostLabel,
   onCopyItem,
+  onPreviewImage,
   onOpenRemoteMacUrl,
 }) => {
   const { t, locale } = useTranslation();
@@ -156,24 +229,54 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
         </span>
       </div>
 
-      <ScrollableRegion
-        role="group"
-        aria-label={t('clipboard.entryFrom', { from: item.from })}
-        className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
-        style={{
-          background: 'var(--surface-alt)',
-          border: '1px solid var(--border)',
-          color: 'var(--text-primary)',
-        }}
-      >
-        <LinkifiedText
-          text={item.text}
-          segments={segments}
-          linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
-        />
-      </ScrollableRegion>
+      {item.kind === 'image' && item.imageUrl ? (
+        <div
+          className="p-2.5 rounded-xl space-y-2"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => onPreviewImage(item)}
+            className="block w-full rounded-lg overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            aria-label={t('fileTransfer.previewItemAria', { name: item.filename || t('clipboard.imageFallbackName') })}
+          >
+            <img
+              src={getClipboardImageSrc(item.imageUrl)}
+              alt={item.filename || 'Synced clipboard image'}
+              loading="lazy"
+              className="max-h-64 w-full object-contain rounded-lg bg-black/5 dark:bg-white/5"
+            />
+          </button>
+          <div className="flex items-center justify-between gap-2 text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+            <span className="truncate">{item.filename || 'clipboard-image.png'}</span>
+            {typeof item.size === 'number' && item.size > 0 && (
+              <span className="shrink-0 tabular-nums">{formatByteCount(item.size)}</span>
+            )}
+          </div>
+        </div>
+      ) : (
+        <ScrollableRegion
+          role="group"
+          aria-label={t('clipboard.entryFrom', { from: item.from })}
+          className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <LinkifiedText
+            text={item.text}
+            segments={segments}
+            linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
+          />
+        </ScrollableRegion>
+      )}
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-wrap">
         <button onClick={() => onCopyItem(item)} className="ab-btn ab-btn-ghost h-8 px-3 text-xs">
           {isCopied ? (
             <>
@@ -183,12 +286,23 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
           ) : (
             <>
               <M3CopyIcon className="w-3.5 h-3.5" />
-              <span>{t('common.copy')}</span>
+              <span>{item.kind === 'image' ? 'Copy Image' : t('common.copy')}</span>
             </>
           )}
         </button>
 
-        {primaryUrl && (
+        {item.kind === 'image' && item.imageUrl && (
+          <a
+            href={getClipboardImageSrc(item.imageUrl, true)}
+            download={item.filename || 'clipboard-image.png'}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{t('common.download')}</span>
+          </a>
+        )}
+
+        {item.kind !== 'image' && primaryUrl && (
           isHost ? (
             <button
               type="button"
@@ -220,13 +334,14 @@ ClipboardHistoryCard.displayName = 'ClipboardHistoryCard';
 interface UniversalClipboardProps {
   items: ClipboardItem[];
   onSendClipboard: (text: string) => boolean;
+  onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onClearClipboard?: () => Promise<boolean> | void;
   isMac: boolean;
   isWindows?: boolean;
   hostLabel?: string;
   isHost?: boolean;
-  showToast: (msg: string) => void;
+  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
 }
@@ -234,6 +349,7 @@ interface UniversalClipboardProps {
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   items,
   onSendClipboard,
+  onSendClipboardImage,
   onPasteFiles,
   onClearClipboard,
   isMac,
@@ -247,6 +363,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const { t } = useTranslation();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [previewItem, setPreviewItem] = useState<ClipboardItem | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canClearClipboard = Boolean(isHost);
@@ -267,24 +384,52 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!previewItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewItem(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewItem]);
+
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
   const handleCopyItem = useCallback(async (item: ClipboardItem) => {
+    if (item.kind === 'image' && item.imageUrl) {
+      const result = await copyImageToClipboard(item.imageUrl, item.imageId, isHost);
+      if (result.ok) {
+        if (copyTimeoutRef.current !== null) {
+          clearTimeout(copyTimeoutRef.current);
+        }
+        setCopiedId(item.id);
+        showToast('Image copied to clipboard', 'success');
+        copyTimeoutRef.current = setTimeout(() => {
+          copyTimeoutRef.current = null;
+          setCopiedId(null);
+        }, 2000);
+      } else if (result.method === 'unsupported') {
+        showToast('Use Download on HTTP or open HTTPS to copy images', 'warning');
+      } else {
+        showToast('Copy image failed', 'error');
+      }
+      return;
+    }
     const success = await copyToClipboard(item.text);
     if (success) {
       if (copyTimeoutRef.current !== null) {
         clearTimeout(copyTimeoutRef.current);
       }
       setCopiedId(item.id);
-      showToast(t('clipboard.copied'));
+      showToast(t('clipboard.copied'), 'success');
       copyTimeoutRef.current = setTimeout(() => {
         copyTimeoutRef.current = null;
         setCopiedId(null);
       }, 2000);
     } else {
-      showToast(t('pairing.linkCopyFailed'));
+      showToast(t('pairing.linkCopyFailed'), 'error');
     }
-  }, [showToast, t]);
+  }, [isHost, showToast, t]);
 
   const handleOpenRemoteMacUrl = useCallback(async (url: string) => {
     try {
@@ -311,7 +456,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       {/* Composer */}
       <ClipboardComposer
         onSendClipboard={onSendClipboard}
+        onSendClipboardImage={onSendClipboardImage}
         onPasteFiles={onPasteFiles}
+        showToast={showToast}
         initialDraft={initialDraft}
         onConsumeDraft={onConsumeDraft}
       />
@@ -361,6 +508,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   isHost={isHost}
                   resolvedHostLabel={resolvedHostLabel}
                   onCopyItem={handleCopyItem}
+                  onPreviewImage={setPreviewItem}
                   onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
                 />
               ))}
@@ -380,6 +528,53 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         }}
         onClose={() => setIsConfirmOpen(false)}
       />
+
+      {previewItem?.imageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewItem.filename || t('clipboard.imagePreviewAria')}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="relative max-w-4xl max-h-[90vh] w-full flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewItem(null)}
+              aria-label={t('clipboard.closeImagePreviewAria')}
+              className="apple-press self-end w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img
+              src={getClipboardImageSrc(previewItem.imageUrl)}
+              alt={previewItem.filename || 'Synced clipboard image'}
+              className="max-h-[75vh] max-w-full rounded-2xl object-contain shadow-2xl border border-white/10"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyItem(previewItem)}
+                className="ab-btn ab-btn-primary h-9 px-4 text-xs"
+              >
+                <M3CopyIcon className="w-3.5 h-3.5" />
+                <span>Copy Image</span>
+              </button>
+              <a
+                href={getClipboardImageSrc(previewItem.imageUrl, true)}
+                download={previewItem.filename || 'clipboard-image.png'}
+                className="ab-btn ab-btn-ghost h-9 px-4 text-xs bg-white/10 text-white hover:bg-white/20"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{t('common.download')}</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,3 +1,6 @@
+import { serverUrl } from './serverUrl';
+import { appendAuthQueryParams, getAuthHeaders } from './device';
+
 /**
  * Universal clipboard copy utility.
  * Works seamlessly across both secure (HTTPS/localhost) and
@@ -16,29 +19,70 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     }
   }
 
-  // 2. Universal textarea execCommand fallback for mobile browsers on HTTP
+  // 2. Universal textarea execCommand fallback for non-secure HTTP LAN origins.
+  // Mount inside the active non-inert dialog when present so modal focus traps
+  // and `inert` background subtrees do not steal focus before execCommand('copy').
+  const previousActive =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const closestDialog = previousActive?.closest<HTMLElement>(
+    '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
+  );
+  const activeDialogs = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
+    )
+  ).filter((el) => !el.closest('[inert]'));
+  const mountRoot =
+    (closestDialog && !closestDialog.closest('[inert]')
+      ? closestDialog
+      : activeDialogs[activeDialogs.length - 1]) ?? document.body;
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.dataset.clipboardHelper = 'true';
+  textarea.setAttribute('aria-hidden', 'true');
+  // Set 16px to prevent iOS auto-zoom, and place offscreen inside mountRoot
+  textarea.style.fontSize = '16px';
+  textarea.style.position = 'fixed';
+  textarea.style.left = '-9999px';
+  textarea.style.top = '0';
+  textarea.style.width = '1px';
+  textarea.style.height = '1px';
+  textarea.style.opacity = '0';
+  textarea.style.pointerEvents = 'none';
+  textarea.setAttribute('readonly', '');
+
   try {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    // Set 16px to prevent iOS auto-zoom, and place offscreen
-    textarea.style.fontSize = '16px';
-    textarea.style.position = 'fixed';
-    textarea.style.left = '-9999px';
-    textarea.style.top = '0';
-    textarea.style.opacity = '0';
-    textarea.setAttribute('readonly', '');
-    document.body.appendChild(textarea);
+    mountRoot.appendChild(textarea);
 
     textarea.focus({ preventScroll: true });
     textarea.select();
-    textarea.setSelectionRange(0, 999999);
+    textarea.setSelectionRange(0, text.length);
 
-    const successful = document.execCommand('copy');
-    document.body.removeChild(textarea);
-    return successful;
+    let copiedViaEvent = false;
+    const onCopy = (event: ClipboardEvent) => {
+      if (event.clipboardData) {
+        event.clipboardData.setData('text/plain', text);
+        event.preventDefault();
+        copiedViaEvent = true;
+      }
+    };
+    document.addEventListener('copy', onCopy, { once: true });
+    let successful = false;
+    try {
+      successful = document.execCommand('copy');
+    } finally {
+      document.removeEventListener('copy', onCopy);
+    }
+    return copiedViaEvent || (successful && document.activeElement === textarea);
   } catch (err) {
     console.error('All copy strategies failed:', err);
     return false;
+  } finally {
+    textarea.remove();
+    if (previousActive && previousActive.isConnected && !previousActive.closest('[inert]')) {
+      previousActive.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -62,7 +106,7 @@ const GENERIC_CLIPBOARD_IMAGE_NAME_RE =
 /**
  * Formats a Date into a deterministic local timestamp: YYYYMMDD-HHMMSS.
  */
-export function formatClipboardTimestamp(date: Date = new Date()): string {
+function formatClipboardTimestamp(date: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const yyyy = date.getFullYear();
   const mm = pad(date.getMonth() + 1);
@@ -76,7 +120,7 @@ export function formatClipboardTimestamp(date: Date = new Date()): string {
 /**
  * Resolves a clean file extension from a MIME type.
  */
-export function getExtensionFromMime(mimeType: string): string {
+function getExtensionFromMime(mimeType: string): string {
   const normalized = (mimeType || '').split(';')[0].trim().toLowerCase();
   if (!normalized) return 'bin';
   if (MIME_EXTENSION_MAP[normalized]) {
@@ -97,7 +141,7 @@ export function getExtensionFromMime(mimeType: string): string {
  * Normalizes a pasted clipboard File so unnamed or generic image blobs receive
  * a deterministic timestamped filename (e.g. screenshot-20261216-074500.png).
  */
-export function normalizeClipboardFile(
+function normalizeClipboardFile(
   file: File,
   index = 0,
   now: Date = new Date()
@@ -181,4 +225,88 @@ export function isEditableElement(target: EventTarget | null): boolean {
   return Boolean(
     target.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"]')
   );
+}
+
+/**
+ * Extracts image files (PNG, JPEG, WebP, GIF) pasted via clipboardData.
+ */
+export function extractImageFilesFromClipboardData(
+  clipboardData: DataTransfer | null | undefined,
+  now: Date = new Date()
+): File[] {
+  return extractFilesFromClipboardData(clipboardData, now).filter((file) =>
+    /^image\/(png|jpe?g|webp|gif)$/i.test(file.type || '')
+  );
+}
+
+/**
+ * Resolves a same-origin clipboard image URL with auth query params when needed.
+ */
+export function getClipboardImageSrc(imageUrl: string, download = false): string {
+  const base = serverUrl(imageUrl);
+  const withParam = download
+    ? `${base}${base.includes('?') ? '&' : '?'}download=1`
+    : base;
+  return appendAuthQueryParams(withParam);
+}
+
+async function blobToPngBlob(blob: Blob): Promise<Blob> {
+  if (blob.type === 'image/png') return blob;
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+    ctx.drawImage(bitmap, 0, 0);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((out) => {
+        if (out) resolve(out);
+        else reject(new Error('PNG conversion failed'));
+      }, 'image/png');
+    });
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+export async function copyImageToClipboard(
+  imageUrl: string,
+  imageId?: string,
+  isHost = false
+): Promise<{ ok: boolean; method: 'web' | 'host' | 'unsupported' | 'error' }> {
+  // 1. Modern Async Clipboard API (HTTPS / localhost)
+  if (
+    window.isSecureContext &&
+    typeof ClipboardItem !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.write === 'function'
+  ) {
+    try {
+      const res = await fetch(getClipboardImageSrc(imageUrl), { headers: getAuthHeaders() });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const rawBlob = await res.blob();
+      const pngBlob = await blobToPngBlob(rawBlob);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      return { ok: true, method: 'web' };
+    } catch {
+      // Fall through to host-only OS clipboard fallback when running on HTTP LAN host
+    }
+  }
+
+  // 2. Host-only OS clipboard endpoint (works on http://192.168.x.x:5050 from host machine)
+  if (isHost && imageId) {
+    try {
+      const res = await fetch(serverUrl(`/api/clipboard/image/${encodeURIComponent(imageId)}/copy-host`), {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      if (res.ok) return { ok: true, method: 'host' };
+    } catch {
+      return { ok: false, method: 'error' };
+    }
+  }
+
+  return { ok: false, method: 'unsupported' };
 }

@@ -20,13 +20,14 @@ import {
 import {
   CHAT_HISTORY_LIMIT,
   CLIPBOARD_HISTORY_LIMIT,
+  clearBroadcastChatHistory,
   clearChatHistory,
   clearClipboardHistory,
   hydrateHistory,
   putChatMessage,
   putChatMessages,
   putClipboardItem,
-  putClipboardItems,
+  replaceCachedClipboard,
   replaceCachedDevices,
 } from '../utils/historyStore';
 import {
@@ -169,7 +170,14 @@ export interface ServerInfo {
 
 export interface ClipboardItem {
   id: string;
+  kind?: 'text' | 'image';
   text: string;
+  imageId?: string;
+  imageUrl?: string;
+  mimeType?: string;
+  size?: number;
+  filename?: string;
+  sha256?: string;
   from: string;
   timestamp: number;
   isUrl: boolean;
@@ -202,6 +210,8 @@ export interface ChatMessage {
   from: string;
   fromId: string;
   timestamp: number;
+  targetId?: string | null;
+  targetName?: string | null;
 }
 
 export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
@@ -228,6 +238,7 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
 
 export interface UseWebSocketOptions {
   onToast?: (toast: ToastInfo) => void;
+  onChatMessage?: (message: ChatMessage) => void;
   desktopNotificationsEnabled?: boolean;
 }
 
@@ -236,6 +247,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     onToastRef.current = options?.onToast;
   }, [options?.onToast]);
+  const onChatMessageRef = useRef(options?.onChatMessage);
+  useEffect(() => {
+    onChatMessageRef.current = options?.onChatMessage;
+  }, [options?.onChatMessage]);
   const desktopNotificationsEnabledRef = useRef(Boolean(options?.desktopNotificationsEnabled));
   useEffect(() => {
     desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
@@ -314,6 +329,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   const hasLiveDevicesRef = useRef(false);
+  const hasLiveClipboardRef = useRef(false);
   const chatClearEpochRef = useRef(0);
   const clipboardClearEpochRef = useRef(0);
   const chatMessagesRef = useRef<ChatMessage[]>([]);
@@ -404,8 +420,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           });
         }
 
-        if (clipboardClearEpochRef.current === startClipboardEpoch && persistedClipboard.length > 0) {
+        if (
+          !hasLiveClipboardRef.current &&
+          clipboardClearEpochRef.current === startClipboardEpoch &&
+          persistedClipboard.length > 0
+        ) {
           setClipboardItems((prev) => {
+            if (hasLiveClipboardRef.current) return prev;
             const map = new Map<string, ClipboardItem>();
             persistedClipboard.forEach((c) => map.set(c.id, c));
             prev.forEach((c) => map.set(c.id, c));
@@ -796,19 +817,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 });
                 void putChatMessages(serverChat);
               }
-              // Merge server clipboard history with local clipboard
+              // Replace local clipboard cache with authoritative server clipboard history
               if (data.clipboardHistory && Array.isArray(data.clipboardHistory)) {
-                const serverClipboard: ClipboardItem[] = data.clipboardHistory;
-                setClipboardItems((prev) => {
-                  const map = new Map<string, ClipboardItem>();
-                  serverClipboard.forEach((c: ClipboardItem) => map.set(c.id, c));
-                  prev.forEach((c: ClipboardItem) => map.set(c.id, c));
-                  const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
-                  const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
-                  clipboardItemsRef.current = capped;
-                  return capped;
-                });
-                void putClipboardItems(serverClipboard);
+                hasLiveClipboardRef.current = true;
+                const serverClipboard: ClipboardItem[] = [...(data.clipboardHistory as ClipboardItem[])]
+                  .sort((a, b) => b.timestamp - a.timestamp)
+                  .slice(0, CLIPBOARD_HISTORY_LIMIT);
+                clipboardItemsRef.current = serverClipboard;
+                setClipboardItems(serverClipboard);
+                void replaceCachedClipboard(serverClipboard);
               }
               if (data.serverInfo) {
                 applyServerInfo((prev) => ({
@@ -834,9 +851,21 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'clipboard_sync': {
               const incoming: ClipboardItem = data.payload;
-              const isDuplicate = clipboardItemsRef.current.some(
-                (c) => c.id === incoming.id || (c.text === incoming.text && Math.abs(c.timestamp - incoming.timestamp) < 2000)
-              );
+              hasLiveClipboardRef.current = true;
+              const isClipDup = (c: ClipboardItem, next: ClipboardItem) => {
+                if (c.id === next.id) return true;
+                if (Math.abs(c.timestamp - next.timestamp) >= 2000) return false;
+                if (c.kind === 'image' || next.kind === 'image') {
+                  return Boolean(
+                    c.kind === 'image' &&
+                    next.kind === 'image' &&
+                    ((c.sha256 && next.sha256 && c.sha256 === next.sha256) ||
+                      (c.imageId && next.imageId && c.imageId === next.imageId))
+                  );
+                }
+                return c.text === next.text;
+              };
+              const isDuplicate = clipboardItemsRef.current.some((c) => isClipDup(c, incoming));
               if (isDuplicate) {
                 break;
               }
@@ -847,13 +876,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   return true;
                 }
               })();
-              if (autoSync && incoming.text && document.visibilityState === 'visible' && navigator.clipboard?.writeText) {
+              if (
+                autoSync &&
+                incoming.kind !== 'image' &&
+                incoming.text &&
+                document.visibilityState === 'visible' &&
+                navigator.clipboard?.writeText
+              ) {
                 navigator.clipboard.writeText(incoming.text).catch(() => {});
               }
-              showToast(`Synced clipboard from ${incoming.from}`);
+              showToast(
+                incoming.kind === 'image'
+                  ? `Synced image from ${incoming.from}`
+                  : `Synced clipboard from ${incoming.from}`
+              );
               clipboardItemsRef.current = [incoming, ...clipboardItemsRef.current].slice(0, CLIPBOARD_HISTORY_LIMIT);
               setClipboardItems((prev) => {
-                if (prev.some((c) => c.id === incoming.id || (c.text === incoming.text && Math.abs(c.timestamp - incoming.timestamp) < 2000))) {
+                if (prev.some((c) => isClipDup(c, incoming))) {
                   return prev;
                 }
                 const next = [incoming, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
@@ -988,7 +1027,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'toast': {
               if (data.message) {
-                showToast(data.message);
+                showToast(data.message, data.toastType === 'error' ? 'error' : 'info');
               }
               break;
             }
@@ -1122,6 +1161,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 return capped;
               });
               void putChatMessage(incoming);
+              onChatMessageRef.current?.(incoming);
               if (
                 shouldNotifyPeerEvent({
                   myDeviceId: myDeviceIdRef.current,
@@ -1143,9 +1183,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'chat_cleared': {
               chatClearEpochRef.current += 1;
-              chatMessagesRef.current = [];
-              setChatMessages([]);
-              void clearChatHistory();
+              if (data.scope === 'broadcast') {
+                const remaining = chatMessagesRef.current.filter(
+                  (m) => typeof m.targetId === 'string' && m.targetId.trim().length > 0
+                );
+                chatMessagesRef.current = remaining;
+                setChatMessages(remaining);
+                void clearBroadcastChatHistory();
+              } else {
+                chatMessagesRef.current = [];
+                setChatMessages([]);
+                void clearChatHistory();
+              }
               showToast('Chat history cleared');
               break;
             }
@@ -1556,6 +1605,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     const item: ClipboardItem = {
       id: 'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      kind: 'text',
       text,
       from: deviceName,
       timestamp: Date.now(),
@@ -1565,6 +1615,55 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     wsRef.current.send(JSON.stringify({ type: 'clipboard_sync', payload: item }));
     return true;
+  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
+
+  const sendClipboardImage = useCallback(async (fileOrBlob: Blob, filename?: string): Promise<ClipboardItem | null> => {
+    if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
+      showToast('Clipboard sync is disabled by the room host', 'error');
+      return null;
+    }
+    if (isOfficeLocked) {
+      showToast('Room is locked. Unlock to sync images.', 'error');
+      return null;
+    }
+    if (fileOrBlob.size > 10 * 1024 * 1024) {
+      showToast('Clipboard image exceeds the 10 MB limit', 'error');
+      return null;
+    }
+    try {
+      const mimeType = fileOrBlob.type && /^image\/(png|jpeg|webp|gif)$/i.test(fileOrBlob.type)
+        ? fileOrBlob.type.toLowerCase()
+        : 'application/octet-stream';
+      const headers = getAuthHeaders({
+        'Content-Type': mimeType,
+        'X-Clipboard-From': encodeURIComponent(deviceName),
+        ...(filename ? { 'X-Clipboard-Filename': encodeURIComponent(filename) } : {}),
+      });
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl('/api/clipboard/image'), {
+        method: 'POST',
+        headers,
+        body: fileOrBlob,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.item) {
+        showToast(data.error || 'Failed to sync clipboard image', 'error');
+        return null;
+      }
+      const synced: ClipboardItem = data.item;
+      hasLiveClipboardRef.current = true;
+      setClipboardItems((prev) => {
+        if (prev.some((c) => c.id === synced.id)) return prev;
+        const next = [synced, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+        clipboardItemsRef.current = next;
+        return next;
+      });
+      void putClipboardItem(synced);
+      return synced;
+    } catch {
+      showToast('Failed to sync clipboard image', 'error');
+      return null;
+    }
   }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
 
   const clearClipboard = useCallback(async (): Promise<boolean> => {
@@ -1627,7 +1726,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, []);
 
-  const sendChatMessage = useCallback((text: string) => {
+  const sendChatMessage = useCallback((
+    text: string,
+    targetId?: string | null,
+    targetName?: string | null
+  ) => {
     if (!text.trim()) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
       showToast('Peer chat is disabled by the room host', 'error');
@@ -1637,12 +1740,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       showToast('Not connected to the room', 'error');
       return false;
     }
+    const cleanTargetId = typeof targetId === 'string' && targetId.trim().length > 0 ? targetId.trim() : undefined;
+    const cleanTargetName = cleanTargetId && typeof targetName === 'string' && targetName.trim().length > 0
+      ? targetName.trim()
+      : undefined;
     const newMsg: ChatMessage = {
       id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       text: text.trim(),
       from: deviceName,
       fromId: myDeviceId,
       timestamp: Date.now(),
+      ...(cleanTargetId ? { targetId: cleanTargetId } : {}),
+      ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
     };
 
     wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
@@ -1659,9 +1768,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         chatClearEpochRef.current += 1;
-        chatMessagesRef.current = [];
-        setChatMessages([]);
-        void clearChatHistory();
+        const remaining = chatMessagesRef.current.filter(
+          (m) => typeof m.targetId === 'string' && m.targetId.trim().length > 0
+        );
+        chatMessagesRef.current = remaining;
+        setChatMessages(remaining);
+        void clearBroadcastChatHistory();
         return true;
       }
       showToast(data.error || 'Failed to clear chat history', 'error');
@@ -1909,8 +2021,6 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     isAndroid,
     isMac,
     isWindows,
-    isIOS,
-    isLinux,
     officePin,
     isOfficeLocked,
     isAuthenticated,
@@ -1927,6 +2037,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     respondToTransferReview,
     activeToast,
     sendClipboard,
+    sendClipboardImage,
     clearClipboard,
     ringDevice,
     dismissRing,

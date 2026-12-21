@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { afterEach, beforeEach, describe, it } from 'node:test';
-import { SUPPORTED_LOCALES } from '../src/i18n/locale.ts';
+import { afterEach, before, beforeEach, describe, it } from 'node:test';
+import { SUPPORTED_LOCALES, loadLocaleCatalog } from '../src/i18n/locale.ts';
 import {
   DEFAULT_JOIN_TICKET_TTL_MS,
   TICKET_AUTO_REFRESH_LEAD_MS,
@@ -187,6 +187,10 @@ describe('pairing utilities', () => {
   });
 
   describe('formatPairingQrLabel', () => {
+    before(async () => {
+      await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+    });
+
     it('formats accessible label with or without a URL', () => {
       assert.equal(
         formatPairingQrLabel('http://192.168.1.42:5050/?ticket=abc'),
