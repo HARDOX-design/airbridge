@@ -932,14 +932,14 @@ export const Header: React.FC<HeaderProps> = ({
                                 >
                                   <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
                                 </Suspense>
-                                <div className="space-y-1.5 text-center sm:text-start min-w-0 flex-1">
+                                <div className="w-full space-y-1.5 text-center sm:text-start min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
                                     <p className="text-xs font-semibold">{t('header.scanToJoinRoom')}</p>
                                     {(hasHttps || hasMdns) && (
                                       <div className="flex flex-wrap items-center justify-center gap-1.5">
                                         {hasHttps && (
                                           <div
-                                            className={`inline-flex items-center p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
+                                            className={`inline-flex items-center gap-1 p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
                                             role="group"
                                             aria-label="Quick QR protocol"
                                           >
@@ -947,7 +947,7 @@ export const Header: React.FC<HeaderProps> = ({
                                               type="button"
                                               onClick={() => setPairingProtocol('https')}
                                               aria-pressed={useHttps}
-                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                              className={`ab-target-pill gap-1 text-[11px] font-semibold transition-colors ${
                                                 useHttps ? islandPillActive : islandMuted
                                               }`}
                                             >
@@ -958,7 +958,7 @@ export const Header: React.FC<HeaderProps> = ({
                                               type="button"
                                               onClick={() => setPairingProtocol('http')}
                                               aria-pressed={!useHttps}
-                                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
                                                 !useHttps ? islandPillActive : islandMuted
                                               }`}
                                             >
@@ -968,7 +968,7 @@ export const Header: React.FC<HeaderProps> = ({
                                         )}
                                         {hasMdns && (
                                           <div
-                                            className={`inline-flex items-center p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
+                                            className={`inline-flex items-center gap-1 p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
                                             role="group"
                                             aria-label="Quick QR address mode"
                                           >
@@ -976,7 +976,7 @@ export const Header: React.FC<HeaderProps> = ({
                                               type="button"
                                               onClick={() => setPairingAddressOverride('mdns')}
                                               aria-pressed={useMdns}
-                                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
                                                 useMdns ? islandPillActive : islandMuted
                                               }`}
                                             >
@@ -986,7 +986,7 @@ export const Header: React.FC<HeaderProps> = ({
                                               type="button"
                                               onClick={() => setPairingAddressOverride('ip')}
                                               aria-pressed={!useMdns}
-                                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
                                                 !useMdns ? islandPillActive : islandMuted
                                               }`}
                                             >

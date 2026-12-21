@@ -15,6 +15,7 @@
     "test": "node --test test/*.test.ts",
     "test:contrast": "node test/contrast.audit.mjs",
     "test:scrollable": "node test/scrollable-region.audit.mjs",
+    "test:target-size": "node test/target-size.audit.mjs",
     "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs && node test/activeLinksDrawer.test.mjs && node test/incomingTransferModalEscape.test.mjs",
     "test:incoming-modal": "node test/incomingTransferModal.test.mjs",
     "preview": "vite preview"

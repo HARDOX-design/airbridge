@@ -1,0 +1,658 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+import { chromium } from 'playwright';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendRoot = path.resolve(__dirname, '..');
+
+const MIN_TARGET_PX = 24;
+
+const VIEWPORTS = [
+  { name: 'desktop', width: 1280, height: 800 },
+  { name: 'mobile', width: 390, height: 844 },
+];
+
+const HARNESS_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AirBridge Target Size Audit Harness</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/@target-size-harness"></script>
+  </body>
+</html>`;
+
+const HARNESS_ENTRY = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import '/src/index.css';
+import { I18nProvider } from '/src/i18n/index.ts';
+import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
+import { Header } from '/src/components/Header.tsx';
+import { PeerChat } from '/src/components/PeerChat.tsx';
+import { TransferTray } from '/src/components/TransferTray.tsx';
+import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
+
+const MOCK_SERVER_INFO = {
+  primaryIp: '192.168.1.42',
+  port: 5050,
+  httpsPort: 5443,
+  mdnsActive: true,
+  localHostname: 'airbridge.local',
+  os: 'macOS',
+  isMac: true,
+  isWindows: false,
+  isLinux: false,
+  isHost: true,
+  tlsFingerprint: 'AA:BB:CC:DD:EE:FF:11:22:33:44:55:66',
+  allIps: [
+    { address: '192.168.1.42', interface: 'en0', isWifi: true },
+    { address: '172.17.0.1', interface: 'docker0', isWifi: false },
+  ],
+  officeSecurity: {
+    enabled: true,
+    pin: '1234',
+    authenticated: true,
+    requiresAuth: false,
+    isPendingApproval: false,
+  },
+  approvedDevices: [],
+  pendingApprovalRequests: [],
+};
+
+const MOCK_DEVICES = [
+  {
+    id: 'dev-host',
+    name: 'MacBook Pro Host',
+    os: 'macOS',
+    connectedAt: Date.now() - 60000,
+    battery: { level: 92, charging: true },
+  },
+  {
+    id: 'dev-peer',
+    name: 'Pixel 9 Pro',
+    os: 'Android',
+    connectedAt: Date.now() - 30000,
+    battery: { level: 74, charging: false },
+  },
+];
+
+const MOCK_ROOM_SETTINGS = {
+  roomName: 'AirBridge Room',
+  maxParticipants: 0,
+  allowUploads: true,
+  allowChat: true,
+  allowClipboard: true,
+};
+
+const MOCK_UI_PREFS = {
+  accentColor: 'blue',
+  confettiEnabled: false,
+  soundEnabled: false,
+  compactStage: false,
+  language: 'en',
+  desktopNotificationsEnabled: false,
+  autoClearCompletedTransfers: false,
+};
+
+const MOCK_CHAT_MESSAGES = [
+  {
+    id: 'msg-url-1',
+    from: 'Pixel 9 Pro',
+    senderId: 'dev-peer',
+    text: 'Check out the latest build notes at https://airbridge.local:5443/docs/release-notes before testing.',
+    timestamp: Date.now() - 12000,
+  },
+];
+
+const MOCK_TRANSFER_SNAPSHOT = {
+  jobs: [
+    {
+      id: 'job-failed-batch',
+      kind: 'upload',
+      label: 'Design Assets (2 files)',
+      status: 'partial',
+      percent: 50,
+      totalFiles: 2,
+      uploadedCount: 1,
+      failedCount: 1,
+      skippedCount: 0,
+      loadedBytes: 1048576,
+      totalBytes: 2097152,
+      canRetry: true,
+      createdAt: Date.now() - 15000,
+      updatedAt: Date.now() - 2000,
+      files: [
+        {
+          fileKey: 'file-ok',
+          name: 'mockup-overview.png',
+          relativePath: 'mockup-overview.png',
+          size: 1048576,
+          status: 'completed',
+          percent: 100,
+          loadedBytes: 1048576,
+          canRetry: false,
+        },
+        {
+          fileKey: 'file-failed',
+          name: 'quarterly-presentation.pdf',
+          relativePath: 'quarterly-presentation.pdf',
+          size: 1048576,
+          status: 'failed',
+          percent: 42,
+          loadedBytes: 440401,
+          error: 'Connection interrupted during chunk upload',
+          canRetry: true,
+        },
+      ],
+    },
+  ],
+  activeCount: 0,
+  queuedCount: 0,
+  completedCount: 0,
+  failedCount: 1,
+  isTransferring: false,
+  primaryActiveJob: null,
+  overallPercent: 50,
+  hasClearableJobs: false,
+};
+
+const MOCK_TRANSFER_CONTEXT = {
+  ...MOCK_TRANSFER_SNAPSHOT,
+  enqueueUpload: () => 'noop',
+  enqueueDownload: () => 'noop',
+  enqueueBatchZipDownload: () => 'noop',
+  recordCompletedDownload: () => 'noop',
+  pauseTransfer: () => {},
+  resumeTransfer: () => {},
+  cancelTransfer: () => {},
+  retryTransfer: () => {},
+  retryTransferFile: () => {},
+  skipTransferFile: () => {},
+  redownloadTransfer: () => {},
+  dismissTransfer: () => {},
+  clearCompleted: () => {},
+  setCallbacks: () => {},
+  getActiveDownloadForKey: () => undefined,
+};
+
+function TargetSizeHarness() {
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get('view') || 'security';
+  const savedTheme = localStorage.getItem('airbridge_theme');
+  document.documentElement.classList.toggle('dark', savedTheme === 'dark');
+
+  let content = null;
+
+  if (view === 'security') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(OfficeSecuritySettingsModal, {
+        isOpen: true,
+        onClose: () => {},
+        officeSecurityEnabled: true,
+        officePin: '1234',
+        serverUrl: '',
+        serverInfo: MOCK_SERVER_INFO,
+        roomSettings: MOCK_ROOM_SETTINGS,
+        onConfigureSecurity: async () => true,
+        showToast: () => {},
+      })
+    );
+  } else if (view === 'header') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(Header, {
+        isConnected: true,
+        connectionState: 'connected',
+        devices: [MOCK_DEVICES[0]],
+        myDeviceId: 'dev-host',
+        serverInfo: MOCK_SERVER_INFO,
+        deviceName: 'MacBook Pro Host',
+        officeSecurityEnabled: true,
+        officePin: '1234',
+        roomSettings: MOCK_ROOM_SETTINGS,
+        uiPrefs: MOCK_UI_PREFS,
+        onUpdateUiPrefs: () => {},
+        onUpdateRoomSettings: async () => true,
+        theme: savedTheme === 'dark' ? 'dark' : 'light',
+        activeTab: 'files',
+        onTabChange: () => {},
+        onToggleTheme: () => {},
+        onOpenQR: () => {},
+        onOpenOnTheGo: () => {},
+        onUpdateName: () => {},
+        onRingPhone: () => {},
+        onPingMac: () => {},
+      })
+    );
+  } else if (view === 'peer-chat-host' || view === 'peer-chat-peer') {
+    const isHost = view === 'peer-chat-host';
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen max-w-2xl mx-auto p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(PeerChat, {
+        devices: MOCK_DEVICES,
+        myDeviceId: isHost ? 'dev-host' : 'dev-peer',
+        deviceName: isHost ? 'MacBook Pro Host' : 'Pixel 9 Pro',
+        chatMessages: MOCK_CHAT_MESSAGES,
+        onSendMessage: () => true,
+        onRingDevice: () => {},
+        isHost,
+        showToast: () => {},
+        isMac: isHost,
+        serverInfo: { ...MOCK_SERVER_INFO, isHost },
+      })
+    );
+  } else if (view === 'transfer-tray') {
+    content = React.createElement(
+      TransferManagerContext.Provider,
+      { value: MOCK_TRANSFER_CONTEXT },
+      React.createElement(
+        'main',
+        { className: 'min-h-screen p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+        React.createElement(TransferTray, {
+          showToast: () => {},
+        })
+      )
+    );
+  }
+
+  return React.createElement(I18nProvider, null, content);
+}
+
+createRoot(document.getElementById('root')).render(React.createElement(TargetSizeHarness));
+`;
+
+function resolveChromiumExecutable() {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  }
+  const bundled = chromium.executablePath();
+  if (bundled && fs.existsSync(bundled)) {
+    return undefined;
+  }
+  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  for (const candidate of fallbacks) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+async function setupMockRoutes(page) {
+  await page.route('**/api/network-settings', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        networkSettings: {
+          httpPort: 5050,
+          httpsEnabled: true,
+          httpsPort: 5443,
+          interfaceFilterMode: 'blocklist',
+          interfacePatterns: ['172.17.*', 'utun*', 'docker0'],
+        },
+        activeRuntime: {
+          httpPort: 5050,
+          httpsPort: 5443,
+          httpsEnabled: true,
+        },
+        restartRequired: false,
+        preview: {
+          allIps: [
+            { address: '192.168.1.42', interface: 'en0', isWifi: true },
+            { address: '172.17.0.1', interface: 'docker0', isWifi: false },
+          ],
+        },
+      }),
+    });
+  });
+
+  await page.route('**/api/office/security-audit*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ events: [] }),
+    });
+  });
+
+  await page.route('**/api/office/join-ticket*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ticket: 'mock-ticket-123', expiresAt: Date.now() + 300000 }),
+    });
+  });
+
+  await page.route('**/api/pairing-ticket*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ticket: 'mock-ticket-123', expiresAt: Date.now() + 300000 }),
+    });
+  });
+}
+
+const VIEW_SPECS = [
+  {
+    view: 'security',
+    name: 'OfficeSecuritySettingsModal (Host Network filter chips)',
+    async prepare(page) {
+      const networkTab = page.getByRole('tab', { name: /network/i });
+      if (await networkTab.count()) {
+        await networkTab.first().click();
+      }
+      await page.locator('button[aria-label="Remove 172.17.*"]').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button[aria-label="Remove 172.17.*"]',
+      'button[aria-label="Remove utun*"]',
+      'button[aria-label="Remove docker0"]',
+    ],
+    async extraChecks(page, label, failures) {
+      // Verify filter chips do not overflow their wrapping container horizontally
+      const overflowIssues = await page.evaluate(() => {
+        const issues = [];
+        const removeButtons = document.querySelectorAll('button[aria-label^="Remove "]');
+        for (const btn of removeButtons) {
+          const chip = btn.closest('span');
+          const container = chip?.parentElement;
+          if (!chip || !container) continue;
+          const chipRect = chip.getBoundingClientRect();
+          const containerRect = container.getBoundingClientRect();
+          if (chipRect.right > containerRect.right + 1.5) {
+            issues.push(
+              `Chip "${chip.textContent?.trim()}" overflows container (${chipRect.right.toFixed(1)} > ${containerRect.right.toFixed(1)})`
+            );
+          }
+        }
+        return issues;
+      });
+      for (const issue of overflowIssues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
+  {
+    view: 'header',
+    name: 'Header (Dynamic Island Quick QR toggles)',
+    async prepare(page) {
+      const expandBtn = page.locator('button[aria-expanded="false"]').first();
+      await expandBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await expandBtn.click();
+      const quickQrBtn = page.getByRole('button', { name: /Quick QR/i });
+      await quickQrBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await quickQrBtn.click();
+      await page.locator('div[role="group"][aria-label="Quick QR protocol"] button').first().waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'div[role="group"][aria-label="Quick QR protocol"] button:has-text("HTTPS")',
+      'div[role="group"][aria-label="Quick QR protocol"] button:has-text("HTTP")',
+      'div[role="group"][aria-label="Quick QR address mode"] button:has-text(".local")',
+      'div[role="group"][aria-label="Quick QR address mode"] button:has-text("IP")',
+    ],
+    async extraChecks(page, label, failures) {
+      // Verify adjacent segmented buttons have non-overlapping horizontal separation
+      const gapIssues = await page.evaluate(() => {
+        const issues = [];
+        const groups = document.querySelectorAll(
+          'div[role="group"][aria-label="Quick QR protocol"], div[role="group"][aria-label="Quick QR address mode"]'
+        );
+        for (const group of groups) {
+          const buttons = Array.from(group.querySelectorAll('button'));
+          for (let i = 1; i < buttons.length; i++) {
+            const prev = buttons[i - 1].getBoundingClientRect();
+            const curr = buttons[i].getBoundingClientRect();
+            const gap = curr.left - prev.right;
+            if (gap < 2) {
+              issues.push(
+                `${group.getAttribute('aria-label')}: gap between "${buttons[i - 1].textContent?.trim()}" and "${buttons[i].textContent?.trim()}" is ${gap.toFixed(2)}px (< 2px)`
+              );
+            }
+          }
+        }
+        return issues;
+      });
+      for (const issue of gapIssues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
+  {
+    view: 'peer-chat-host',
+    name: 'PeerChat (Host URL preview Copy/Open)',
+    async prepare(page) {
+      await page.getByRole('button', { name: /^Open$/i }).waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button:has-text("Copy")',
+      'button:has-text("Open")',
+    ],
+  },
+  {
+    view: 'peer-chat-peer',
+    name: 'PeerChat (Peer URL preview Copy/Open link)',
+    async prepare(page) {
+      await page.locator('a[target="_blank"]:has-text("Open")').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button:has-text("Copy")',
+      'a[target="_blank"]:has-text("Open")',
+    ],
+  },
+  {
+    view: 'transfer-tray',
+    name: 'TransferTray (Per-file failure Retry/Skip)',
+    async prepare(page) {
+      await page.locator('button[aria-label="Retry quarterly-presentation.pdf"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.locator('button[aria-label="Skip quarterly-presentation.pdf"]').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button[aria-label="Retry quarterly-presentation.pdf"]',
+      'button[aria-label="Skip quarterly-presentation.pdf"]',
+    ],
+  },
+];
+
+async function measureInteractiveTargets(page) {
+  return page.evaluate((minPx) => {
+    const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"]'));
+    const checked = [];
+    const violations = [];
+
+    for (const el of elements) {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        continue;
+      }
+
+      // Documented WCAG 2.2 SC 2.5.8 Inline exception:
+      // Inline text links inside a sentence (<p>) are constrained by line-height of surrounding non-target text.
+      if (el.tagName === 'A' && style.display === 'inline' && el.closest('p')) {
+        continue;
+      }
+
+      const text = (el.getAttribute('aria-label') || el.textContent || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+      const entry = {
+        tag: el.tagName.toLowerCase(),
+        text: text || '(unlabeled)',
+        width: Number(rect.width.toFixed(2)),
+        height: Number(rect.height.toFixed(2)),
+      };
+      checked.push(entry);
+
+      if (rect.width < minPx - 0.05 || rect.height < minPx - 0.05) {
+        violations.push(entry);
+      }
+    }
+
+    return { checked, violations };
+  }, MIN_TARGET_PX);
+}
+
+async function auditViewport(browser, baseUrl, viewport, failures) {
+  console.log(`\nAuditing pointer target sizes at ${viewport.name} (${viewport.width}x${viewport.height}):`);
+  const screenshotDir = process.env.TARGET_SIZE_SCREENSHOT_DIR || '';
+
+  for (const spec of VIEW_SPECS) {
+    const label = `${viewport.name}/${spec.view}`;
+    const context = await browser.newContext({
+      viewport: { width: viewport.width, height: viewport.height },
+      serviceWorkers: 'block',
+      reducedMotion: 'reduce',
+    });
+    await context.addInitScript(() => {
+      localStorage.setItem('airbridge_theme', 'light');
+      document.documentElement.classList.remove('dark');
+    });
+
+    try {
+      const page = await context.newPage();
+      await setupMockRoutes(page);
+      await page.goto(`${baseUrl}/target-size-harness.html?view=${encodeURIComponent(spec.view)}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await spec.prepare(page);
+      // Allow any layout/transition frames to settle
+      await page.waitForTimeout(150);
+
+      for (const selector of spec.requiredSelectors) {
+        const loc = page.locator(selector).first();
+        const count = await loc.count();
+        if (count === 0) {
+          failures.push({ label, reason: `Required target not found: ${selector}` });
+          continue;
+        }
+        const box = await loc.boundingBox();
+        if (!box) {
+          failures.push({ label, reason: `Required target has no bounding box: ${selector}` });
+          continue;
+        }
+        if (box.width < MIN_TARGET_PX - 0.05 || box.height < MIN_TARGET_PX - 0.05) {
+          failures.push({
+            label,
+            reason: `Required target ${selector} measures ${box.width.toFixed(2)}x${box.height.toFixed(2)}px (< ${MIN_TARGET_PX}x${MIN_TARGET_PX}px)`,
+          });
+        }
+      }
+
+      const { checked, violations } = await measureInteractiveTargets(page);
+      if (checked.length === 0) {
+        failures.push({ label, reason: 'No visible interactive controls were audited.' });
+      }
+      for (const v of violations) {
+        failures.push({
+          label,
+          reason: `<${v.tag}> "${v.text}" measures ${v.width}x${v.height}px (< ${MIN_TARGET_PX}x${MIN_TARGET_PX}px)`,
+        });
+      }
+
+      if (spec.extraChecks) {
+        await spec.extraChecks(page, label, failures);
+      }
+
+      if (screenshotDir) {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({
+          path: path.join(screenshotDir, `target-size-${viewport.name}-${spec.view}.png`),
+          fullPage: false,
+        });
+      }
+
+      const viewFailures = failures.filter((f) => f.label === label).length;
+      if (viewFailures === 0) {
+        console.log(`  PASS ${spec.name}: ${checked.length} interactive target(s) >= ${MIN_TARGET_PX}x${MIN_TARGET_PX}px`);
+      } else {
+        console.error(`  FAIL ${spec.name}: ${viewFailures} violation(s) out of ${checked.length} target(s)`);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function main() {
+  const server = await createServer({
+    root: frontendRoot,
+    logLevel: 'error',
+    server: {
+      host: '127.0.0.1',
+      port: 0,
+      strictPort: false,
+    },
+    plugins: [
+      {
+        name: 'airbridge-target-size-harness',
+        configureServer(devServer) {
+          devServer.middlewares.use(async (req, res, next) => {
+            if (req.url && req.url.split('?')[0] === '/target-size-harness.html') {
+              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+              res.setHeader('Content-Type', 'text/html');
+              res.end(transformed);
+              return;
+            }
+            next();
+          });
+        },
+        resolveId(id) {
+          if (id === '/@target-size-harness') return '\0target-size-harness';
+          return null;
+        },
+        load(id) {
+          if (id === '\0target-size-harness') return HARNESS_ENTRY;
+          return null;
+        },
+      },
+    ],
+  });
+
+  await server.listen();
+  const address = server.httpServer?.address();
+  const port = typeof address === 'object' && address ? address.port : 5173;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const executablePath = resolveChromiumExecutable();
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath,
+    args: ['--no-sandbox', '--disable-gpu'],
+  });
+
+  const failures = [];
+  try {
+    for (const viewport of VIEWPORTS) {
+      await auditViewport(browser, baseUrl, viewport, failures);
+    }
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+
+  if (failures.length > 0) {
+    console.error(`\nTarget-size audit failed with ${failures.length} issue(s):`);
+    for (const f of failures) {
+      console.error(`- [${f.label}] ${f.reason}`);
+    }
+    process.exit(1);
+  }
+
+  console.log(`\nAll desktop and mobile WCAG 2.2 SC 2.5.8 target-size checks (>= ${MIN_TARGET_PX}x${MIN_TARGET_PX}px) passed.`);
+}
+
+main().catch((err) => {
+  console.error('Target-size audit encountered an unexpected error:', err);
+  process.exit(1);
+});

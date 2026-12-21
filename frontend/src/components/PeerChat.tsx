@@ -341,11 +341,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
                                 onClick={() => handleCopy(detectedUrl.href, `url-${msg.id}`)}
-                                className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-black/15 dark:bg-white/15"
+                                className="apple-press ab-target-min px-2.5 py-1 rounded text-[11px] font-semibold bg-black/15 dark:bg-white/15"
                               >
                                 {copiedId === `url-${msg.id}` ? t('common.copied') : t('common.copy')}
                               </button>
@@ -353,14 +353,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleOpenRemoteUrl(detectedUrl.href)}
-                                  className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold ab-btn-accent transition-colors"
+                                  className="apple-press ab-target-min px-2.5 py-1 rounded text-[11px] font-semibold ab-btn-accent transition-colors"
                                 >
                                   {t('common.open')}
                                 </button>
                               ) : (
                                 <ExternalOpenLink
                                   href={detectedUrl.href}
-                                  className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold ab-btn-accent transition-colors inline-flex items-center"
+                                  className="apple-press ab-target-min px-2.5 py-1 rounded text-[11px] font-semibold ab-btn-accent transition-colors inline-flex items-center"
                                 >
                                   Open
                                 </ExternalOpenLink>
