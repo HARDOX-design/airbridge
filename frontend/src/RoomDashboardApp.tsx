@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspens
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
 import { Header } from './components/Header';
+import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
@@ -1534,12 +1535,20 @@ const RoomDashboardContent: React.FC = () => {
         className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none"
       >
         <div
-          className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
+          className="relative pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
           style={{
             background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
             border: '1px solid var(--border)',
           }}
         >
+          <SlidingIndicator
+            activeKey={activeTab}
+            measureKey={languagePreference}
+            className="rounded-xl"
+            style={{ background: 'var(--text-primary)' }}
+            stiffness={500}
+            damping={36}
+          />
           {(
             [
               { id: 'files', label: t('nav.transfer'), icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
@@ -1555,20 +1564,13 @@ const RoomDashboardContent: React.FC = () => {
                 type="button"
                 onClick={() => handleTabChange(tab.id)}
                 aria-current={active ? 'page' : undefined}
-                className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
+                data-sliding-active={active ? 'true' : undefined}
+                className="relative z-10 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
                 style={{
                   color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
                   fontWeight: active ? 600 : 500,
                 }}
               >
-                {active && (
-                  <motion.div
-                    layoutId="mobileNavPill"
-                    className="absolute inset-0 rounded-xl"
-                    style={{ background: 'var(--text-primary)' }}
-                    transition={{ type: "spring", stiffness: 500, damping: 36 }}
-                  />
-                )}
                 <span className="relative z-10 flex items-center justify-center">
                   {tab.icon}
                   {tab.badge && tab.badge > 0 ? (

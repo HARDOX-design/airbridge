@@ -40,6 +40,7 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { AirBridgeEmblem } from './AirBridgeLogo';
+import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
@@ -456,7 +457,14 @@ export const Header: React.FC<HeaderProps> = ({
             {onTabChange && (
               <>
                 <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
-                <nav aria-label={t('nav.primaryLabel')} className="hidden md:flex items-center gap-0.5 shrink-0">
+                <nav aria-label={t('nav.primaryLabel')} className="relative hidden md:flex items-center gap-0.5 shrink-0">
+                  <SlidingIndicator
+                    activeKey={activeTab || ''}
+                    measureKey={`${locale}-${dir}`}
+                    className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                    stiffness={500}
+                    damping={36}
+                  />
                   {tabs.map((tab) => {
                     const active = activeTab === tab.id;
                     return (
@@ -465,7 +473,8 @@ export const Header: React.FC<HeaderProps> = ({
                         type="button"
                         onClick={() => onTabChange(tab.id)}
                         aria-current={active ? 'page' : undefined}
-                        className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
+                        data-sliding-active={active ? 'true' : undefined}
+                        className={`relative z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
                           active
                             ? isDark
                               ? 'text-[#0B0B0E] font-semibold'
@@ -473,13 +482,6 @@ export const Header: React.FC<HeaderProps> = ({
                             : `${islandMuted} font-medium`
                         }`}
                       >
-                        {active && (
-                          <motion.div
-                            layoutId="islandTabPill"
-                            className={`absolute inset-0 rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
-                            transition={{ type: 'spring', stiffness: 500, damping: 36 }}
-                          />
-                        )}
                         <span className="relative z-10 flex items-center gap-1.5">
                           {tab.icon}
                           <span>{tab.label}</span>
@@ -659,15 +661,23 @@ export const Header: React.FC<HeaderProps> = ({
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
                       {...getIslandTabListProps()}
-                      className={`flex items-center gap-0.5 sm:gap-1 p-0.5 rounded-full border overflow-x-auto scrollbar-none max-w-full ${islandSoftBg} ${islandBorder}`}
+                      className={`relative flex items-center gap-0.5 sm:gap-1 p-0.5 rounded-full border overflow-x-auto scrollbar-none max-w-full ${islandSoftBg} ${islandBorder}`}
                     >
+                      <SlidingIndicator
+                        activeKey={islandTab}
+                        measureKey={`${isExpanded}-${locale}-${dir}`}
+                        className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                        stiffness={520}
+                        damping={36}
+                      />
                       {islandTabs.map((tab) => {
                         const active = islandTab === tab.id;
                         return (
                           <button
                             key={tab.id}
                             {...getIslandTabProps(tab.id)}
-                            className={`ab-focus-inset relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
+                            data-sliding-active={active ? 'true' : undefined}
+                            className={`ab-focus-inset relative z-10 flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
                               active
                                 ? isDark
                                   ? 'text-[#0B0B0E] font-semibold'
@@ -675,13 +685,6 @@ export const Header: React.FC<HeaderProps> = ({
                                 : islandMuted
                             }`}
                           >
-                            {active && (
-                              <motion.div
-                                layoutId="islandSubTabPill"
-                                className={`absolute inset-0 rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
-                                transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                              />
-                            )}
                             <span className="relative z-10 flex items-center gap-1.5">
                               {tab.icon}
                               <span>{tab.label}</span>
@@ -1154,18 +1157,21 @@ export const Header: React.FC<HeaderProps> = ({
                           </span>
                         </div>
 
-                        {maxLimit > 0 && (
-                          <div className={`w-full h-1.5 rounded-full overflow-hidden ${islandSoftBg}`}>
-                            <motion.div
-                              className="h-full rounded-full"
-                              animate={{
-                                width: `${Math.min(100, Math.round((totalOnline / maxLimit) * 100))}%`,
-                                backgroundColor: totalOnline >= maxLimit ? '#F59E0B' : 'var(--accent)',
-                              }}
-                              transition={{ type: 'spring', stiffness: 320, damping: 30 }}
-                            />
-                          </div>
-                        )}
+                        <div
+                          className={`w-full h-1.5 rounded-full overflow-hidden transition-opacity duration-150 ${
+                            maxLimit > 0 ? `${islandSoftBg} opacity-100` : 'opacity-0'
+                          }`}
+                          aria-hidden={maxLimit <= 0}
+                        >
+                          <motion.div
+                            className="h-full rounded-full"
+                            animate={{
+                              width: maxLimit > 0 ? `${Math.min(100, Math.round((totalOnline / maxLimit) * 100))}%` : '0%',
+                              backgroundColor: totalOnline >= maxLimit && maxLimit > 0 ? '#F59E0B' : 'var(--accent)',
+                            }}
+                            transition={{ type: 'spring', stiffness: 320, damping: 30 }}
+                          />
+                        </div>
 
                         {isHost ? (
                           <>
@@ -1246,7 +1252,14 @@ export const Header: React.FC<HeaderProps> = ({
                                 </div>
                               </div>
 
-                              <div className={`flex flex-wrap items-center gap-1 p-0.5 rounded-full border w-fit ${islandSoftBg} ${islandBorder}`}>
+                              <div className={`relative flex flex-wrap items-center gap-1 p-0.5 rounded-full border w-fit ${islandSoftBg} ${islandBorder}`}>
+                                <SlidingIndicator
+                                  activeKey={maxLimit}
+                                  measureKey={`${isExpanded}-${islandTab}-${locale}-${dir}`}
+                                  className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                                  stiffness={520}
+                                  damping={36}
+                                />
                                 {[
                                   { label: t('common.unlimited'), val: 0 },
                                   { label: '2', val: 2 },
@@ -1261,7 +1274,8 @@ export const Header: React.FC<HeaderProps> = ({
                                       type="button"
                                       disabled={savingRoom}
                                       onClick={() => handleApplyRoomLimit(preset.val)}
-                                      className={`relative px-2.5 py-1 rounded-full text-[11px] font-mono transition-colors ${
+                                      data-sliding-active={active ? 'true' : undefined}
+                                      className={`relative z-10 px-2.5 py-1 rounded-full text-[11px] font-mono transition-colors ${
                                         active
                                           ? isDark
                                             ? 'text-[#0B0B0E] font-semibold'
@@ -1269,13 +1283,6 @@ export const Header: React.FC<HeaderProps> = ({
                                           : islandMuted
                                       }`}
                                     >
-                                      {active && (
-                                        <motion.div
-                                          layoutId="roomLimitPresetPill"
-                                          className={`absolute inset-0 rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
-                                          transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                                        />
-                                      )}
                                       <span className="relative z-10">{preset.label}</span>
                                     </button>
                                   );
@@ -1376,7 +1383,8 @@ export const Header: React.FC<HeaderProps> = ({
                               >
                                 {active && (
                                   <motion.span
-                                    layoutId="accentColorRing"
+                                    initial={{ scale: 0.78, opacity: 0 }}
+                                    animate={{ scale: 1, opacity: 1 }}
                                     className={`absolute -inset-1 rounded-full border-2 pointer-events-none ${
                                       isDark ? 'border-white' : 'border-[#111827]'
                                     }`}
