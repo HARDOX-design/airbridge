@@ -1,5 +1,5 @@
 import React, { useState, useRef, Suspense } from 'react';
-import { FolderUp, Upload, Clock, Lock, Unlock, QrCode, MessageSquare } from 'lucide-react';
+import { FolderUp, Upload, Clock, QrCode, MessageSquare } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -21,7 +21,7 @@ import {
 } from '../utils/lazyRegistry';
 
 const StagingQueueCard = LazyStagingQueueCard.Component;
-import { PassphraseInput } from './PassphraseInput';
+import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 import { useTranslation } from '../i18n';
@@ -226,6 +226,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               isSending={isSendingStaged}
               encryptEnabled={encryptEnabled}
               encryptPassphrase={encryptPassphrase}
+              httpsSwitchUrl={httpsSwitchUrl}
               onToggleEncrypt={onToggleEncrypt}
               onChangeEncryptPassphrase={onChangeEncryptPassphrase}
               onPickFiles={() => fileInputRef.current?.click()}
@@ -289,77 +290,21 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 
               {onToggleEncrypt && (
                 <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-md">
-                  <button
-                    type="button"
-                    onClick={onToggleEncrypt}
-                    aria-pressed={encryptEnabled}
-                    className="apple-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors"
-                    style={{
-                      background: encryptionActive ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                      borderColor: encryptionActive ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
-                      color: encryptionActive ? 'var(--success)' : 'var(--text-secondary)',
-                    }}
-                    title={t('fileTransfer.encryptUpload')}
-                  >
-                    {encryptionActive ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                    <span>{t('fileTransfer.encryptUpload')}</span>
-                  </button>
+                  <UploadEncryptionToggle
+                    encryptEnabled={encryptEnabled}
+                    encryptionActive={encryptionActive}
+                    onToggle={onToggleEncrypt}
+                    size="sm"
+                  />
 
-                  {encryptEnabled && (
-                    webCryptoReady ? (
-                      <div className="w-full max-w-xs sm:max-w-sm space-y-1.5">
-                        <PassphraseInput
-                          size="sm"
-                          value={encryptPassphrase}
-                          onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-                          placeholder={t('stagingQueue.passphrasePlaceholder')}
-                          aria-label={t('stagingQueue.passphrasePlaceholder')}
-                        />
-                        <p className="text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-                          Encrypted in your browser before upload. Share the passphrase separately with recipients.
-                        </p>
-                      </div>
-                    ) : (
-                      <div
-                        role="status"
-                        className="w-full rounded-xl px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-start"
-                        style={{
-                          background: 'var(--surface-alt)',
-                          border: '1px solid var(--border)',
-                        }}
-                      >
-                        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-                          <div
-                            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                            style={{
-                              background: 'var(--surface)',
-                              border: '1px solid var(--border)',
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            <Lock className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                              {t('fileTransfer.encryptUpload')}
-                            </p>
-                            <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                              {t('shareDownload.webCryptoRequired')}
-                            </p>
-                          </div>
-                        </div>
-                        {httpsSwitchUrl && (
-                          <a
-                            href={httpsSwitchUrl}
-                            className="ab-btn ab-btn-success h-8 px-3 text-xs shrink-0 justify-center"
-                          >
-                            <Lock className="w-3.5 h-3.5" />
-                            <span>{t('shareDownload.switchToHttps')}</span>
-                          </a>
-                        )}
-                      </div>
-                    )
-                  )}
+                  <UploadEncryptionPanel
+                    encryptEnabled={encryptEnabled}
+                    webCryptoReady={webCryptoReady}
+                    encryptPassphrase={encryptPassphrase}
+                    onChangeEncryptPassphrase={onChangeEncryptPassphrase}
+                    httpsSwitchUrl={httpsSwitchUrl}
+                    variant="radar"
+                  />
                 </div>
               )}
             </div>

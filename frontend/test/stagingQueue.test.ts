@@ -7,6 +7,7 @@ import {
   formatRecipientSummary,
   normalizeStagedPath,
   evaluateStagingCapacity,
+  evaluateStagingEncryptionState,
   LARGE_BATCH_GROUP_THRESHOLD,
   NEAR_CAPACITY_THRESHOLD,
 } from '../src/utils/stagingQueue.ts';
@@ -151,5 +152,92 @@ describe('stagingQueue utilities', () => {
       assert.equal(unknown.shortfallBytes, 0);
       assert.equal(unknown.availableUploadBytes, null);
     }
+  });
+
+  it('blocks staged Send and surfaces HTTPS switch URL when encryption is enabled on HTTP without Web Crypto', () => {
+    const switchUrl = 'https://192.168.1.42:5443/?room=main';
+
+    // 1. HTTP LAN with encryption enabled and HTTPS port available
+    const httpBlockedWithLink = evaluateStagingEncryptionState({
+      encryptEnabled: true,
+      webCryptoReady: false,
+      httpsSwitchUrl: switchUrl,
+      fileCount: 2,
+    });
+    assert.equal(httpBlockedWithLink.encryptionActive, false);
+    assert.equal(httpBlockedWithLink.encryptionBlockedOnHttp, true);
+    assert.equal(httpBlockedWithLink.canSend, false);
+    assert.equal(httpBlockedWithLink.httpsSwitchUrl, switchUrl);
+
+    // 2. HTTP LAN with encryption enabled and HTTPS disabled on host (null switch URL)
+    const httpBlockedNoLink = evaluateStagingEncryptionState({
+      encryptEnabled: true,
+      webCryptoReady: false,
+      httpsSwitchUrl: null,
+      fileCount: 2,
+    });
+    assert.equal(httpBlockedNoLink.encryptionActive, false);
+    assert.equal(httpBlockedNoLink.encryptionBlockedOnHttp, true);
+    assert.equal(httpBlockedNoLink.canSend, false);
+    assert.equal(httpBlockedNoLink.httpsSwitchUrl, null);
+
+    // 3. HTTP LAN with encryption disabled remains sendable
+    const httpUnencrypted = evaluateStagingEncryptionState({
+      encryptEnabled: false,
+      webCryptoReady: false,
+      httpsSwitchUrl: switchUrl,
+      fileCount: 2,
+    });
+    assert.equal(httpUnencrypted.encryptionActive, false);
+    assert.equal(httpUnencrypted.encryptionBlockedOnHttp, false);
+    assert.equal(httpUnencrypted.canSend, true);
+
+    // 4. HTTPS / localhost with encryption enabled activates encryption and allows Send
+    const httpsEncrypted = evaluateStagingEncryptionState({
+      encryptEnabled: true,
+      webCryptoReady: true,
+      httpsSwitchUrl: switchUrl,
+      fileCount: 2,
+    });
+    assert.equal(httpsEncrypted.encryptionActive, true);
+    assert.equal(httpsEncrypted.encryptionBlockedOnHttp, false);
+    assert.equal(httpsEncrypted.canSend, true);
+
+    // 5. Existing send blockers still disable Send even when encryption is ready
+    assert.equal(
+      evaluateStagingEncryptionState({
+        encryptEnabled: true,
+        webCryptoReady: true,
+        fileCount: 0,
+      }).canSend,
+      false,
+    );
+    assert.equal(
+      evaluateStagingEncryptionState({
+        encryptEnabled: true,
+        webCryptoReady: true,
+        fileCount: 2,
+        uploadsDisabled: true,
+      }).canSend,
+      false,
+    );
+    assert.equal(
+      evaluateStagingEncryptionState({
+        encryptEnabled: true,
+        webCryptoReady: true,
+        fileCount: 2,
+        isSending: true,
+      }).canSend,
+      false,
+    );
+    assert.equal(
+      evaluateStagingEncryptionState({
+        encryptEnabled: true,
+        webCryptoReady: true,
+        fileCount: 2,
+        isOverCapacity: true,
+      }).canSend,
+      false,
+    );
   });
 });

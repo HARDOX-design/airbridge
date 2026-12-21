@@ -48,6 +48,53 @@ export interface StagingCapacityState {
   availableUploadBytes: number | null;
 }
 
+export interface StagingEncryptionState {
+  encryptionActive: boolean;
+  encryptionBlockedOnHttp: boolean;
+  canSend: boolean;
+  httpsSwitchUrl: string | null;
+}
+
+export interface EvaluateStagingEncryptionParams {
+  encryptEnabled: boolean;
+  webCryptoReady: boolean;
+  httpsSwitchUrl?: string | null;
+  uploadsDisabled?: boolean;
+  isSending?: boolean;
+  fileCount?: number;
+  isOverCapacity?: boolean;
+}
+
+export function evaluateStagingEncryptionState({
+  encryptEnabled,
+  webCryptoReady,
+  httpsSwitchUrl = null,
+  uploadsDisabled = false,
+  isSending = false,
+  fileCount = 1,
+  isOverCapacity = false,
+}: EvaluateStagingEncryptionParams): StagingEncryptionState {
+  const encryptionActive = Boolean(encryptEnabled && webCryptoReady);
+  const encryptionBlockedOnHttp = Boolean(encryptEnabled && !webCryptoReady);
+  const normalizedSwitchUrl =
+    typeof httpsSwitchUrl === 'string' && httpsSwitchUrl.trim().length > 0
+      ? httpsSwitchUrl.trim()
+      : null;
+  const canSend =
+    !uploadsDisabled &&
+    !isSending &&
+    fileCount > 0 &&
+    !isOverCapacity &&
+    !encryptionBlockedOnHttp;
+
+  return {
+    encryptionActive,
+    encryptionBlockedOnHttp,
+    canSend,
+    httpsSwitchUrl: normalizedSwitchUrl,
+  };
+}
+
 export function evaluateStagingCapacity(
   totalBytes: number,
   availableUploadBytes?: number | null,
