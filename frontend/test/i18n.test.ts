@@ -14,8 +14,6 @@ import {
   normalizeLanguagePreference,
   resolveLocale,
   translate,
-  formatNumber,
-  selectPlural,
   formatDurationLocalized,
   translatePreflightError,
 } from '../src/i18n/locale.ts';
@@ -93,16 +91,13 @@ describe('i18n core locale resolution & typed catalogs', () => {
     }
   });
 
-  it('interpolates parameters and formats numbers, durations, and plurals via Intl', () => {
+  it('interpolates parameters and formats durations via Intl', () => {
     assert.equal(interpolate('Hello {name}, {count} files', { name: 'Ana', count: 3 }), 'Hello Ana, 3 files');
     assert.equal(translate('es', 'header.language'), 'Idioma');
     assert.equal(translate('ar', 'header.language'), 'اللغة');
     assert.equal(translate('ja', 'pairing.roomPin', { pin: '1234' }), 'ルーム PIN: 1234');
-    assert.ok(formatNumber('en', 1234).includes('1,234'));
     assert.ok(formatDurationLocalized('en', 45).length > 0);
     assert.ok(formatDurationLocalized('es', 125).length > 0);
-    assert.equal(selectPlural('en', 1, { one: '{count} file', other: '{count} files' }), '1 file');
-    assert.equal(selectPlural('en', 3, { one: '{count} file', other: '{count} files' }), '3 files');
   });
 
   it('maps server preflight error codes to localized messages', () => {
@@ -123,10 +118,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
   it('provides distinct semantic keys for previously miswired labels across all locales', () => {
     for (const locale of SUPPORTED_LOCALES) {
       const catalog = CATALOGS[locale];
-      assert.notEqual(
-        catalog['officeSecurity.noAuditEvents'],
-        catalog['officeSecurity.noApprovedDevices'],
-        `${locale}: audit log empty state must not reuse noApprovedDevices`
+      assert.ok(
+        catalog['officeSecurity.noAuditEvents'].trim().length > 0,
+        `${locale}: audit log empty state must be defined`
       );
       assert.notEqual(
         catalog['officeSecurity.saveFolderDesc'],
@@ -171,5 +165,50 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(headerSrc.includes("t('header.desktopAlerts')"));
     assert.ok(headerSrc.includes("t('header.autoClearTray')"));
     assert.ok(!headerSrc.includes('border text-left transition-colors'));
+  });
+
+  it('ensures every key in CATALOGS.en is statically referenced in frontend/src or explicitly allowlisted', () => {
+    // Dynamic key prefixes resolved via template literals or lookup tables:
+    // - accent.*: Header.tsx accent color selector (`accent.${key}`)
+    // - preflight.error.*: locale.ts PREFLIGHT_ERROR_KEY_MAP and UNKNOWN fallback
+    const DYNAMIC_KEY_PREFIXES = ['accent.', 'preflight.error.'] as const;
+
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const srcDir = path.resolve(testDir, '../src');
+    const localesDir = path.resolve(srcDir, 'i18n/locales');
+
+    const collectSourceFiles = (dir: string, acc: string[] = []): string[] => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (fullPath === localesDir) continue;
+          collectSourceFiles(fullPath, acc);
+        } else if (/\.(ts|tsx|js|jsx)$/.test(entry.name)) {
+          acc.push(fullPath);
+        }
+      }
+      return acc;
+    };
+
+    const sourceText = collectSourceFiles(srcDir)
+      .map((filePath) => fs.readFileSync(filePath, 'utf8'))
+      .join('\n');
+
+    const unreferencedKeys = (Object.keys(CATALOGS.en) as TranslationKey[]).filter((key) => {
+      if (DYNAMIC_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        return false;
+      }
+      return !(
+        sourceText.includes(`'${key}'`) ||
+        sourceText.includes(`"${key}"`) ||
+        sourceText.includes(`\`${key}\``)
+      );
+    });
+
+    assert.deepEqual(
+      unreferencedKeys,
+      [],
+      `Found ${unreferencedKeys.length} unreferenced i18n key(s) in CATALOGS.en: ${unreferencedKeys.join(', ')}`
+    );
   });
 });

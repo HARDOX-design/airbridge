@@ -18,12 +18,3 @@ export interface LocaleMetadata {
   englishName: string;
   dir: TextDirection;
 }
-
-export interface PluralForms {
-  zero?: string;
-  one: string;
-  two?: string;
-  few?: string;
-  many?: string;
-  other: string;
-}
