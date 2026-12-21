@@ -402,6 +402,8 @@ function ColocatedLiveRegionsHarness() {
   }
 
   if (flow === 'office-security-settings') {
+    const httpsPortParam = params.get('httpsPort');
+    const resolvedHttpsPort = httpsPortParam === 'null' ? null : 5443;
     return React.createElement(
       'main',
       { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -415,7 +417,7 @@ function ColocatedLiveRegionsHarness() {
         serverInfo: {
           isHost: true,
           port: 5050,
-          httpsPort: 5443,
+          httpsPort: resolvedHttpsPort,
           downloadsDir: '/tmp/airbridge-vault',
           allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
         },
@@ -1359,6 +1361,223 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
   }
 }
 
+async function testOfficeSecurityNetworkSettingsStates(browser, baseUrl) {
+  console.log('Testing OfficeSecuritySettingsModal network defaults, load guards, retry, and adapter refresh...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    await page.route('**/api/office/security-audit**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ events: [] }),
+      });
+    });
+
+    let getCount = 0;
+    let releaseInitialGet;
+    const initialGetGate = new Promise((resolve) => {
+      releaseInitialGet = resolve;
+    });
+
+    await page.route('**/api/network-settings', async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Unexpected POST' }) });
+        return;
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        // Hold first GET open to verify pending load guards, then fail with 500
+        await initialGetGate;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Database unavailable' }),
+        });
+        return;
+      }
+      if (getCount === 2) {
+        // Retry succeeds with persisted host settings (HTTPS disabled)
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            networkSettings: {
+              httpPort: 5050,
+              httpsEnabled: false,
+              httpsPort: 5443,
+              interfaceFilterMode: 'blocklist',
+              interfacePatterns: ['docker0'],
+            },
+            activeRuntime: {
+              httpPort: 5050,
+              httpsEnabled: false,
+              httpsPort: null,
+            },
+            restartRequired: false,
+            preview: {
+              allIps: [
+                { address: '192.168.1.42', interface: 'en0', isWifi: true },
+                { address: '172.17.0.1', interface: 'docker0', isWifi: false },
+              ],
+            },
+          }),
+        });
+        return;
+      }
+      // Adapters-only refresh returns updated adapter list alongside older persisted settings
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          networkSettings: {
+            httpPort: 5050,
+            httpsEnabled: false,
+            httpsPort: 5443,
+            interfaceFilterMode: 'blocklist',
+            interfacePatterns: ['docker0'],
+          },
+          activeRuntime: {
+            httpPort: 5050,
+            httpsEnabled: false,
+            httpsPort: null,
+          },
+          restartRequired: false,
+          preview: {
+            allIps: [
+              { address: '192.168.1.42', interface: 'en0', isWifi: true },
+              { address: '10.0.0.88', interface: 'en1', isWifi: false },
+            ],
+          },
+        }),
+      });
+    });
+
+    // 1. Mount with serverInfo.httpsPort === null while GET /api/network-settings is pending
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=office-security-settings&httpsPort=null`);
+    await page.getByRole('dialog').waitFor({ state: 'visible' });
+    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+
+    const restartSelector = '[data-testid="network-restart-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const netErrorSelector = '[data-testid="network-settings-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+
+    // No false restart banner when serverInfo.httpsPort is null
+    assert.equal(((await page.locator(restartSelector).textContent()) || '').trim(), '');
+    assert.ok(((await page.locator(restartSelector).getAttribute('class')) || '').includes('sr-only'));
+
+    const httpPortInput = page.locator('#airbridge-http-port');
+    const httpsSwitch = page.getByRole('switch', { name: 'Toggle HTTPS Encryption' });
+    const httpsPortInput = page.locator('#airbridge-https-port');
+    const offModeBtn = page.getByRole('button', { name: 'Off', exact: true });
+    const allowlistBtn = page.getByRole('button', { name: 'Allowlist', exact: true });
+    const blocklistBtn = page.getByRole('button', { name: 'Blocklist', exact: true });
+    const patternInput = page.getByLabel('Add IP pattern or adapter');
+    const addBtn = page.getByRole('button', { name: 'Add', exact: true });
+    const saveBtn = page.getByRole('button', { name: 'Save Network Settings', exact: true });
+    const refreshBtn = page.getByRole('button', { name: 'Refresh', exact: true });
+
+    // 2. Verify HTTPS defaults to off and all inputs + Save stay disabled while GET is pending
+    assert.equal(await httpsSwitch.getAttribute('aria-checked'), 'false');
+    assert.equal(await httpPortInput.isDisabled(), true);
+    assert.equal(await httpsSwitch.isDisabled(), true);
+    assert.equal(await httpsPortInput.isDisabled(), true);
+    assert.equal(await offModeBtn.isDisabled(), true);
+    assert.equal(await allowlistBtn.isDisabled(), true);
+    assert.equal(await blocklistBtn.isDisabled(), true);
+    assert.equal(await patternInput.isDisabled(), true);
+    assert.equal(await addBtn.isDisabled(), true);
+    assert.equal(await saveBtn.isDisabled(), true);
+    assert.equal(await refreshBtn.isDisabled(), true);
+
+    // 3. Release initial GET as 500 error -> error + Retry shown, inputs + Save stay disabled
+    releaseInitialGet();
+    const loadErrText = await waitForStatusText(page, netErrorSelector, 'Database unavailable');
+    assert.match(loadErrText, /Database unavailable/);
+    const retryBtn = page.locator(netErrorSelector).getByRole('button', { name: 'Retry', exact: true });
+    await retryBtn.waitFor({ state: 'visible' });
+    assert.equal(await httpPortInput.isDisabled(), true);
+    assert.equal(await httpsSwitch.isDisabled(), true);
+    assert.equal(await saveBtn.isDisabled(), true);
+    assert.equal(await refreshBtn.isDisabled(), false);
+
+    await runAxeAudit(page, 'OfficeSecuritySettingsModal (network load error + retry)');
+
+    // Click Retry -> succeeds with persisted settings and enables inputs
+    await retryBtn.click();
+    await page.locator('button[aria-label="Remove docker0"]').waitFor({ state: 'visible' });
+    assert.equal(((await page.locator(netErrorSelector).textContent()) || '').trim(), '');
+    assert.equal(((await page.locator(restartSelector).textContent()) || '').trim(), '');
+    assert.equal(await httpPortInput.isDisabled(), false);
+    assert.equal(await httpsSwitch.isDisabled(), false);
+    assert.equal(await saveBtn.isDisabled(), false);
+    assert.equal(await blocklistBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(await httpsSwitch.getAttribute('aria-checked'), 'false');
+
+    // 4. Edit unsaved drafts, then Refresh adapters -> new adapter appears without resetting drafts
+    await httpPortInput.fill('5080');
+    await httpsSwitch.click();
+    await patternInput.fill('utun*');
+    await addBtn.click();
+    await page.locator('button[aria-label="Remove utun*"]').waitFor({ state: 'visible' });
+
+    await refreshBtn.click();
+    await page.locator('text=en1 · 10.0.0.88').waitFor({ state: 'visible' });
+    assert.equal(await httpPortInput.inputValue(), '5080');
+    assert.equal(await httpsSwitch.getAttribute('aria-checked'), 'true');
+    assert.equal(await blocklistBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('button[aria-label="Remove utun*"]').count(), 1);
+    assert.equal(await page.locator('button[aria-label="Remove docker0"]').count(), 1);
+    assert.equal(getCount, 3);
+
+    await runAxeAudit(page, 'OfficeSecuritySettingsModal (network adapters refreshed)');
+
+    // 5. Verify Refresh after initial load failure triggers full recovery load
+    const recoveryPage = await context.newPage();
+    await recoveryPage.route('**/api/office/security-audit**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ events: [] }) });
+    });
+    let recoveryGets = 0;
+    await recoveryPage.route('**/api/network-settings', async (route) => {
+      recoveryGets += 1;
+      if (recoveryGets === 1) {
+        await route.abort('failed');
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          networkSettings: {
+            httpPort: 5099,
+            httpsEnabled: false,
+            httpsPort: 5443,
+            interfaceFilterMode: 'allowlist',
+            interfacePatterns: ['en0'],
+          },
+          activeRuntime: { httpPort: 5050, httpsEnabled: false, httpsPort: null },
+          restartRequired: true,
+          preview: { allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }] },
+        }),
+      });
+    });
+    await recoveryPage.goto(`${baseUrl}/colocated-live-regions.html?flow=office-security-settings&httpsPort=null`);
+    await recoveryPage.getByRole('dialog').waitFor({ state: 'visible' });
+    await recoveryPage.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    await waitForStatusText(recoveryPage, netErrorSelector, 'Failed to load network settings');
+    assert.equal(await recoveryPage.getByRole('button', { name: 'Save Network Settings', exact: true }).isDisabled(), true);
+
+    await recoveryPage.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await recoveryPage.locator('button[aria-label="Remove en0"]').waitFor({ state: 'visible' });
+    assert.equal(await recoveryPage.locator('#airbridge-http-port').inputValue(), '5099');
+    assert.equal(await recoveryPage.getByRole('button', { name: 'Save Network Settings', exact: true }).isDisabled(), false);
+
+    console.log('  [PASS] OfficeSecuritySettingsModal (network defaults, load guards, retry, refresh)');
+  } finally {
+    await context.close();
+  }
+}
+
 async function testStagingQueueCard(browser, baseUrl) {
   console.log('Testing StagingQueueCard (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
@@ -1532,6 +1751,7 @@ async function main() {
     await testFolderBrowser(browser, baseUrl);
     await testExtensionHostGate(browser, baseUrl);
     await testOfficeSecuritySettingsModal(browser, baseUrl);
+    await testOfficeSecurityNetworkSettingsStates(browser, baseUrl);
     await testStagingQueueCard(browser, baseUrl);
     await testTransferTray(browser, baseUrl);
   } finally {
@@ -1539,7 +1759,7 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 11 colocated live region and error binding flows passed.');
+  console.log('\nAll 12 colocated live region and error binding flows passed.');
 }
 
 main().catch((err) => {

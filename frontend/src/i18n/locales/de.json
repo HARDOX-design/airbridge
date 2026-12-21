@@ -516,6 +516,8 @@
   "networkSettings.restartRequired": "Neustart erforderlich",
   "networkSettings.saveButton": "Netzwerkeinstellungen speichern",
   "networkSettings.invalidPatternHint": "Ungültiges Muster. Verwende IP-Platzhalter (z. B. 172.17.*) oder Adapternamen (z. B. docker0).",
+  "networkSettings.loadError": "Netzwerkeinstellungen konnten nicht geladen werden",
+  "networkSettings.loadFailed": "Laden der Netzwerkeinstellungen fehlgeschlagen",
   "networkSettings.saveError": "Netzwerkeinstellungen konnten nicht gespeichert werden",
   "networkSettings.savedRestartRequired": "Netzwerkeinstellungen gespeichert. Starte AirBridge neu, um Port-Änderungen anzuwenden.",
   "networkSettings.saved": "Netzwerkeinstellungen gespeichert",

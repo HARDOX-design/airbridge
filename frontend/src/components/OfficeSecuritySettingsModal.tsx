@@ -1,5 +1,5 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useCallback, useId, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
@@ -80,7 +80,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   // Host Settings tab state (Security & Room vs Network & Interfaces)
   const [activeHostTab, setActiveHostTab] = useState<HostSettingsTabId>('security');
   const [netHttpPort, setNetHttpPort] = useState<string>(String(serverInfo?.port || 5050));
-  const [netHttpsEnabled, setNetHttpsEnabled] = useState<boolean>(serverInfo?.httpsPort !== null && serverInfo?.httpsPort !== undefined ? true : true);
+  const [netHttpsEnabled, setNetHttpsEnabled] = useState<boolean>(
+    Boolean(typeof serverInfo?.httpsPort === 'number' ? serverInfo.httpsPort : null)
+  );
   const [netHttpsPort, setNetHttpsPort] = useState<string>(String(serverInfo?.httpsPort || 5443));
   const [netFilterMode, setNetFilterMode] = useState<InterfaceFilterMode>('none');
   const [netPatterns, setNetPatterns] = useState<string[]>([]);
@@ -99,8 +101,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     Array.isArray(serverInfo?.allIps) ? serverInfo.allIps : []
   ));
   const [netError, setNetError] = useState<string>('');
+  const [netLoadFailed, setNetLoadFailed] = useState<boolean>(false);
   const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
   const [loadingNetwork, setLoadingNetwork] = useState<boolean>(false);
+  const [refreshingAdapters, setRefreshingAdapters] = useState<boolean>(false);
+  const networkAbortRef = useRef<AbortController | null>(null);
+  const networkRequestIdRef = useRef<number>(0);
 
   const isHost = Boolean(serverInfo?.isHost);
   const effectiveHostTab: HostSettingsTabId = isHost ? activeHostTab : 'security';
@@ -164,6 +170,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setPrevShouldLoadAudit(shouldLoadAudit);
     if (shouldLoadAudit) {
       setLoadingAudit(true);
+      setLoadingNetwork(true);
+      setNetLoadFailed(false);
+      setNetError('');
+      setRefreshingAdapters(false);
+    } else {
+      setLoadingNetwork(false);
+      setRefreshingAdapters(false);
     }
   }
 
@@ -193,18 +206,37 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     };
   }, [shouldLoadAudit]);
 
-  // Fetch persisted network settings & live adapter list for host users when modal opens
-  useEffect(() => {
-    if (!shouldLoadAudit) return;
-    let cancelled = false;
+  const executeNetworkSettingsFetch = useCallback(async (adaptersOnly: boolean) => {
+    if (!isHost) return;
+    networkAbortRef.current?.abort();
     const controller = new AbortController();
-    fetch(buildServerUrl('/api/network-settings'), {
-      headers: getAuthHeaders(),
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json().catch(() => null) : null))
-      .then((data) => {
-        if (cancelled || !data) return;
+    networkAbortRef.current = controller;
+    const requestId = ++networkRequestIdRef.current;
+
+    try {
+      const res = await fetch(buildServerUrl('/api/network-settings'), {
+        headers: getAuthHeaders(),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || networkRequestIdRef.current !== requestId) return;
+
+      const data = await res.json().catch(() => null);
+      if (controller.signal.aborted || networkRequestIdRef.current !== requestId) return;
+
+      if (!res.ok) {
+        if (!adaptersOnly) setNetLoadFailed(true);
+        const serverError = data && typeof data === 'object' && typeof data.error === 'string' ? data.error : '';
+        setNetError(serverError || t('networkSettings.loadError'));
+        return;
+      }
+
+      if (!data || typeof data !== 'object') {
+        if (!adaptersOnly) setNetLoadFailed(true);
+        setNetError(t('networkSettings.loadError'));
+        return;
+      }
+
+      if (!adaptersOnly) {
         const ns = data.networkSettings;
         if (ns && typeof ns === 'object') {
           if (typeof ns.httpPort === 'number') setNetHttpPort(String(ns.httpPort));
@@ -217,31 +249,76 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             setNetPatterns(ns.interfacePatterns.filter((p: unknown): p is string => typeof p === 'string'));
           }
         }
-        if (data.activeRuntime && typeof data.activeRuntime === 'object') {
-          setNetActiveRuntime({
-            httpPort: Number(data.activeRuntime.httpPort) || 5050,
-            httpsPort: typeof data.activeRuntime.httpsPort === 'number' ? data.activeRuntime.httpsPort : null,
-            httpsEnabled: Boolean(data.activeRuntime.httpsEnabled),
-          });
-        }
         if (typeof data.restartRequired === 'boolean') {
           setNetSavedRestartRequired(data.restartRequired);
         }
-        if (Array.isArray(data.preview?.allIps)) {
-          setNetAdapters(data.preview.allIps);
+        setNetLoadFailed(false);
+        setNetError('');
+      }
+
+      if (data.activeRuntime && typeof data.activeRuntime === 'object') {
+        setNetActiveRuntime({
+          httpPort: Number(data.activeRuntime.httpPort) || 5050,
+          httpsPort: typeof data.activeRuntime.httpsPort === 'number' ? data.activeRuntime.httpsPort : null,
+          httpsEnabled: Boolean(data.activeRuntime.httpsEnabled),
+        });
+      }
+      if (Array.isArray(data.preview?.allIps)) {
+        setNetAdapters(data.preview.allIps);
+      }
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        networkRequestIdRef.current !== requestId
+      ) {
+        return;
+      }
+      if (!adaptersOnly) setNetLoadFailed(true);
+      setNetError(t('networkSettings.loadFailed'));
+    } finally {
+      if (networkRequestIdRef.current === requestId) {
+        if (networkAbortRef.current === controller) {
+          networkAbortRef.current = null;
         }
-      })
-      .catch(() => {
-        // Fallback to serverInfo values when offline or unavailable
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingNetwork(false);
-      });
+        if (adaptersOnly) {
+          setRefreshingAdapters(false);
+        } else {
+          setLoadingNetwork(false);
+        }
+      }
+    }
+  }, [isHost, t]);
+
+  const fetchNetworkSettings = useCallback(async (options?: { adaptersOnly?: boolean }) => {
+    if (!isHost) return;
+    const adaptersOnly = Boolean(options?.adaptersOnly);
+    if (adaptersOnly) {
+      setRefreshingAdapters(true);
+    } else {
+      setLoadingNetwork(true);
+      setNetLoadFailed(false);
+      setNetError('');
+    }
+    await executeNetworkSettingsFetch(adaptersOnly);
+  }, [executeNetworkSettingsFetch, isHost]);
+
+  // Fetch persisted network settings & live adapter list for host users when modal opens
+  useEffect(() => {
+    if (!shouldLoadAudit) return;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void executeNetworkSettingsFetch(false);
+      }
+    });
     return () => {
       cancelled = true;
-      controller.abort();
+      networkRequestIdRef.current += 1;
+      networkAbortRef.current?.abort();
+      networkAbortRef.current = null;
     };
-  }, [shouldLoadAudit]);
+  }, [shouldLoadAudit, executeNetworkSettingsFetch]);
 
   const serverAllIps = serverInfo?.allIps;
   const effectiveAdapters = useMemo<NetworkAdapterEntry[]>(() => {
@@ -272,7 +349,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   const showRestartBanner = netSavedRestartRequired || draftDiffersFromRuntime;
 
+  const networkInputsDisabled = loadingNetwork || netLoadFailed;
+
   const handleAddPattern = () => {
+    if (networkInputsDisabled) return;
     const trimmed = netPatternInput.trim();
     if (!trimmed) return;
     if (!isValidInterfacePattern(trimmed)) {
@@ -291,12 +371,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const handleRemovePattern = (patternToRemove: string) => {
+    if (networkInputsDisabled) return;
     setNetPatterns((prev) => prev.filter((p) => p !== patternToRemove));
     if (netError) setNetError('');
   };
 
   const handleSaveNetworkSettings = async () => {
-    if (isSavingNetwork) return;
+    if (isSavingNetwork || loadingNetwork || netLoadFailed) return;
     let patternsToSave = netPatterns;
     const pendingInput = netPatternInput.trim();
     if (pendingInput) {
@@ -611,8 +692,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   setNetHttpPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5));
                   if (netError) setNetError('');
                 }}
-                disabled={loadingNetwork}
-                className="bento-input w-24 px-3 py-1.5 text-sm font-mono text-end"
+                disabled={networkInputsDisabled}
+                className="bento-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
               />
             </div>
 
@@ -629,11 +710,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   role="switch"
                   aria-checked={netHttpsEnabled}
                   aria-label={t('networkSettings.toggleHttps')}
+                  disabled={networkInputsDisabled}
                   onClick={() => {
                     setNetHttpsEnabled((prev) => !prev);
                     if (netError) setNetError('');
                   }}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 disabled:cursor-not-allowed ${
                     netHttpsEnabled ? 'bg-emerald-500' : 'bg-black/20 dark:bg-zinc-700'
                   }`}
                 >
@@ -666,7 +748,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     setNetHttpsPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5));
                     if (netError) setNetError('');
                   }}
-                  disabled={!netHttpsEnabled || loadingNetwork}
+                  disabled={!netHttpsEnabled || networkInputsDisabled}
                   className="bento-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
                 />
               </div>
@@ -698,11 +780,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     key={mode.id}
                     type="button"
                     aria-pressed={active}
+                    disabled={networkInputsDisabled}
                     onClick={() => {
                       setNetFilterMode(mode.id);
                       if (netError) setNetError('');
                     }}
-                    className={`py-1.5 px-2 rounded-lg text-xs transition-colors cursor-pointer ${
+                    className={`py-1.5 px-2 rounded-lg text-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                       active
                         ? 'bg-[#111827] text-white dark:bg-white dark:text-zinc-950 font-semibold shadow-sm'
                         : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
@@ -730,13 +813,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     handleAddPattern();
                   }
                 }}
+                disabled={networkInputsDisabled}
                 placeholder={t('networkSettings.patternPlaceholder')}
-                className="bento-input flex-1 px-3 py-1.5 text-xs"
+                className="bento-input flex-1 px-3 py-1.5 text-xs disabled:opacity-50"
               />
               <button
                 type="button"
                 onClick={handleAddPattern}
-                disabled={!netPatternInput.trim()}
+                disabled={networkInputsDisabled || !netPatternInput.trim()}
                 className="bento-btn-secondary px-3 py-2 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
               >
                 {t('networkSettings.addPattern')}
@@ -754,9 +838,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     <span dir="ltr" className="truncate">{pattern}</span>
                     <button
                       type="button"
+                      disabled={networkInputsDisabled}
                       onClick={() => handleRemovePattern(pattern)}
                       aria-label={t('networkSettings.removePattern', { pattern })}
-                      className="ab-target-min -my-0.5 -me-0.5 rounded-full shrink-0 text-[#475569] hover:text-[#0F1115] hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
+                      className="ab-target-min -my-0.5 -me-0.5 rounded-full shrink-0 text-[#475569] hover:text-[#0F1115] hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -767,9 +852,20 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
             {/* Live Adapter Preview */}
             <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
-                {t('networkSettings.livePreview')}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+                  {t('networkSettings.livePreview')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void fetchNetworkSettings({ adaptersOnly: !netLoadFailed })}
+                  disabled={loadingNetwork || refreshingAdapters}
+                  className="min-h-[24px] px-1.5 text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${refreshingAdapters || loadingNetwork ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>{t('common.refresh')}</span>
+                </button>
+              </div>
 
               <LiveStatusRegion
                 politeness="polite"
@@ -859,9 +955,21 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             data-testid="network-settings-error"
           >
             {netError && (
-              <p className="text-xs font-medium text-red-600 dark:text-red-400 px-1">
-                {netError}
-              </p>
+              <div className="flex items-center justify-between gap-2 px-1">
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {netError}
+                </p>
+                {netLoadFailed && (
+                  <button
+                    type="button"
+                    onClick={() => void fetchNetworkSettings()}
+                    disabled={loadingNetwork}
+                    className="min-h-[24px] px-2 py-0.5 rounded-lg text-xs font-semibold text-[#0071E3] dark:text-[#38BDF8] hover:underline shrink-0 disabled:opacity-50 cursor-pointer"
+                  >
+                    {t('common.retry')}
+                  </button>
+                )}
+              </div>
             )}
           </LiveStatusRegion>
 
@@ -870,7 +978,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             <button
               type="button"
               onClick={handleSaveNetworkSettings}
-              disabled={isSavingNetwork}
+              disabled={isSavingNetwork || networkInputsDisabled}
               className="apple-press px-5 py-2.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
             >
               {isSavingNetwork ? t('officeSecurity.saving') : t('networkSettings.saveButton')}

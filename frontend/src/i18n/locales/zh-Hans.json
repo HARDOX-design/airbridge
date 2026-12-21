@@ -516,6 +516,8 @@
   "networkSettings.restartRequired": "需要重启",
   "networkSettings.saveButton": "保存网络设置",
   "networkSettings.invalidPatternHint": "规则无效。请使用 IP 通配符（如 172.17.*）或适配器名称（如 docker0）。",
+  "networkSettings.loadError": "无法加载网络设置",
+  "networkSettings.loadFailed": "加载网络设置失败",
   "networkSettings.saveError": "无法保存网络设置",
   "networkSettings.savedRestartRequired": "网络设置已保存。请重启 AirBridge 以应用端口更改。",
   "networkSettings.saved": "网络设置已保存",

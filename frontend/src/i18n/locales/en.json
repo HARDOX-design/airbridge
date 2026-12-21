@@ -516,6 +516,8 @@
   "networkSettings.restartRequired": "Restart required",
   "networkSettings.saveButton": "Save Network Settings",
   "networkSettings.invalidPatternHint": "Invalid pattern. Use IP wildcards (e.g. 172.17.*) or adapter names (e.g. docker0).",
+  "networkSettings.loadError": "Could not load network settings",
+  "networkSettings.loadFailed": "Failed to load network settings",
   "networkSettings.saveError": "Could not save network settings",
   "networkSettings.savedRestartRequired": "Network settings saved. Restart AirBridge to apply port changes.",
   "networkSettings.saved": "Network settings saved",

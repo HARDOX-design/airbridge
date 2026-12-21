@@ -516,6 +516,8 @@
   "networkSettings.restartRequired": "पुनरारंभ आवश्यक",
   "networkSettings.saveButton": "नेटवर्क सेटिंग्स सहेजें",
   "networkSettings.invalidPatternHint": "अमान्य पैटर्न। IP वाइल्डकार्ड (जैसे 172.17.*) या एडेप्टर नाम (जैसे docker0) का उपयोग करें।",
+  "networkSettings.loadError": "नेटवर्क सेटिंग्स लोड नहीं की जा सकीं",
+  "networkSettings.loadFailed": "नेटवर्क सेटिंग्स लोड करने में विफल",
   "networkSettings.saveError": "नेटवर्क सेटिंग्स सहेजी नहीं जा सकीं",
   "networkSettings.savedRestartRequired": "नेटवर्क सेटिंग्स सहेजी गईं। पोर्ट परिवर्तन लागू करने के लिए AirBridge को पुनरारंभ करें।",
   "networkSettings.saved": "नेटवर्क सेटिंग्स सहेजी गईं",

@@ -516,6 +516,8 @@
   "networkSettings.restartRequired": "يلزم إعادة التشغيل",
   "networkSettings.saveButton": "حفظ إعدادات الشبكة",
   "networkSettings.invalidPatternHint": "نمط غير صالح. استخدم أحرف البدل لعنوان IP (مثل 172.17.*) أو أسماء المحولات (مثل docker0).",
+  "networkSettings.loadError": "تعذر تحميل إعدادات الشبكة",
+  "networkSettings.loadFailed": "فشل تحميل إعدادات الشبكة",
   "networkSettings.saveError": "تعذر حفظ إعدادات الشبكة",
   "networkSettings.savedRestartRequired": "تم حفظ إعدادات الشبكة. أعد تشغيل AirBridge لتطبيق تغييرات المنافذ.",
   "networkSettings.saved": "تم حفظ إعدادات الشبكة",
