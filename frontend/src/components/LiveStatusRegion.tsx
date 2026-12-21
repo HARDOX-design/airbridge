@@ -1,0 +1,45 @@
+import React from 'react';
+
+export type LiveStatusPoliteness = 'polite' | 'assertive';
+
+export interface LiveStatusRegionProps {
+  /** 'polite' renders role="status" aria-live="polite"; 'assertive' renders role="alert" aria-live="assertive". */
+  politeness?: LiveStatusPoliteness;
+  /** Whether a message is currently active. Defaults to whether children are present. */
+  active?: boolean;
+  /** Keep the live region visually hidden (sr-only) even when active. */
+  visuallyHidden?: boolean;
+  /** Optional className applied to the persistent outer live-region container. */
+  className?: string;
+  id?: string;
+  'data-testid'?: string;
+  children?: React.ReactNode;
+}
+
+export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
+  politeness = 'polite',
+  active,
+  visuallyHidden = false,
+  className,
+  id,
+  'data-testid': dataTestId,
+  children,
+}) => {
+  const isActive =
+    active ?? (children !== null && children !== undefined && children !== false && children !== '');
+  const isHidden = visuallyHidden || !isActive;
+  const resolvedClassName = [isHidden ? 'sr-only' : '', className || ''].filter(Boolean).join(' ') || undefined;
+
+  return (
+    <div
+      id={id}
+      role={politeness === 'assertive' ? 'alert' : 'status'}
+      aria-live={politeness}
+      aria-atomic="true"
+      className={resolvedClassName}
+      data-testid={dataTestId}
+    >
+      {isActive ? children : null}
+    </div>
+  );
+};

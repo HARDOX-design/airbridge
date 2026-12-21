@@ -33,6 +33,39 @@ import { isMobileDevice } from '../utils/download';
 import { formatByteCount, formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { createAutoClearTimerController, type AutoClearTimerController } from '../utils/autoClearTransfers';
+import { LiveStatusRegion } from './LiveStatusRegion';
+
+type PauseSnapshot = Record<
+  string,
+  { status: TransferJob['status']; pausedReason?: TransferJob['pausedReason'] }
+>;
+
+function buildPauseSnapshot(jobs: TransferJob[]): PauseSnapshot {
+  const snapshot: PauseSnapshot = {};
+  for (const job of jobs) {
+    snapshot[job.id] = { status: job.status, pausedReason: job.pausedReason };
+  }
+  return snapshot;
+}
+
+function getPauseTransitionAnnouncement(prev: PauseSnapshot, jobs: TransferJob[]): string | null {
+  const announcements: string[] = [];
+  for (const job of jobs) {
+    if (job.status !== 'paused') continue;
+    const previous = prev[job.id];
+    const enteredPaused = !previous || previous.status !== 'paused';
+    const enteredOfflinePause =
+      previous?.status === 'paused' &&
+      previous.pausedReason !== 'offline' &&
+      job.pausedReason === 'offline';
+    if (enteredPaused || enteredOfflinePause) {
+      announcements.push(
+        job.pausedReason === 'offline' ? `${job.label} paused (offline)` : `${job.label} paused`
+      );
+    }
+  }
+  return announcements.length > 0 ? announcements.join('. ') : null;
+}
 
 function getStatusBadge(
   job: TransferJob,
@@ -125,11 +158,30 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
+  const [prevPauseSnapshot, setPrevPauseSnapshot] = useState<PauseSnapshot>(() => buildPauseSnapshot(jobs));
+  const [pauseAnnouncement, setPauseAnnouncement] = useState('');
   const autoClearRef = useRef<AutoClearTimerController | null>(null);
   const dismissTransferRef = useRef(dismissTransfer);
   useEffect(() => {
     dismissTransferRef.current = dismissTransfer;
   }, [dismissTransfer]);
+
+  const pauseSnapshotChanged =
+    Object.keys(prevPauseSnapshot).length !== jobs.length ||
+    jobs.some((job) => {
+      const prev = prevPauseSnapshot[job.id];
+      return !prev || prev.status !== job.status || prev.pausedReason !== job.pausedReason;
+    });
+
+  if (pauseSnapshotChanged) {
+    const nextAnnouncement = getPauseTransitionAnnouncement(prevPauseSnapshot, jobs);
+    setPrevPauseSnapshot(buildPauseSnapshot(jobs));
+    if (nextAnnouncement) {
+      setPauseAnnouncement(nextAnnouncement);
+    } else if (pauseAnnouncement && jobs.every((job) => job.status !== 'paused')) {
+      setPauseAnnouncement('');
+    }
+  }
 
   useEffect(() => {
     const controller = createAutoClearTimerController((jobId) => {
@@ -198,6 +250,13 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
       data-testid="transfer-tray"
       className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:end-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
     >
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        data-testid="transfer-tray-pause-status"
+      >
+        {pauseAnnouncement}
+      </LiveStatusRegion>
       <div
         className="rounded-2xl shadow-2xl overflow-hidden backdrop-blur-xl transition-colors"
         style={{

@@ -27,6 +27,7 @@ import {
 } from '../utils/stagingQueue';
 import { M3PhotosIcon } from './M3Icons';
 import { useTranslation } from '../i18n';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { PassphraseInput } from './PassphraseInput';
 
 const EXPANDED_GROUP_PAGE_SIZE = 50;
@@ -510,39 +511,43 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
       )}
 
       {/* Inline Storage Capacity Warning / Overflow Alert */}
-      {capacity.isOverCapacity && formattedShortfall && (
-        <div
-          role="alert"
-          className="mb-4 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30"
-          data-testid="staging-capacity-alert"
-        >
-          <AlertTriangle
-            className="w-4 h-4 shrink-0"
-            style={{ color: 'var(--status-danger-text)' }}
-            aria-hidden="true"
-          />
-          <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-danger-text)' }}>
-            Not enough space on host. Remove {formattedShortfall} or free disk space before sending.
-          </p>
-        </div>
-      )}
+      <LiveStatusRegion
+        politeness="assertive"
+        active={Boolean(capacity.isOverCapacity && formattedShortfall)}
+        data-testid="staging-capacity-alert"
+      >
+        {capacity.isOverCapacity && formattedShortfall && (
+          <div className="mb-4 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30">
+            <AlertTriangle
+              className="w-4 h-4 shrink-0"
+              style={{ color: 'var(--status-danger-text)' }}
+              aria-hidden="true"
+            />
+            <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-danger-text)' }}>
+              Not enough space on host. Remove {formattedShortfall} or free disk space before sending.
+            </p>
+          </div>
+        )}
+      </LiveStatusRegion>
 
-      {capacity.isNearCapacity && formattedRemaining && (
-        <div
-          role="status"
-          className="mb-4 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30"
-          data-testid="staging-capacity-warning"
-        >
-          <AlertTriangle
-            className="w-4 h-4 shrink-0"
-            style={{ color: 'var(--status-warning-text)' }}
-            aria-hidden="true"
-          />
-          <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-warning-text)' }}>
-            Host storage is nearly full ({Math.round(capacity.percentUsed)}% of available space). {formattedRemaining} will remain after this transfer.
-          </p>
-        </div>
-      )}
+      <LiveStatusRegion
+        politeness="polite"
+        active={Boolean(capacity.isNearCapacity && formattedRemaining)}
+        data-testid="staging-capacity-warning"
+      >
+        {capacity.isNearCapacity && formattedRemaining && (
+          <div className="mb-4 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30">
+            <AlertTriangle
+              className="w-4 h-4 shrink-0"
+              style={{ color: 'var(--status-warning-text)' }}
+              aria-hidden="true"
+            />
+            <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-warning-text)' }}>
+              Host storage is nearly full ({Math.round(capacity.percentUsed)}% of available space). {formattedRemaining} will remain after this transfer.
+            </p>
+          </div>
+        )}
+      </LiveStatusRegion>
 
       {/* Staging Footer Row */}
       <div

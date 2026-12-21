@@ -8,6 +8,7 @@ import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
 import type { RoomSettings } from '../hooks/useWebSocket';
 import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
@@ -759,15 +760,18 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 Live Preview
               </p>
 
-              {adapterPreview.allIgnored && (
-                <div
-                  role="status"
-                  className="p-2.5 rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/30 text-[#92400E] dark:text-amber-300 text-[11px] leading-relaxed"
-                >
-                  All detected adapters are excluded by this filter. AirBridge will fall back to{' '}
-                  <span className="font-mono font-semibold">{adapterPreview.primaryIp}</span>.
-                </div>
-              )}
+              <LiveStatusRegion
+                politeness="polite"
+                active={adapterPreview.allIgnored}
+                data-testid="network-all-ignored-status"
+              >
+                {adapterPreview.allIgnored && (
+                  <div className="p-2.5 rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/30 text-[#92400E] dark:text-amber-300 text-[11px] leading-relaxed">
+                    All detected adapters are excluded by this filter. AirBridge will fall back to{' '}
+                    <span className="font-mono font-semibold">{adapterPreview.primaryIp}</span>.
+                  </div>
+                )}
+              </LiveStatusRegion>
 
               {adapterPreview.adapters.length === 0 ? (
                 <p className="text-xs font-mono text-[#64748B] dark:text-zinc-400">
@@ -806,38 +810,47 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           </section>
 
           {/* Restart Required Notice Card */}
-          {showRestartBanner && (
-            <section
-              role="status"
-              className="bg-[#FFFBEB] dark:bg-amber-950/25 border border-[#F59E0B]/35 dark:border-amber-500/25 rounded-2xl p-3.5"
-            >
-              <div className="flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  <h4 className="text-xs font-semibold text-[#92400E] dark:text-amber-400">
-                    Restart required
-                  </h4>
-                  <p className="text-xs text-[#92400E] dark:text-amber-200/90 mt-1 leading-relaxed">
-                    {formatRestartSummary(
-                      {
-                        httpPort: Number.isInteger(parsedPendingHttp) ? parsedPendingHttp : (netActiveRuntime?.httpPort || 5050),
-                        httpsEnabled: netHttpsEnabled,
-                        httpsPort: Number.isInteger(parsedPendingHttps) ? parsedPendingHttps : (netActiveRuntime?.httpsPort || 5443),
-                      },
-                      netActiveRuntime,
-                      adapterPreview.primaryIp
-                    )}
-                  </p>
+          <LiveStatusRegion
+            politeness="polite"
+            active={showRestartBanner}
+            data-testid="network-restart-status"
+          >
+            {showRestartBanner && (
+              <section className="bg-[#FFFBEB] dark:bg-amber-950/25 border border-[#F59E0B]/35 dark:border-amber-500/25 rounded-2xl p-3.5">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <h4 className="text-xs font-semibold text-[#92400E] dark:text-amber-400">
+                      Restart required
+                    </h4>
+                    <p className="text-xs text-[#92400E] dark:text-amber-200/90 mt-1 leading-relaxed">
+                      {formatRestartSummary(
+                        {
+                          httpPort: Number.isInteger(parsedPendingHttp) ? parsedPendingHttp : (netActiveRuntime?.httpPort || 5050),
+                          httpsEnabled: netHttpsEnabled,
+                          httpsPort: Number.isInteger(parsedPendingHttps) ? parsedPendingHttps : (netActiveRuntime?.httpsPort || 5443),
+                        },
+                        netActiveRuntime,
+                        adapterPreview.primaryIp
+                      )}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            </section>
-          )}
+              </section>
+            )}
+          </LiveStatusRegion>
 
-          {netError && (
-            <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400 px-1">
-              {netError}
-            </p>
-          )}
+          <LiveStatusRegion
+            politeness="assertive"
+            active={Boolean(netError)}
+            data-testid="network-settings-error"
+          >
+            {netError && (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400 px-1">
+                {netError}
+              </p>
+            )}
+          </LiveStatusRegion>
 
           {/* Modal Footer */}
           <div className="flex items-center justify-end pt-1">
@@ -904,11 +917,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         {isSavingDefaultFolder ? t('officeSecurity.saving') : t('common.save')}
                       </button>
                     </div>
-                    {defaultFolderError && (
-                      <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
-                        {defaultFolderError}
-                      </p>
-                    )}
+                    <LiveStatusRegion
+                      politeness="assertive"
+                      active={Boolean(defaultFolderError)}
+                      data-testid="default-folder-error"
+                    >
+                      {defaultFolderError && (
+                        <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                          {defaultFolderError}
+                        </p>
+                      )}
+                    </LiveStatusRegion>
                   </form>
                 )}
 
