@@ -10,7 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { Transform } = require('stream');
-const { execFile, spawn } = require('child_process');
+const { execFile } = require('child_process');
 const multer = require('multer');
 let compression = null;
 try {

@@ -239,14 +239,23 @@ export function extractImageFilesFromClipboardData(
   );
 }
 
+const CLIPBOARD_IMAGE_PATH_RE = /^\/api\/clipboard\/image\/([A-Za-z0-9_-]+)$/;
+
+function buildSafeClipboardImagePath(imageUrl: string): string | null {
+  if (typeof imageUrl !== 'string') return null;
+  const match = CLIPBOARD_IMAGE_PATH_RE.exec(imageUrl.trim());
+  if (!match) return null;
+  return `/api/clipboard/image/${encodeURIComponent(match[1])}`;
+}
+
 /**
  * Resolves a same-origin clipboard image URL with auth query params when needed.
  */
 export function getClipboardImageSrc(imageUrl: string, download = false): string {
-  const base = serverUrl(imageUrl);
-  const withParam = download
-    ? `${base}${base.includes('?') ? '&' : '?'}download=1`
-    : base;
+  const safePath = buildSafeClipboardImagePath(imageUrl);
+  if (!safePath) return '';
+  const base = serverUrl(safePath);
+  const withParam = download ? `${base}?download=1` : base;
   return appendAuthQueryParams(withParam);
 }
 
@@ -277,14 +286,16 @@ export async function copyImageToClipboard(
   isHost = false
 ): Promise<{ ok: boolean; method: 'web' | 'host' | 'unsupported' | 'error' }> {
   // 1. Modern Async Clipboard API (HTTPS / localhost)
+  const safeSrc = getClipboardImageSrc(imageUrl);
   if (
+    safeSrc &&
     window.isSecureContext &&
     typeof ClipboardItem !== 'undefined' &&
     navigator.clipboard &&
     typeof navigator.clipboard.write === 'function'
   ) {
     try {
-      const res = await fetch(getClipboardImageSrc(imageUrl), { headers: getAuthHeaders() });
+      const res = await fetch(safeSrc, { headers: getAuthHeaders() });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const rawBlob = await res.blob();
       const pngBlob = await blobToPngBlob(rawBlob);
