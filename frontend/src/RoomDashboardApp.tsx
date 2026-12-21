@@ -167,6 +167,7 @@ const RoomDashboardContent: React.FC = () => {
     kickedInfo,
     reconnectAttempt,
     devices,
+    roomDirectory,
     myDeviceId,
     deviceName,
     updateDeviceName,
@@ -177,6 +178,8 @@ const RoomDashboardContent: React.FC = () => {
     updateRoomSettings,
     updateVaultDestination,
     kickDevice,
+    updateRoomDirectoryEntry,
+    removeRoomDirectoryEntry,
     retryConnection,
     isAndroid,
     isMac,
@@ -199,6 +202,7 @@ const RoomDashboardContent: React.FC = () => {
     activeToast,
     sendClipboard,
     sendClipboardImage,
+    deleteClipboardItem,
     clearClipboard,
     ringDevice,
     dismissRing,
@@ -869,9 +873,13 @@ const RoomDashboardContent: React.FC = () => {
 
   const {
     files: vaultFilesList,
+    status: vaultStatus,
+    error: vaultError,
+    isRefreshing: isRefreshingVault,
     removeFilesOptimistically,
     refreshFiles: refreshVaultFiles,
-  } = useVaultFiles(recentUploadedFiles);
+    retryFiles: retryVaultFiles,
+  } = useVaultFiles(recentUploadedFiles, isConnected);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -1372,6 +1380,7 @@ const RoomDashboardContent: React.FC = () => {
             ) : (
               <AirDropRadar
                 devices={cleanDevices}
+                roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
                 lastUploadSummary={lastUploadSummary}
@@ -1381,6 +1390,8 @@ const RoomDashboardContent: React.FC = () => {
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
+                onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
+                onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
@@ -1554,8 +1565,12 @@ const RoomDashboardContent: React.FC = () => {
               onUpdateRoomSettings={updateRoomSettings}
               onUpdateVaultDestination={updateVaultDestination}
               files={vaultFilesList}
+              vaultStatus={vaultStatus}
+              vaultError={vaultError}
+              isRefreshingVault={isRefreshingVault}
               onOptimisticRemove={removeFilesOptimistically}
               onRefreshFiles={refreshVaultFiles}
+              onRetryVault={retryVaultFiles}
               transferTimings={transferTimings}
               autoReceiveDrops={autoReceiveDrops}
               onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
@@ -1596,7 +1611,9 @@ const RoomDashboardContent: React.FC = () => {
                 onSendClipboard={sendClipboard}
                 onSendClipboardImage={sendClipboardImage}
                 onPasteFiles={handleClipboardFilePaste}
+                onDeleteClipboardItem={deleteClipboardItem}
                 onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
+                myDeviceId={myDeviceId}
                 isMac={isMac}
                 isWindows={isWindows}
                 hostLabel={getHostLabel(serverInfo)}
@@ -1669,10 +1686,13 @@ const RoomDashboardContent: React.FC = () => {
               <DeviceRemoteTools
                 isConnected={isConnected}
                 devices={cleanDevices}
+                roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
                 onRingPhone={() => ringDevice('android')}
                 onPingMac={pingMac}
+                onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
+                onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 onOpenPairing={handleReopenPairingStage}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}

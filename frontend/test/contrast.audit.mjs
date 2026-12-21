@@ -1167,7 +1167,11 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
     }
 
     // Keyboard focus state (:focus-visible outline)
-    await page.keyboard.press('Tab');
+    for (let step = 0; step < 10; step += 1) {
+      await page.keyboard.press('Tab');
+      const isToggleFocused = await page.evaluate(() => document.activeElement?.id === 'toggle');
+      if (isToggleFocused) break;
+    }
     await runExtensionPopupSwitchContrastCheck(
       page,
       'extension-popup: focus-visible outline (SC 1.4.11 switch contrast)',

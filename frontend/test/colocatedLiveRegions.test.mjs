@@ -940,7 +940,7 @@ async function testShareDownloadPendingAndReceive(browser, baseUrl) {
     assert.ok(initialUploadClass.includes('sr-only'), 'Pre-mounted upload status should be sr-only while idle');
 
     // Select a file and request host approval
-    await page.locator('input[type="file"]').setInputFiles({
+    await page.locator('input[type="file"]:not([webkitdirectory])').setInputFiles({
       name: 'notes.txt',
       mimeType: 'text/plain',
       buffer: Buffer.from('hello airbridge'),

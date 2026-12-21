@@ -9,9 +9,95 @@ const {
 
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
+const MAX_ROOM_DIRECTORY_ENTRIES = 100;
+const MAX_ROOM_ALIAS_LENGTH = 40;
 const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_COLLISION_POLICIES = new Set(['auto_suffix', 'overwrite', 'skip']);
 const DEFAULT_COLLISION_POLICY = 'auto_suffix';
+
+function sanitizeRoomAlias(value) {
+  if (typeof value !== 'string') return null;
+  // Strip ASCII and C1 control characters before trimming and capping length
+  let stripped = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code > 0x1f && (code < 0x7f || code > 0x9f)) {
+      stripped += value[i];
+    }
+  }
+  const trimmed = stripped.trim().slice(0, MAX_ROOM_ALIAS_LENGTH).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeRoomDirectoryEntry(raw, fallbackNow = Date.now()) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawId =
+    typeof raw.deviceId === 'string' && raw.deviceId.trim()
+      ? raw.deviceId.trim()
+      : typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim()
+        : '';
+  if (!rawId || !isSafeDeviceKey(rawId)) return null;
+
+  const rawName =
+    typeof raw.lastKnownName === 'string' && raw.lastKnownName.trim()
+      ? raw.lastKnownName.trim().slice(0, 80)
+      : typeof raw.name === 'string' && raw.name.trim()
+        ? raw.name.trim().slice(0, 80)
+        : 'Office Device';
+  const rawOs =
+    typeof raw.os === 'string' && raw.os.trim()
+      ? raw.os.trim().slice(0, 40)
+      : 'Browser';
+  const rawLastSeen = Number.isFinite(Number(raw.lastSeenAt))
+    ? Number(raw.lastSeenAt)
+    : Number.isFinite(Number(raw.lastSeen))
+      ? Number(raw.lastSeen)
+      : fallbackNow;
+  const roomAlias = sanitizeRoomAlias(raw.roomAlias);
+  const isPinned = Boolean(raw.isPinned);
+
+  return {
+    ...raw,
+    id: rawId,
+    deviceId: rawId,
+    name: rawName,
+    lastKnownName: rawName,
+    os: rawOs,
+    lastSeen: rawLastSeen,
+    lastSeenAt: rawLastSeen,
+    roomAlias,
+    isPinned,
+  };
+}
+
+function pruneRoomDirectoryEntries(
+  entries,
+  maxEntries = MAX_ROOM_DIRECTORY_ENTRIES,
+) {
+  if (!Array.isArray(entries) || entries.length <= maxEntries) return entries;
+  // Evict oldest unpinned entries first; if still over cap, evict oldest pinned entries
+  const indexed = entries.map((entry, idx) => ({
+    entry,
+    idx,
+    isPinned: Boolean(entry && entry.isPinned),
+    lastSeenAt: Number.isFinite(Number(entry?.lastSeenAt))
+      ? Number(entry.lastSeenAt)
+      : Number.isFinite(Number(entry?.lastSeen))
+        ? Number(entry.lastSeen)
+        : 0,
+  }));
+  const excess = entries.length - maxEntries;
+  const evictionOrder = [...indexed].sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? 1 : -1;
+    if (a.lastSeenAt !== b.lastSeenAt) return a.lastSeenAt - b.lastSeenAt;
+    return a.idx - b.idx;
+  });
+  const toEvict = new Set(
+    evictionOrder.slice(0, excess).map((item) => item.idx),
+  );
+  return entries.filter((_, idx) => !toEvict.has(idx));
+}
 
 function normalizeStoredIp(ip) {
   if (!ip || typeof ip !== 'string') return '';
@@ -546,31 +632,139 @@ class StateStore {
         ].slice(0, 100);
         break;
       }
+      case 'clipboard_delete': {
+        const id =
+          typeof payload === 'string'
+            ? payload
+            : payload &&
+                typeof payload === 'object' &&
+                typeof payload.id === 'string'
+              ? payload.id
+              : '';
+        if (!id) return;
+        this.state.clipboardHistory = this.state.clipboardHistory.filter(
+          (c) => c && c.id !== id,
+        );
+        break;
+      }
       case 'clipboard_clear': {
         this.state.clipboardHistory = [];
         break;
       }
       case 'device_upsert': {
         if (!payload || typeof payload !== 'object') return;
-        const existingIdx = this.state.knownDevices.findIndex(
-          (d) =>
-            (payload.id && d.id === payload.id) ||
-            (payload.ip &&
-              payload.os &&
-              d.ip === payload.ip &&
-              d.os === payload.os),
-        );
+        const incomingId =
+          typeof payload.deviceId === 'string' && payload.deviceId.trim()
+            ? payload.deviceId.trim()
+            : typeof payload.id === 'string' && payload.id.trim()
+              ? payload.id.trim()
+              : '';
+        const existingIdx = this.state.knownDevices.findIndex((d) => {
+          const existingId = d.deviceId || d.id;
+          if (incomingId && existingId) return existingId === incomingId;
+          if (incomingId || existingId) return false;
+          return Boolean(
+            payload.ip &&
+            payload.os &&
+            d.ip === payload.ip &&
+            d.os === payload.os,
+          );
+        });
+        const existing =
+          existingIdx >= 0 ? this.state.knownDevices[existingIdx] : null;
+        const mergedRaw = {
+          ...existing,
+          ...payload,
+          roomAlias: Object.prototype.hasOwnProperty.call(payload, 'roomAlias')
+            ? sanitizeRoomAlias(payload.roomAlias)
+            : existing
+              ? sanitizeRoomAlias(existing.roomAlias)
+              : null,
+          isPinned: Object.prototype.hasOwnProperty.call(payload, 'isPinned')
+            ? Boolean(payload.isPinned)
+            : Boolean(existing?.isPinned),
+        };
+        if (typeof payload.name === 'string' && payload.name.trim()) {
+          mergedRaw.lastKnownName = payload.name.trim().slice(0, 80);
+        }
+        if (Number.isFinite(Number(payload.lastSeen))) {
+          mergedRaw.lastSeenAt = Number(payload.lastSeen);
+        }
+        const normalized = normalizeRoomDirectoryEntry(mergedRaw);
+        if (!normalized) return;
         if (existingIdx >= 0) {
-          this.state.knownDevices[existingIdx] = {
-            ...this.state.knownDevices[existingIdx],
-            ...payload,
-          };
+          this.state.knownDevices[existingIdx] = normalized;
         } else {
-          this.state.knownDevices.push({ ...payload });
+          this.state.knownDevices.push(normalized);
         }
-        if (this.state.knownDevices.length > 10) {
-          this.state.knownDevices = this.state.knownDevices.slice(-10);
+        if (this.state.knownDevices.length > MAX_ROOM_DIRECTORY_ENTRIES) {
+          this.state.knownDevices = pruneRoomDirectoryEntries(
+            this.state.knownDevices,
+            MAX_ROOM_DIRECTORY_ENTRIES,
+          );
         }
+        break;
+      }
+      case 'room_directory_update': {
+        if (!payload || typeof payload !== 'object') return;
+        const targetId =
+          typeof payload.deviceId === 'string' ? payload.deviceId.trim() : '';
+        if (!targetId || !isSafeDeviceKey(targetId)) return;
+        const existingIdx = this.state.knownDevices.findIndex(
+          (d) => (d.deviceId || d.id) === targetId,
+        );
+        const existing =
+          existingIdx >= 0 ? this.state.knownDevices[existingIdx] : null;
+        const mergedRaw = {
+          ...existing,
+          id: targetId,
+          deviceId: targetId,
+          name:
+            existing?.name ||
+            payload.lastKnownName ||
+            payload.name ||
+            'Office Device',
+          lastKnownName:
+            existing?.lastKnownName ||
+            payload.lastKnownName ||
+            payload.name ||
+            'Office Device',
+          os: existing?.os || payload.os || 'Browser',
+          ...(payload.ip && !existing?.ip ? { ip: payload.ip } : {}),
+          lastSeen: existing?.lastSeen || payload.lastSeenAt || Date.now(),
+          lastSeenAt: existing?.lastSeenAt || payload.lastSeenAt || Date.now(),
+          roomAlias: Object.prototype.hasOwnProperty.call(payload, 'roomAlias')
+            ? sanitizeRoomAlias(payload.roomAlias)
+            : existing
+              ? sanitizeRoomAlias(existing.roomAlias)
+              : null,
+          isPinned: Object.prototype.hasOwnProperty.call(payload, 'isPinned')
+            ? Boolean(payload.isPinned)
+            : Boolean(existing?.isPinned),
+        };
+        const normalized = normalizeRoomDirectoryEntry(mergedRaw);
+        if (!normalized) return;
+        if (existingIdx >= 0) {
+          this.state.knownDevices[existingIdx] = normalized;
+        } else {
+          this.state.knownDevices.push(normalized);
+        }
+        if (this.state.knownDevices.length > MAX_ROOM_DIRECTORY_ENTRIES) {
+          this.state.knownDevices = pruneRoomDirectoryEntries(
+            this.state.knownDevices,
+            MAX_ROOM_DIRECTORY_ENTRIES,
+          );
+        }
+        break;
+      }
+      case 'room_directory_remove': {
+        if (!payload || typeof payload !== 'object') return;
+        const targetId =
+          typeof payload.deviceId === 'string' ? payload.deviceId.trim() : '';
+        if (!targetId) return;
+        this.state.knownDevices = this.state.knownDevices.filter(
+          (d) => (d.deviceId || d.id) !== targetId,
+        );
         break;
       }
       case 'targeted_download': {
@@ -711,8 +905,25 @@ class StateStore {
         this.state.chatHistory = parsed.chatHistory;
       if (Array.isArray(parsed.clipboardHistory))
         this.state.clipboardHistory = parsed.clipboardHistory;
-      if (Array.isArray(parsed.knownDevices))
-        this.state.knownDevices = parsed.knownDevices;
+      const rawDirectory = Array.isArray(parsed.roomDirectory)
+        ? parsed.roomDirectory
+        : Array.isArray(parsed.knownDevices)
+          ? parsed.knownDevices
+          : null;
+      if (rawDirectory) {
+        const hydrated = [];
+        const seenIds = new Set();
+        for (const entry of rawDirectory) {
+          const normalized = normalizeRoomDirectoryEntry(entry);
+          if (!normalized || seenIds.has(normalized.deviceId)) continue;
+          seenIds.add(normalized.deviceId);
+          hydrated.push(normalized);
+        }
+        this.state.knownDevices = pruneRoomDirectoryEntries(
+          hydrated,
+          MAX_ROOM_DIRECTORY_ENTRIES,
+        );
+      }
       if (Array.isArray(parsed.approvedDevices))
         this.state.approvedDevices = parsed.approvedDevices;
       if (Array.isArray(parsed.targetedFiles)) {
@@ -910,12 +1121,70 @@ class StateStore {
     return this.appendMutation('clipboard_add', clipItem);
   }
 
+  recordClipboardDelete(id) {
+    if (typeof id !== 'string' || !id.trim()) return Promise.resolve();
+    return this.appendMutation('clipboard_delete', { id: id.trim() });
+  }
+
   recordClipboardClear() {
     return this.appendMutation('clipboard_clear', null);
   }
 
   recordDeviceUpdate(device) {
     return this.appendMutation('device_upsert', device);
+  }
+
+  getRoomDirectory() {
+    if (!Array.isArray(this.state.knownDevices)) return [];
+    const results = [];
+    for (const raw of this.state.knownDevices) {
+      const entry = normalizeRoomDirectoryEntry(raw);
+      if (!entry) continue;
+      results.push({
+        deviceId: entry.deviceId,
+        roomAlias: entry.roomAlias,
+        isPinned: entry.isPinned,
+        lastKnownName: entry.lastKnownName,
+        os: entry.os,
+        lastSeenAt: entry.lastSeenAt,
+      });
+    }
+    return results;
+  }
+
+  updateRoomDirectoryEntry(deviceId, updates = {}) {
+    if (!isSafeDeviceKey(deviceId)) return Promise.resolve();
+    const cleanId = deviceId.trim();
+    const payload = { deviceId: cleanId };
+    if (Object.prototype.hasOwnProperty.call(updates, 'roomAlias')) {
+      payload.roomAlias = sanitizeRoomAlias(updates.roomAlias);
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, 'isPinned')) {
+      payload.isPinned = Boolean(updates.isPinned);
+    }
+    if (
+      typeof updates.lastKnownName === 'string' &&
+      updates.lastKnownName.trim()
+    ) {
+      payload.lastKnownName = updates.lastKnownName.trim().slice(0, 80);
+    }
+    if (typeof updates.os === 'string' && updates.os.trim()) {
+      payload.os = updates.os.trim().slice(0, 40);
+    }
+    if (typeof updates.ip === 'string' && updates.ip.trim()) {
+      payload.ip = updates.ip.trim();
+    }
+    if (Number.isFinite(Number(updates.lastSeenAt))) {
+      payload.lastSeenAt = Number(updates.lastSeenAt);
+    }
+    return this.appendMutation('room_directory_update', payload);
+  }
+
+  removeRoomDirectoryEntry(deviceId) {
+    if (!isSafeDeviceKey(deviceId)) return Promise.resolve();
+    return this.appendMutation('room_directory_remove', {
+      deviceId: deviceId.trim(),
+    });
   }
 
   recordTargetedDownload(key, downloadCount) {
@@ -1061,6 +1330,7 @@ class StateStore {
       knownDevices: Array.isArray(this.state.knownDevices)
         ? this.state.knownDevices
         : [],
+      roomDirectory: this.getRoomDirectory(),
       approvedDevices: Array.isArray(this.state.approvedDevices)
         ? this.state.approvedDevices
         : [],
@@ -1266,4 +1536,7 @@ module.exports = {
   getAppDataDir,
   detectCaseInsensitiveFilesystem,
   normalizeTargetedFileKey,
+  sanitizeRoomAlias,
+  MAX_ROOM_DIRECTORY_ENTRIES,
+  MAX_ROOM_ALIAS_LENGTH,
 };

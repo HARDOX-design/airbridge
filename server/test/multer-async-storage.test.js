@@ -12,7 +12,7 @@ const TEST_ROOT_DIR = fs.mkdtempSync(
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
-const { app, stateStore, UPLOADS_DIR } = require('../index');
+const { app, stateStore, UPLOADS_DIR, BOOT_HOST_SECRET } = require('../index');
 const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
@@ -356,6 +356,238 @@ describe('Async Multer diskStorage', () => {
     } finally {
       fs.promises.access = origAccess;
       process.off('unhandledRejection', onUnhandled);
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  async function createReceiveShareLink(baseUrl, name) {
+    const res = await fetch(`${baseUrl}/api/share-links`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      },
+      body: JSON.stringify({
+        mode: 'receive',
+        name,
+        expiresIn: '1h',
+        autoAccept: true,
+      }),
+    });
+    assert.equal(res.status, 201);
+    return res.json();
+  }
+
+  it('uploads 200 depth-4 nested files via Receive-via-Link with zero sync fs calls, exact manifest ordering, and low event-loop delay', async () => {
+    const { server, baseUrl } = await createServer();
+    const FILE_COUNT = 200;
+    const link = await createReceiveShareLink(baseUrl, 'AsyncBenchDrop');
+
+    const form = new FormData();
+    const paths = [];
+    for (let i = 0; i < FILE_COUNT; i++) {
+      const rel = `share-bench/lvl1_${i % 5}/lvl2_${i % 4}/lvl3_${i % 3}/item_${String(i).padStart(3, '0')}.txt`;
+      paths.push(rel);
+    }
+    form.append('paths', JSON.stringify(paths));
+    for (let i = 0; i < FILE_COUNT; i++) {
+      form.append(
+        'files',
+        new Blob([`share-v1:payload:${i}`], { type: 'text/plain' }),
+        `item_${String(i).padStart(3, '0')}.txt`,
+      );
+    }
+
+    const spy = spySyncFsOnUploads();
+    const histogram = monitorEventLoopDelay({ resolution: 10 });
+    histogram.enable();
+
+    try {
+      const res = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: form,
+        },
+      );
+      assert.equal(res.status, 201);
+      const data = await res.json();
+      assert.equal(data.success, true);
+      assert.equal(data.uploadedCount, FILE_COUNT);
+      assert.equal(data.files.length, FILE_COUNT);
+
+      histogram.disable();
+      assert.equal(
+        spy.calls.length,
+        0,
+        `Expected 0 sync fs calls on uploads dir, got ${spy.calls.length}: ${JSON.stringify(spy.calls.slice(0, 5))}`,
+      );
+
+      // Verify exact manifest ordering: every file's content matches its manifest index
+      for (let i = 0; i < FILE_COUNT; i++) {
+        assert.equal(data.files[i].name, path.basename(paths[i]));
+        const fullPath = path.join(UPLOADS_DIR, link.dropFolder, paths[i]);
+        const content = await fs.promises.readFile(fullPath, 'utf8');
+        assert.equal(
+          content,
+          `share-v1:payload:${i}`,
+          `Mismatch at index ${i} (${paths[i]})`,
+        );
+      }
+
+      const p99Ms = histogram.percentile(99) / 1e6;
+      assert.ok(
+        p99Ms < 250,
+        `Expected p99 event-loop delay < 250ms, got ${p99Ms.toFixed(2)}ms`,
+      );
+    } finally {
+      histogram.disable();
+      spy.restore();
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('preserves Receive-via-Link hidden-dotfile rejection, symlink rejection, and duplicate filename suffixing', async () => {
+    const { server, baseUrl } = await createServer();
+    const outsideDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-share-outside-'),
+    );
+    const outsideFile = path.join(outsideDir, 'target.txt');
+    fs.writeFileSync(outsideFile, 'outside');
+
+    try {
+      const link = await createReceiveShareLink(baseUrl, 'AsyncSecurityDrop');
+      const dropDir = path.join(UPLOADS_DIR, link.dropFolder);
+
+      // 1. Hidden dotfile rejection -> 403
+      const dotForm = new FormData();
+      dotForm.append('paths', JSON.stringify(['safe-folder/.env']));
+      dotForm.append('files', new Blob(['SECRET=1']), '.env');
+      const dotRes = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: dotForm,
+        },
+      );
+      assert.equal(dotRes.status, 403);
+
+      // 2. Symlink directory rejection -> 403
+      fs.mkdirSync(dropDir, { recursive: true });
+      const linkDir = path.join(dropDir, 'symlink-dir');
+      fs.symlinkSync(outsideDir, linkDir, 'dir');
+      const symForm = new FormData();
+      symForm.append('paths', JSON.stringify(['symlink-dir/escape.txt']));
+      symForm.append('files', new Blob(['escaped']), 'escape.txt');
+      const symRes = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: symForm,
+        },
+      );
+      assert.equal(symRes.status, 403);
+      assert.equal(fs.existsSync(path.join(outsideDir, 'escape.txt')), false);
+
+      // 3. Duplicate filename suffixing within the same Receive-via-Link drop
+      const dupForm1 = new FormData();
+      dupForm1.append('paths', JSON.stringify(['nested/dup.txt']));
+      dupForm1.append('files', new Blob(['first']), 'dup.txt');
+      const dupRes1 = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: dupForm1,
+        },
+      );
+      assert.equal(dupRes1.status, 201);
+      const dupData1 = await dupRes1.json();
+      assert.equal(dupData1.files[0].name, 'dup.txt');
+
+      const dupForm2 = new FormData();
+      dupForm2.append('paths', JSON.stringify(['nested/dup.txt']));
+      dupForm2.append('files', new Blob(['second']), 'dup.txt');
+      const dupRes2 = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: dupForm2,
+        },
+      );
+      assert.equal(dupRes2.status, 201);
+      const dupData2 = await dupRes2.json();
+      assert.match(dupData2.files[0].name, /^dup_\d+_[0-9a-f]{4}\.txt$/);
+      assert.equal(
+        await fs.promises.readFile(
+          path.join(dropDir, 'nested', 'dup.txt'),
+          'utf8',
+        ),
+        'first',
+      );
+      assert.equal(
+        await fs.promises.readFile(
+          path.join(dropDir, 'nested', dupData2.files[0].name),
+          'utf8',
+        ),
+        'second',
+      );
+    } finally {
+      try {
+        fs.rmSync(outsideDir, { recursive: true, force: true });
+      } catch {}
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('forwards unexpected fs.promises.mkdir errors in shareDropStorage.destination to multer callback without unhandled rejections', async () => {
+    const { server, baseUrl } = await createServer();
+    const origMkdir = fs.promises.mkdir;
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const link = await createReceiveShareLink(baseUrl, 'AsyncMkdirErrDrop');
+
+      fs.promises.mkdir = async function fakeMkdir(target, ...args) {
+        if (String(target).includes('mkdir-eio-trigger')) {
+          const err = new Error('Simulated mkdir I/O failure');
+          err.code = 'EIO';
+          throw err;
+        }
+        return origMkdir.call(this, target, ...args);
+      };
+
+      const form = new FormData();
+      form.append('paths', JSON.stringify(['mkdir-eio-trigger/fail.txt']));
+      form.append('files', new Blob(['data']), 'fail.txt');
+      const res = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: form,
+        },
+      );
+      assert.equal(res.status, 400);
+      const body = await res.json();
+      assert.match(body.error, /Simulated mkdir I\/O failure/);
+      assert.equal(
+        unhandled.length,
+        0,
+        'Expected no unhandled promise rejections',
+      );
+    } finally {
+      fs.promises.mkdir = origMkdir;
+      process.off('unhandledRejection', onUnhandled);
+      server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
     }
   });

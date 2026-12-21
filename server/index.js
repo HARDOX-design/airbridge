@@ -1040,6 +1040,10 @@ function getUniqueDevices() {
   const deviceMap = new Map();
   const state = stateStore.getState();
   const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const directoryById = new Map();
+  for (const entry of stateStore.getRoomDirectory()) {
+    directoryById.set(entry.deviceId, entry);
+  }
 
   for (const [ws, info] of connectedClients.entries()) {
     if (ws.readyState === WebSocket.OPEN && info) {
@@ -1048,25 +1052,96 @@ function getUniqueDevices() {
       const osKey = (info.os || 'unknown').trim().toLowerCase();
       const nameKey = (info.name || '').trim().toLowerCase();
       const key = info.id ? `id_${info.id}` : `${ip}_${osKey}_${nameKey}`;
+      const dirEntry = info.id ? directoryById.get(info.id) : null;
+      const enriched = {
+        ...info,
+        roomAlias: dirEntry ? dirEntry.roomAlias : null,
+        isPinned: Boolean(dirEntry?.isPinned),
+      };
 
       if (deviceMap.has(key)) {
         const existing = deviceMap.get(key);
-        if (!existing.battery && info.battery) {
-          deviceMap.set(key, info);
+        if (!existing.battery && enriched.battery) {
+          deviceMap.set(key, enriched);
         }
       } else {
-        deviceMap.set(key, info);
+        deviceMap.set(key, enriched);
       }
     }
   }
   return Array.from(deviceMap.values()).slice(0, 50);
 }
 
+function getRoomDirectoryWithStatus() {
+  const onlineDevices = getUniqueDevices();
+  const onlineById = new Map();
+  for (const dev of onlineDevices) {
+    if (dev && dev.id) {
+      onlineById.set(dev.id, dev);
+    }
+  }
+
+  const merged = [];
+  const seenIds = new Set();
+
+  for (const entry of stateStore.getRoomDirectory()) {
+    if (!entry || !entry.deviceId || seenIds.has(entry.deviceId)) continue;
+    seenIds.add(entry.deviceId);
+    const live = onlineById.get(entry.deviceId) || null;
+    merged.push({
+      deviceId: entry.deviceId,
+      roomAlias: entry.roomAlias || null,
+      isPinned: Boolean(entry.isPinned),
+      lastKnownName:
+        (live && live.name) || entry.lastKnownName || 'Office Device',
+      os: (live && live.os) || entry.os || 'Browser',
+      lastSeenAt:
+        (live && (live.lastSeen || live.connectedAt)) ||
+        entry.lastSeenAt ||
+        Date.now(),
+      isOnline: Boolean(live),
+      battery: live ? live.battery || null : null,
+      ...(live && live.ip ? { ip: live.ip } : {}),
+    });
+  }
+
+  for (const live of onlineDevices) {
+    if (!live || !live.id || seenIds.has(live.id)) continue;
+    seenIds.add(live.id);
+    merged.push({
+      deviceId: live.id,
+      roomAlias: live.roomAlias || null,
+      isPinned: Boolean(live.isPinned),
+      lastKnownName: live.name || 'Office Device',
+      os: live.os || 'Browser',
+      lastSeenAt: live.lastSeen || live.connectedAt || Date.now(),
+      isOnline: true,
+      battery: live.battery || null,
+      ...(live.ip ? { ip: live.ip } : {}),
+    });
+  }
+
+  merged.sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+    if (a.isOnline) {
+      const nameA = (a.roomAlias || a.lastKnownName || '').toLowerCase();
+      const nameB = (b.roomAlias || b.lastKnownName || '').toLowerCase();
+      return nameA.localeCompare(nameB);
+    }
+    return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+  });
+
+  return merged;
+}
+
 function broadcastDevicesList() {
   const devices = getUniqueDevices();
+  const roomDirectory = getRoomDirectoryWithStatus();
   broadcast({
     type: 'devices_update',
     devices,
+    roomDirectory,
   });
 }
 
@@ -1386,6 +1461,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         clientId,
         deviceInfo: initialDeviceInfo,
         devices: getUniqueDevices(),
+        roomDirectory: getRoomDirectoryWithStatus(),
         chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(
           -200,
         ),
@@ -1645,6 +1721,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               (typeof msg.payload.from === 'string' &&
                 msg.payload.from.trim().slice(0, 80)) ||
               initialDeviceInfo.name,
+            fromId: clientId,
             timestamp:
               typeof msg.payload.timestamp === 'number' &&
               Number.isFinite(msg.payload.timestamp)
@@ -1837,6 +1914,38 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           break;
         }
 
+        case 'delete_clipboard_item': {
+          const rawId =
+            msg.payload && typeof msg.payload === 'object'
+              ? msg.payload.id
+              : msg.id;
+          const id = typeof rawId === 'string' ? rawId.trim() : '';
+          if (!id) break;
+          const target = s.clipboardHistory.find((c) => c && c.id === id);
+          if (!target) break;
+          const isOriginalSender = Boolean(
+            clientId && target.fromId && clientId === target.fromId,
+          );
+          if (!ws.isHost && !isOriginalSender) {
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                message:
+                  'Only the host or original sender can delete this clipboard item',
+              }),
+            );
+            break;
+          }
+          await stateStore.recordClipboardDelete(id);
+          if (target.kind === 'image') {
+            await clipboardImageStore.pruneToItems(
+              stateStore.getState().clipboardHistory,
+            );
+          }
+          broadcast({ type: 'clipboard_delete', id });
+          break;
+        }
+
         case 'clear_clipboard': {
           if (!ws.isHost) {
             ws.send(
@@ -1882,6 +1991,26 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       }
       if (!stillConnectedFromSameIp) {
         unregisterActiveDeviceIp(info.id, targetIp);
+      }
+    }
+    if (info && info.id) {
+      const known = stateStore.getState().knownDevices;
+      const existsInDirectory =
+        Array.isArray(known) &&
+        known.some((d) => (d.deviceId || d.id) === info.id);
+      if (existsInDirectory) {
+        const now = Date.now();
+        stateStore
+          .recordDeviceUpdate({
+            id: info.id,
+            deviceId: info.id,
+            name: info.name,
+            os: info.os,
+            ip: info.ip,
+            lastSeen: now,
+            lastSeenAt: now,
+          })
+          .catch(() => {});
       }
     }
     broadcastDevicesList();
@@ -2003,6 +2132,9 @@ app.use(
     isRoomFullForDevice,
     kickDeviceById,
     getCertInfo: getLocalCertInfo,
+    getUniqueDevices,
+    getRoomDirectoryWithStatus,
+    broadcastDevicesList,
   }),
 );
 

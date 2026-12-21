@@ -27,7 +27,9 @@ import {
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
-import type { VaultFileItem } from '../hooks/useVaultFiles';
+import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
+import { AsyncStateNotice } from './AsyncStateNotice';
+import { requestHostAction } from '../utils/hostActions';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
@@ -103,15 +105,19 @@ interface FileTransferProps {
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
   files: VaultFileItem[];
+  vaultStatus?: VaultAsyncStatus;
+  vaultError?: string | null;
+  isRefreshingVault?: boolean;
   onOptimisticRemove: (names: string | string[]) => void;
   onRefreshFiles: () => void;
+  onRetryVault?: () => void;
   transferTimings?: Record<string, TransferTimingRecord>;
   autoReceiveDrops: boolean;
   onToggleAutoReceiveDrops: () => void;
   mobileTurboParallel: boolean;
   onToggleMobileTurboParallel: () => void;
   encryptEnabled?: boolean;
-  showToast: (msg: string) => void;
+  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   decryptTarget?: TransferEncryptedSource | null;
   onDecryptTargetChange?: (target: TransferEncryptedSource | null) => void;
   roomSettings?: RoomSettings;
@@ -138,8 +144,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   isWindows = false,
   serverInfo,
   files: allFiles,
+  vaultStatus = 'ready',
+  vaultError = null,
+  isRefreshingVault = false,
   onOptimisticRemove,
   onRefreshFiles,
+  onRetryVault,
   transferTimings = {},
   autoReceiveDrops,
   onToggleAutoReceiveDrops,
@@ -449,20 +459,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  const canRevealInFileManager = Boolean(
+    serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows)
+  );
+
   const handleOpenInFinder = async (filename?: string) => {
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/open-in-finder'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ filename }),
-      });
-      if (res.ok) {
-        const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
-        showToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
+    const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
+    const result = await requestHostAction(
+      '/api/open-in-finder',
+      filename ? { filename } : {},
+      {
+        forbiddenError: 'Only the host machine can reveal files in local file manager',
+        fallbackError: isWin ? 'Failed to reveal in Explorer' : 'Failed to reveal in Finder',
+        networkError: 'Failed to open file manager',
       }
-    } catch {
-      showToast('Failed to open file manager');
+    );
+    if (result.ok) {
+      showToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
+    } else {
+      showToast(result.error || 'Failed to open file manager', 'error');
     }
   };
 
@@ -825,8 +840,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </label>
           )}
 
-          {(isMac || isWindows || serverInfo?.isWindows) && (
+          {canRevealInFileManager && (
             <button
+              type="button"
               onClick={() => handleOpenInFinder()}
               className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
               title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
@@ -1086,6 +1102,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         )
       )}
 
+      {/* Stale-cache error banner when showing cached vault items */}
+      {!activeOpenedFolder && vaultStatus === 'stale_error' && (
+        <AsyncStateNotice
+          variant="stale"
+          title={t('fileTransfer.vaultStaleErrorTitle')}
+          description={t('fileTransfer.vaultStaleErrorHint')}
+          detail={vaultError}
+          onRetry={onRetryVault ?? onRefreshFiles}
+          isRetrying={isRefreshingVault}
+          testId="vault-stale-error-banner"
+        />
+      )}
+
       {/* Folder Browser (extracted self-contained component) */}
       {activeOpenedFolder ? (
         <Suspense
@@ -1113,18 +1142,30 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onRefreshVault={onRefreshFiles}
           />
         </Suspense>
+      ) : vaultStatus === 'loading' && allFiles.length === 0 ? (
+        <AsyncStateNotice
+          variant="skeleton"
+          title={t('fileTransfer.vaultLoading')}
+          skeletonLayout={viewMode === 'grid' ? 'grid' : 'list'}
+          testId="vault-loading-skeleton"
+        />
+      ) : vaultStatus === 'error' && allFiles.length === 0 ? (
+        <AsyncStateNotice
+          variant="error"
+          title={t('fileTransfer.vaultLoadErrorTitle')}
+          detail={vaultError}
+          onRetry={onRetryVault ?? onRefreshFiles}
+          isRetrying={isRefreshingVault}
+          testId="vault-error-card"
+        />
       ) : filteredFiles.length === 0 ? (
-        <div
-          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
-          className="py-10 text-center rounded-2xl"
-          style={{ border: '1px solid var(--border)' }}
-        >
-          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            {searchQuery ? t('commandPalette.noResults') : t('fileTransfer.vaultEmpty')}
-          </p>
-          <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-            {t('fileTransfer.vaultEmptyHint')}
-          </p>
+        <div {...(hasFilterTabs ? getFilterTabPanelProps() : {})}>
+          <AsyncStateNotice
+            variant="empty"
+            title={searchQuery ? t('commandPalette.noResults') : t('fileTransfer.vaultEmpty')}
+            description={t('fileTransfer.vaultEmptyHint')}
+            testId="vault-empty-state"
+          />
         </div>
       ) : viewMode === 'table' ? (
         <div
@@ -1295,7 +1336,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       })
                     }
                     onReveal={
-                      isMac || isWindows || serverInfo?.isWindows
+                      canRevealInFileManager
                         ? () => handleOpenInFinder(file.name)
                         : undefined
                     }

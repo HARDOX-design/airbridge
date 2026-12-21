@@ -50,6 +50,9 @@ function createOfficeRouter(options) {
     isRoomFullForDevice,
     kickDeviceById,
     getCertInfo,
+    getUniqueDevices,
+    getRoomDirectoryWithStatus,
+    broadcastDevicesList,
   } = options;
   const lastApprovalBroadcastByDeviceId = new Map();
 
@@ -827,6 +830,135 @@ function createOfficeRouter(options) {
     });
 
     res.json({ success: true, kicked: deviceId });
+  });
+
+  // Read the room directory with live online status merged in
+  router.get('/room-directory', (req, res) => {
+    const state = stateStore.getState();
+    if (!isAuthorizedRequest(req, state)) {
+      return res
+        .status(401)
+        .json({ error: 'Office Space authorization required' });
+    }
+    const roomDirectory =
+      typeof getRoomDirectoryWithStatus === 'function'
+        ? getRoomDirectoryWithStatus()
+        : stateStore.getRoomDirectory();
+    return res.json({ roomDirectory });
+  });
+
+  // Update a device's shared roomAlias or isPinned status (Strictly host-only)
+  router.patch('/room-directory/:deviceId', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can manage the room directory' });
+    }
+
+    const rawDeviceId =
+      req.params && typeof req.params.deviceId === 'string'
+        ? req.params.deviceId.trim()
+        : '';
+    if (
+      !rawDeviceId ||
+      rawDeviceId.length > MAX_DEVICE_ID_LENGTH ||
+      ['__proto__', 'constructor', 'prototype'].includes(rawDeviceId)
+    ) {
+      return res.status(400).json({ error: 'Invalid deviceId' });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const hasAlias = Object.prototype.hasOwnProperty.call(body, 'roomAlias');
+    const hasPinned = Object.prototype.hasOwnProperty.call(body, 'isPinned');
+    if (!hasAlias && !hasPinned) {
+      return res
+        .status(400)
+        .json({ error: 'Provide roomAlias and/or isPinned to update' });
+    }
+    if (
+      hasAlias &&
+      body.roomAlias !== null &&
+      typeof body.roomAlias !== 'string'
+    ) {
+      return res
+        .status(400)
+        .json({ error: 'roomAlias must be a string or null' });
+    }
+    if (hasPinned && typeof body.isPinned !== 'boolean') {
+      return res.status(400).json({ error: 'isPinned must be a boolean' });
+    }
+
+    const onlineDevices =
+      typeof getUniqueDevices === 'function' ? getUniqueDevices() : [];
+    const liveDevice =
+      onlineDevices.find((d) => d && d.id === rawDeviceId) || null;
+
+    const updates = {};
+    if (hasAlias) updates.roomAlias = body.roomAlias;
+    if (hasPinned) updates.isPinned = body.isPinned;
+    if (liveDevice) {
+      if (liveDevice.name) updates.lastKnownName = liveDevice.name;
+      if (liveDevice.os) updates.os = liveDevice.os;
+      if (liveDevice.ip) updates.ip = liveDevice.ip;
+      updates.lastSeenAt =
+        liveDevice.lastSeen || liveDevice.connectedAt || Date.now();
+    }
+
+    await stateStore.updateRoomDirectoryEntry(rawDeviceId, updates);
+
+    if (typeof broadcastDevicesList === 'function') {
+      broadcastDevicesList();
+    }
+
+    const roomDirectory =
+      typeof getRoomDirectoryWithStatus === 'function'
+        ? getRoomDirectoryWithStatus()
+        : stateStore.getRoomDirectory();
+    const entry = roomDirectory.find((d) => d.deviceId === rawDeviceId) || null;
+
+    return res.json({
+      success: true,
+      entry,
+      roomDirectory,
+    });
+  });
+
+  // Remove a stale entry from the room directory (Strictly host-only)
+  router.delete('/room-directory/:deviceId', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can manage the room directory' });
+    }
+
+    const rawDeviceId =
+      req.params && typeof req.params.deviceId === 'string'
+        ? req.params.deviceId.trim()
+        : '';
+    if (
+      !rawDeviceId ||
+      rawDeviceId.length > MAX_DEVICE_ID_LENGTH ||
+      ['__proto__', 'constructor', 'prototype'].includes(rawDeviceId)
+    ) {
+      return res.status(400).json({ error: 'Invalid deviceId' });
+    }
+
+    await stateStore.removeRoomDirectoryEntry(rawDeviceId);
+
+    if (typeof broadcastDevicesList === 'function') {
+      broadcastDevicesList();
+    }
+
+    const roomDirectory =
+      typeof getRoomDirectoryWithStatus === 'function'
+        ? getRoomDirectoryWithStatus()
+        : stateStore.getRoomDirectory();
+
+    return res.json({
+      success: true,
+      removed: rawDeviceId,
+      roomDirectory,
+    });
   });
 
   return router;
