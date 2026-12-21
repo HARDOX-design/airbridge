@@ -613,5 +613,11 @@
   "clipboard.imagePreviewAria": "クリップボード画像のプレビュー",
   "clipboard.closeImagePreviewAria": "画像プレビューを閉じる",
   "fileTransfer.encryptHttpsHint": "暗号化には安全な HTTPS 接続が必要です。アップロード前にファイルを暗号化するには HTTPS に切り替えてください。",
-  "stagingQueue.e2eeSwitchHttpsHint": "暗号化には HTTPS が必要です。HTTPS に切り替えてファイルを選び直し暗号化するか、暗号化をオフにして HTTP で送信してください。"
+  "stagingQueue.e2eeSwitchHttpsHint": "暗号化には HTTPS が必要です。HTTPS に切り替えてファイルを選び直し暗号化するか、暗号化をオフにして HTTP で送信してください。",
+  "fileTransfer.vaultLoading": "共有ファイルを読み込み中...",
+  "fileTransfer.vaultLoadErrorTitle": "共有ファイルを読み込めませんでした",
+  "fileTransfer.vaultStaleErrorTitle": "キャッシュされたファイルを表示中",
+  "fileTransfer.vaultStaleErrorHint": "ボールトを更新できませんでした。Wi-Fi 接続を確認して再試行してください。",
+  "filePreview.loadingMedia": "プレビューを読み込み中...",
+  "filePreview.mediaUnavailableHint": "再試行するか、ファイルを直接ダウンロードしてください。"
 }

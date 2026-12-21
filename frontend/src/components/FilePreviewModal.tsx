@@ -2,7 +2,7 @@ import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useId } from 'react';
 import { motion } from 'framer-motion';
 import { AccessibleModal } from './AccessibleModal';
-import { ScrollableRegion } from './ScrollableRegion';
+import { MediaPreviewSurface } from './MediaPreviewSurface';
 import {
   X,
   Download,
@@ -17,7 +17,6 @@ import {
   FileCode2,
   FileText,
   Image as ImageIcon,
-  Loader2,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
@@ -96,6 +95,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textError, setTextError] = useState<string | null>(null);
+  const [codeRetryNonce, setCodeRetryNonce] = useState(0);
   const [copiedText, setCopiedText] = useState(false);
 
   const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
@@ -117,6 +117,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     setCopiedText(false);
     setTextContent(null);
     setTextError(null);
+    setCodeRetryNonce(0);
     setTextLoading(Boolean(filePath && kind === 'code'));
   }
 
@@ -156,7 +157,14 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [filePath, fileSize, kind]);
+  }, [codeRetryNonce, filePath, fileSize, kind]);
+
+  const handleRetryCode = () => {
+    setTextError(null);
+    setTextContent(null);
+    setTextLoading(true);
+    setCodeRetryNonce((prev) => prev + 1);
+  };
 
   useEffect(() => {
     if (!file) return;
@@ -293,84 +301,19 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
             >
-              {kind === 'image' && (
-                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}>
-                  <button
-                    type="button"
-                    onClick={() => setZoomed((z) => !z)}
-                    aria-pressed={zoomed}
-                    aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
-                    className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
-                      zoomed ? 'cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
-                    }`}
-                  >
-                    <img
-                      src={mediaUrl}
-                      alt={file.name}
-                      className={`transition-transform duration-300 ${
-                        zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
-                      }`}
-                    />
-                  </button>
-                </div>
-              )}
-
-              {kind === 'video' && (
-                <video
-                  src={mediaUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="ab-focus-inset w-full h-full max-h-[76vh] rounded-3xl bg-black"
-                />
-              )}
-
-              {kind === 'audio' && (
-                <div className="w-full max-w-md p-8 text-center space-y-6">
-                  <div className="mx-auto w-24 h-24 rounded-2xl bg-[#1E293B] border border-white/10 flex items-center justify-center">
-                    <div className="flex items-end gap-1.5 h-10">
-                      <span className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
-                      <span className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
-                      <span className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
-                      <span className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
-                    </div>
-                  </div>
-                  <div>
-                    <h4 className="font-display text-base font-bold text-white truncate">{file.name}</h4>
-                    <p className="font-mono text-xs text-slate-400 mt-1">Streaming directly over local Wi-Fi</p>
-                  </div>
-                  <audio src={mediaUrl} controls autoPlay className="w-full" />
-                </div>
-              )}
-
-              {kind === 'pdf' && (
-                <iframe
-                  src={mediaUrl}
-                  title={file.name}
-                  className="w-full h-[76vh] bg-white border-0"
-                />
-              )}
-
-              {kind === 'code' && (
-                <ScrollableRegion
-                  role="region"
-                  aria-label={t('filePreview.regionAriaLabel', { name: file.name })}
-                  className="w-full h-[76vh] overflow-auto rounded-3xl p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left"
-                >
-                  {textLoading ? (
-                    <div className="h-full flex items-center justify-center gap-2 text-slate-400">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{t('common.loading')}</span>
-                    </div>
-                  ) : textError ? (
-                    <div className="h-full flex items-center justify-center text-rose-400">
-                      {t('filePreview.loadError')} ({textError})
-                    </div>
-                  ) : (
-                    <pre className="whitespace-pre-wrap break-words">{textContent}</pre>
-                  )}
-                </ScrollableRegion>
-              )}
+              <MediaPreviewSurface
+                key={fileKey ?? file.name}
+                kind={kind}
+                fileName={file.name}
+                mediaUrl={mediaUrl}
+                zoomed={zoomed}
+                onToggleZoom={() => setZoomed((z) => !z)}
+                onDownload={() => onDownload(file)}
+                codeLoading={textLoading}
+                codeError={textError}
+                codeContent={textContent}
+                onRetryCode={handleRetryCode}
+              />
             </motion.div>
 
             {nextFile && (

@@ -613,5 +613,11 @@
   "clipboard.imagePreviewAria": "Vorschau des Zwischenablagebilds",
   "clipboard.closeImagePreviewAria": "Bildvorschau schließen",
   "fileTransfer.encryptHttpsHint": "Für die Verschlüsselung ist eine sichere HTTPS-Verbindung erforderlich. Wechsle zu HTTPS, um Dateien vor dem Hochladen zu verschlüsseln.",
-  "stagingQueue.e2eeSwitchHttpsHint": "Verschlüsselung erfordert HTTPS. Wechsle zu HTTPS, um Dateien neu auszuwählen und zu verschlüsseln, oder schalte die Verschlüsselung aus, um über HTTP zu senden."
+  "stagingQueue.e2eeSwitchHttpsHint": "Verschlüsselung erfordert HTTPS. Wechsle zu HTTPS, um Dateien neu auszuwählen und zu verschlüsseln, oder schalte die Verschlüsselung aus, um über HTTP zu senden.",
+  "fileTransfer.vaultLoading": "Freigegebene Dateien werden geladen...",
+  "fileTransfer.vaultLoadErrorTitle": "Freigegebene Dateien konnten nicht geladen werden",
+  "fileTransfer.vaultStaleErrorTitle": "Zwischengespeicherte Dateien werden angezeigt",
+  "fileTransfer.vaultStaleErrorHint": "Der Tresor konnte nicht aktualisiert werden. Prüfe deine WLAN-Verbindung und versuche es erneut.",
+  "filePreview.loadingMedia": "Vorschau wird geladen...",
+  "filePreview.mediaUnavailableHint": "Versuche es erneut oder lade die Datei direkt herunter."
 }

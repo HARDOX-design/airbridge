@@ -613,5 +613,11 @@
   "clipboard.imagePreviewAria": "Vista previa de imagen del portapapeles",
   "clipboard.closeImagePreviewAria": "Cerrar vista previa de imagen",
   "fileTransfer.encryptHttpsHint": "El cifrado requiere una conexión HTTPS segura. Cambia a HTTPS para cifrar archivos antes de subirlos.",
-  "stagingQueue.e2eeSwitchHttpsHint": "El cifrado requiere HTTPS. Cambia a HTTPS para volver a seleccionar y cifrar tus archivos, o desactiva el cifrado para enviar por HTTP."
+  "stagingQueue.e2eeSwitchHttpsHint": "El cifrado requiere HTTPS. Cambia a HTTPS para volver a seleccionar y cifrar tus archivos, o desactiva el cifrado para enviar por HTTP.",
+  "fileTransfer.vaultLoading": "Cargando archivos compartidos...",
+  "fileTransfer.vaultLoadErrorTitle": "No se pudieron cargar los archivos compartidos",
+  "fileTransfer.vaultStaleErrorTitle": "Mostrando archivos en caché",
+  "fileTransfer.vaultStaleErrorHint": "No se pudo actualizar la bóveda. Comprueba tu conexión Wi-Fi e inténtalo de nuevo.",
+  "filePreview.loadingMedia": "Cargando vista previa...",
+  "filePreview.mediaUnavailableHint": "Inténtalo de nuevo o descarga el archivo directamente."
 }

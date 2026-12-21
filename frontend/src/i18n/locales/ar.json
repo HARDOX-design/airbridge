@@ -613,5 +613,11 @@
   "clipboard.imagePreviewAria": "معاينة صورة الحافظة",
   "clipboard.closeImagePreviewAria": "إغلاق معاينة الصورة",
   "fileTransfer.encryptHttpsHint": "يتطلب التشفير اتصال HTTPS آمناً. انتقل إلى HTTPS لتشفير الملفات قبل رفعها.",
-  "stagingQueue.e2eeSwitchHttpsHint": "يتطلب التشفير اتصال HTTPS. انتقل إلى HTTPS لإعادة اختيار الملفات وتشفيرها، أو أوقف التشفير للإرسال عبر HTTP."
+  "stagingQueue.e2eeSwitchHttpsHint": "يتطلب التشفير اتصال HTTPS. انتقل إلى HTTPS لإعادة اختيار الملفات وتشفيرها، أو أوقف التشفير للإرسال عبر HTTP.",
+  "fileTransfer.vaultLoading": "جارٍ تحميل الملفات المشتركة...",
+  "fileTransfer.vaultLoadErrorTitle": "تعذر تحميل الملفات المشتركة",
+  "fileTransfer.vaultStaleErrorTitle": "عرض الملفات المخزنة مؤقتًا",
+  "fileTransfer.vaultStaleErrorHint": "تعذر تحديث المخزن. تحقق من اتصال Wi-Fi وأعد المحاولة.",
+  "filePreview.loadingMedia": "جارٍ تحميل المعاينة...",
+  "filePreview.mediaUnavailableHint": "أعد المحاولة أو قم بتنزيل الملف مباشرة."
 }

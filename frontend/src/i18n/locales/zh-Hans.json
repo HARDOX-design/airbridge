@@ -613,5 +613,11 @@
   "clipboard.imagePreviewAria": "剪贴板图片预览",
   "clipboard.closeImagePreviewAria": "关闭图片预览",
   "fileTransfer.encryptHttpsHint": "加密需要安全的 HTTPS 连接。请切换到 HTTPS 以在上传前加密文件。",
-  "stagingQueue.e2eeSwitchHttpsHint": "加密需要 HTTPS。请切换到 HTTPS 重新选择并加密文件，或关闭加密以通过 HTTP 发送。"
+  "stagingQueue.e2eeSwitchHttpsHint": "加密需要 HTTPS。请切换到 HTTPS 重新选择并加密文件，或关闭加密以通过 HTTP 发送。",
+  "fileTransfer.vaultLoading": "正在加载共享文件...",
+  "fileTransfer.vaultLoadErrorTitle": "无法加载共享文件",
+  "fileTransfer.vaultStaleErrorTitle": "正在显示缓存的文件",
+  "fileTransfer.vaultStaleErrorHint": "无法刷新文件库。请检查 Wi-Fi 连接后重试。",
+  "filePreview.loadingMedia": "正在加载预览...",
+  "filePreview.mediaUnavailableHint": "请重试或直接下载该文件。"
 }

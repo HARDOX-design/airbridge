@@ -613,5 +613,11 @@
   "clipboard.imagePreviewAria": "Aperçu de l'image du presse-papiers",
   "clipboard.closeImagePreviewAria": "Fermer l'aperçu de l'image",
   "fileTransfer.encryptHttpsHint": "Le chiffrement nécessite une connexion HTTPS sécurisée. Passez en HTTPS pour chiffrer vos fichiers avant l’envoi.",
-  "stagingQueue.e2eeSwitchHttpsHint": "Le chiffrement nécessite HTTPS. Passez en HTTPS pour resélectionner et chiffrer vos fichiers, ou désactivez le chiffrement pour envoyer en HTTP."
+  "stagingQueue.e2eeSwitchHttpsHint": "Le chiffrement nécessite HTTPS. Passez en HTTPS pour resélectionner et chiffrer vos fichiers, ou désactivez le chiffrement pour envoyer en HTTP.",
+  "fileTransfer.vaultLoading": "Chargement des fichiers partagés...",
+  "fileTransfer.vaultLoadErrorTitle": "Impossible de charger les fichiers partagés",
+  "fileTransfer.vaultStaleErrorTitle": "Affichage des fichiers en cache",
+  "fileTransfer.vaultStaleErrorHint": "Impossible d’actualiser le coffre. Vérifiez votre connexion Wi-Fi et réessayez.",
+  "filePreview.loadingMedia": "Chargement de l’aperçu...",
+  "filePreview.mediaUnavailableHint": "Réessayez ou téléchargez le fichier directement."
 }

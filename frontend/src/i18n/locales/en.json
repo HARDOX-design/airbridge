@@ -613,5 +613,11 @@
   "clipboard.imagePreviewAria": "Clipboard image preview",
   "clipboard.closeImagePreviewAria": "Close image preview",
   "fileTransfer.encryptHttpsHint": "Encryption requires a secure HTTPS connection. Switch to HTTPS to encrypt files before uploading.",
-  "stagingQueue.e2eeSwitchHttpsHint": "Encryption requires HTTPS. Switch to HTTPS to re-select and encrypt your files, or turn encryption off to send over HTTP."
+  "stagingQueue.e2eeSwitchHttpsHint": "Encryption requires HTTPS. Switch to HTTPS to re-select and encrypt your files, or turn encryption off to send over HTTP.",
+  "fileTransfer.vaultLoading": "Loading shared files...",
+  "fileTransfer.vaultLoadErrorTitle": "Unable to load shared files",
+  "fileTransfer.vaultStaleErrorTitle": "Showing cached files",
+  "fileTransfer.vaultStaleErrorHint": "Could not refresh the vault. Check your Wi-Fi connection and retry.",
+  "filePreview.loadingMedia": "Loading preview...",
+  "filePreview.mediaUnavailableHint": "Try again or download the file directly."
 }

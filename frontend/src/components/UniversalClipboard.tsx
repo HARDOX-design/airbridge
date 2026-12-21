@@ -1,4 +1,3 @@
-import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2, ImagePlus, Download, X } from 'lucide-react';
@@ -15,7 +14,7 @@ import {
   extractImageFilesFromClipboardData,
   getClipboardImageSrc,
 } from '../utils/clipboard';
-import { getAuthHeaders } from '../utils/device';
+import { requestHostAction } from '../utils/hostActions';
 import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
@@ -432,22 +431,19 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   }, [isHost, showToast, t]);
 
   const handleOpenRemoteMacUrl = useCallback(async (url: string) => {
-    try {
-      const res = await fetch(serverUrl('/api/open-url'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ url }),
-      });
-      if (res.ok) {
-        showToast(`Opened on ${resolvedHostLabel}`);
-      } else if (res.status === 403) {
-        const data = await res.json().catch(() => null);
-        showToast(data?.error || `Only ${resolvedHostLabel} can open URLs in the host browser`);
-      } else {
-        showToast(`Failed to open on ${resolvedHostLabel}`);
+    const result = await requestHostAction(
+      '/api/open-url',
+      { url },
+      {
+        forbiddenError: `Only ${resolvedHostLabel} can open URLs in the host browser`,
+        fallbackError: `Failed to open on ${resolvedHostLabel}`,
+        networkError: 'Failed to trigger browser',
       }
-    } catch {
-      showToast('Failed to trigger browser');
+    );
+    if (result.ok) {
+      showToast(`Opened on ${resolvedHostLabel}`);
+    } else {
+      showToast(result.error || `Failed to open on ${resolvedHostLabel}`, 'error');
     }
   }, [resolvedHostLabel, showToast]);
 
