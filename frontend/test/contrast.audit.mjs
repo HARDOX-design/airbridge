@@ -28,6 +28,8 @@ import '/src/index.css';
 import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
+import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
+import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
 import { getOsBadgeTheme } from '/src/utils/deviceOs.ts';
 
 const MOCK_INCOMING_SESSION = {
@@ -76,6 +78,55 @@ const MOCK_SHARE_SERVER_INFO = {
   allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
 };
 
+const MOCK_HOST_SETTINGS_SERVER_INFO = {
+  primaryIp: '192.168.1.42',
+  port: 5050,
+  httpsPort: 5443,
+  os: 'macOS',
+  isMac: true,
+  isWindows: false,
+  isHost: true,
+  downloadsDir: '~/Downloads/AirBridge',
+  tlsFingerprint: 'AA:BB:CC:DD:EE:FF:11:22:33:44:55:66',
+  allIps: [
+    { address: '192.168.1.42', interface: 'en0', isWifi: true },
+    { address: '172.17.0.1', interface: 'docker0', isWifi: false },
+  ],
+  officeSecurity: {
+    enabled: true,
+    pin: '1234',
+    requireApproval: true,
+    authenticated: true,
+  },
+  approvedDevices: [{ id: 'dev-ipad', name: 'iPad Pro' }],
+  pendingApprovalRequests: [
+    { id: 'req-audit-1', name: 'Pixel 9 Pro', ip: '192.168.1.77' },
+  ],
+};
+
+const MOCK_STAGING_ITEMS = [
+  {
+    id: 'staged-1',
+    file: new File(['demo'], 'product-demo-4k.mp4', { type: 'video/mp4' }),
+    relativePath: 'product-demo-4k.mp4',
+    name: 'product-demo-4k.mp4',
+    folderPath: '',
+    size: 620 * 1024 * 1024,
+    mimeType: 'video/mp4',
+    kind: 'video',
+  },
+  {
+    id: 'staged-2',
+    file: new File(['assets'], 'design-archive.zip', { type: 'application/zip' }),
+    relativePath: 'design/design-archive.zip',
+    name: 'design-archive.zip',
+    folderPath: 'design',
+    size: 280 * 1024 * 1024,
+    mimeType: 'application/zip',
+    kind: 'unknown',
+  },
+];
+
 function ContrastHarness() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') || 'install';
@@ -121,6 +172,61 @@ function ContrastHarness() {
         onClose: () => {},
         serverInfo: MOCK_SHARE_SERVER_INFO,
       })
+    );
+  }
+
+  if (mode === 'host-settings') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(OfficeSecuritySettingsModal, {
+        isOpen: true,
+        onClose: () => {},
+        officeSecurityEnabled: true,
+        officePin: '1234',
+        serverUrl: window.location.origin,
+        serverInfo: MOCK_HOST_SETTINGS_SERVER_INFO,
+        roomSettings: {
+          roomName: 'AirBridge Room',
+          maxParticipants: 0,
+          allowUploads: true,
+          allowChat: true,
+          allowClipboard: true,
+          requireReceiveReview: false,
+        },
+        onUpdateRoomSettings: async () => true,
+        onUpdateVaultDestination: async () => ({ ok: true }),
+        onConfigureSecurity: async () => true,
+        onApproveDevice: async () => true,
+        showToast: () => {},
+      })
+    );
+  }
+
+  if (mode === 'staging-queue-near-capacity') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(
+        'div',
+        { className: 'ab-card max-w-2xl mx-auto' },
+        React.createElement(StagingQueueCard, {
+          items: MOCK_STAGING_ITEMS,
+          recipientSummary: 'All peers (2)',
+          hostName: 'MacBook Pro',
+          availableUploadBytes: 1000 * 1024 * 1024,
+          isDraggingStage: false,
+          onPickFiles: () => {},
+          onPickFolder: () => {},
+          onPickPhotos: () => {},
+          onRemoveItem: () => {},
+          onRemoveItems: () => {},
+          onClearAll: () => {},
+          onSend: () => {},
+          onToggleEncrypt: () => {},
+          onChangeEncryptPassphrase: () => {},
+        })
+      )
     );
   }
 
@@ -203,6 +309,141 @@ async function runContrastCheck(page, label, failures) {
     console.error(`  [FAIL] ${label}: ${result.violations.reduce((sum, v) => sum + v.nodes.length, 0)} contrast node(s) failed`);
   } else {
     console.log(`  [PASS] ${label}`);
+  }
+}
+
+async function runProgressBarContrastCheck(page, label, failures, minRatio = 3.0) {
+  await page.waitForTimeout(260);
+  const checks = await page.evaluate(() => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') {
+        return { r: 0, g: 0, b: 0, a: 0 };
+      }
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return {
+        r: Number(match[1]),
+        g: Number(match[2]),
+        b: Number(match[3]),
+        a: match[4] !== undefined ? Number(match[4]) : 1,
+      };
+    }
+
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+        a: 1,
+      };
+    }
+
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        result = compositeOver(layers[i], result);
+      }
+      return result;
+    }
+
+    function toLinear(channel) {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+
+    function relativeLuminance(color) {
+      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+    }
+
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    function toHex(color) {
+      return (
+        '#' +
+        [color.r, color.g, color.b]
+          .map((v) => Math.round(v).toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase()
+      );
+    }
+
+    const bars = Array.from(document.querySelectorAll('[role="progressbar"]'));
+    return bars.map((bar, index) => {
+      const fill = bar.firstElementChild;
+      const container = bar.parentElement;
+      const fillColor = fill ? resolveEffectiveBackground(fill) : null;
+      const trackColor = resolveEffectiveBackground(bar);
+      const containerColor = container ? resolveEffectiveBackground(container) : trackColor;
+      const fillVsTrack = fillColor ? contrastRatio(fillColor, trackColor) : 0;
+      const fillVsContainer = fillColor ? contrastRatio(fillColor, containerColor) : 0;
+      return {
+        index,
+        ariaLabel: bar.getAttribute('aria-label') || `progressbar-${index}`,
+        fillHex: fillColor ? toHex(fillColor) : 'none',
+        trackHex: toHex(trackColor),
+        containerHex: toHex(containerColor),
+        fillVsTrack: Number(fillVsTrack.toFixed(2)),
+        fillVsContainer: Number(fillVsContainer.toFixed(2)),
+        html: bar.outerHTML,
+      };
+    });
+  });
+
+  if (checks.length === 0) {
+    failures.push({
+      label,
+      target: '[role="progressbar"]',
+      summary: 'Expected at least one [role="progressbar"] element for SC 1.4.11 verification, found 0.',
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: no [role="progressbar"] found`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.fillVsTrack < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `[role="progressbar"][aria-label="${check.ariaLabel}"] (fill vs track)`,
+        summary: `SC 1.4.11 non-text contrast failed: fill ${check.fillHex} vs track ${check.trackHex} is ${check.fillVsTrack}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+    if (check.fillVsContainer < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `[role="progressbar"][aria-label="${check.ariaLabel}"] (fill vs outer container)`,
+        summary: `SC 1.4.11 non-text contrast failed: fill ${check.fillHex} vs outer container ${check.containerHex} is ${check.fillVsContainer}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 progressbar contrast check(s) failed`);
+  } else {
+    const summary = checks
+      .map((c) => `${c.fillHex} vs track ${c.trackHex} (${c.fillVsTrack}:1), vs strip ${c.containerHex} (${c.fillVsContainer}:1)`)
+      .join('; ');
+    console.log(`  [PASS] ${label} [${summary}]`);
   }
 }
 
@@ -586,6 +827,68 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     }
     await page.locator('button:has-text("Accept")').first().hover();
     await runContrastCheck(page, `${theme}: ShareLinkModal (Accept button hover)`, failures);
+
+    // OfficeSecuritySettingsModal (Security tab with pending requests + hovered Accept + PIN card, and Network tab with ignored adapters)
+    await page.route('**/api/office/security-audit*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ events: [] }),
+      })
+    );
+    await page.route('**/api/network-settings', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          networkSettings: {
+            httpPort: 5050,
+            httpsEnabled: true,
+            httpsPort: 5443,
+            interfaceFilterMode: 'blocklist',
+            interfacePatterns: ['docker0'],
+          },
+          activeRuntime: {
+            httpPort: 5050,
+            httpsPort: 5443,
+            httpsEnabled: true,
+          },
+          restartRequired: false,
+          preview: {
+            allIps: [
+              { address: '192.168.1.42', interface: 'en0', isWifi: true },
+              { address: '172.17.0.1', interface: 'docker0', isWifi: false },
+            ],
+          },
+        }),
+      })
+    );
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=host-settings`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('button[title="Approve access"]', { timeout: 5000 });
+    await page.waitForSelector('text=1234', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Security tab)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.locator('text=1234').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-security-${theme}.png`) });
+    }
+    await page.locator('button[title="Approve access"]').first().hover();
+    await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Accept button hover)`, failures);
+
+    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    await page.waitForSelector('text=docker0 · 172.17.0.1', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Network tab - ignored adapters)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-network-${theme}.png`) });
+    }
+
+    // StagingQueueCard (near-capacity state: SC 1.4.3 axe-core + SC 1.4.11 progress bar contrast)
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=staging-queue-near-capacity`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="staging-capacity-bar"][data-capacity-status="near"]', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: StagingQueueCard (near-capacity)`, failures);
+    await runProgressBarContrastCheck(page, `${theme}: StagingQueueCard (SC 1.4.11 near-capacity progressbar)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `staging-queue-near-capacity-${theme}.png`) });
+    }
   } finally {
     await harnessContext.close();
   }

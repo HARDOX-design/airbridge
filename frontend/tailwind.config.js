@@ -23,6 +23,7 @@ export default {
           danger: 'var(--danger)',
           statusSuccess: 'var(--status-success-text)',
           statusWarning: 'var(--status-warning-text)',
+          statusWarningBar: 'var(--status-warning-bar)',
           statusDanger: 'var(--status-danger-text)',
           statusInfo: 'var(--status-info-text)',
           accentPurple: 'var(--accent-purple-text)',

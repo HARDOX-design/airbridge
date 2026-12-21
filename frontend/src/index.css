@@ -20,6 +20,7 @@
   --danger: #B91C1C;
   --status-success-text: #047857;
   --status-warning-text: #92400E;
+  --status-warning-bar: #B45309;
   --status-danger-text: #BE123C;
   --status-info-text: #0369A1;
   --accent-purple-text: #6D28D9;
@@ -50,6 +51,7 @@
   --danger: #F87171;
   --status-success-text: #34D399;
   --status-warning-text: #FBBF24;
+  --status-warning-bar: #F59E0B;
   --status-danger-text: #FB7185;
   --status-info-text: #38BDF8;
   --accent-purple-text: #A78BFA;
