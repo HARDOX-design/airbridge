@@ -611,5 +611,17 @@
   "shareDownload.showPassphrase": "Mostrar frase",
   "clipboard.imageFallbackName": "imagen del portapapeles",
   "clipboard.imagePreviewAria": "Vista previa de imagen del portapapeles",
-  "clipboard.closeImagePreviewAria": "Cerrar vista previa de imagen"
+  "clipboard.closeImagePreviewAria": "Cerrar vista previa de imagen",
+  "roomDirectory.title": "Directorio de sala",
+  "roomDirectory.hostManaged": "Gestionado por host",
+  "roomDirectory.subtitle": "Alias compartidos sincronizados en toda la sala",
+  "roomDirectory.pinnedSection": "Fijados en la sala",
+  "roomDirectory.otherSection": "Otros dispositivos de la sala",
+  "roomDirectory.pinnedBadge": "Fijado en la sala",
+  "roomDirectory.pinDevice": "Fijar {name}",
+  "roomDirectory.unpinDevice": "Desfijar {name}",
+  "roomDirectory.editAlias": "Editar alias de {name}",
+  "roomDirectory.removeDevice": "Quitar {name} del directorio",
+  "roomDirectory.aliasInputLabel": "Alias compartido para {name}",
+  "roomDirectory.clearTarget": "Limpiar destino"
 }

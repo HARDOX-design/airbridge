@@ -611,5 +611,17 @@
   "shareDownload.showPassphrase": "Passphrase anzeigen",
   "clipboard.imageFallbackName": "Zwischenablagebild",
   "clipboard.imagePreviewAria": "Vorschau des Zwischenablagebilds",
-  "clipboard.closeImagePreviewAria": "Bildvorschau schließen"
+  "clipboard.closeImagePreviewAria": "Bildvorschau schließen",
+  "roomDirectory.title": "Raumverzeichnis",
+  "roomDirectory.hostManaged": "Vom Host verwaltet",
+  "roomDirectory.subtitle": "Geteilte Aliase auf allen Raumgeräten synchronisiert",
+  "roomDirectory.pinnedSection": "Im Raum angeheftet",
+  "roomDirectory.otherSection": "Weitere Raumgeräte",
+  "roomDirectory.pinnedBadge": "Im Raum angeheftet",
+  "roomDirectory.pinDevice": "{name} anheften",
+  "roomDirectory.unpinDevice": "{name} lösen",
+  "roomDirectory.editAlias": "Alias für {name} bearbeiten",
+  "roomDirectory.removeDevice": "{name} aus dem Verzeichnis entfernen",
+  "roomDirectory.aliasInputLabel": "Geteilter Alias für {name}",
+  "roomDirectory.clearTarget": "Ziel löschen"
 }

@@ -1,16 +1,15 @@
 import React, { useState, useRef, Suspense } from 'react';
-import { FolderUp, Upload, Clock, Lock, Unlock, QrCode, MessageSquare } from 'lucide-react';
-import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
+import { FolderUp, Upload, Clock, Lock, Unlock, QrCode } from 'lucide-react';
+import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import {
   M3PhotosIcon,
   M3CameraIcon,
   M3AirDropIcon,
-  M3BatteryPill,
 } from './M3Icons';
-import { DeviceOsIcon } from './DeviceOsIcon';
-import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { RoomDirectoryCard } from './RoomDirectoryCard';
+import { getResolvedDeviceName } from '../utils/roomDirectory';
 import { InlineLoadingShell } from './LoadingShells';
 import {
   LazyCameraRapidSnap,
@@ -28,6 +27,7 @@ import { useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
+  roomDirectory?: RoomDirectoryEntry[];
   myDeviceId: string;
   serverInfo: ServerInfo | null;
   lastUploadSummary?: {
@@ -41,6 +41,11 @@ interface AirDropRadarProps {
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
+  onUpdateRoomDirectoryEntry?: (
+    deviceId: string,
+    updates: { roomAlias?: string | null; isPinned?: boolean }
+  ) => Promise<boolean>;
+  onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   onOpenQR: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
@@ -62,6 +67,7 @@ interface AirDropRadarProps {
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   devices,
+  roomDirectory = [],
   myDeviceId,
   serverInfo,
   lastUploadSummary = null,
@@ -69,8 +75,10 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onToggleTargetDevice,
   onClearTargetDevices,
   onMessagePeer,
+  onUpdateRoomDirectoryEntry,
+  onRemoveRoomDirectoryEntry,
   onOpenQR,
-  onRingDevice,
+  onRingDevice: _onRingDevice,
   onDropFiles,
   showToast,
   onOpenCameraSnap,
@@ -100,16 +108,29 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
-  const recipientSummary = formatRecipientSummary(selectedTargetIds, otherDevices);
+  const resolvedOtherDevices = otherDevices.map((d) => ({
+    ...d,
+    name: getResolvedDeviceName(d),
+  }));
+  const recipientSummary = formatRecipientSummary(selectedTargetIds, resolvedOtherDevices);
   const hasStagedItems = stagedItems.length > 0;
+  const isHost = Boolean(serverInfo?.isHost);
 
-  const handleDeviceClick = (device: ConnectedDevice) => {
-    if (device.os === 'Android' || device.os === 'iOS') {
-      onRingDevice('android');
-    } else {
-      onRingDevice('mac');
-    }
-  };
+  const effectiveDirectory: RoomDirectoryEntry[] =
+    roomDirectory.length > 0
+      ? roomDirectory
+      : devices.map((dev) => ({
+          deviceId: dev.id,
+          roomAlias: dev.roomAlias ?? null,
+          isPinned: Boolean(dev.isPinned),
+          lastKnownName: dev.name,
+          os: dev.os,
+          lastSeenAt: dev.connectedAt,
+          isOnline: true,
+          battery: dev.battery ?? null,
+          ip: dev.ip,
+        }));
+  const hasDirectoryPeers = effectiveDirectory.some((entry) => entry.deviceId !== myDeviceId);
 
   const handlePeerDrop = async (e: React.DragEvent, targetDeviceId: string) => {
     e.preventDefault();
@@ -392,9 +413,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         )}
       </div>
 
-      {/* Connected Peers Strip (or compact Pair prompt when zero remote peers are online) */}
-      {otherDevices.length === 0 ? (
+      {/* Room Directory (or compact Pair prompt when zero remote peers and zero directory entries exist) */}
+      {!hasDirectoryPeers ? (
         <div
+          role="region"
+          aria-label={t('radar.title')}
           className="mt-4 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs"
           style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
         >
@@ -416,87 +439,30 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </button>
         </div>
       ) : (
-        <div className="mt-5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <span className="ab-kicker flex items-center gap-1.5">
-              {t('radar.title')} ({otherDevices.length})
-              {selectedTargetIds.length > 0 && (
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                  {t('fileTransfer.selectedCount', { count: selectedTargetIds.length })}
-                </span>
-              )}
-            </span>
-            {selectedTargetIds.length > 0 && (
-              <button type="button" onClick={() => onClearTargetDevices?.()} className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
-                {t('common.clear')}
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 overflow-x-auto py-1 px-0.5 scrollbar-none">
-            {otherDevices.map((dev) => {
-              const isTargeted = selectedTargetIds.includes(dev.id);
-              const isDropHover = hoveredTargetPeerId === dev.id;
-              return (
-                <div
-                  key={dev.id}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void LazyStagingQueueCard.preload();
-                    setHoveredTargetPeerId(dev.id);
-                  }}
-                  onDragLeave={(e) => {
-                    e.stopPropagation();
-                    setHoveredTargetPeerId((c) => (c === dev.id ? null : c));
-                  }}
-                  onDrop={(e) => handlePeerDrop(e, dev.id)}
-                  className="flex items-center rounded-xl shrink-0 transition-all duration-150"
-                  style={{
-                    background: isDropHover || isTargeted ? 'var(--accent-soft)' : 'var(--surface-alt)',
-                    border: `1px solid ${isDropHover || isTargeted ? 'var(--accent)' : 'var(--border)'}`,
-                  }}
-                >
-                  <InteractiveSurface
-                    onClick={() => {
-                      if (onToggleTargetDevice) {
-                        if ('vibrate' in navigator) navigator.vibrate?.(8);
-                        onToggleTargetDevice(dev.id);
-                      } else {
-                        handleDeviceClick(dev);
-                      }
-                    }}
-                    aria-pressed={onToggleTargetDevice ? isTargeted : undefined}
-                    className="apple-press flex items-center gap-2 px-3 py-2 rounded-xl transition-all duration-150"
-                    title={`Click to target ${dev.name}`}
-                  >
-                    <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
-                    <span className="min-w-0 block">
-                      <span className="block text-xs font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
-                        {dev.name}
-                      </span>
-                      <span className="block text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-                        {isDropHover ? 'Drop here' : dev.os}
-                      </span>
-                    </span>
-                    {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ms-0.5" />}
-                  </InteractiveSurface>
-                  {onMessagePeer && (
-                    <button
-                      type="button"
-                      onClick={() => onMessagePeer(dev.id)}
-                      className={`apple-press min-w-[28px] min-h-[28px] me-1.5 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ab-icon-btn-muted ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                      title={t('radar.messagePeer', { name: dev.name })}
-                      aria-label={t('radar.messagePeer', { name: dev.name })}
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <RoomDirectoryCard
+          className="mt-4"
+          entries={effectiveDirectory}
+          isHost={isHost}
+          excludeDeviceId={myDeviceId}
+          selectedTargetIds={selectedTargetIds}
+          hoveredTargetPeerId={hoveredTargetPeerId}
+          onToggleTargetDevice={onToggleTargetDevice}
+          onClearTargetDevices={onClearTargetDevices}
+          onMessagePeer={onMessagePeer}
+          onPeerDragOver={(e, deviceId) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void LazyStagingQueueCard.preload();
+            setHoveredTargetPeerId(deviceId);
+          }}
+          onPeerDragLeave={(e, deviceId) => {
+            e.stopPropagation();
+            setHoveredTargetPeerId((c) => (c === deviceId ? null : c));
+          }}
+          onPeerDrop={handlePeerDrop}
+          onUpdateEntry={onUpdateRoomDirectoryEntry}
+          onRemoveEntry={onRemoveRoomDirectoryEntry}
+        />
       )}
     </div>
   );

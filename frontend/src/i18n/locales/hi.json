@@ -611,5 +611,17 @@
   "shareDownload.showPassphrase": "पासफ़्रेज़ दिखाएं",
   "clipboard.imageFallbackName": "क्लिपबोर्ड छवि",
   "clipboard.imagePreviewAria": "क्लिपबोर्ड छवि पूर्वावलोकन",
-  "clipboard.closeImagePreviewAria": "छवि पूर्वावलोकन बंद करें"
+  "clipboard.closeImagePreviewAria": "छवि पूर्वावलोकन बंद करें",
+  "roomDirectory.title": "रूम डायरेक्टरी",
+  "roomDirectory.hostManaged": "होस्ट प्रबंधित",
+  "roomDirectory.subtitle": "साझा उपनाम सभी रूम डिवाइस पर सिंक किए गए",
+  "roomDirectory.pinnedSection": "रूम में पिन किए गए",
+  "roomDirectory.otherSection": "अन्य रूम डिवाइस",
+  "roomDirectory.pinnedBadge": "रूम में पिन किया गया",
+  "roomDirectory.pinDevice": "{name} को पिन करें",
+  "roomDirectory.unpinDevice": "{name} को अनपिन करें",
+  "roomDirectory.editAlias": "{name} का उपनाम संपादित करें",
+  "roomDirectory.removeDevice": "{name} को डायरेक्टरी से हटाएं",
+  "roomDirectory.aliasInputLabel": "{name} के लिए साझा उपनाम",
+  "roomDirectory.clearTarget": "लक्ष्य साफ़ करें"
 }

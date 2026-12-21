@@ -611,5 +611,17 @@
   "shareDownload.showPassphrase": "显示口令",
   "clipboard.imageFallbackName": "剪贴板图片",
   "clipboard.imagePreviewAria": "剪贴板图片预览",
-  "clipboard.closeImagePreviewAria": "关闭图片预览"
+  "clipboard.closeImagePreviewAria": "关闭图片预览",
+  "roomDirectory.title": "房间设备目录",
+  "roomDirectory.hostManaged": "主机管理",
+  "roomDirectory.subtitle": "共享别名已同步至房间内所有设备",
+  "roomDirectory.pinnedSection": "已置顶设备",
+  "roomDirectory.otherSection": "其他房间设备",
+  "roomDirectory.pinnedBadge": "已在房间置顶",
+  "roomDirectory.pinDevice": "置顶 {name}",
+  "roomDirectory.unpinDevice": "取消置顶 {name}",
+  "roomDirectory.editAlias": "编辑 {name} 的别名",
+  "roomDirectory.removeDevice": "从目录移除 {name}",
+  "roomDirectory.aliasInputLabel": "{name} 的共享别名",
+  "roomDirectory.clearTarget": "清除目标"
 }

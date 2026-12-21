@@ -611,5 +611,17 @@
   "shareDownload.showPassphrase": "Afficher la phrase secrète",
   "clipboard.imageFallbackName": "image du presse-papiers",
   "clipboard.imagePreviewAria": "Aperçu de l'image du presse-papiers",
-  "clipboard.closeImagePreviewAria": "Fermer l'aperçu de l'image"
+  "clipboard.closeImagePreviewAria": "Fermer l'aperçu de l'image",
+  "roomDirectory.title": "Répertoire de la salle",
+  "roomDirectory.hostManaged": "Géré par l’hôte",
+  "roomDirectory.subtitle": "Alias partagés synchronisés sur tous les appareils",
+  "roomDirectory.pinnedSection": "Épinglés dans la salle",
+  "roomDirectory.otherSection": "Autres appareils de la salle",
+  "roomDirectory.pinnedBadge": "Épinglé dans la salle",
+  "roomDirectory.pinDevice": "Épingler {name}",
+  "roomDirectory.unpinDevice": "Désépingler {name}",
+  "roomDirectory.editAlias": "Modifier l’alias de {name}",
+  "roomDirectory.removeDevice": "Retirer {name} du répertoire",
+  "roomDirectory.aliasInputLabel": "Alias partagé pour {name}",
+  "roomDirectory.clearTarget": "Effacer la cible"
 }

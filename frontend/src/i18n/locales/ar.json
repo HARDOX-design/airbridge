@@ -611,5 +611,17 @@
   "shareDownload.showPassphrase": "إظهار عبارة المرور",
   "clipboard.imageFallbackName": "صورة الحافظة",
   "clipboard.imagePreviewAria": "معاينة صورة الحافظة",
-  "clipboard.closeImagePreviewAria": "إغلاق معاينة الصورة"
+  "clipboard.closeImagePreviewAria": "إغلاق معاينة الصورة",
+  "roomDirectory.title": "دليل الغرفة",
+  "roomDirectory.hostManaged": "بإدارة المضيف",
+  "roomDirectory.subtitle": "تتم مزامنة الأسماء المستعارة المشتركة مع جميع أجهزة الغرفة",
+  "roomDirectory.pinnedSection": "المثبتة في الغرفة",
+  "roomDirectory.otherSection": "أجهزة الغرفة الأخرى",
+  "roomDirectory.pinnedBadge": "مثبت في الغرفة",
+  "roomDirectory.pinDevice": "تثبيت {name}",
+  "roomDirectory.unpinDevice": "إلغاء تثبيت {name}",
+  "roomDirectory.editAlias": "تعديل الاسم المستعار لـ {name}",
+  "roomDirectory.removeDevice": "إزالة {name} من الدليل",
+  "roomDirectory.aliasInputLabel": "الاسم المستعار المشترك لـ {name}",
+  "roomDirectory.clearTarget": "مسح الهدف"
 }
