@@ -1,11 +1,10 @@
-import React, { lazy, Suspense } from 'react';
+import React, { Suspense } from 'react';
+import { RouteLoadingShell } from './components/LoadingShells';
+import { LazyRoomDashboardApp, LazyShareDownloadPage } from './utils/lazyRegistry';
+import { useTranslation } from './i18n';
 
-const RoomDashboardApp = lazy(() =>
-  import('./RoomDashboardApp').then((m) => ({ default: m.RoomDashboardApp }))
-);
-const ShareDownloadPage = lazy(() =>
-  import('./components/ShareDownloadPage').then((m) => ({ default: m.ShareDownloadPage }))
-);
+const RoomDashboardApp = LazyRoomDashboardApp.Component;
+const ShareDownloadPage = LazyShareDownloadPage.Component;
 
 function getScopedShareTokenFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
@@ -19,16 +18,17 @@ function getScopedShareTokenFromLocation(): string | null {
 }
 
 export const App: React.FC = () => {
+  const { t } = useTranslation();
   const shareToken = getScopedShareTokenFromLocation();
   if (shareToken) {
     return (
-      <Suspense fallback={null}>
+      <Suspense fallback={<RouteLoadingShell statusText={t('shareDownload.loading')} />}>
         <ShareDownloadPage token={shareToken} />
       </Suspense>
     );
   }
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<RouteLoadingShell />}>
       <RoomDashboardApp />
     </Suspense>
   );

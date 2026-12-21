@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useRef, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useRef, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -48,10 +48,19 @@ import {
   getDecryptProgressBarWidth,
 } from '../utils/vaultItemActions';
 
-const FilePreviewModal = lazy(() => import('./FilePreviewModal').then((m) => ({ default: m.FilePreviewModal })));
-const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
-const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
-const ActiveLinksDrawer = lazy(() => import('./ActiveLinksDrawer').then((m) => ({ default: m.ActiveLinksDrawer })));
+import { InlineLoadingShell, ModalLoadingShell } from './LoadingShells';
+import {
+  LazyActiveLinksDrawer,
+  LazyFilePreviewModal,
+  LazyFolderBrowser,
+  LazyShareLinkModal,
+  createPrefetchHandlers,
+} from '../utils/lazyRegistry';
+
+const FilePreviewModal = LazyFilePreviewModal.Component;
+const FolderBrowser = LazyFolderBrowser.Component;
+const ShareLinkModal = LazyShareLinkModal.Component;
+const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
 import { InteractiveSurface } from './InteractiveSurface';
 import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
 import {
@@ -741,6 +750,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           <button
             type="button"
             onClick={() => setIsActiveLinksOpen((prev) => !prev)}
+            {...createPrefetchHandlers(LazyActiveLinksDrawer.preload)}
             aria-expanded={isActiveLinksOpen}
             className="apple-press inline-flex items-center gap-2 h-8 px-3 rounded-full text-xs font-semibold transition-colors"
             style={
@@ -845,6 +855,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           <button
             type="button"
             onClick={() => setShareModalConfig({ mode: 'receive' })}
+            {...createPrefetchHandlers(LazyShareLinkModal.preload)}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
             title={t('shareLink.receiveTitle')}
           >
@@ -1019,6 +1030,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             <button
               type="button"
               onClick={openBulkShareModal}
+              {...createPrefetchHandlers(LazyShareLinkModal.preload)}
               className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-colors"
             >
               <Link2 className="w-3.5 h-3.5" />
@@ -1074,7 +1086,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Folder Browser (extracted self-contained component) */}
       {activeOpenedFolder ? (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <InlineLoadingShell
+              title={activeOpenedFolder.name}
+              onCancel={() => setOpenedFolder(null)}
+              cancelLabel={t('folderBrowser.backToVault')}
+            />
+          }
+        >
           <FolderBrowser
             key={activeOpenedFolder.name}
             folder={activeOpenedFolder}
@@ -1472,7 +1492,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {previewFile && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('filePreview.title')}
+              onClose={() => setPreviewFile(null)}
+            />
+          }
+        >
           <FilePreviewModal
             file={previewFile}
             files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
@@ -1485,7 +1512,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {shareModalConfig && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={shareModalConfig.mode === 'receive' ? t('shareLink.receiveTitle') : t('shareLink.title')}
+              onClose={() => {
+                setShareModalConfig(null);
+                onActiveShareModalLinkChange?.(null);
+              }}
+            />
+          }
+        >
           <ShareLinkModal
             config={shareModalConfig}
             onClose={() => {
@@ -1499,43 +1536,52 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </Suspense>
       )}
 
-      <Suspense fallback={null}>
-        <ActiveLinksDrawer
-          isOpen={isActiveLinksOpen}
-          onClose={() => setIsActiveLinksOpen(false)}
-          links={activeShareLinks}
-          serverInfo={serverInfo}
-          onEditLink={(item) => {
-            setIsActiveLinksOpen(false);
-            if (item.mode === 'receive') {
-              setShareModalConfig({ mode: 'receive', linkId: item.id });
-            } else {
-              const items = Array.isArray(item.items) && item.items.length > 0
-                ? item.items.map((entry) => ({
-                    relPath: entry.relPath,
-                    name: entry.name,
-                    size: entry.size,
-                    isDirectory: entry.isDirectory,
-                    fileCount: entry.fileCount ?? undefined,
-                  }))
-                : [
-                    {
-                      relPath: item.path,
-                      name: item.name,
-                      size: item.size,
-                      isDirectory: item.isDirectory,
-                      fileCount: item.fileCount ?? undefined,
-                    },
-                  ];
-              setShareModalConfig({ mode: 'send', items });
-            }
-          }}
-          onRevokeLink={revokeLink}
-          onDecideRequest={decideShareRequest}
-          decidingRequestId={decidingShareRequestId}
-          showToast={showToast}
-        />
-      </Suspense>
+      {isActiveLinksOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('shareLink.activeLinks')}
+              onClose={() => setIsActiveLinksOpen(false)}
+            />
+          }
+        >
+          <ActiveLinksDrawer
+            isOpen={isActiveLinksOpen}
+            onClose={() => setIsActiveLinksOpen(false)}
+            links={activeShareLinks}
+            serverInfo={serverInfo}
+            onEditLink={(item) => {
+              setIsActiveLinksOpen(false);
+              if (item.mode === 'receive') {
+                setShareModalConfig({ mode: 'receive', linkId: item.id });
+              } else {
+                const items = Array.isArray(item.items) && item.items.length > 0
+                  ? item.items.map((entry) => ({
+                      relPath: entry.relPath,
+                      name: entry.name,
+                      size: entry.size,
+                      isDirectory: entry.isDirectory,
+                      fileCount: entry.fileCount ?? undefined,
+                    }))
+                  : [
+                      {
+                        relPath: item.path,
+                        name: item.name,
+                        size: item.size,
+                        isDirectory: item.isDirectory,
+                        fileCount: item.fileCount ?? undefined,
+                      },
+                    ];
+                setShareModalConfig({ mode: 'send', items });
+              }
+            }}
+            onRevokeLink={revokeLink}
+            onDecideRequest={decideShareRequest}
+            decidingRequestId={decidingShareRequestId}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         isOpen={!!deleteTarget}

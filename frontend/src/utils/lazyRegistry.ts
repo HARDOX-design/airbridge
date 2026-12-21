@@ -1,0 +1,134 @@
+import type { TabType } from './uiPreferences.ts';
+import {
+  createLazyComponent,
+  createPrefetchHandlers,
+  isSaveDataEnabled,
+  type LazyModuleEntry,
+  type LazyModuleOptions,
+  type NavigatorConnectionLike,
+  type PrefetchHandlers,
+} from './lazyCore.ts';
+
+export {
+  createLazyComponent,
+  createPrefetchHandlers,
+  isSaveDataEnabled,
+  type LazyModuleEntry,
+  type LazyModuleOptions,
+  type NavigatorConnectionLike,
+  type PrefetchHandlers,
+};
+
+// ── Route-level chunks ──
+export const LazyExtensionHostGate = createLazyComponent(() =>
+  import('../components/ExtensionHostGate.tsx').then((m) => ({ default: m.ExtensionHostGate }))
+);
+
+export const LazyRoomDashboardApp = createLazyComponent(() =>
+  import('../RoomDashboardApp.tsx').then((m) => ({ default: m.RoomDashboardApp }))
+);
+
+export const LazyShareDownloadPage = createLazyComponent(() =>
+  import('../components/ShareDownloadPage.tsx').then((m) => ({ default: m.ShareDownloadPage }))
+);
+
+// ── Dashboard stage & tab chunks ──
+export const LazyFirstRunPairingStage = createLazyComponent(() =>
+  import('../components/FirstRunPairingStage.tsx').then((m) => ({ default: m.FirstRunPairingStage }))
+);
+
+export const LazyUniversalClipboard = createLazyComponent(() =>
+  import('../components/UniversalClipboard.tsx').then((m) => ({ default: m.UniversalClipboard }))
+);
+
+export const LazyPeerChat = createLazyComponent(() =>
+  import('../components/PeerChat.tsx').then((m) => ({ default: m.PeerChat }))
+);
+
+export const LazyDeviceRemoteTools = createLazyComponent(() =>
+  import('../components/DeviceRemoteTools.tsx').then((m) => ({ default: m.DeviceRemoteTools }))
+);
+
+// ── Dashboard modal chunks ──
+export const LazyDevicePairingQR = createLazyComponent(() =>
+  import('../components/DevicePairingQR.tsx').then((m) => ({ default: m.DevicePairingQR }))
+);
+
+export const LazyOfficeLockModal = createLazyComponent(() =>
+  import('../components/OfficeLockModal.tsx').then((m) => ({ default: m.OfficeLockModal }))
+);
+
+export const LazyOfficeSecuritySettingsModal = createLazyComponent(() =>
+  import('../components/OfficeSecuritySettingsModal.tsx').then((m) => ({
+    default: m.OfficeSecuritySettingsModal,
+  }))
+);
+
+export const LazyIncomingTransferModal = createLazyComponent(() =>
+  import('../components/IncomingTransferModal.tsx').then((m) => ({
+    default: m.IncomingTransferModal,
+  }))
+);
+
+export const LazyCameraRapidSnap = createLazyComponent(() =>
+  import('../components/CameraRapidSnap.tsx').then((m) => ({ default: m.CameraRapidSnap }))
+);
+
+export const LazyOnTheGoModal = createLazyComponent(() =>
+  import('../components/OnTheGoModal.tsx').then((m) => ({ default: m.OnTheGoModal }))
+);
+
+export const LazyNetworkTroubleshooterModal = createLazyComponent(() =>
+  import('../components/NetworkTroubleshooterModal.tsx').then((m) => ({
+    default: m.NetworkTroubleshooterModal,
+  }))
+);
+
+export const LazyRingingModal = createLazyComponent(() =>
+  import('../components/RingingModal.tsx').then((m) => ({ default: m.RingingModal }))
+);
+
+export const LazyCommandPaletteModal = createLazyComponent(() =>
+  import('../components/CommandPaletteModal.tsx').then((m) => ({
+    default: m.CommandPaletteModal,
+  }))
+);
+
+// ── File transfer, dropzone & header chunks ──
+export const LazyStagingQueueCard = createLazyComponent(() =>
+  import('../components/StagingQueueCard.tsx').then((m) => ({ default: m.StagingQueueCard }))
+);
+
+export const LazyFolderBrowser = createLazyComponent(() =>
+  import('../components/FolderBrowser.tsx').then((m) => ({ default: m.FolderBrowser }))
+);
+
+export const LazyFilePreviewModal = createLazyComponent(() =>
+  import('../components/FilePreviewModal.tsx').then((m) => ({ default: m.FilePreviewModal }))
+);
+
+export const LazyShareLinkModal = createLazyComponent(() =>
+  import('../components/ShareLinkModal.tsx').then((m) => ({ default: m.ShareLinkModal }))
+);
+
+export const LazyActiveLinksDrawer = createLazyComponent(() =>
+  import('../components/ActiveLinksDrawer.tsx').then((m) => ({ default: m.ActiveLinksDrawer }))
+);
+
+export const LazyHeaderQuickQr = createLazyComponent(() =>
+  import('../components/HeaderQuickQr.tsx').then((m) => ({ default: m.HeaderQuickQr }))
+);
+
+export function preloadTab(tab: TabType): Promise<void> {
+  switch (tab) {
+    case 'clipboard':
+      return LazyUniversalClipboard.preload();
+    case 'chat':
+      return LazyPeerChat.preload();
+    case 'tools':
+      return LazyDeviceRemoteTools.preload();
+    case 'files':
+    default:
+      return Promise.resolve();
+  }
+}
