@@ -723,6 +723,165 @@ function broadcast(message, excludeWs = null) {
 const pendingUploadBatches = new Map();
 let uploadBroadcastTimer = null;
 
+function serializeUploadBroadcastFrame(batchEntry, files, isSelfUpload) {
+  return JSON.stringify({
+    type: 'files_uploaded',
+    files,
+    sender: batchEntry.sender,
+    senderDeviceId: batchEntry.senderDeviceId,
+    isSelfUpload,
+  });
+}
+
+function flushUploadBatches(batches, deps = {}) {
+  if (!Array.isArray(batches) || batches.length === 0) return;
+
+  const clients = deps.clients ?? wss.clients;
+  const clientInfoMap = deps.connectedClients ?? connectedClients;
+  const store = deps.stateStore ?? stateStore;
+  const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+
+  const state = store.getState ? store.getState() : {};
+  const isSecEnabled = Boolean(state?.officeSecurity?.enabled);
+
+  const eligibleClients = [];
+  for (const clientWs of clients) {
+    if (clientWs.readyState !== openReadyState) continue;
+    if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+    eligibleClients.push(clientWs);
+  }
+  if (eligibleClients.length === 0) return;
+
+  const hasGetTargetedFile = typeof store.getTargetedFile === 'function';
+  const isUntargetedFastPath =
+    !hasGetTargetedFile ||
+    (store.targetedFiles instanceof Map && store.targetedFiles.size === 0);
+  const now = isUntargetedFastPath ? 0 : (typeof deps.now === 'number' ? deps.now : Date.now());
+
+  for (const batchEntry of batches) {
+    if (!batchEntry || !Array.isArray(batchEntry.files) || batchEntry.files.length === 0) {
+      continue;
+    }
+
+    if (isUntargetedFastPath) {
+      let sharedFrame = null;
+      let selfFrame = null;
+
+      for (const clientWs of eligibleClients) {
+        const info = clientInfoMap.get(clientWs);
+        const isSelfUpload = Boolean(
+          batchEntry.senderDeviceId &&
+          info?.id &&
+          info.id === batchEntry.senderDeviceId
+        );
+        if (isSelfUpload) {
+          if (selfFrame === null) {
+            selfFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, true);
+          }
+          clientWs.send(selfFrame);
+        } else {
+          if (sharedFrame === null) {
+            sharedFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, false);
+          }
+          clientWs.send(sharedFrame);
+        }
+      }
+      continue;
+    }
+
+    const untargetedFiles = [];
+    const classifiedFiles = [];
+    const targetedRecipientIds = new Set();
+
+    for (const file of batchEntry.files) {
+      const fileKey = (file && typeof file.relativePath === 'string' && file.relativePath.length > 0)
+        ? file.relativePath
+        : file?.name;
+      const targetInfo = fileKey ? store.getTargetedFile(fileKey) : null;
+
+      if (!targetInfo) {
+        untargetedFiles.push(file);
+        classifiedFiles.push({ file, recipientSet: null });
+        continue;
+      }
+
+      if (targetInfo.expiresAt && now > targetInfo.expiresAt) continue;
+      if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) continue;
+
+      if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+        const recipientSet = new Set(targetInfo.recipientIds);
+        for (const recipientId of recipientSet) {
+          targetedRecipientIds.add(recipientId);
+        }
+        classifiedFiles.push({ file, recipientSet });
+      } else {
+        untargetedFiles.push(file);
+        classifiedFiles.push({ file, recipientSet: null });
+      }
+    }
+
+    const allFilesGloballyVisible =
+      untargetedFiles.length === batchEntry.files.length && targetedRecipientIds.size === 0;
+
+    let hostFrame = null;
+    let hostSelfFrame = null;
+    let untargetedFrame = null;
+    let untargetedSelfFrame = null;
+
+    for (const clientWs of eligibleClients) {
+      const info = clientInfoMap.get(clientWs);
+      const isSelfUpload = Boolean(
+        batchEntry.senderDeviceId &&
+        info?.id &&
+        info.id === batchEntry.senderDeviceId
+      );
+
+      if (clientWs.isHost || allFilesGloballyVisible) {
+        if (isSelfUpload) {
+          if (hostSelfFrame === null) {
+            hostSelfFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, true);
+          }
+          clientWs.send(hostSelfFrame);
+        } else {
+          if (hostFrame === null) {
+            hostFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, false);
+          }
+          clientWs.send(hostFrame);
+        }
+        continue;
+      }
+
+      const clientId = info?.id;
+      if (clientId && targetedRecipientIds.has(clientId)) {
+        const visibleFiles = [];
+        for (const entry of classifiedFiles) {
+          if (entry.recipientSet === null || entry.recipientSet.has(clientId)) {
+            visibleFiles.push(entry.file);
+          }
+        }
+        if (visibleFiles.length > 0) {
+          clientWs.send(serializeUploadBroadcastFrame(batchEntry, visibleFiles, isSelfUpload));
+        }
+        continue;
+      }
+
+      if (untargetedFiles.length > 0) {
+        if (isSelfUpload) {
+          if (untargetedSelfFrame === null) {
+            untargetedSelfFrame = serializeUploadBroadcastFrame(batchEntry, untargetedFiles, true);
+          }
+          clientWs.send(untargetedSelfFrame);
+        } else {
+          if (untargetedFrame === null) {
+            untargetedFrame = serializeUploadBroadcastFrame(batchEntry, untargetedFiles, false);
+          }
+          clientWs.send(untargetedFrame);
+        }
+      }
+    }
+  }
+}
+
 function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
   if (!Array.isArray(files) || files.length === 0) return;
 
@@ -760,57 +919,13 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
       const batches = Array.from(pendingUploadBatches.values());
       pendingUploadBatches.clear();
       uploadBroadcastTimer = null;
-
-      const state = stateStore.getState();
-      const isSecEnabled = Boolean(state.officeSecurity?.enabled);
-
-      for (const batchEntry of batches) {
-        for (const clientWs of wss.clients) {
-          if (clientWs.readyState !== WebSocket.OPEN) continue;
-          if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
-
-          const info = connectedClients.get(clientWs);
-          const visibleFiles = clientWs.isHost
-            ? batchEntry.files
-            : batchEntry.files.filter((file) => {
-                const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
-                  ? file.relativePath
-                  : file.name;
-                const normalizedKey = stateStore.normalizeTargetedKey
-                  ? stateStore.normalizeTargetedKey(fileKey)
-                  : fileKey;
-                const targetInfo = (normalizedKey && stateStore.getTargetedFile)
-                  ? stateStore.getTargetedFile(normalizedKey)
-                  : null;
-                if (!targetInfo) return true;
-                if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
-                if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) return false;
-                if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
-                  return Boolean(info?.id && targetInfo.recipientIds.includes(info.id));
-                }
-                return true;
-              });
-
-          if (visibleFiles.length > 0) {
-            const isSelfUpload = Boolean(
-              batchEntry.senderDeviceId &&
-              info?.id &&
-              info.id === batchEntry.senderDeviceId
-            );
-            clientWs.send(JSON.stringify({
-              type: 'files_uploaded',
-              files: visibleFiles,
-              sender: batchEntry.sender,
-              senderDeviceId: batchEntry.senderDeviceId,
-              isSelfUpload,
-            }));
-          }
-        }
-      }
+      flushUploadBatches(batches);
     }, 150);
     uploadBroadcastTimer.unref?.();
   }
 }
+
+broadcastFilesUploaded.flushBatches = flushUploadBatches;
 
 function getUniqueDevices() {
   const deviceMap = new Map();

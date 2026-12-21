@@ -246,6 +246,7 @@ class StateStore {
   }
 
   getTargetedFile(filename) {
+    if (this.targetedFiles.size === 0) return null;
     const key = this.normalizeTargetedKey(filename);
     if (!key) return null;
     return this.targetedFiles.get(key) || null;
