@@ -8,6 +8,7 @@ import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
 import type { RoomSettings } from '../hooks/useWebSocket';
 import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
+import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
@@ -760,26 +761,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 <span className="text-sm font-medium text-[#0F1115] dark:text-white">
                   {t('networkSettings.httpsEncryption')}
                 </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={netHttpsEnabled}
+                <AccessibleSwitch
+                  checked={netHttpsEnabled}
                   aria-label={t('networkSettings.toggleHttps')}
                   disabled={networkInputsDisabled}
-                  onClick={() => {
-                    setNetHttpsEnabled((prev) => !prev);
+                  inactiveColor="bg-black/20 dark:bg-zinc-700"
+                  expandTouchTarget
+                  onChange={(nextHttpsEnabled) => {
+                    setNetHttpsEnabled(nextHttpsEnabled);
                     if (netError) setNetError('');
                   }}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 disabled:cursor-not-allowed ${
-                    netHttpsEnabled ? 'bg-emerald-500' : 'bg-black/20 dark:bg-zinc-700'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                      netHttpsEnabled ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
+                />
               </div>
 
               <div className="flex items-center justify-between gap-4">

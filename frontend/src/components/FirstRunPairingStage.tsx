@@ -356,7 +356,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             <button
               type="button"
               onClick={onSkipToDropzone}
-              className="apple-press inline-flex items-center gap-1.5 text-xs font-medium underline underline-offset-4 transition-colors"
+              className="apple-press ab-target-min py-1 gap-1.5 text-xs font-medium underline underline-offset-4 transition-colors"
               style={{ color: 'var(--text-secondary)' }}
             >
               <span>{t('pairing.skipToDropzone')}</span>
