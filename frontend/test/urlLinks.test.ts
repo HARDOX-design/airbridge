@@ -255,9 +255,10 @@ describe('urlLinks utilities', () => {
           hostLabel.startsWith(visibleOpen),
           `${locale}: host label "${hostLabel}" must start with "${visibleOpen}"`,
         );
-        assert.ok(
-          hostLabel.includes('example.com:8443'),
-          `${locale}: host label "${hostLabel}" must include destination`,
+        assert.equal(
+          hostLabel,
+          translate(locale, 'externalLink.openHostInNewTab', { destination: 'example.com:8443' }),
+          `${locale}: host label "${hostLabel}" must match localized template with destination`,
         );
         assert.ok(
           fallbackLabel.startsWith(visibleOpen),
