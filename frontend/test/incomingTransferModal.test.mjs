@@ -224,11 +224,13 @@ async function run() {
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
   const defaultExec = chromium.executablePath();
-  const executablePath = fs.existsSync(defaultExec)
-    ? undefined
-    : fs.existsSync('/usr/bin/google-chrome')
-      ? '/usr/bin/google-chrome'
-      : undefined;
+  const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+    ? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+    : fs.existsSync(defaultExec)
+      ? undefined
+      : fs.existsSync('/usr/bin/google-chrome')
+        ? '/usr/bin/google-chrome'
+        : undefined;
   const browser = await chromium.launch({
     headless: true,
     ...(executablePath ? { executablePath, args: ['--no-sandbox'] } : {}),
