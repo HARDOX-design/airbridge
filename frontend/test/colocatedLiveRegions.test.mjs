@@ -34,6 +34,9 @@ import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { FolderBrowser } from '/src/components/FolderBrowser.tsx';
 import { ExtensionHostGate } from '/src/components/ExtensionHostGate.tsx';
 import { FileTransfer } from '/src/components/FileTransfer.tsx';
+import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
+import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
+import { TransferTray } from '/src/components/TransferTray.tsx';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
@@ -41,20 +44,228 @@ const MOCK_TRANSFER_MANAGER = {
   jobs: [],
   activeCount: 0,
   queuedCount: 0,
+  pausedCount: 0,
   completedCount: 0,
   failedCount: 0,
   enqueueUpload: () => 'job-1',
   enqueueDownload: () => 'job-1',
   enqueueBatchZipDownload: () => 'job-1',
+  recordCompletedDownload: () => 'job-1',
+  pauseTransfer: () => {},
+  resumeTransfer: () => {},
   cancelTransfer: () => {},
   retryTransfer: () => {},
   retryTransferFile: () => {},
   skipTransferFile: () => {},
+  redownloadTransfer: () => {},
   dismissTransfer: () => {},
   clearCompleted: () => {},
   setCallbacks: () => {},
   getActiveDownloadForKey: () => undefined,
 };
+
+function makeStagedItem(id, name, size) {
+  const file = new File(['x'], name, { type: 'application/octet-stream' });
+  return {
+    id,
+    file,
+    relativePath: name,
+    name,
+    folderPath: '',
+    size,
+    mimeType: 'application/octet-stream',
+    kind: 'other',
+  };
+}
+
+function StagingQueueHarness() {
+  const MB = 1024 * 1024;
+  const [items, setItems] = React.useState(() => [
+    makeStagedItem('item-1', 'slides.pdf', 200 * MB),
+  ]);
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 max-w-3xl mx-auto space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'sr-only' }, 'Staging Queue Harness'),
+    React.createElement(
+      'div',
+      { className: 'flex flex-wrap gap-2' },
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          onClick: () =>
+            setItems((prev) => [
+              ...prev,
+              makeStagedItem('item-near', 'video-cut.mp4', 700 * MB),
+            ]),
+        },
+        'Add 700 MB file'
+      ),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          onClick: () =>
+            setItems((prev) => [
+              ...prev,
+              makeStagedItem('item-over', 'raw-footage.mov', 200 * MB),
+            ]),
+        },
+        'Add 200 MB file'
+      )
+    ),
+    React.createElement(StagingQueueCard, {
+      items,
+      recipientSummary: 'Host Vault',
+      hostName: 'Host Mac',
+      freeDiskBytes: 1000 * MB,
+      availableUploadBytes: 1000 * MB,
+      isDraggingStage: false,
+      onPickFiles: () => {},
+      onPickFolder: () => {},
+      onPickPhotos: () => {},
+      onRemoveItem: (id) => setItems((prev) => prev.filter((item) => item.id !== id)),
+      onRemoveItems: (ids) => setItems((prev) => prev.filter((item) => !ids.has(item.id))),
+      onClearAll: () => setItems([]),
+      onSend: () => {},
+    })
+  );
+}
+
+function TransferTrayHarness() {
+  const [job, setJob] = React.useState(() => ({
+    id: 'job-upload-1',
+    kind: 'upload',
+    label: 'project-archive.zip',
+    status: 'active',
+    percent: 15,
+    loadedBytes: 15 * 1024 * 1024,
+    totalBytes: 100 * 1024 * 1024,
+    speedMBs: 12.5,
+    etaSecs: 7,
+    canPause: true,
+    canRetry: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }));
+  const [tickCount, setTickCount] = React.useState(0);
+
+  const managerValue = React.useMemo(() => {
+    const jobs = [job];
+    return {
+      ...MOCK_TRANSFER_MANAGER,
+      jobs,
+      activeCount: job.status === 'active' ? 1 : 0,
+      queuedCount: job.status === 'queued' ? 1 : 0,
+      pausedCount: job.status === 'paused' ? 1 : 0,
+      failedCount: job.status === 'failed' ? 1 : 0,
+      pauseTransfer: () =>
+        setJob((prev) => ({
+          ...prev,
+          status: 'paused',
+          pausedReason: 'manual',
+          speedMBs: 0,
+          updatedAt: Date.now(),
+        })),
+      resumeTransfer: () =>
+        setJob((prev) => ({
+          ...prev,
+          status: 'active',
+          pausedReason: undefined,
+          speedMBs: 11.2,
+          updatedAt: Date.now(),
+        })),
+    };
+  }, [job]);
+
+  return React.createElement(
+    TransferManagerContext.Provider,
+    { value: managerValue },
+    React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 space-y-3', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement('h1', { className: 'sr-only' }, 'Transfer Tray Harness'),
+      React.createElement(
+        'div',
+        { className: 'flex flex-wrap gap-2' },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () =>
+              setJob((prev) => ({
+                ...prev,
+                status: 'active',
+                pausedReason: undefined,
+                percent: Math.min(90, prev.percent + 15),
+                loadedBytes: Math.min(90, prev.percent + 15) * 1024 * 1024,
+                speedMBs: Number((prev.speedMBs + 1.3).toFixed(1)),
+                updatedAt: Date.now(),
+              })),
+          },
+          'Tick Progress'
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () =>
+              setJob((prev) => ({
+                ...prev,
+                status: 'paused',
+                pausedReason: 'manual',
+                speedMBs: 0,
+                updatedAt: Date.now(),
+              })),
+          },
+          'Pause Manually'
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () => setTickCount((n) => n + 1),
+          },
+          'Rerender While Paused'
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () =>
+              setJob((prev) => ({
+                ...prev,
+                status: 'paused',
+                pausedReason: 'offline',
+                speedMBs: 0,
+                updatedAt: Date.now(),
+              })),
+          },
+          'Pause Offline'
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () =>
+              setJob((prev) => ({
+                ...prev,
+                status: 'active',
+                pausedReason: undefined,
+                speedMBs: 14.0,
+                updatedAt: Date.now(),
+              })),
+          },
+          'Resume Transfer'
+        ),
+        React.createElement('span', { className: 'sr-only', 'data-testid': 'harness-tick-count' }, String(tickCount))
+      ),
+      React.createElement(TransferTray, { showToast: () => {} })
+    )
+  );
+}
 
 function ColocatedLiveRegionsHarness() {
   const params = new URLSearchParams(window.location.search);
@@ -188,6 +399,45 @@ function ColocatedLiveRegionsHarness() {
       null,
       React.createElement('div', null, 'Host Ready')
     );
+  }
+
+  if (flow === 'office-security-settings') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement('h1', { className: 'sr-only' }, 'Office Security Settings'),
+      React.createElement(OfficeSecuritySettingsModal, {
+        isOpen: true,
+        onClose: () => {},
+        officeSecurityEnabled: false,
+        officePin: '1234',
+        serverUrl: 'http://192.168.1.42:5050',
+        serverInfo: {
+          isHost: true,
+          port: 5050,
+          httpsPort: 5443,
+          downloadsDir: '/tmp/airbridge-vault',
+          allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+        },
+        roomSettings: { maxParticipants: 0, requireReceiveReview: false },
+        onUpdateVaultDestination: async (destination) => {
+          if (destination.includes('invalid')) {
+            return { ok: false, error: 'Directory does not exist or is not writable' };
+          }
+          return { ok: true, downloadsDir: destination };
+        },
+        onConfigureSecurity: async () => true,
+        showToast: () => {},
+      })
+    );
+  }
+
+  if (flow === 'staging-queue') {
+    return React.createElement(StagingQueueHarness);
+  }
+
+  if (flow === 'transfer-tray') {
+    return React.createElement(TransferTrayHarness);
   }
 
   return null;
@@ -1001,6 +1251,230 @@ async function testExtensionHostGate(browser, baseUrl) {
   }
 }
 
+async function testOfficeSecuritySettingsModal(browser, baseUrl) {
+  console.log('Testing OfficeSecuritySettingsModal (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    await page.route('**/api/office/security-audit**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ events: [] }),
+      });
+    });
+
+    await page.route('**/api/network-settings', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          networkSettings: {
+            httpPort: 5050,
+            httpsEnabled: true,
+            httpsPort: 5443,
+            interfaceFilterMode: 'none',
+            interfacePatterns: [],
+          },
+          activeRuntime: {
+            httpPort: 5050,
+            httpsEnabled: true,
+            httpsPort: 5443,
+          },
+          restartRequired: false,
+          preview: {
+            allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+          },
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=office-security-settings`);
+    await page.getByRole('dialog').waitFor({ state: 'visible' });
+
+    // Verify LiveAnnouncerProvider is NOT mounted
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    // Security tab: defaultFolderError container is pre-mounted and empty before validation fails
+    const folderErrSelector = '[data-testid="default-folder-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+    await page.waitForSelector(folderErrSelector, { state: 'attached' });
+    assert.equal(await page.locator(folderErrSelector).count(), 1);
+    assert.equal(((await page.locator(folderErrSelector).textContent()) || '').trim(), '');
+    assert.ok(((await page.locator(folderErrSelector).getAttribute('class')) || '').includes('sr-only'));
+
+    const folderInput = page.getByRole('textbox', { name: /Save Folder/i });
+    await folderInput.fill('/tmp/invalid-default-folder');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const folderErrText = await waitForStatusText(page, folderErrSelector, 'Directory does not exist or is not writable');
+    assert.match(folderErrText, /Directory does not exist or is not writable/);
+    assert.ok(!((await page.locator(folderErrSelector).getAttribute('class')) || '').includes('sr-only'));
+    await runAxeAudit(page, 'OfficeSecuritySettingsModal (security folder error)');
+
+    // Switch to Network & Interfaces tab
+    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+
+    const allIgnoredSelector = '[data-testid="network-all-ignored-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const restartSelector = '[data-testid="network-restart-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const netErrorSelector = '[data-testid="network-settings-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+
+    // All three live regions are pre-mounted, empty, and visually hidden before states activate
+    for (const sel of [allIgnoredSelector, restartSelector, netErrorSelector]) {
+      await page.waitForSelector(sel, { state: 'attached' });
+      assert.equal(await page.locator(sel).count(), 1, `Expected 1 persistent node for ${sel}`);
+      assert.equal(((await page.locator(sel).textContent()) || '').trim(), '', `Expected empty initial text for ${sel}`);
+      assert.ok(((await page.locator(sel).getAttribute('class')) || '').includes('sr-only'), `Expected sr-only while empty for ${sel}`);
+    }
+
+    // Trigger netError via invalid pattern
+    const patternInput = page.getByLabel('Add IP pattern or adapter');
+    await patternInput.fill('invalid pattern!!!');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const netErrorText = await waitForStatusText(page, netErrorSelector, 'Invalid pattern');
+    assert.match(netErrorText, /Invalid pattern/);
+    assert.ok(!((await page.locator(netErrorSelector).getAttribute('class')) || '').includes('sr-only'));
+
+    // Trigger adapterPreview.allIgnored via blocklist matching all detected adapters
+    await page.getByRole('button', { name: 'Blocklist' }).click();
+    await patternInput.fill('192.168.1.*');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const allIgnoredText = await waitForStatusText(page, allIgnoredSelector, 'All detected adapters are excluded');
+    assert.match(allIgnoredText, /192\.168\.1\.42/);
+    assert.ok(!((await page.locator(allIgnoredSelector).getAttribute('class')) || '').includes('sr-only'));
+    assert.equal(((await page.locator(netErrorSelector).textContent()) || '').trim(), '');
+
+    // Trigger showRestartBanner via HTTP port change
+    const httpPortInput = page.locator('#airbridge-http-port');
+    await httpPortInput.fill('5060');
+    const restartText = await waitForStatusText(page, restartSelector, 'Restart required');
+    assert.match(restartText, /Restart required/);
+    assert.ok(!((await page.locator(restartSelector).getAttribute('class')) || '').includes('sr-only'));
+
+    await maybeScreenshot(page, 'a11y-office-security-network-alerts.png');
+    await runAxeAudit(page, 'OfficeSecuritySettingsModal (network alerts active)');
+
+    console.log('  [PASS] OfficeSecuritySettingsModal');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testStagingQueueCard(browser, baseUrl) {
+  console.log('Testing StagingQueueCard (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=staging-queue`);
+
+    // Verify LiveAnnouncerProvider is NOT mounted
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    const alertSelector = '[data-testid="staging-capacity-alert"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+    const warningSelector = '[data-testid="staging-capacity-warning"][role="status"][aria-live="polite"][aria-atomic="true"]';
+
+    // Both containers exist persistently before thresholds trigger
+    await page.waitForSelector(alertSelector, { state: 'attached' });
+    await page.waitForSelector(warningSelector, { state: 'attached' });
+    assert.equal(await page.locator(alertSelector).count(), 1);
+    assert.equal(await page.locator(warningSelector).count(), 1);
+    assert.equal(((await page.locator(alertSelector).textContent()) || '').trim(), '');
+    assert.equal(((await page.locator(warningSelector).textContent()) || '').trim(), '');
+    assert.ok(((await page.locator(alertSelector).getAttribute('class')) || '').includes('sr-only'));
+    assert.ok(((await page.locator(warningSelector).getAttribute('class')) || '').includes('sr-only'));
+
+    const sendBtn = page.locator('[data-testid="staging-send-btn"]');
+    assert.equal(await sendBtn.isDisabled(), false);
+
+    // Cross near-capacity threshold (>= 85%)
+    await page.getByRole('button', { name: 'Add 700 MB file' }).click();
+    const warningText = await waitForStatusText(page, warningSelector, 'Host storage is nearly full');
+    assert.match(warningText, /90% of available space/);
+    assert.ok(!((await page.locator(warningSelector).getAttribute('class')) || '').includes('sr-only'));
+    assert.equal(((await page.locator(alertSelector).textContent()) || '').trim(), '');
+    assert.equal(await sendBtn.isDisabled(), false);
+    await runAxeAudit(page, 'StagingQueueCard (near capacity)');
+
+    // Cross over-capacity threshold (> 100%)
+    await page.getByRole('button', { name: 'Add 200 MB file' }).click();
+    const alertText = await waitForStatusText(page, alertSelector, 'Not enough space on host');
+    assert.match(alertText, /Not enough space on host/);
+    assert.ok(!((await page.locator(alertSelector).getAttribute('class')) || '').includes('sr-only'));
+    assert.equal(((await page.locator(warningSelector).textContent()) || '').trim(), '');
+    assert.ok(((await page.locator(warningSelector).getAttribute('class')) || '').includes('sr-only'));
+    assert.equal(await sendBtn.isDisabled(), true);
+
+    await maybeScreenshot(page, 'a11y-staging-queue-capacity-alert.png');
+    await runAxeAudit(page, 'StagingQueueCard (over capacity)');
+
+    console.log('  [PASS] StagingQueueCard');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testTransferTray(browser, baseUrl) {
+  console.log('Testing TransferTray (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=transfer-tray`);
+
+    // Verify LiveAnnouncerProvider is NOT mounted
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    const pauseStatusSelector = '[data-testid="transfer-tray-pause-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    await page.waitForSelector(pauseStatusSelector, { state: 'attached' });
+    assert.equal(await page.locator(pauseStatusSelector).count(), 1);
+    assert.equal(((await page.locator(pauseStatusSelector).textContent()) || '').trim(), '');
+
+    // Observe mutations on the pause status live region
+    await page.evaluate((sel) => {
+      window.__transferPauseMutations = 0;
+      const target = document.querySelector(sel);
+      if (!target) return;
+      const observer = new MutationObserver(() => {
+        window.__transferPauseMutations += 1;
+      });
+      observer.observe(target, { childList: true, characterData: true, subtree: true });
+    }, pauseStatusSelector);
+
+    // Active progress ticks must NOT mutate or announce in the live region
+    const tickBtn = page.getByRole('button', { name: 'Tick Progress' });
+    await tickBtn.click();
+    await tickBtn.click();
+    await tickBtn.click();
+    assert.equal(await page.evaluate(() => window.__transferPauseMutations), 0, 'Progress ticks must not announce');
+    assert.equal(((await page.locator(pauseStatusSelector).textContent()) || '').trim(), '');
+
+    // Manual pause announces once without progress percentages or speed
+    await page.getByRole('button', { name: 'Pause Manually' }).click();
+    const manualPauseText = await waitForStatusText(page, pauseStatusSelector, 'project-archive.zip paused');
+    assert.equal(manualPauseText.trim(), 'project-archive.zip paused');
+    assert.ok(!manualPauseText.includes('%'), 'Pause announcement must not include progress percentage');
+    assert.ok(!manualPauseText.includes('MB/s'), 'Pause announcement must not include speed');
+    const mutationsAfterManual = await page.evaluate(() => window.__transferPauseMutations);
+    assert.equal(mutationsAfterManual, 1, 'Expected single mutation for manual pause');
+
+    // Unrelated rerenders while paused must not duplicate announcements
+    await page.getByRole('button', { name: 'Rerender While Paused' }).click();
+    assert.equal(await page.evaluate(() => window.__transferPauseMutations), 1, 'Expected no duplicate mutation while paused');
+
+    // Offline pause announces transition cleanly
+    await page.getByRole('button', { name: 'Pause Offline' }).click();
+    const offlinePauseText = await waitForStatusText(page, pauseStatusSelector, 'paused (offline)');
+    assert.equal(offlinePauseText.trim(), 'project-archive.zip paused (offline)');
+    assert.ok(!offlinePauseText.includes('%'), 'Offline pause announcement must not include progress percentage');
+    assert.equal(await page.evaluate(() => window.__transferPauseMutations), 2, 'Expected single mutation for offline pause');
+
+    await maybeScreenshot(page, 'a11y-transfer-tray-paused.png');
+    await runAxeAudit(page, 'TransferTray (paused offline)');
+
+    console.log('  [PASS] TransferTray');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -1057,12 +1531,15 @@ async function main() {
     await testFileTransferSaveFolderError(browser, baseUrl);
     await testFolderBrowser(browser, baseUrl);
     await testExtensionHostGate(browser, baseUrl);
+    await testOfficeSecuritySettingsModal(browser, baseUrl);
+    await testStagingQueueCard(browser, baseUrl);
+    await testTransferTray(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();
   }
 
-  console.log('\nAll 8 colocated live region and error binding flows passed.');
+  console.log('\nAll 11 colocated live region and error binding flows passed.');
 }
 
 main().catch((err) => {
