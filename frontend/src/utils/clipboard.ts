@@ -62,7 +62,7 @@ const GENERIC_CLIPBOARD_IMAGE_NAME_RE =
 /**
  * Formats a Date into a deterministic local timestamp: YYYYMMDD-HHMMSS.
  */
-export function formatClipboardTimestamp(date: Date = new Date()): string {
+function formatClipboardTimestamp(date: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const yyyy = date.getFullYear();
   const mm = pad(date.getMonth() + 1);
@@ -76,7 +76,7 @@ export function formatClipboardTimestamp(date: Date = new Date()): string {
 /**
  * Resolves a clean file extension from a MIME type.
  */
-export function getExtensionFromMime(mimeType: string): string {
+function getExtensionFromMime(mimeType: string): string {
   const normalized = (mimeType || '').split(';')[0].trim().toLowerCase();
   if (!normalized) return 'bin';
   if (MIME_EXTENSION_MAP[normalized]) {
@@ -97,7 +97,7 @@ export function getExtensionFromMime(mimeType: string): string {
  * Normalizes a pasted clipboard File so unnamed or generic image blobs receive
  * a deterministic timestamped filename (e.g. screenshot-20261216-074500.png).
  */
-export function normalizeClipboardFile(
+function normalizeClipboardFile(
   file: File,
   index = 0,
   now: Date = new Date()

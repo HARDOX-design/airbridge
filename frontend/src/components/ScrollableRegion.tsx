@@ -5,7 +5,7 @@ import React from 'react';
  * (`--focus-ring` and `--focus-ring-offset` via `.ab-focus-inset`) so rounded or
  * `overflow-hidden` modal ancestors do not clip the indicator (WCAG 2.2 SC 2.4.7).
  */
-export const SCROLLABLE_REGION_FOCUS_RING_CLASS = 'ab-focus-inset';
+const SCROLLABLE_REGION_FOCUS_RING_CLASS = 'ab-focus-inset';
 
 type ScrollableRegionElement = 'div' | 'pre';
 

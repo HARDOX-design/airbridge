@@ -120,7 +120,6 @@ function StagingQueueHarness() {
       items,
       recipientSummary: 'Host Vault',
       hostName: 'Host Mac',
-      freeDiskBytes: 1000 * MB,
       availableUploadBytes: 1000 * MB,
       isDraggingStage: false,
       onPickFiles: () => {},
