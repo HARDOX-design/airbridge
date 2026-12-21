@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { translate } from '../src/i18n/locale.ts';
+import type { TranslationKey, TranslationParams } from '../src/i18n/types.ts';
 import {
   evaluateAdapterPreview,
   formatRestartSummary,
@@ -86,5 +88,80 @@ describe('networkInterfaceFilter', () => {
     assert.match(msg, /HTTP 5055/);
     assert.match(msg, /http:\/\/192\.168\.1\.42:5055/);
     assert.match(msg, /HTTPS disabled/);
+  });
+
+  it('supports localized validation errors and restart summaries via translator callback', () => {
+    const arT = (key: TranslationKey, params?: TranslationParams) => translate('ar', key, params);
+    const deT = (key: TranslationKey, params?: TranslationParams) => translate('de', key, params);
+    const jaT = (key: TranslationKey, params?: TranslationParams) => translate('ja', key, params);
+
+    const arInvalidPort = validateNetworkSettingsDraft(
+      {
+        httpPort: '80',
+        httpsEnabled: true,
+        httpsPort: '5443',
+        interfaceFilterMode: 'none',
+        interfacePatterns: [],
+      },
+      arT
+    );
+    assert.equal(arInvalidPort.ok, false);
+    if (!arInvalidPort.ok) {
+      assert.match(arInvalidPort.error, /1024/);
+      assert.match(arInvalidPort.error, /65535/);
+      assert.match(arInvalidPort.error, /منفذ HTTP/);
+    }
+
+    const deSamePorts = validateNetworkSettingsDraft(
+      {
+        httpPort: '5055',
+        httpsEnabled: true,
+        httpsPort: '5055',
+        interfaceFilterMode: 'none',
+        interfacePatterns: [],
+      },
+      deT
+    );
+    assert.equal(deSamePorts.ok, false);
+    if (!deSamePorts.ok) {
+      assert.match(deSamePorts.error, /HTTP-Port und HTTPS-Port/);
+    }
+
+    const jaInvalidPattern = validateNetworkSettingsDraft(
+      {
+        httpPort: '5055',
+        httpsEnabled: true,
+        httpsPort: '5443',
+        interfaceFilterMode: 'blocklist',
+        interfacePatterns: ['**'],
+      },
+      jaT
+    );
+    assert.equal(jaInvalidPattern.ok, false);
+    if (!jaInvalidPattern.ok) {
+      assert.match(jaInvalidPattern.error, /\*\*/);
+      assert.match(jaInvalidPattern.error, /インターフェースパターン/);
+    }
+
+    const runtime = { httpPort: 5050, httpsPort: 5443, httpsEnabled: true };
+    const arSummary = formatRestartSummary(
+      { httpPort: 5055, httpsEnabled: true, httpsPort: 5444 },
+      runtime,
+      '192.168.1.42',
+      arT
+    );
+    assert.match(arSummary, /النشط: HTTP 5050/);
+    assert.match(arSummary, /http:\/\/192\.168\.1\.42:5055/);
+    assert.match(arSummary, /HTTPS 5444/);
+
+    const deSummary = formatRestartSummary(
+      { httpPort: 5055, httpsEnabled: false, httpsPort: 5443 },
+      runtime,
+      '192.168.1.42',
+      deT
+    );
+    assert.match(deSummary, /Aktiv: HTTP 5050/);
+    assert.match(deSummary, /deaktiviertem HTTPS/);
+    assert.match(deSummary, /Adapterfilter gelten sofort/);
   });
 });

@@ -219,11 +219,11 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <p className="text-[11px] text-ab-textSecondary text-center max-w-xs leading-snug">
                   {useMdns
                     ? useHttps
-                      ? 'Required for PWA install & OS Share. Stable .local address survives Wi-Fi IP changes (accept certificate prompt).'
-                      : 'Stable .local address survives Wi-Fi IP changes. Switch to IP if your network blocks mDNS.'
+                      ? t('pairing.descMdnsHttps')
+                      : t('pairing.descMdnsHttp')
                     : useHttps
-                      ? 'Required for PWA install & OS Share (slower over TLS; accept certificate prompt).'
-                      : 'Fastest local speed & native phone Downloads. Use HTTPS only for PWA install.'}
+                      ? t('pairing.descIpHttps')
+                      : t('pairing.descIpHttp')}
                 </p>
               </div>
             )}
@@ -244,14 +244,19 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             <div className="mt-4 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2">
               <div className="overflow-hidden">
                 <span className="bento-kicker block">
-                  {officeSecurityEnabled && isHost && joinTicket ? 'Single-Use Join Link (Expires in 5m)' : 'Direct Browser Link'}
+                  {officeSecurityEnabled && isHost && joinTicket
+                    ? t('pairing.singleUseJoinLink')
+                    : t('pairing.directBrowserLink')}
                 </span>
-                <span className="text-xs font-mono text-ab-accent font-medium truncate block tabular-nums mt-0.5">
+                <span dir="ltr" className="text-xs font-mono text-ab-accent font-medium truncate block tabular-nums mt-0.5 text-start">
                   {currentUrl}
                 </span>
                 {useMdns && fallbackIpPort && (
                   <span className="text-[11px] text-ab-textSecondary truncate block tabular-nums mt-0.5">
-                    Fallback IP: {fallbackIpPort}
+                    {t('pairing.fallbackIp')}{' '}
+                    <span dir="ltr" className="font-mono inline-block">
+                      {fallbackIpPort}
+                    </span>
                   </span>
                 )}
               </div>
@@ -276,8 +281,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             {useHttps && serverInfo?.tlsFingerprint && (
               <div className="mt-2.5 p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2 text-[11px]">
                 <div className="min-w-0">
-                  <span className="font-semibold text-[#0F172A] dark:text-[#E2E8F0] block">TLS SHA-256 Fingerprint</span>
-                  <span className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] truncate block">
+                  <span className="font-semibold text-[#0F172A] dark:text-[#E2E8F0] block">
+                    {t('pairing.tlsFingerprint')}
+                  </span>
+                  <span dir="ltr" className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] truncate block text-start">
                     {serverInfo.tlsFingerprint}
                   </span>
                 </div>
@@ -287,7 +294,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                   className="bento-btn-secondary px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
                 >
                   <Download className="w-3 h-3" />
-                  <span>Cert</span>
+                  <span>{t('pairing.certDownload')}</span>
                 </a>
               </div>
             )}
@@ -296,7 +303,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             {serverInfo && serverInfo.allIps.length > 1 && (
               <div className="mt-3 flex items-center gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 <Wifi className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="shrink-0">Network IP:</span>
+                <span className="shrink-0">{t('pairing.networkIpShort')}</span>
                 <select
                   value={activeIp}
                   onChange={(e) => {

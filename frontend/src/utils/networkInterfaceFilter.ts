@@ -1,3 +1,14 @@
+import { translate } from '../i18n/locale.ts';
+import type { TranslationKey, TranslationParams } from '../i18n/types.ts';
+
+export type NetworkSettingsTranslator = (
+  key: TranslationKey,
+  params?: TranslationParams
+) => string;
+
+const defaultTranslator: NetworkSettingsTranslator = (key, params) =>
+  translate('en', key, params);
+
 export type InterfaceFilterMode = 'none' | 'allowlist' | 'blocklist';
 
 export interface NetworkSettings {
@@ -143,30 +154,53 @@ export function evaluateAdapterPreview(
   };
 }
 
-export function validateNetworkSettingsDraft(draft: {
-  httpPort: string | number;
-  httpsEnabled: boolean;
-  httpsPort: string | number;
-  interfaceFilterMode: InterfaceFilterMode;
-  interfacePatterns: readonly string[];
-}): { ok: true; settings: NetworkSettings } | { ok: false; error: string } {
+export function validateNetworkSettingsDraft(
+  draft: {
+    httpPort: string | number;
+    httpsEnabled: boolean;
+    httpsPort: string | number;
+    interfaceFilterMode: InterfaceFilterMode;
+    interfacePatterns: readonly string[];
+  },
+  t: NetworkSettingsTranslator = defaultTranslator
+): { ok: true; settings: NetworkSettings } | { ok: false; error: string } {
   if (!isValidNetworkPort(draft.httpPort)) {
-    return { ok: false, error: `HTTP port must be an integer between ${MIN_NETWORK_PORT} and ${MAX_NETWORK_PORT}.` };
+    return {
+      ok: false,
+      error: t('networkSettings.errorHttpPortRange', {
+        min: MIN_NETWORK_PORT,
+        max: MAX_NETWORK_PORT,
+      }),
+    };
   }
   if (!isValidNetworkPort(draft.httpsPort)) {
-    return { ok: false, error: `HTTPS port must be an integer between ${MIN_NETWORK_PORT} and ${MAX_NETWORK_PORT}.` };
+    return {
+      ok: false,
+      error: t('networkSettings.errorHttpsPortRange', {
+        min: MIN_NETWORK_PORT,
+        max: MAX_NETWORK_PORT,
+      }),
+    };
   }
   const httpPort = Number(String(draft.httpPort).trim());
   const httpsPort = Number(String(draft.httpsPort).trim());
   if (httpPort === httpsPort) {
-    return { ok: false, error: 'HTTP port and HTTPS port must be different.' };
+    return { ok: false, error: t('networkSettings.errorSamePorts') };
   }
   if (draft.interfacePatterns.length > MAX_INTERFACE_PATTERNS) {
-    return { ok: false, error: `At most ${MAX_INTERFACE_PATTERNS} interface patterns are allowed.` };
+    return {
+      ok: false,
+      error: t('networkSettings.errorMaxPatterns', {
+        max: MAX_INTERFACE_PATTERNS,
+      }),
+    };
   }
   for (const pattern of draft.interfacePatterns) {
     if (!isValidInterfacePattern(pattern)) {
-      return { ok: false, error: `Invalid interface pattern "${pattern}". Use IP wildcards (e.g. 172.17.*) or adapter names (e.g. docker0).` };
+      return {
+        ok: false,
+        error: t('networkSettings.errorInvalidPattern', { pattern }),
+      };
     }
   }
   return {
@@ -195,14 +229,36 @@ export function isPortRestartRequired(
 export function formatRestartSummary(
   pending: Pick<NetworkSettings, 'httpPort' | 'httpsEnabled' | 'httpsPort'>,
   activeRuntime: NetworkRuntimeInfo | null,
-  primaryIp: string
+  primaryIp: string,
+  t: NetworkSettingsTranslator = defaultTranslator
 ): string {
   const host = primaryIp || 'localhost';
-  const activePart = activeRuntime
-    ? `Active: HTTP ${activeRuntime.httpPort}${activeRuntime.httpsPort ? ` · HTTPS ${activeRuntime.httpsPort}` : ' · HTTPS off'}. `
-    : '';
-  const nextPart = pending.httpsEnabled
-    ? `Server will bind to HTTP ${pending.httpPort} (http://${host}:${pending.httpPort}) and HTTPS ${pending.httpsPort} on next launch.`
-    : `Server will bind to HTTP ${pending.httpPort} (http://${host}:${pending.httpPort}) with HTTPS disabled on next launch.`;
-  return `${activePart}${nextPart} Adapter filters apply immediately.`;
+  const url = `http://${host}:${pending.httpPort}`;
+  const parts: string[] = [];
+  if (activeRuntime) {
+    parts.push(
+      activeRuntime.httpsPort
+        ? t('networkSettings.restartActiveWithHttps', {
+            httpPort: activeRuntime.httpPort,
+            httpsPort: activeRuntime.httpsPort,
+          })
+        : t('networkSettings.restartActiveHttpsOff', {
+            httpPort: activeRuntime.httpPort,
+          })
+    );
+  }
+  parts.push(
+    pending.httpsEnabled
+      ? t('networkSettings.restartNextWithHttps', {
+          httpPort: pending.httpPort,
+          url,
+          httpsPort: pending.httpsPort,
+        })
+      : t('networkSettings.restartNextHttpsDisabled', {
+          httpPort: pending.httpPort,
+          url,
+        })
+  );
+  parts.push(t('networkSettings.restartFiltersImmediate'));
+  return parts.join(' ');
 }

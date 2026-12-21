@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { CATALOGS } from '../src/i18n/catalogs.ts';
 import {
   SUPPORTED_LOCALES,
@@ -115,5 +118,58 @@ describe('i18n core locale resolution & typed catalogs', () => {
       translatePreflightError('ja', 'UNKNOWN_CODE', 'Custom fallback'),
       'Custom fallback'
     );
+  });
+
+  it('provides distinct semantic keys for previously miswired labels across all locales', () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const catalog = CATALOGS[locale];
+      assert.notEqual(
+        catalog['officeSecurity.noAuditEvents'],
+        catalog['officeSecurity.noApprovedDevices'],
+        `${locale}: audit log empty state must not reuse noApprovedDevices`
+      );
+      assert.notEqual(
+        catalog['officeSecurity.saveFolderDesc'],
+        catalog['incomingTransfer.destinationPlaceholder'],
+        `${locale}: save folder helper must not reuse destinationPlaceholder`
+      );
+      assert.notEqual(
+        catalog['transferTray.queued'],
+        catalog['transferTray.active'],
+        `${locale}: queued badge must not reuse active`
+      );
+    }
+    assert.equal(translate('ar', 'hostSettings.title'), 'إعدادات المضيف');
+    assert.equal(translate('de', 'hostSettings.title'), 'Host-Einstellungen');
+    assert.equal(translate('ar', 'transferTray.queued'), 'في الانتظار');
+    assert.equal(translate('de', 'transferTray.queued'), 'In Warteschlange');
+  });
+
+  it('uses fixed semantic keys and logical RTL classes in updated components', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const componentsDir = path.resolve(testDir, '../src/components');
+
+    const modalSrc = fs.readFileSync(
+      path.join(componentsDir, 'OfficeSecuritySettingsModal.tsx'),
+      'utf8'
+    );
+    assert.ok(modalSrc.includes("t('officeSecurity.noAuditEvents')"));
+    assert.ok(modalSrc.includes("t('officeSecurity.saveFolderDesc')"));
+    assert.ok(modalSrc.includes('pe-8'));
+    assert.ok(!modalSrc.includes('mb-4 pr-8'));
+    assert.ok(modalSrc.includes('translate-x-5 rtl:-translate-x-5'));
+
+    const traySrc = fs.readFileSync(path.join(componentsDir, 'TransferTray.tsx'), 'utf8');
+    assert.ok(traySrc.includes("t('transferTray.queued')"));
+    assert.ok(!traySrc.includes("case 'queued':\n      return {\n        label: t('transferTray.active')"));
+    assert.ok(traySrc.includes('ps-8'));
+    assert.ok(traySrc.includes('ps-5'));
+    assert.ok(!traySrc.includes('pl-8'));
+    assert.ok(!traySrc.includes('pl-5'));
+
+    const headerSrc = fs.readFileSync(path.join(componentsDir, 'Header.tsx'), 'utf8');
+    assert.ok(headerSrc.includes("t('header.desktopAlerts')"));
+    assert.ok(headerSrc.includes("t('header.autoClearTray')"));
+    assert.ok(!headerSrc.includes('border text-left transition-colors'));
   });
 });

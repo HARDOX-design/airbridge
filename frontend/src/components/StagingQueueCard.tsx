@@ -252,7 +252,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
           >
             <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
-            <span>Photos</span>
+            <span>{t('stagingQueue.photos')}</span>
           </button>
           <button
             type="button"
@@ -278,21 +278,26 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-              {hostName ? `Host storage on ${hostName}` : 'Host storage'}
+              {hostName
+                ? t('stagingQueue.hostStorageOn', { host: hostName })
+                : t('stagingQueue.hostStorage')}
             </span>
             <span
               className="text-xs font-semibold tabular-nums"
               style={{ color: capacityTextColor }}
               data-testid="staging-capacity-text"
             >
-              {formattedTotalSize} / {formattedAvailableSpace} available
+              {t('stagingQueue.storageAvailable', {
+                used: formattedTotalSize,
+                available: formattedAvailableSpace,
+              })}
             </span>
           </div>
           <div
             className="w-full h-1.5 rounded-full overflow-hidden"
             style={{ background: 'var(--border)' }}
             role="progressbar"
-            aria-label="Host storage capacity"
+            aria-label={t('stagingQueue.hostStorageCapacity')}
             aria-valuenow={Math.round(capacity.percentUsed)}
             aria-valuemin={0}
             aria-valuemax={100}
@@ -313,7 +318,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         <ul
           className="my-2 max-h-[280px] sm:max-h-[320px] overflow-y-auto divide-y"
           style={{ borderColor: 'var(--border)' }}
-          aria-label="Staged folders and files"
+          aria-label={t('stagingQueue.stagedFoldersAndFiles')}
           data-testid="staged-files-list"
         >
           {groups.map((group) => {
@@ -362,7 +367,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                   <button
                     type="button"
                     onClick={() => onRemoveItems(new Set(group.items.map((i) => i.id)))}
-                    aria-label={`Remove ${group.label}`}
+                    aria-label={t('stagingQueue.removeItem', { name: group.label })}
                     className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
@@ -395,7 +400,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                         <button
                           type="button"
                           onClick={() => onRemoveItem(item.id)}
-                          aria-label={`Remove ${item.relativePath}`}
+                          aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
                           className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
                           style={{ color: 'var(--text-tertiary)' }}
                         >
@@ -411,7 +416,10 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                           className="text-xs font-medium px-2 py-1 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                           style={{ color: 'var(--accent)' }}
                         >
-                          Show {Math.min(remainingCount, EXPANDED_GROUP_PAGE_SIZE)} more ({remainingCount.toLocaleString()} remaining)
+                          {t('stagingQueue.showMore', {
+                            count: Math.min(remainingCount, EXPANDED_GROUP_PAGE_SIZE),
+                            remaining: remainingCount.toLocaleString(locale),
+                          })}
                         </button>
                       </li>
                     )}
@@ -425,7 +433,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         <ul
           className="my-2 max-h-[280px] sm:max-h-[320px] overflow-y-auto divide-y"
           style={{ borderColor: 'var(--border)' }}
-          aria-label="Staged files"
+          aria-label={t('stagingQueue.stagedFiles')}
           data-testid="staged-files-list"
         >
           {items.map((item) => (
@@ -462,7 +470,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
               <button
                 type="button"
                 onClick={() => onRemoveItem(item.id)}
-                aria-label={`Remove ${item.relativePath}`}
+                aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
                 className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
                 style={{ color: 'var(--text-tertiary)' }}
               >
@@ -483,8 +491,8 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
       >
         <p className="text-xs" style={{ color: isDraggingStage ? 'var(--accent)' : 'var(--text-tertiary)' }}>
           {isDraggingStage
-            ? 'Release to add files to this batch'
-            : 'Drop or paste more files here to add to this batch'}
+            ? t('stagingQueue.dropHintRelease')
+            : t('stagingQueue.dropHintIdle')}
         </p>
       </div>
 
@@ -503,8 +511,8 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           />
           <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
             {webCryptoReady
-              ? 'Encrypted in-browser before leaving your device; the host never sees plaintext.'
-              : 'Browser Web Crypto requires HTTPS or localhost. Switch QR URL to HTTPS (PWA) to use E2EE.'}
+              ? t('stagingQueue.e2eeReadyHint')
+              : t('stagingQueue.e2eeUnavailableHint')}
           </p>
         </div>
       )}
@@ -522,7 +530,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             aria-hidden="true"
           />
           <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-danger-text)' }}>
-            Not enough space on host. Remove {formattedShortfall} or free disk space before sending.
+            {t('stagingQueue.overCapacityAlert', { shortfall: formattedShortfall })}
           </p>
         </div>
       )}
@@ -539,7 +547,10 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             aria-hidden="true"
           />
           <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-warning-text)' }}>
-            Host storage is nearly full ({Math.round(capacity.percentUsed)}% of available space). {formattedRemaining} will remain after this transfer.
+            {t('stagingQueue.nearCapacityWarning', {
+              percent: Math.round(capacity.percentUsed),
+              remaining: formattedRemaining,
+            })}
           </p>
         </div>
       )}
@@ -561,10 +572,10 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                 borderColor: encryptEnabled ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
                 color: encryptEnabled ? 'var(--success)' : 'var(--text-secondary)',
               }}
-              title="Encrypt files locally in your browser (AES-256-GCM) before upload"
+              title={t('stagingQueue.e2eeTitle')}
             >
               {encryptEnabled ? <Lock className="w-3.5 h-3.5" aria-hidden="true" /> : <Unlock className="w-3.5 h-3.5" aria-hidden="true" />}
-              <span>{encryptEnabled ? 'E2EE ON' : t('fileTransfer.encryptUpload')}</span>
+              <span>{encryptEnabled ? t('stagingQueue.e2eeOn') : t('fileTransfer.encryptUpload')}</span>
             </button>
           )}
 

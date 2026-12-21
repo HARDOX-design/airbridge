@@ -897,7 +897,10 @@ export const Header: React.FC<HeaderProps> = ({
                         ) : (
                           <div className="flex items-center justify-between gap-2 pt-0.5">
                             <p className={`text-xs truncate ${islandMuted}`}>
-                              Open <span className={`font-mono font-medium ${islandText}`}>{rawPairingUrl.replace(/^https?:\/\//, '')}</span>
+                              {t('header.openUrl')}{' '}
+                              <span dir="ltr" className={`font-mono font-medium inline-block ${islandText}`}>
+                                {rawPairingUrl.replace(/^https?:\/\//, '')}
+                              </span>
                             </p>
                             <button
                               type="button"
@@ -906,7 +909,7 @@ export const Header: React.FC<HeaderProps> = ({
                               aria-controls={islandQrPanelId}
                               className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 inline-flex items-center ${islandSoftBg} ${islandHoverBg}`}
                             >
-                              {showIslandQr ? 'Hide QR' : 'Quick QR'}
+                              {showIslandQr ? t('header.hideQr') : t('header.quickQr')}
                             </button>
                           </div>
                         )}
@@ -941,7 +944,7 @@ export const Header: React.FC<HeaderProps> = ({
                                           <div
                                             className={`inline-flex items-center p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
                                             role="group"
-                                            aria-label="Quick QR protocol"
+                                            aria-label={t('header.quickQrProtocol')}
                                           >
                                             <button
                                               type="button"
@@ -970,7 +973,7 @@ export const Header: React.FC<HeaderProps> = ({
                                           <div
                                             className={`inline-flex items-center p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
                                             role="group"
-                                            aria-label="Quick QR address mode"
+                                            aria-label={t('header.quickQrAddressMode')}
                                           >
                                             <button
                                               type="button"
@@ -997,12 +1000,14 @@ export const Header: React.FC<HeaderProps> = ({
                                       </div>
                                     )}
                                   </div>
-                                  <p className="text-[11px] font-mono text-ab-statusInfo truncate">{pairingUrl}</p>
+                                  <p dir="ltr" className="text-[11px] font-mono text-ab-statusInfo truncate text-center sm:text-start">
+                                    {pairingUrl}
+                                  </p>
                                   {hasHttps && (
                                     <p className={`text-[10px] leading-snug ${islandMuted}`}>
                                       {useHttps
-                                        ? 'For PWA install & OS Share (accept certificate prompt).'
-                                        : 'Fastest direct LAN speed & native Downloads. Switch to HTTPS for PWA.'}
+                                        ? t('header.quickQrHttpsHint')
+                                        : t('header.quickQrHttpHint')}
                                     </p>
                                   )}
                                   <button
@@ -1407,7 +1412,7 @@ export const Header: React.FC<HeaderProps> = ({
                             },
                             {
                               key: 'autoClearCompletedTransfers',
-                              label: 'Auto-clear tray',
+                              label: t('header.autoClearTray'),
                               onLabel: t('common.on'),
                               offLabel: t('common.off'),
                               val: uiPrefs.autoClearCompletedTransfers,
@@ -1451,16 +1456,16 @@ export const Header: React.FC<HeaderProps> = ({
                               onUpdateUiPrefs({ desktopNotificationsEnabled: true });
                             } else if (permission === 'denied') {
                               onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-                              onShowToast?.('Desktop alerts are blocked in browser settings', 'warning');
+                              onShowToast?.(t('header.desktopAlertsBlocked'), 'warning');
                             } else if (permission === 'unsupported') {
                               onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-                              onShowToast?.('Desktop alerts are not supported on this browser or origin', 'warning');
+                              onShowToast?.(t('header.desktopAlertsUnsupported'), 'warning');
                             } else {
                               onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-                              onShowToast?.('Desktop alert permission was not granted', 'info');
+                              onShowToast?.(t('header.desktopAlertsDenied'), 'info');
                             }
                           }}
-                          className={`p-2.5 rounded-xl border text-left transition-colors ${
+                          className={`p-2.5 rounded-xl border text-start transition-colors ${
                             uiPrefs.desktopNotificationsEnabled
                               ? isDark
                                 ? 'bg-white/[0.08] border-white/20'
@@ -1468,9 +1473,9 @@ export const Header: React.FC<HeaderProps> = ({
                               : `${islandCard} ${islandMuted}`
                           }`}
                         >
-                          <span className="text-[11px] font-semibold block">Desktop Alerts</span>
+                          <span className="text-[11px] font-semibold block">{t('header.desktopAlerts')}</span>
                           <span className={`text-[10px] font-mono ${uiPrefs.desktopNotificationsEnabled ? islandMuted : ''}`}>
-                            {uiPrefs.desktopNotificationsEnabled ? 'On' : 'Off'}
+                            {uiPrefs.desktopNotificationsEnabled ? t('common.on') : t('common.off')}
                           </span>
                         </motion.button>
                       </div>
