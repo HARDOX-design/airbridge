@@ -8,6 +8,7 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
 import { LinkifiedText } from './LinkifiedText';
+import { ExternalOpenLink } from './ExternalOpenLink';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { useTranslation } from '../i18n';
@@ -357,14 +358,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                   {t('common.open')}
                                 </button>
                               ) : (
-                                <a
+                                <ExternalOpenLink
                                   href={detectedUrl.href}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
                                   className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold ab-btn-accent transition-colors inline-flex items-center"
                                 >
                                   Open
-                                </a>
+                                </ExternalOpenLink>
                               )}
                             </div>
                           </div>

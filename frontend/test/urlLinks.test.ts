@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { extractFirstSafeUrl, tokenizeTextWithLinks } from '../src/utils/urlLinks.ts';
+import {
+  extractFirstSafeUrl,
+  formatExternalOpenLinkLabel,
+  tokenizeTextWithLinks,
+} from '../src/utils/urlLinks.ts';
 
 describe('urlLinks utilities', () => {
   describe('tokenizeTextWithLinks', () => {
@@ -187,6 +191,57 @@ describe('urlLinks utilities', () => {
       assert.equal(extractFirstSafeUrl('javascript:alert(1) data:text/plain,hi file:///tmp/a'), null);
       assert.equal(extractFirstSafeUrl('just plain text'), null);
       assert.equal(extractFirstSafeUrl(''), null);
+    });
+  });
+
+  describe('formatExternalOpenLinkLabel', () => {
+    it('formats standard HTTP and HTTPS domains without default ports', () => {
+      assert.equal(
+        formatExternalOpenLinkLabel('https://example.com/docs?tab=1#top'),
+        'Open example.com in new tab',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('https://example.com:443/path'),
+        'Open example.com in new tab',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('http://docs.airbridge.dev:80/setup'),
+        'Open docs.airbridge.dev in new tab',
+      );
+    });
+
+    it('strips leading www. prefix while keeping custom ports', () => {
+      assert.equal(
+        formatExternalOpenLinkLabel('https://www.example.org/guide'),
+        'Open example.org in new tab',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('https://WWW.Example.COM:8443/api'),
+        'Open example.com:8443 in new tab',
+      );
+    });
+
+    it('keeps LAN IPv4 addresses and localhost with non-default ports', () => {
+      assert.equal(
+        formatExternalOpenLinkLabel('http://192.168.1.42:5050/?ticket=abc'),
+        'Open 192.168.1.42:5050 in new tab',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('http://localhost:5050/chat'),
+        'Open localhost:5050 in new tab',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('http://[::1]:5050/'),
+        'Open [::1]:5050 in new tab',
+      );
+    });
+
+    it('falls back to generic label for invalid, empty, or non-HTTP(S) URLs', () => {
+      assert.equal(formatExternalOpenLinkLabel(''), 'Open link in new tab');
+      assert.equal(formatExternalOpenLinkLabel('not a valid url'), 'Open link in new tab');
+      assert.equal(formatExternalOpenLinkLabel('javascript:alert(1)'), 'Open link in new tab');
+      assert.equal(formatExternalOpenLinkLabel('mailto:user@example.com'), 'Open link in new tab');
+      assert.equal(formatExternalOpenLinkLabel('ftp://files.example.com/pub'), 'Open link in new tab');
     });
   });
 });

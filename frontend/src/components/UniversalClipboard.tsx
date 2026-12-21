@@ -8,6 +8,7 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
+import { ExternalOpenLink } from './ExternalOpenLink';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { useTranslation } from '../i18n';
@@ -199,16 +200,14 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
               <span>{t('common.open')} ({resolvedHostLabel})</span>
             </button>
           ) : (
-            <a
+            <ExternalOpenLink
               href={primaryUrl.href}
-              target="_blank"
-              rel="noopener noreferrer"
+              showIcon
               className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
               style={{ color: 'var(--accent)' }}
             >
-              <ExternalLink className="w-3.5 h-3.5" />
               <span>{t('common.open')}</span>
-            </a>
+            </ExternalOpenLink>
           )
         )}
       </div>
