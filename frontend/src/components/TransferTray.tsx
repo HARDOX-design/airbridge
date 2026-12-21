@@ -853,7 +853,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                                   type="button"
                                                   onClick={() => retryTransferFile(job.id, file.fileKey)}
                                                   aria-label={`Retry ${displayName}`}
-                                                  className="text-[11px] font-semibold underline underline-offset-2 rounded px-1 py-0.5 transition-colors hover:opacity-80"
+                                                  className="ab-target-min text-[11px] font-semibold underline underline-offset-2 rounded px-2 py-0.5 transition-colors hover:opacity-80"
                                                   style={{ color: 'var(--text-primary)' }}
                                                 >
                                                   Retry
@@ -871,7 +871,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                               type="button"
                                               onClick={() => skipTransferFile(job.id, file.fileKey)}
                                               aria-label={`Skip ${displayName}`}
-                                              className="text-[11px] font-medium rounded px-1 py-0.5 transition-colors hover:underline"
+                                              className="ab-target-min text-[11px] font-medium rounded px-2 py-0.5 transition-colors hover:underline"
                                               style={{ color: 'var(--text-secondary)' }}
                                             >
                                               Skip

@@ -737,14 +737,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 {netPatterns.map((pattern) => (
                   <span
                     key={pattern}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/[0.06] dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/10 text-xs font-mono text-[#0F1115] dark:text-zinc-200"
+                    className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 max-w-full rounded-full bg-black/[0.06] dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/10 text-xs font-mono text-[#0F1115] dark:text-zinc-200"
                   >
-                    {pattern}
+                    <span className="truncate">{pattern}</span>
                     <button
                       type="button"
                       onClick={() => handleRemovePattern(pattern)}
                       aria-label={`Remove ${pattern}`}
-                      className="text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
+                      className="ab-target-min -my-0.5 -mr-0.5 rounded-full shrink-0 text-[#475569] hover:text-[#0F1115] hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
                     >
                       <X className="w-3 h-3" />
                     </button>
