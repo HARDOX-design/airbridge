@@ -65,6 +65,7 @@ const FOLDER_CATALOG_CACHE_MAX = 64;
 const FOLDER_CATALOG_CACHE_TTL_MS = 30 * 1000;
 const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
+const CATALOG_SCAN_CONCURRENCY = 8;
 
 
 function resolvePositiveInt(value, envVar, fallback) {
@@ -2680,42 +2681,40 @@ function createFilesRouter(options) {
     }
     const records = [];
 
-    await Promise.all(
-      items.map(async (item) => {
-        if (item.startsWith('.')) return;
-        const fullPath = path.join(uploadsDir, item);
-        try {
-          const stats = await fs.promises.lstat(fullPath);
-          if (stats.isDirectory()) {
-            const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
-            records.push({
-              item: {
-                name: item,
-                isDirectory: true,
-                fileCount: dirStats.count,
-                size: dirStats.totalBytes,
-                modifiedAt: stats.mtimeMs,
-                path: `/api/download-folder/${encodeURIComponent(item)}`,
-              },
-              fullPath,
-              dirStats,
-            });
-          } else if (stats.isFile()) {
-            records.push({
-              item: {
-                name: item,
-                isDirectory: false,
-                size: stats.size,
-                modifiedAt: stats.mtimeMs,
-                path: `/api/files/${encodeURIComponent(item)}`,
-              },
-              fullPath,
-              dirStats: null,
-            });
-          }
-        } catch (e) {}
-      })
-    );
+    await mapWithConcurrency(items, CATALOG_SCAN_CONCURRENCY, async (item) => {
+      if (item.startsWith('.')) return;
+      const fullPath = path.join(uploadsDir, item);
+      try {
+        const stats = await fs.promises.lstat(fullPath);
+        if (stats.isDirectory()) {
+          const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
+          records.push({
+            item: {
+              name: item,
+              isDirectory: true,
+              fileCount: dirStats.count,
+              size: dirStats.totalBytes,
+              modifiedAt: stats.mtimeMs,
+              path: `/api/download-folder/${encodeURIComponent(item)}`,
+            },
+            fullPath,
+            dirStats,
+          });
+        } else if (stats.isFile()) {
+          records.push({
+            item: {
+              name: item,
+              isDirectory: false,
+              size: stats.size,
+              modifiedAt: stats.mtimeMs,
+              path: `/api/files/${encodeURIComponent(item)}`,
+            },
+            fullPath,
+            dirStats: null,
+          });
+        }
+      } catch (e) {}
+    });
 
     records.sort((a, b) => b.item.modifiedAt - a.item.modifiedAt);
     return {
@@ -4321,4 +4320,4 @@ function createFilesRouter(options) {
   return router;
 }
 
-module.exports = { createFilesRouter, MAX_BULK_DELETE_FILES, buildTargetedTopLevelSet };
+module.exports = { createFilesRouter, MAX_BULK_DELETE_FILES, CATALOG_SCAN_CONCURRENCY, buildTargetedTopLevelSet };
