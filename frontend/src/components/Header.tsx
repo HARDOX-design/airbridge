@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useId, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -45,9 +45,19 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
 
-const HeaderQuickQr = lazy(() =>
-  import('./HeaderQuickQr').then((m) => ({ default: m.HeaderQuickQr }))
-);
+import {
+  LazyCommandPaletteModal,
+  LazyDevicePairingQR,
+  LazyHeaderQuickQr,
+  LazyNetworkTroubleshooterModal,
+  LazyOfficeSecuritySettingsModal,
+  LazyOnTheGoModal,
+  createPrefetchHandlers,
+  preloadTab,
+} from '../utils/lazyRegistry';
+import { useSuspenseLoadingState } from '../utils/suspenseProgress';
+
+const HeaderQuickQr = LazyHeaderQuickQr.Component;
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePairingTicket } from '../hooks/usePairingTicket';
@@ -160,6 +170,7 @@ export const Header: React.FC<HeaderProps> = ({
   const idPrefix = useId();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
+  const { isLoading: isChunkLoading, label: chunkLoadingLabel } = useSuspenseLoadingState();
   const islandTabs: readonly { id: IslandTabId; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: t('header.tab.overview'), icon: <Users className="w-3 h-3 shrink-0" /> },
     { id: 'room', label: t('header.tab.room'), icon: <Sliders className="w-3 h-3 shrink-0" /> },
@@ -398,7 +409,7 @@ export const Header: React.FC<HeaderProps> = ({
               : '0 10px 28px -8px rgba(15, 23, 42, 0.12)',
           }}
           transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.8 }}
-          className={`pointer-events-auto overflow-hidden select-none border ${islandText} ${
+          className={`relative pointer-events-auto overflow-hidden select-none border ${islandText} ${
             isExpanded
               ? 'w-full max-w-[680px]'
               : 'w-auto md:w-[680px] max-w-[calc(100vw-24px)]'
@@ -472,6 +483,7 @@ export const Header: React.FC<HeaderProps> = ({
                         key={tab.id}
                         type="button"
                         onClick={() => onTabChange(tab.id)}
+                        {...createPrefetchHandlers(() => preloadTab(tab.id))}
                         aria-current={active ? 'page' : undefined}
                         data-sliding-active={active ? 'true' : undefined}
                         className={`relative z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
@@ -515,6 +527,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDiagnostics}
+                  {...createPrefetchHandlers(LazyNetworkTroubleshooterModal.preload)}
                   className="apple-press w-7 h-7 rounded-full flex items-center justify-center border shrink-0"
                   style={{
                     background: 'rgba(245, 158, 11, 0.12)',
@@ -532,6 +545,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={onOpenSecuritySettings}
+                  {...createPrefetchHandlers(LazyOfficeSecuritySettingsModal.preload)}
                   className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
                   aria-label={t('pairing.roomPin', { pin: officePin })}
                   title={t('pairing.roomPin', { pin: officePin })}
@@ -543,6 +557,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={onOpenQR}
+                {...createPrefetchHandlers(LazyDevicePairingQR.preload)}
                 className={`apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 ${islandPillActive}`}
                 title={t('header.pairTitle')}
               >
@@ -702,6 +717,7 @@ export const Header: React.FC<HeaderProps> = ({
                             setIsExpanded(false);
                             onOpenCommandPalette();
                           }}
+                          {...createPrefetchHandlers(LazyCommandPaletteModal.preload)}
                           className={`apple-press hidden sm:inline-flex h-7 px-2.5 rounded-full text-[10px] font-mono items-center gap-1 ${islandSoftBg} ${islandHoverBg}`}
                           title={t('header.commandPaletteTitle')}
                         >
@@ -809,6 +825,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 setIsExpanded(false);
                                 onOpenDiagnostics();
                               }}
+                              {...createPrefetchHandlers(LazyNetworkTroubleshooterModal.preload)}
                               className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
                             >
                               <Activity className="w-3.5 h-3.5" aria-hidden="true" />
@@ -822,6 +839,7 @@ export const Header: React.FC<HeaderProps> = ({
                               setIsExpanded(false);
                               onOpenOnTheGo();
                             }}
+                            {...createPrefetchHandlers(LazyOnTheGoModal.preload)}
                             className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
                           >
                             <Plane className="w-3.5 h-3.5" aria-hidden="true" />
@@ -835,6 +853,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 setIsExpanded(false);
                                 onOpenSecuritySettings();
                               }}
+                              {...createPrefetchHandlers(LazyOfficeSecuritySettingsModal.preload)}
                               className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
                                 officeSecurityEnabled
                                   ? 'bg-emerald-500/15 border-emerald-500/30'
@@ -930,6 +949,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <button
                               type="button"
                               onClick={() => setShowIslandQr((q) => !q)}
+                              {...createPrefetchHandlers(LazyHeaderQuickQr.preload)}
                               aria-expanded={showIslandQr}
                               aria-controls={islandQrPanelId}
                               className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 inline-flex items-center ${islandSoftBg} ${islandHoverBg}`}
@@ -1579,6 +1599,21 @@ export const Header: React.FC<HeaderProps> = ({
               </motion.div>
             )}
           </AnimatePresence>
+
+          {isChunkLoading && (
+            <div
+              role="progressbar"
+              aria-label={chunkLoadingLabel ? `${t('common.loading')} ${chunkLoadingLabel}` : t('common.loading')}
+              data-testid="header-chunk-progress"
+              className="absolute bottom-0 inset-x-0 h-0.5 overflow-hidden pointer-events-none"
+              style={{ background: 'var(--accent-soft)' }}
+            >
+              <div
+                className="h-full w-2/5 rounded-full ab-indeterminate-bar"
+                style={{ background: 'var(--accent)' }}
+              />
+            </div>
+          )}
         </motion.div>
       </header>
     </>

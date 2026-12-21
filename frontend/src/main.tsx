@@ -1,18 +1,17 @@
-import { StrictMode, lazy, Suspense } from 'react'
+import { StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
 import { I18nProvider } from './i18n/I18nProvider.tsx'
+import { RouteLoadingShell } from './components/LoadingShells.tsx'
+import { LazyExtensionHostGate } from './utils/lazyRegistry.ts'
 
-// oxlint-disable-next-line react/only-export-components
-const ExtensionHostGate = lazy(() =>
-  import('./components/ExtensionHostGate.tsx').then((m) => ({ default: m.ExtensionHostGate }))
-)
+const ExtensionHostGate = LazyExtensionHostGate.Component
 
 const dashboard = window.location.protocol === 'chrome-extension:'
   ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<RouteLoadingShell />}>
       <ExtensionHostGate><App /></ExtensionHostGate>
     </Suspense>
   )

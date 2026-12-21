@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
 import { Header } from './components/Header';
@@ -23,19 +23,38 @@ import {
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 
-const FirstRunPairingStage = lazy(() => import('./components/FirstRunPairingStage').then((m) => ({ default: m.FirstRunPairingStage })));
-const OfficeLockModal = lazy(() => import('./components/OfficeLockModal').then((m) => ({ default: m.OfficeLockModal })));
-const DevicePairingQR = lazy(() => import('./components/DevicePairingQR').then((m) => ({ default: m.DevicePairingQR })));
-const UniversalClipboard = lazy(() => import('./components/UniversalClipboard').then((m) => ({ default: m.UniversalClipboard })));
-const DeviceRemoteTools = lazy(() => import('./components/DeviceRemoteTools').then((m) => ({ default: m.DeviceRemoteTools })));
-const PeerChat = lazy(() => import('./components/PeerChat').then((m) => ({ default: m.PeerChat })));
-const CameraRapidSnap = lazy(() => import('./components/CameraRapidSnap').then((m) => ({ default: m.CameraRapidSnap })));
-const RingingModal = lazy(() => import('./components/RingingModal').then((m) => ({ default: m.RingingModal })));
-const OnTheGoModal = lazy(() => import('./components/OnTheGoModal').then((m) => ({ default: m.OnTheGoModal })));
-const NetworkTroubleshooterModal = lazy(() => import('./components/NetworkTroubleshooterModal').then((m) => ({ default: m.NetworkTroubleshooterModal })));
-const OfficeSecuritySettingsModal = lazy(() => import('./components/OfficeSecuritySettingsModal').then((m) => ({ default: m.OfficeSecuritySettingsModal })));
-const IncomingTransferModal = lazy(() => import('./components/IncomingTransferModal').then((m) => ({ default: m.IncomingTransferModal })));
-const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
+import { ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
+import {
+  LazyCameraRapidSnap,
+  LazyCommandPaletteModal,
+  LazyDevicePairingQR,
+  LazyDeviceRemoteTools,
+  LazyFirstRunPairingStage,
+  LazyIncomingTransferModal,
+  LazyNetworkTroubleshooterModal,
+  LazyOfficeLockModal,
+  LazyOfficeSecuritySettingsModal,
+  LazyOnTheGoModal,
+  LazyPeerChat,
+  LazyRingingModal,
+  LazyUniversalClipboard,
+  createPrefetchHandlers,
+  preloadTab,
+} from './utils/lazyRegistry';
+
+const FirstRunPairingStage = LazyFirstRunPairingStage.Component;
+const OfficeLockModal = LazyOfficeLockModal.Component;
+const DevicePairingQR = LazyDevicePairingQR.Component;
+const UniversalClipboard = LazyUniversalClipboard.Component;
+const DeviceRemoteTools = LazyDeviceRemoteTools.Component;
+const PeerChat = LazyPeerChat.Component;
+const CameraRapidSnap = LazyCameraRapidSnap.Component;
+const RingingModal = LazyRingingModal.Component;
+const OnTheGoModal = LazyOnTheGoModal.Component;
+const NetworkTroubleshooterModal = LazyNetworkTroubleshooterModal.Component;
+const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
+const IncomingTransferModal = LazyIncomingTransferModal.Component;
+const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
@@ -1279,7 +1298,16 @@ const RoomDashboardContent: React.FC = () => {
             className="space-y-8"
           >
             {showFirstRunPairingStage ? (
-              <Suspense fallback={null}>
+              <Suspense
+                fallback={
+                  <TabLoadingShell
+                    title={t('pairing.heading')}
+                    subtitle={t('pairing.subheading')}
+                    onCancel={() => setPairingStageDismissed(true)}
+                    cancelLabel={t('pairing.skipToDropzone')}
+                  />
+                }
+              >
                 <FirstRunPairingStage
                   serverInfo={serverInfo}
                   officeSecurityEnabled={officeSecurityEnabled}
@@ -1457,7 +1485,15 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <TabLoadingShell
+                  title={t('clipboard.title')}
+                  subtitle={t('clipboard.subtitle')}
+                  onCancel={() => handleTabChange('files')}
+                />
+              }
+            >
               <UniversalClipboard
                 items={clipboardItems}
                 onSendClipboard={sendClipboard}
@@ -1482,7 +1518,15 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <TabLoadingShell
+                  title={t('chat.title')}
+                  subtitle={t('chat.subtitle')}
+                  onCancel={() => handleTabChange('files')}
+                />
+              }
+            >
               <PeerChat
                 devices={cleanDevices}
                 myDeviceId={myDeviceId}
@@ -1512,7 +1556,15 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <TabLoadingShell
+                  title={t('tools.title')}
+                  subtitle={t('tools.subtitle')}
+                  onCancel={() => handleTabChange('files')}
+                />
+              }
+            >
               <DeviceRemoteTools
                 isConnected={isConnected}
                 devices={cleanDevices}
@@ -1563,6 +1615,7 @@ const RoomDashboardContent: React.FC = () => {
                 key={tab.id}
                 type="button"
                 onClick={() => handleTabChange(tab.id)}
+                {...createPrefetchHandlers(() => preloadTab(tab.id))}
                 aria-current={active ? 'page' : undefined}
                 data-sliding-active={active ? 'true' : undefined}
                 className="relative z-10 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
@@ -1601,8 +1654,15 @@ const RoomDashboardContent: React.FC = () => {
       />
 
       {/* Modals */}
-      <Suspense fallback={null}>
-        {isQrOpen && (
+      {isQrOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('pairing.modalTitle')}
+              onClose={() => setIsQrOpen(false)}
+            />
+          }
+        >
           <DevicePairingQR
             isOpen={isQrOpen}
             onClose={() => setIsQrOpen(false)}
@@ -1612,9 +1672,11 @@ const RoomDashboardContent: React.FC = () => {
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOfficeLocked && (
+      {isOfficeLocked && (
+        <Suspense fallback={<ModalLoadingShell title={t('officeLock.title')} />}>
           <OfficeLockModal
             isOpen={isOfficeLocked}
             isConnected={isConnected}
@@ -1622,9 +1684,18 @@ const RoomDashboardContent: React.FC = () => {
             showToast={showToast}
             serverInfo={serverInfo}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOfficeSecurityOpen && (
+      {isOfficeSecurityOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('officeSecurity.title')}
+              onClose={() => setIsOfficeSecurityOpen(false)}
+            />
+          }
+        >
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
             onClose={() => setIsOfficeSecurityOpen(false)}
@@ -1639,9 +1710,11 @@ const RoomDashboardContent: React.FC = () => {
             onApproveDevice={handleApproveDevice}
             showToast={showToast}
           />
-        )}
+        </Suspense>
+      )}
 
-        {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
+      {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
+        <Suspense fallback={<ModalLoadingShell title={t('incomingTransfer.title')} />}>
           <IncomingTransferModal
             key={pendingTransferReviews[0].sessionId}
             session={pendingTransferReviews[0]}
@@ -1649,9 +1722,18 @@ const RoomDashboardContent: React.FC = () => {
             onPreview={previewTransferReview}
             onRespond={respondToTransferReview}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isCameraSnapOpen && (
+      {isCameraSnapOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('camera.title')}
+              onClose={() => setIsCameraSnapOpen(false)}
+            />
+          }
+        >
           <CameraRapidSnap
             isOpen={isCameraSnapOpen}
             onClose={() => setIsCameraSnapOpen(false)}
@@ -1659,9 +1741,18 @@ const RoomDashboardContent: React.FC = () => {
             showToast={showToast}
             confettiEnabled={uiPrefs.confettiEnabled}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOnTheGoOpen && (
+      {isOnTheGoOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('onTheGo.title')}
+              onClose={() => setIsOnTheGoOpen(false)}
+            />
+          }
+        >
           <OnTheGoModal
             key={onTheGoTab}
             isOpen={isOnTheGoOpen}
@@ -1670,9 +1761,18 @@ const RoomDashboardContent: React.FC = () => {
             onInstallPwa={handleInstallPwa}
             initialTab={onTheGoTab}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isDiagnosticsOpen && (
+      {isDiagnosticsOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('troubleshooter.title')}
+              onClose={() => setIsDiagnosticsOpen(false)}
+            />
+          }
+        >
           <NetworkTroubleshooterModal
             isOpen={isDiagnosticsOpen}
             onClose={() => setIsDiagnosticsOpen(false)}
@@ -1684,17 +1784,35 @@ const RoomDashboardContent: React.FC = () => {
             onOpenOnTheGo={openOnTheGo}
             showToast={showToast}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isRinging && (
+      {isRinging && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('tools.ringDevice')}
+              onClose={dismissRing}
+            />
+          }
+        >
           <RingingModal
             isOpen={isRinging}
             ringSource={ringSource}
             onDismiss={dismissRing}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isCommandOpen && (
+      {isCommandOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('commandPalette.title')}
+              onClose={() => setIsCommandOpen(false)}
+            />
+          }
+        >
           <CommandPaletteModal
             isOpen={isCommandOpen}
             onClose={() => setIsCommandOpen(false)}
@@ -1716,8 +1834,8 @@ const RoomDashboardContent: React.FC = () => {
               });
             }}
           />
-        )}
-      </Suspense>
+        </Suspense>
+      )}
     </div>
     </MotionConfig>
   );

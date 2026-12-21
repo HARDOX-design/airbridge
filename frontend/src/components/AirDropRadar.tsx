@@ -1,4 +1,4 @@
-import React, { useState, useRef, lazy, Suspense } from 'react';
+import React, { useState, useRef, Suspense } from 'react';
 import { FolderUp, Upload, Clock, Lock, Unlock, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
@@ -11,9 +11,16 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface } from './InteractiveSurface';
-const StagingQueueCard = lazy(() =>
-  import('./StagingQueueCard').then((m) => ({ default: m.StagingQueueCard }))
-);
+import { InlineLoadingShell } from './LoadingShells';
+import {
+  LazyCameraRapidSnap,
+  LazyDevicePairingQR,
+  LazyFirstRunPairingStage,
+  LazyStagingQueueCard,
+  createPrefetchHandlers,
+} from '../utils/lazyRegistry';
+
+const StagingQueueCard = LazyStagingQueueCard.Component;
 import { PassphraseInput } from './PassphraseInput';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
@@ -189,6 +196,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 
       {/* Center Stage Drop Zone */}
       <div
+        onDragEnter={() => { void LazyStagingQueueCard.preload(); }}
         onDragOver={(e) => { e.preventDefault(); setIsDraggingStage(true); }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
@@ -205,7 +213,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         }}
       >
         {hasStagedItems ? (
-          <Suspense fallback={null}>
+          <Suspense fallback={<InlineLoadingShell title={t('stagingQueue.title')} />}>
             <StagingQueueCard
               items={stagedItems}
               recipientSummary={recipientSummary}
@@ -270,6 +278,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                       cameraInputRef.current?.click();
                     }
                   }}
+                  {...(onOpenCameraSnap ? createPrefetchHandlers(LazyCameraRapidSnap.preload) : {})}
                   className="ab-btn ab-btn-ghost text-xs h-9 px-4"
                 >
                   <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -394,6 +403,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           <button
             type="button"
             onClick={onOpenQR}
+            {...createPrefetchHandlers(() =>
+              otherDevices.length === 0
+                ? LazyFirstRunPairingStage.preload()
+                : LazyDevicePairingQR.preload()
+            )}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
           >
             <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
@@ -436,6 +450,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   onDragOver={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    void LazyStagingQueueCard.preload();
                     setHoveredTargetPeerId(dev.id);
                   }}
                   onDragLeave={(e) => {
