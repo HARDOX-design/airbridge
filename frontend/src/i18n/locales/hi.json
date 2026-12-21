@@ -619,5 +619,17 @@
   "fileTransfer.vaultStaleErrorTitle": "कैश की गई फ़ाइलें दिखाई जा रही हैं",
   "fileTransfer.vaultStaleErrorHint": "वॉल्ट रीफ़्रेश नहीं हो सका। अपना Wi-Fi कनेक्शन जांचें और फिर से प्रयास करें।",
   "filePreview.loadingMedia": "प्रीव्यू लोड हो रहा है...",
-  "filePreview.mediaUnavailableHint": "पुनः प्रयास करें या फ़ाइल को सीधे डाउनलोड करें।"
+  "filePreview.mediaUnavailableHint": "पुनः प्रयास करें या फ़ाइल को सीधे डाउनलोड करें।",
+  "roomDirectory.title": "रूम डायरेक्टरी",
+  "roomDirectory.hostManaged": "होस्ट प्रबंधित",
+  "roomDirectory.subtitle": "साझा उपनाम सभी रूम डिवाइस पर सिंक किए गए",
+  "roomDirectory.pinnedSection": "रूम में पिन किए गए",
+  "roomDirectory.otherSection": "अन्य रूम डिवाइस",
+  "roomDirectory.pinnedBadge": "रूम में पिन किया गया",
+  "roomDirectory.pinDevice": "{name} को पिन करें",
+  "roomDirectory.unpinDevice": "{name} को अनपिन करें",
+  "roomDirectory.editAlias": "{name} का उपनाम संपादित करें",
+  "roomDirectory.removeDevice": "{name} को डायरेक्टरी से हटाएं",
+  "roomDirectory.aliasInputLabel": "{name} के लिए साझा उपनाम",
+  "roomDirectory.clearTarget": "लक्ष्य साफ़ करें"
 }

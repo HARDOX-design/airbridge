@@ -619,5 +619,17 @@
   "fileTransfer.vaultStaleErrorTitle": "Showing cached files",
   "fileTransfer.vaultStaleErrorHint": "Could not refresh the vault. Check your Wi-Fi connection and retry.",
   "filePreview.loadingMedia": "Loading preview...",
-  "filePreview.mediaUnavailableHint": "Try again or download the file directly."
+  "filePreview.mediaUnavailableHint": "Try again or download the file directly.",
+  "roomDirectory.title": "Room Directory",
+  "roomDirectory.hostManaged": "Host Managed",
+  "roomDirectory.subtitle": "Shared aliases synced to all room devices",
+  "roomDirectory.pinnedSection": "Pinned in Room",
+  "roomDirectory.otherSection": "Other Room Devices",
+  "roomDirectory.pinnedBadge": "Pinned in room",
+  "roomDirectory.pinDevice": "Pin {name}",
+  "roomDirectory.unpinDevice": "Unpin {name}",
+  "roomDirectory.editAlias": "Edit alias for {name}",
+  "roomDirectory.removeDevice": "Remove {name} from directory",
+  "roomDirectory.aliasInputLabel": "Shared alias for {name}",
+  "roomDirectory.clearTarget": "Clear target"
 }

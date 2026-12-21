@@ -1,0 +1,453 @@
+import React, { useState } from 'react';
+import { Check, MessageSquare, Pencil, Pin, X } from 'lucide-react';
+import type { RoomDirectoryEntry } from '../utils/roomDirectory';
+import {
+  MAX_ROOM_ALIAS_LENGTH,
+  formatLastSeen,
+  getResolvedDeviceName,
+  partitionRoomDirectory,
+  sanitizeAliasInput,
+} from '../utils/roomDirectory';
+import { DeviceOsIcon } from './DeviceOsIcon';
+import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { useTranslation } from '../i18n';
+
+export interface RoomDirectoryCardProps {
+  entries: RoomDirectoryEntry[];
+  isHost: boolean;
+  excludeDeviceId?: string;
+  selectedTargetIds?: string[];
+  hoveredTargetPeerId?: string | null;
+  onToggleTargetDevice?: (deviceId: string) => void;
+  onClearTargetDevices?: () => void;
+  onMessagePeer?: (deviceId: string) => void;
+  onPeerDragOver?: (e: React.DragEvent, deviceId: string) => void;
+  onPeerDragLeave?: (e: React.DragEvent, deviceId: string) => void;
+  onPeerDrop?: (e: React.DragEvent, deviceId: string) => void;
+  onUpdateEntry?: (
+    deviceId: string,
+    updates: { roomAlias?: string | null; isPinned?: boolean }
+  ) => Promise<boolean> | void;
+  onRemoveEntry?: (deviceId: string) => Promise<boolean> | void;
+  className?: string;
+}
+
+export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
+  entries,
+  isHost,
+  excludeDeviceId,
+  selectedTargetIds = [],
+  hoveredTargetPeerId = null,
+  onToggleTargetDevice,
+  onClearTargetDevices,
+  onMessagePeer,
+  onPeerDragOver,
+  onPeerDragLeave,
+  onPeerDrop,
+  onUpdateEntry,
+  onRemoveEntry,
+  className = '',
+}) => {
+  const { t } = useTranslation();
+  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [aliasDraft, setAliasDraft] = useState('');
+  const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+
+  const { pinned, others, onlineCount, offlineCount, totalCount } = partitionRoomDirectory(
+    entries,
+    { excludeDeviceId }
+  );
+
+  if (totalCount === 0) {
+    return null;
+  }
+
+  const startEditing = (entry: RoomDirectoryEntry) => {
+    setEditingDeviceId(entry.deviceId);
+    setAliasDraft(entry.roomAlias || entry.lastKnownName || '');
+  };
+
+  const cancelEditing = () => {
+    setEditingDeviceId(null);
+    setAliasDraft('');
+  };
+
+  const submitAlias = async (entry: RoomDirectoryEntry) => {
+    if (!onUpdateEntry || busyDeviceId) return;
+    const cleaned = sanitizeAliasInput(aliasDraft).trim();
+    const nextAlias = cleaned && cleaned !== entry.lastKnownName ? cleaned : cleaned || null;
+    setBusyDeviceId(entry.deviceId);
+    try {
+      await onUpdateEntry(entry.deviceId, { roomAlias: nextAlias });
+      setEditingDeviceId(null);
+      setAliasDraft('');
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
+
+  const handleTogglePin = async (entry: RoomDirectoryEntry) => {
+    if (!onUpdateEntry || busyDeviceId) return;
+    setBusyDeviceId(entry.deviceId);
+    try {
+      await onUpdateEntry(entry.deviceId, { isPinned: !entry.isPinned });
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
+
+  const handleRemove = async (entry: RoomDirectoryEntry) => {
+    if (!onRemoveEntry || busyDeviceId) return;
+    setBusyDeviceId(entry.deviceId);
+    try {
+      if (editingDeviceId === entry.deviceId) {
+        cancelEditing();
+      }
+      await onRemoveEntry(entry.deviceId);
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
+
+  const renderDeviceRow = (entry: RoomDirectoryEntry) => {
+    const resolvedName = getResolvedDeviceName(entry);
+    const hasCustomAlias = Boolean(entry.roomAlias && entry.roomAlias.trim() && entry.roomAlias.trim() !== entry.lastKnownName);
+    const isTargeted = entry.isOnline && selectedTargetIds.includes(entry.deviceId);
+    const isDropHover = entry.isOnline && hoveredTargetPeerId === entry.deviceId;
+    const isEditing = editingDeviceId === entry.deviceId;
+    const isBusy = busyDeviceId === entry.deviceId;
+    const canTarget = Boolean(entry.isOnline && onToggleTargetDevice);
+
+    const statusLine = entry.isOnline
+      ? isDropHover
+        ? 'Drop files to send directly'
+        : hasCustomAlias
+          ? `Original: ${entry.lastKnownName} · ${entry.battery ? `${entry.battery.level}%` : 'Online'}`
+          : entry.battery
+            ? `${entry.os} · ${entry.battery.level}%`
+            : 'Online'
+      : `Offline · Last seen ${formatLastSeen(entry.lastSeenAt)}`;
+
+    const rowBg = isDropHover || isTargeted
+      ? 'var(--accent-soft)'
+      : entry.isOnline
+        ? 'var(--surface-alt)'
+        : 'var(--surface)';
+
+    const rowBorder = isDropHover || isTargeted
+      ? 'var(--accent)'
+      : 'var(--border)';
+
+    const mainContent = (
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        <div
+          className="relative shrink-0 w-9 h-9 rounded-lg flex items-center justify-center"
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            color: entry.isOnline ? 'var(--text-primary)' : 'var(--text-tertiary)',
+          }}
+        >
+          <DeviceOsIcon os={entry.os || entry.lastKnownName} className="w-4 h-4" active={entry.isOnline} />
+          <span
+            aria-hidden="true"
+            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ${
+              entry.isOnline ? 'bg-emerald-500' : 'bg-zinc-500'
+            }`}
+            style={{ ['--tw-ring-color' as string]: rowBg }}
+          />
+        </div>
+        <div className="min-w-0 flex-1 text-start">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <p
+              className="text-xs font-semibold truncate"
+              style={{ color: entry.isOnline ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+            >
+              {resolvedName}
+            </p>
+            {!entry.isOnline && (
+              <span
+                className="px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
+                style={{
+                  background: 'var(--surface-alt)',
+                  color: 'var(--text-tertiary)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                Offline
+              </span>
+            )}
+          </div>
+          <p
+            className="text-[11px] truncate"
+            style={{ color: entry.isOnline ? 'var(--text-secondary)' : 'var(--text-tertiary)' }}
+          >
+            {statusLine}
+          </p>
+        </div>
+      </div>
+    );
+
+    return (
+      <div
+        key={entry.deviceId}
+        onDragOver={entry.isOnline && onPeerDragOver ? (e) => onPeerDragOver(e, entry.deviceId) : undefined}
+        onDragLeave={entry.isOnline && onPeerDragLeave ? (e) => onPeerDragLeave(e, entry.deviceId) : undefined}
+        onDrop={entry.isOnline && onPeerDrop ? (e) => onPeerDrop(e, entry.deviceId) : undefined}
+        className={`flex flex-col gap-2 p-3 rounded-xl transition-colors ${!entry.isOnline ? 'opacity-80' : ''}`}
+        style={{
+          background: rowBg,
+          border: `1px solid ${rowBorder}`,
+        }}
+      >
+        <div className="flex items-center justify-between gap-2.5">
+          {canTarget ? (
+            <InteractiveSurface
+              onClick={() => {
+                if ('vibrate' in navigator) navigator.vibrate?.(8);
+                onToggleTargetDevice?.(entry.deviceId);
+              }}
+              aria-pressed={isTargeted}
+              title={`Click to target ${resolvedName}`}
+              className="flex items-center min-w-0 flex-1 rounded-lg text-start"
+            >
+              {mainContent}
+            </InteractiveSurface>
+          ) : (
+            mainContent
+          )}
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {entry.isOnline && onMessagePeer && (
+              <button
+                type="button"
+                onClick={() => onMessagePeer(entry.deviceId)}
+                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{
+                  background: 'var(--surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+                title={t('radar.messagePeer', { name: resolvedName })}
+                aria-label={t('radar.messagePeer', { name: resolvedName })}
+              >
+                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            {isHost && onUpdateEntry && (
+              <>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleTogglePin(entry)}
+                  aria-pressed={entry.isPinned}
+                  title={
+                    entry.isPinned
+                      ? t('roomDirectory.unpinDevice', { name: resolvedName })
+                      : t('roomDirectory.pinDevice', { name: resolvedName })
+                  }
+                  aria-label={
+                    entry.isPinned
+                      ? t('roomDirectory.unpinDevice', { name: resolvedName })
+                      : t('roomDirectory.pinDevice', { name: resolvedName })
+                  }
+                  className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={
+                    entry.isPinned
+                      ? {
+                          background: 'rgba(245, 158, 11, 0.14)',
+                          borderColor: 'rgba(245, 158, 11, 0.35)',
+                          color: 'var(--status-warning-text)',
+                        }
+                      : {
+                          background: 'var(--surface)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-secondary)',
+                        }
+                  }
+                >
+                  <Pin
+                    className="w-3.5 h-3.5"
+                    fill={entry.isPinned ? 'currentColor' : 'none'}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => (isEditing ? cancelEditing() : startEditing(entry))}
+                  title={t('roomDirectory.editAlias', { name: resolvedName })}
+                  aria-label={t('roomDirectory.editAlias', { name: resolvedName })}
+                  className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={{
+                    background: isEditing ? 'var(--accent-soft)' : 'var(--surface)',
+                    borderColor: isEditing ? 'var(--accent)' : 'var(--border)',
+                    color: isEditing ? 'var(--accent)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </>
+            )}
+
+            {isHost && onRemoveEntry && (!entry.isOnline || entry.isPinned || hasCustomAlias) && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleRemove(entry)}
+                title={t('roomDirectory.removeDevice', { name: resolvedName })}
+                aria-label={t('roomDirectory.removeDevice', { name: resolvedName })}
+                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{
+                  background: 'var(--surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isHost && isEditing && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitAlias(entry);
+            }}
+            className="flex items-center gap-1.5 pt-1 border-t"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            <input
+              type="text"
+              value={aliasDraft}
+              onChange={(e) => setAliasDraft(sanitizeAliasInput(e.target.value))}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  cancelEditing();
+                }
+              }}
+              maxLength={MAX_ROOM_ALIAS_LENGTH}
+              placeholder={entry.lastKnownName || t('roomDirectory.title')}
+              aria-label={t('roomDirectory.aliasInputLabel', { name: entry.lastKnownName })}
+              autoFocus
+              className="ab-input flex-1 min-w-0 h-8 px-2.5 text-xs"
+            />
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="ab-btn ab-btn-primary h-8 px-2.5 text-xs shrink-0"
+              aria-label={t('common.save')}
+              title={t('common.save')}
+            >
+              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('common.save')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={cancelEditing}
+              className="ab-btn ab-btn-ghost h-8 px-2 text-xs shrink-0"
+              aria-label={t('common.cancel')}
+              title={t('common.cancel')}
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </form>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <section
+      aria-label={t('roomDirectory.title')}
+      className={`ab-card p-4 sm:p-5 ${className}`}
+    >
+      {/* Card Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+            {t('roomDirectory.title')}
+          </h2>
+          <span
+            className="px-2 py-0.5 rounded-md text-[11px] font-medium"
+            style={{
+              background: 'var(--surface-alt)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            {t('roomDirectory.hostManaged')}
+          </span>
+          <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+            {onlineCount} {t('common.online').toLowerCase()} · {offlineCount} {t('common.offline').toLowerCase()}
+          </span>
+          {selectedTargetIds.length > 0 && (
+            <span
+              className="text-[11px] font-mono px-2 py-0.5 rounded-full"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              {t('fileTransfer.selectedCount', { count: selectedTargetIds.length })}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {selectedTargetIds.length > 0 && onClearTargetDevices && (
+            <button
+              type="button"
+              onClick={onClearTargetDevices}
+              className="text-xs font-medium underline-offset-2 hover:underline"
+              style={{ color: 'var(--accent)' }}
+            >
+              {t('roomDirectory.clearTarget')}
+            </button>
+          )}
+          <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+            {t('roomDirectory.subtitle')}
+          </p>
+        </div>
+      </div>
+
+      {/* Pinned Devices Section */}
+      {pinned.length > 0 && (
+        <div>
+          <h3
+            className="text-[11px] font-semibold tracking-wider uppercase mb-2.5"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
+            {t('roomDirectory.pinnedSection')}
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {pinned.map(renderDeviceRow)}
+          </div>
+        </div>
+      )}
+
+      {/* Divider between sections */}
+      {pinned.length > 0 && others.length > 0 && (
+        <div className="border-t my-4" style={{ borderColor: 'var(--border)' }} />
+      )}
+
+      {/* Other Room Devices Section */}
+      {others.length > 0 && (
+        <div>
+          <h3
+            className="text-[11px] font-semibold tracking-wider uppercase mb-2.5"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
+            {t('roomDirectory.otherSection')}
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {others.map(renderDeviceRow)}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

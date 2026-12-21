@@ -37,6 +37,9 @@ import {
   translate,
   translatePreflightError,
 } from '../i18n/locale';
+import type { RoomDirectoryEntry } from '../utils/roomDirectory';
+
+export type { RoomDirectoryEntry };
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
@@ -63,6 +66,8 @@ export interface KickedInfo {
 export interface ConnectedDevice {
   id: string;
   name: string;
+  roomAlias?: string | null;
+  isPinned?: boolean;
   os: 'Android' | 'macOS' | 'Windows' | 'iOS' | 'Linux' | 'Browser';
   ip: string;
   connectedAt: number;
@@ -319,6 +324,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   // Cached devices hydrated asynchronously from IndexedDB
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
+  const [roomDirectory, setRoomDirectory] = useState<RoomDirectoryEntry[]>([]);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
 
@@ -803,6 +809,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   void replaceCachedDevices(uniqueDevs);
                 }
               }
+              if (Array.isArray(data.roomDirectory)) {
+                setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
+              }
               // Merge server chat history with local messages
               if (data.chatHistory && Array.isArray(data.chatHistory)) {
                 const serverChat: ChatMessage[] = data.chatHistory;
@@ -845,6 +854,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 if (uniqueDevs.length > 0) {
                   void replaceCachedDevices(uniqueDevs);
                 }
+              }
+              if (Array.isArray(data.roomDirectory)) {
+                setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
               }
               break;
             }
@@ -1964,6 +1976,74 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  // Update room directory alias or pinned state (Host-only)
+  const updateRoomDirectoryEntry = useCallback(
+    async (
+      deviceId: string,
+      updates: { roomAlias?: string | null; isPinned?: boolean }
+    ): Promise<boolean> => {
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(
+          serverUrl(`/api/office/room-directory/${encodeURIComponent(deviceId)}`),
+          {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(updates),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          if (Array.isArray(data.roomDirectory)) {
+            setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
+          }
+          if (Object.prototype.hasOwnProperty.call(updates, 'roomAlias')) {
+            showToast(updates.roomAlias ? 'Room alias updated' : 'Room alias cleared', 'success');
+          } else if (typeof updates.isPinned === 'boolean') {
+            showToast(updates.isPinned ? 'Device pinned in room' : 'Device unpinned', 'info');
+          }
+          return true;
+        }
+        showToast(data.error || 'Failed to update room directory', 'error');
+        return false;
+      } catch {
+        showToast('Failed to update room directory', 'error');
+        return false;
+      }
+    },
+    [showToast]
+  );
+
+  // Remove stale device from room directory (Host-only)
+  const removeRoomDirectoryEntry = useCallback(
+    async (deviceId: string): Promise<boolean> => {
+      try {
+        const headers = getAuthHeaders();
+        const res = await fetch(
+          serverUrl(`/api/office/room-directory/${encodeURIComponent(deviceId)}`),
+          {
+            method: 'DELETE',
+            headers,
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          if (Array.isArray(data.roomDirectory)) {
+            setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
+          }
+          showToast('Removed device from room directory', 'info');
+          return true;
+        }
+        showToast(data.error || 'Failed to remove device from directory', 'error');
+        return false;
+      } catch {
+        showToast('Failed to remove device from directory', 'error');
+        return false;
+      }
+    },
+    [showToast]
+  );
+
   const retryConnection = useCallback(() => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
@@ -2007,6 +2087,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     kickedInfo,
     reconnectAttempt,
     devices,
+    roomDirectory,
     myDeviceId,
     deviceName,
     updateDeviceName,
@@ -2017,6 +2098,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     updateRoomSettings,
     updateVaultDestination,
     kickDevice,
+    updateRoomDirectoryEntry,
+    removeRoomDirectoryEntry,
     retryConnection,
     isAndroid,
     isMac,

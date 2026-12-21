@@ -619,5 +619,17 @@
   "fileTransfer.vaultStaleErrorTitle": "キャッシュされたファイルを表示中",
   "fileTransfer.vaultStaleErrorHint": "ボールトを更新できませんでした。Wi-Fi 接続を確認して再試行してください。",
   "filePreview.loadingMedia": "プレビューを読み込み中...",
-  "filePreview.mediaUnavailableHint": "再試行するか、ファイルを直接ダウンロードしてください。"
+  "filePreview.mediaUnavailableHint": "再試行するか、ファイルを直接ダウンロードしてください。",
+  "roomDirectory.title": "ルームディレクトリ",
+  "roomDirectory.hostManaged": "ホスト管理",
+  "roomDirectory.subtitle": "共有エイリアスをルーム内の全デバイスと同期",
+  "roomDirectory.pinnedSection": "ピン留め済み",
+  "roomDirectory.otherSection": "その他のルームデバイス",
+  "roomDirectory.pinnedBadge": "ルームにピン留め済み",
+  "roomDirectory.pinDevice": "{name} をピン留め",
+  "roomDirectory.unpinDevice": "{name} のピン留めを解除",
+  "roomDirectory.editAlias": "{name} のエイリアスを編集",
+  "roomDirectory.removeDevice": "{name} をディレクトリから削除",
+  "roomDirectory.aliasInputLabel": "{name} の共有エイリアス",
+  "roomDirectory.clearTarget": "送信先をクリア"
 }

@@ -1,21 +1,27 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
-import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
+import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
-import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
-import { DeviceOsIcon } from './DeviceOsIcon';
+import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
+import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
 import { useTranslation } from '../i18n';
 
 interface DeviceRemoteToolsProps {
   isConnected: boolean;
   devices: ConnectedDevice[];
+  roomDirectory?: RoomDirectoryEntry[];
   myDeviceId?: string;
   serverInfo?: ServerInfo | null;
   onRingPhone: () => void;
   onPingMac: () => void;
+  onUpdateRoomDirectoryEntry?: (
+    deviceId: string,
+    updates: { roomAlias?: string | null; isPinned?: boolean }
+  ) => Promise<boolean>;
+  onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   showToast: (msg: string) => void;
   onOpenPairing?: () => void;
   onOpenDiagnostics?: () => void;
@@ -24,10 +30,13 @@ interface DeviceRemoteToolsProps {
 export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   isConnected,
   devices,
+  roomDirectory = [],
   myDeviceId,
   serverInfo,
   onRingPhone,
   onPingMac,
+  onUpdateRoomDirectoryEntry,
+  onRemoveRoomDirectoryEntry,
   showToast,
   onOpenPairing,
   onOpenDiagnostics,
@@ -91,7 +100,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const mobilePeers = otherDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
   const hasRemotePeers = otherDevices.length > 0;
   const hasMobilePeers = mobilePeers.length > 0;
-  const displayDevices =
+  const displayDevices: ConnectedDevice[] =
     cleanDevices.length > 0
       ? cleanDevices
       : isConnected
@@ -106,6 +115,21 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           },
         ]
       : [];
+
+  const effectiveDirectory: RoomDirectoryEntry[] =
+    roomDirectory.length > 0
+      ? roomDirectory
+      : displayDevices.map((dev) => ({
+          deviceId: dev.id,
+          roomAlias: dev.roomAlias ?? null,
+          isPinned: Boolean(dev.isPinned),
+          lastKnownName: dev.name,
+          os: dev.os,
+          lastSeenAt: dev.connectedAt,
+          isOnline: isConnected,
+          battery: dev.battery ?? null,
+          ip: dev.ip,
+        }));
 
   return (
     <div className="max-w-3xl mx-auto w-full space-y-6">
@@ -129,86 +153,39 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </div>
       )}
 
-      {/* Connected Devices */}
-      <div className="space-y-2.5">
-        <div className="flex items-baseline justify-between px-1">
-          <h1 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-            {t('header.connectedDevices')}
-          </h1>
-          <span
-            className="text-xs font-mono"
-            style={{ color: isConnected ? 'var(--text-tertiary)' : 'var(--status-danger-text)' }}
-          >
-            {isConnected
-              ? t('header.peersOnline', { count: displayDevices.length })
-              : t('common.offline')}
-          </span>
-        </div>
-
-        {displayDevices.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {displayDevices.map((device) => (
-              <div
-                key={device.id}
-                className={`ab-card-flush px-4 py-3 flex items-center justify-between gap-3 ${!isConnected ? 'opacity-75' : ''}`}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
-                    <DeviceOsIcon os={device.os || device.name} className="w-5 h-5" active={isConnected} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {device.name}
-                    </p>
-                    <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
-                      {device.os}
-                    </p>
-                  </div>
-                </div>
-
-                {!isConnected ? (
-                  <span className="text-[11px] font-mono font-semibold shrink-0" style={{ color: 'var(--status-danger-text)' }}>
-                    {t('common.offline')}
-                  </span>
-                ) : device.battery ? (
-                  <M3BatteryPill level={device.battery.level} charging={device.battery.charging} />
-                ) : (
-                  <span className="text-[11px] font-mono" style={{ color: 'var(--status-success-text)' }}>
-                    {t('common.online')}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="ab-card-flush p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-tertiary)' }}
-              >
-                <WifiOff className="w-4 h-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <p className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                  No devices reachable while offline
-                </p>
-                <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  Reconnect to the AirBridge host to view online peers.
-                </p>
-              </div>
+      {/* Room Directory */}
+      {effectiveDirectory.length > 0 ? (
+        <RoomDirectoryCard
+          entries={effectiveDirectory}
+          isHost={isHost}
+          onUpdateEntry={onUpdateRoomDirectoryEntry}
+          onRemoveEntry={onRemoveRoomDirectoryEntry}
+        />
+      ) : (
+        <div className="ab-card-flush p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+              style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-tertiary)' }}
+            >
+              <WifiOff className="w-4 h-4" aria-hidden="true" />
             </div>
-            {onOpenDiagnostics && (
-              <button type="button" onClick={onOpenDiagnostics} className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0">
-                {t('header.diagnostics')}
-              </button>
-            )}
+            <div className="min-w-0">
+              <p className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                No devices reachable while offline
+              </p>
+              <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Reconnect to the AirBridge host to view online peers.
+              </p>
+            </div>
           </div>
-        )}
-      </div>
+          {onOpenDiagnostics && (
+            <button type="button" onClick={onOpenDiagnostics} className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0">
+              {t('header.diagnostics')}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Remote Actions */}
       <div className="space-y-2.5">

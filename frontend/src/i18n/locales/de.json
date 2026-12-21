@@ -619,5 +619,17 @@
   "fileTransfer.vaultStaleErrorTitle": "Zwischengespeicherte Dateien werden angezeigt",
   "fileTransfer.vaultStaleErrorHint": "Der Tresor konnte nicht aktualisiert werden. Prüfe deine WLAN-Verbindung und versuche es erneut.",
   "filePreview.loadingMedia": "Vorschau wird geladen...",
-  "filePreview.mediaUnavailableHint": "Versuche es erneut oder lade die Datei direkt herunter."
+  "filePreview.mediaUnavailableHint": "Versuche es erneut oder lade die Datei direkt herunter.",
+  "roomDirectory.title": "Raumverzeichnis",
+  "roomDirectory.hostManaged": "Vom Host verwaltet",
+  "roomDirectory.subtitle": "Geteilte Aliase auf allen Raumgeräten synchronisiert",
+  "roomDirectory.pinnedSection": "Im Raum angeheftet",
+  "roomDirectory.otherSection": "Weitere Raumgeräte",
+  "roomDirectory.pinnedBadge": "Im Raum angeheftet",
+  "roomDirectory.pinDevice": "{name} anheften",
+  "roomDirectory.unpinDevice": "{name} lösen",
+  "roomDirectory.editAlias": "Alias für {name} bearbeiten",
+  "roomDirectory.removeDevice": "{name} aus dem Verzeichnis entfernen",
+  "roomDirectory.aliasInputLabel": "Geteilter Alias für {name}",
+  "roomDirectory.clearTarget": "Ziel löschen"
 }

@@ -619,5 +619,17 @@
   "fileTransfer.vaultStaleErrorTitle": "Affichage des fichiers en cache",
   "fileTransfer.vaultStaleErrorHint": "Impossible d’actualiser le coffre. Vérifiez votre connexion Wi-Fi et réessayez.",
   "filePreview.loadingMedia": "Chargement de l’aperçu...",
-  "filePreview.mediaUnavailableHint": "Réessayez ou téléchargez le fichier directement."
+  "filePreview.mediaUnavailableHint": "Réessayez ou téléchargez le fichier directement.",
+  "roomDirectory.title": "Répertoire de la salle",
+  "roomDirectory.hostManaged": "Géré par l’hôte",
+  "roomDirectory.subtitle": "Alias partagés synchronisés sur tous les appareils",
+  "roomDirectory.pinnedSection": "Épinglés dans la salle",
+  "roomDirectory.otherSection": "Autres appareils de la salle",
+  "roomDirectory.pinnedBadge": "Épinglé dans la salle",
+  "roomDirectory.pinDevice": "Épingler {name}",
+  "roomDirectory.unpinDevice": "Désépingler {name}",
+  "roomDirectory.editAlias": "Modifier l’alias de {name}",
+  "roomDirectory.removeDevice": "Retirer {name} du répertoire",
+  "roomDirectory.aliasInputLabel": "Alias partagé pour {name}",
+  "roomDirectory.clearTarget": "Effacer la cible"
 }

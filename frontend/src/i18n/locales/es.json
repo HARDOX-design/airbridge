@@ -619,5 +619,17 @@
   "fileTransfer.vaultStaleErrorTitle": "Mostrando archivos en caché",
   "fileTransfer.vaultStaleErrorHint": "No se pudo actualizar la bóveda. Comprueba tu conexión Wi-Fi e inténtalo de nuevo.",
   "filePreview.loadingMedia": "Cargando vista previa...",
-  "filePreview.mediaUnavailableHint": "Inténtalo de nuevo o descarga el archivo directamente."
+  "filePreview.mediaUnavailableHint": "Inténtalo de nuevo o descarga el archivo directamente.",
+  "roomDirectory.title": "Directorio de sala",
+  "roomDirectory.hostManaged": "Gestionado por host",
+  "roomDirectory.subtitle": "Alias compartidos sincronizados en toda la sala",
+  "roomDirectory.pinnedSection": "Fijados en la sala",
+  "roomDirectory.otherSection": "Otros dispositivos de la sala",
+  "roomDirectory.pinnedBadge": "Fijado en la sala",
+  "roomDirectory.pinDevice": "Fijar {name}",
+  "roomDirectory.unpinDevice": "Desfijar {name}",
+  "roomDirectory.editAlias": "Editar alias de {name}",
+  "roomDirectory.removeDevice": "Quitar {name} del directorio",
+  "roomDirectory.aliasInputLabel": "Alias compartido para {name}",
+  "roomDirectory.clearTarget": "Limpiar destino"
 }

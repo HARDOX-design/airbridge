@@ -167,6 +167,7 @@ const RoomDashboardContent: React.FC = () => {
     kickedInfo,
     reconnectAttempt,
     devices,
+    roomDirectory,
     myDeviceId,
     deviceName,
     updateDeviceName,
@@ -177,6 +178,8 @@ const RoomDashboardContent: React.FC = () => {
     updateRoomSettings,
     updateVaultDestination,
     kickDevice,
+    updateRoomDirectoryEntry,
+    removeRoomDirectoryEntry,
     retryConnection,
     isAndroid,
     isMac,
@@ -1376,6 +1379,7 @@ const RoomDashboardContent: React.FC = () => {
             ) : (
               <AirDropRadar
                 devices={cleanDevices}
+                roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
                 lastUploadSummary={lastUploadSummary}
@@ -1385,6 +1389,8 @@ const RoomDashboardContent: React.FC = () => {
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
+                onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
+                onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
@@ -1677,10 +1683,13 @@ const RoomDashboardContent: React.FC = () => {
               <DeviceRemoteTools
                 isConnected={isConnected}
                 devices={cleanDevices}
+                roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
                 onRingPhone={() => ringDevice('android')}
                 onPingMac={pingMac}
+                onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
+                onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 onOpenPairing={handleReopenPairingStage}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}

@@ -23,10 +23,12 @@ import {
   Lock,
   Activity,
   Plane,
+  Pin,
   RefreshCw,
   Globe,
 } from 'lucide-react';
 import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ToastInfo } from '../hooks/useWebSocket';
+import { getResolvedDeviceName } from '../utils/roomDirectory';
 import { useTabList } from '../hooks/useTabList';
 import {
   M3AirDropIcon,
@@ -920,34 +922,52 @@ export const Header: React.FC<HeaderProps> = ({
 
                         {otherDevices.length > 0 ? (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pe-0.5">
-                            {otherDevices.map((dev) => (
-                              <div
-                                key={dev.id}
-                                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border ${islandCard}`}
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-semibold truncate">{dev.name}</p>
-                                    <p className={`text-[10px] font-mono ${islandMuted}`}>{dev.os}</p>
+                            {otherDevices.map((dev) => {
+                              const resolvedName = getResolvedDeviceName(dev);
+                              const hasAlias = Boolean(dev.roomAlias && dev.roomAlias.trim() && dev.roomAlias.trim() !== dev.name);
+                              return (
+                                <div
+                                  key={dev.id}
+                                  className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border ${islandCard}`}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1 min-w-0">
+                                        <p className="text-xs font-semibold truncate">{resolvedName}</p>
+                                        {dev.isPinned && (
+                                          <span
+                                            className="inline-flex items-center shrink-0"
+                                            style={{ color: 'var(--status-warning-text)' }}
+                                            title={t('roomDirectory.pinnedBadge')}
+                                            aria-label={t('roomDirectory.pinnedBadge')}
+                                          >
+                                            <Pin className="w-3 h-3" fill="currentColor" aria-hidden="true" />
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className={`text-[10px] font-mono truncate ${islandMuted}`}>
+                                        {hasAlias ? `${dev.name} · ${dev.os}` : dev.os}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} />}
+                                    {isHost && onKickDevice && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onKickDevice(dev.id)}
+                                        className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
+                                        title={t('header.kickDevice')}
+                                        aria-label={t('header.kickDevice')}
+                                      >
+                                        <UserMinus className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} />}
-                                  {isHost && onKickDevice && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onKickDevice(dev.id)}
-                                      className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
-                                      title={t('header.kickDevice')}
-                                      aria-label={t('header.kickDevice')}
-                                    >
-                                      <UserMinus className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         ) : (
                           <div className="flex items-center justify-between gap-2 pt-0.5">
