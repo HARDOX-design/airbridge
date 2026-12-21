@@ -157,7 +157,13 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(modalSrc.includes("t('officeSecurity.saveFolderDesc')"));
     assert.ok(modalSrc.includes('pe-8'));
     assert.ok(!modalSrc.includes('mb-4 pr-8'));
-    assert.ok(modalSrc.includes('translate-x-5 rtl:-translate-x-5'));
+    assert.ok(modalSrc.includes('<AccessibleSwitch'));
+
+    const switchSrc = fs.readFileSync(
+      path.join(componentsDir, 'AccessibleSwitch.tsx'),
+      'utf8'
+    );
+    assert.ok(switchSrc.includes('translate-x-5 rtl:-translate-x-5'));
 
     const traySrc = fs.readFileSync(path.join(componentsDir, 'TransferTray.tsx'), 'utf8');
     assert.ok(traySrc.includes("t('transferTray.queued')"));
