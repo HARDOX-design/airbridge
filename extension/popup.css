@@ -325,9 +325,9 @@ body {
   height: 24px;
   flex: none;
   padding: 2px;
-  border: 1px solid #59665f;
+  border: 1px solid #8a8a93;
   border-radius: 999px;
-  background: #303136;
+  background: #303036;
   cursor: pointer;
   transition: background 160ms ease, border-color 160ms ease, opacity 120ms ease;
 }
@@ -347,8 +347,8 @@ body {
 }
 
 .power-switch.is-on {
-  border-color: #10b981;
-  background: #10b981;
+  border-color: #25c685;
+  background: #168a60;
 }
 
 .switch-thumb {
