@@ -204,3 +204,24 @@ export function extractFirstSafeUrl(text: string): SafeUrlMatch | null {
 
   return null;
 }
+
+const FALLBACK_EXTERNAL_OPEN_LABEL = 'Open link in new tab';
+
+export function formatExternalOpenLinkLabel(href: string): string {
+  if (!href) return FALLBACK_EXTERNAL_OPEN_LABEL;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(href);
+  } catch {
+    return FALLBACK_EXTERNAL_OPEN_LABEL;
+  }
+
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol) || !parsed.hostname) {
+    return FALLBACK_EXTERNAL_OPEN_LABEL;
+  }
+
+  const hostname = parsed.hostname.replace(/^www\.(?=.+)/i, '');
+  const destination = parsed.port ? `${hostname}:${parsed.port}` : hostname;
+  return `Open ${destination} in new tab`;
+}
