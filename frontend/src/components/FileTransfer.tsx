@@ -793,7 +793,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 {t('fileTransfer.collisionsLabel')}
               </span>
               <select
-                aria-label="File collision policy"
+                aria-label={t('fileTransfer.collisionPolicyAria')}
                 data-testid="collision-policy-select"
                 value={collisionPolicy}
                 disabled={isUpdatingPolicy}
@@ -1196,9 +1196,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         }
                         aria-label={
                           isDirectory
-                            ? `Open folder ${file.name}`
+                            ? t('fileTransfer.openFolderAria', { name: file.name })
                             : canPreview
-                              ? `Preview ${file.name}`
+                              ? t('fileTransfer.previewItemAria', { name: file.name })
                               : undefined
                         }
                         className="min-w-0 flex-1 rounded-lg"
@@ -1346,8 +1346,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                             title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
                             aria-label={
                               hasActiveLink
-                                ? `Manage active share link for ${file.name}`
-                                : `Share ${file.name} via Link`
+                                ? t('fileTransfer.manageActiveShareLinkAria', { name: file.name })
+                                : t('fileTransfer.shareViaLinkAria', { name: file.name })
                             }
                           >
                             <Link2 className="w-4 h-4" />
@@ -1446,7 +1446,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 {isImg ? (
                   <InteractiveSurface
                     onClick={canPreview ? () => setPreviewFile(file) : undefined}
-                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    aria-label={canPreview ? t('fileTransfer.previewItemAria', { name: file.name }) : undefined}
                     className="relative block w-full h-28 mb-3 rounded-lg overflow-hidden bg-black/5 dark:bg-black/20"
                     style={{ border: '1px solid var(--border)' }}
                   >
@@ -1486,9 +1486,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     }
                     aria-label={
                       isDirectory
-                        ? `Open folder ${file.name}`
+                        ? t('fileTransfer.openFolderAria', { name: file.name })
                         : canPreview
-                          ? `Preview ${file.name}`
+                          ? t('fileTransfer.previewItemAria', { name: file.name })
                           : undefined
                     }
                     className="relative w-full h-28 mb-3 rounded-lg flex flex-col items-center justify-center gap-1.5"
@@ -1613,7 +1613,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                       style={{ color: 'var(--text-secondary)' }}
                       title={isDirectory ? 'Rename folder' : 'Rename file'}
-                      aria-label={`Rename ${file.name}`}
+                      aria-label={`${t('common.rename')} ${file.name}`}
                     >
                       <SquarePen className="w-4 h-4" />
                     </button>
@@ -1661,8 +1661,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
                           aria-label={
                             hasActiveLink
-                              ? `Manage active share link for ${file.name}`
-                              : `Share ${file.name} via Link`
+                              ? t('fileTransfer.manageActiveShareLinkAria', { name: file.name })
+                              : t('fileTransfer.shareViaLinkAria', { name: file.name })
                           }
                         >
                           <Link2 className="w-4 h-4" />
@@ -1802,7 +1802,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               type="button"
               onClick={closeDecryptModal}
               className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-              aria-label="Close"
+              aria-label={t('common.close')}
             >
               <X className="w-4 h-4" />
             </button>
@@ -1955,7 +1955,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 }
               }}
               className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-              aria-label="Close"
+              aria-label={t('common.close')}
             >
               <X className="w-4 h-4" />
             </button>

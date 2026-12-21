@@ -973,7 +973,7 @@ const RoomDashboardContent: React.FC = () => {
         {!isConnected && connectionState === 'kicked' && (
           <div
             role="alert"
-            aria-label="Removed by host"
+            aria-label={t('app.removedByHostAria')}
             className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
           >
             <div className="flex items-center gap-3 min-w-0">
@@ -1118,7 +1118,7 @@ const RoomDashboardContent: React.FC = () => {
               <motion.div
                 key="host-approval-banner"
                 role="region"
-                aria-label="Host connection approval request"
+                aria-label={t('app.hostApprovalRequestAria')}
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
@@ -1191,7 +1191,7 @@ const RoomDashboardContent: React.FC = () => {
               <motion.div
                 key="share-approval-banner"
                 role="region"
-                aria-label="Share access approval request"
+                aria-label={t('app.shareApprovalRequestAria')}
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}

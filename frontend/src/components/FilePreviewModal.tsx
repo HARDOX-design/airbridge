@@ -299,7 +299,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                     type="button"
                     onClick={() => setZoomed((z) => !z)}
                     aria-pressed={zoomed}
-                    aria-label={zoomed ? `Zoom out ${file.name}` : `Zoom in ${file.name}`}
+                    aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
                     className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
                       zoomed ? 'cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
                     }`}
@@ -354,7 +354,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               {kind === 'code' && (
                 <ScrollableRegion
                   role="region"
-                  aria-label={`File preview: ${file.name}`}
+                  aria-label={t('filePreview.regionAriaLabel', { name: file.name })}
                   className="w-full h-[76vh] overflow-auto rounded-3xl p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left"
                 >
                   {textLoading ? (

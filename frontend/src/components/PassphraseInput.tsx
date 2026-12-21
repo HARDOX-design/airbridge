@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
+import { useTranslation } from '../i18n';
 
 export type PassphraseInputSize = 'sm' | 'md' | 'lg';
 
@@ -44,6 +45,7 @@ export const PassphraseInput: React.FC<PassphraseInputProps> = ({
   onVisibleChange,
   ...inputProps
 }) => {
+  const { t } = useTranslation();
   const [uncontrolledVisible, setUncontrolledVisible] = useState(false);
   const isControlled = visible !== undefined;
   const showPassphrase = isControlled ? visible : uncontrolledVisible;
@@ -67,7 +69,7 @@ export const PassphraseInput: React.FC<PassphraseInputProps> = ({
       <button
         type="button"
         onClick={handleToggleVisibility}
-        aria-label="Show passphrase"
+        aria-label={t('shareDownload.showPassphrase')}
         aria-pressed={showPassphrase}
         className={`ab-focus-inset absolute ${variant.toggleOffset} top-1/2 -translate-y-1/2 min-w-7 min-h-7 inline-flex items-center justify-center rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors`}
       >

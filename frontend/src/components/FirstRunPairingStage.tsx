@@ -31,7 +31,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   onSkipToDropzone,
   showToast,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
@@ -65,7 +65,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     requiresTicket: shouldFetchTicket,
     ticket: hasValidTicket ? joinTicket : '',
   });
-  const qrLabel = formatPairingQrLabel(currentUrl);
+  const qrLabel = formatPairingQrLabel(currentUrl, locale);
   const countdownText = formatTicketCountdown(remainingSeconds);
 
   const ticketButtonLabel =
@@ -177,7 +177,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             <div
               className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
               role="group"
-              aria-label="Pairing address mode"
+              aria-label={t('pairing.addressModeAriaLabel')}
             >
               <button
                 type="button"

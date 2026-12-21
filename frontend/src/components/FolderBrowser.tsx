@@ -455,7 +455,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 ) : (
                   <InteractiveSurface
                     onClick={canPreview ? () => onPreviewFile({ ...entry, name: leafName }) : undefined}
-                    aria-label={canPreview ? `Preview ${leafName}` : undefined}
+                    aria-label={canPreview ? t('fileTransfer.previewItemAria', { name: leafName }) : undefined}
                     className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
                   >
                     <div
@@ -579,8 +579,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                         title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
                         aria-label={
                           hasActiveLink
-                            ? `Manage active share link for ${leafName}`
-                            : `Share ${leafName} via Link`
+                            ? t('fileTransfer.manageActiveShareLinkAria', { name: leafName })
+                            : t('fileTransfer.shareViaLinkAria', { name: leafName })
                         }
                       >
                         <Link2 className="w-4 h-4" />

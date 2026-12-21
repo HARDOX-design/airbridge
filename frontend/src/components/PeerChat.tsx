@@ -143,7 +143,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         <div
           className="ab-card-flush px-4 py-3 flex flex-wrap items-center justify-between gap-3"
           role="region"
-          aria-label="Pair a device to chat"
+          aria-label={t('chat.pairToChatAria')}
         >
           <p className="text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
             {t('header.noPeers')}
@@ -362,7 +362,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                   href={detectedUrl.href}
                                   className="apple-press ab-target-min px-2.5 py-1 rounded text-[11px] font-semibold ab-btn-accent transition-colors inline-flex items-center"
                                 >
-                                  Open
+                                  {t('common.open')}
                                 </ExternalOpenLink>
                               )}
                             </div>

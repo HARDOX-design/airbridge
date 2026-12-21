@@ -572,9 +572,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
   const qrLabel = shareUrl
     ? isReceiveMode
-      ? `QR code to upload files via ${shareUrl}`
-      : `QR code to download ${sendItems.length > 1 ? `${sendItems.length} shared files` : (sendItems[0]?.name || 'shared item')} at ${shareUrl}`
-    : 'Share link QR code';
+      ? t('shareLink.qrUploadAria', { url: shareUrl })
+      : sendItems.length > 1
+        ? t('shareLink.qrDownloadManyAria', { count: sendItems.length, url: shareUrl })
+        : t('shareLink.qrDownloadItemAria', {
+            name: sendItems[0]?.name || t('shareLink.sharedItemFallback'),
+            url: shareUrl,
+          })
+    : t('shareLink.qrDefaultAria');
 
   const isBusy = isLoading || isCreating || isUpdating || isRevoking;
 
@@ -640,7 +645,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       className="inline-flex items-center p-0.5 rounded-lg"
                       style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
                       role="group"
-                      aria-label="Share link protocol"
+                      aria-label={t('shareLink.protocolAria')}
                     >
                       <button
                         type="button"
@@ -691,7 +696,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       type="text"
                       readOnly
                       value={shareUrl}
-                      aria-label="Scoped share URL"
+                      aria-label={t('shareLink.scopedUrlAria')}
                       onFocus={(e) => e.currentTarget.select()}
                       className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono focus:ring-0 focus:outline-none truncate"
                       style={{ color: 'var(--text-primary)' }}
@@ -787,7 +792,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     className="inline-flex items-center p-0.5 rounded-lg"
                     style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
                     role="group"
-                    aria-label="Link expiration duration"
+                    aria-label={t('shareLink.expirationDurationAria')}
                   >
                     {EXPIRY_OPTIONS.map((opt) => {
                       const active = expiresIn === opt.key;
@@ -872,7 +877,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                           }
                           className="text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
                           title="Regenerate PIN"
-                          aria-label="Regenerate PIN"
+                          aria-label={t('shareLink.regeneratePinAria')}
                         >
                           <RefreshCw className={`w-3 h-3 ${isUpdating ? 'animate-spin' : ''}`} />
                         </button>

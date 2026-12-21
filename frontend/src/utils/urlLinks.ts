@@ -1,3 +1,6 @@
+import { translate } from '../i18n/locale.ts';
+import type { SupportedLocale } from '../i18n/types.ts';
+
 export type TextSegment =
   | { type: 'text'; text: string }
   | { type: 'link'; text: string; href: string };
@@ -205,23 +208,24 @@ export function extractFirstSafeUrl(text: string): SafeUrlMatch | null {
   return null;
 }
 
-const FALLBACK_EXTERNAL_OPEN_LABEL = 'Open link in new tab';
-
-export function formatExternalOpenLinkLabel(href: string): string {
-  if (!href) return FALLBACK_EXTERNAL_OPEN_LABEL;
+export function formatExternalOpenLinkLabel(
+  href: string,
+  locale: SupportedLocale = 'en'
+): string {
+  if (!href) return translate(locale, 'externalLink.openLinkInNewTab');
 
   let parsed: URL;
   try {
     parsed = new URL(href);
   } catch {
-    return FALLBACK_EXTERNAL_OPEN_LABEL;
+    return translate(locale, 'externalLink.openLinkInNewTab');
   }
 
   if (!ALLOWED_PROTOCOLS.has(parsed.protocol) || !parsed.hostname) {
-    return FALLBACK_EXTERNAL_OPEN_LABEL;
+    return translate(locale, 'externalLink.openLinkInNewTab');
   }
 
   const hostname = parsed.hostname.replace(/^www\.(?=.+)/i, '');
   const destination = parsed.port ? `${hostname}:${parsed.port}` : hostname;
-  return `Open ${destination} in new tab`;
+  return translate(locale, 'externalLink.openHostInNewTab', { destination });
 }

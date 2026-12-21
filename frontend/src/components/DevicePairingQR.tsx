@@ -55,7 +55,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   officeSecurityEnabled = false,
   officePin = '',
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const titleId = useId();
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
@@ -94,7 +94,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     requiresTicket: shouldFetchTicket,
     ticket: hasValidTicket ? joinTicket : '',
   });
-  const qrLabel = formatPairingQrLabel(currentUrl);
+  const qrLabel = formatPairingQrLabel(currentUrl, locale);
   const countdownText = formatTicketCountdown(remainingSeconds);
   const autoRefreshSeconds = Math.max(0, remainingSeconds - TICKET_EXPIRING_THRESHOLD_SECONDS);
 
@@ -195,7 +195,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                     <div
                       className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
                       role="group"
-                      aria-label="Pairing protocol"
+                      aria-label={t('pairing.protocolAriaLabel')}
                     >
                       <button
                         type="button"
@@ -229,7 +229,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                     <div
                       className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
                       role="group"
-                      aria-label="Pairing address mode"
+                      aria-label={t('pairing.addressModeAriaLabel')}
                     >
                       <button
                         type="button"
