@@ -1,5 +1,5 @@
 import React, { useState, useRef, lazy, Suspense } from 'react';
-import { FolderUp, Upload, Clock, Lock, Unlock, QrCode } from 'lucide-react';
+import { FolderUp, Upload, Clock, Lock, Unlock, QrCode, MessageSquare } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -10,7 +10,7 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
-import { InteractiveSurface } from './InteractiveSurface';
+import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 const StagingQueueCard = lazy(() =>
   import('./StagingQueueCard').then((m) => ({ default: m.StagingQueueCard }))
 );
@@ -33,6 +33,7 @@ interface AirDropRadarProps {
   selectedTargetIds?: string[];
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
+  onMessagePeer?: (deviceId: string) => void;
   onOpenQR: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
@@ -60,6 +61,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   selectedTargetIds = [],
   onToggleTargetDevice,
   onClearTargetDevices,
+  onMessagePeer,
   onOpenQR,
   onRingDevice,
   onDropFiles,
@@ -423,16 +425,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               const isTargeted = selectedTargetIds.includes(dev.id);
               const isDropHover = hoveredTargetPeerId === dev.id;
               return (
-                <InteractiveSurface
+                <div
                   key={dev.id}
-                  onClick={() => {
-                    if (onToggleTargetDevice) {
-                      if ('vibrate' in navigator) navigator.vibrate?.(8);
-                      onToggleTargetDevice(dev.id);
-                    } else {
-                      handleDeviceClick(dev);
-                    }
-                  }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -443,25 +437,48 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                     setHoveredTargetPeerId((c) => (c === dev.id ? null : c));
                   }}
                   onDrop={(e) => handlePeerDrop(e, dev.id)}
-                  aria-pressed={onToggleTargetDevice ? isTargeted : undefined}
-                  className="apple-press flex items-center gap-2 px-3 py-2 rounded-xl shrink-0 transition-all duration-150"
+                  className="flex items-center rounded-xl shrink-0 transition-all duration-150"
                   style={{
                     background: isDropHover || isTargeted ? 'var(--accent-soft)' : 'var(--surface-alt)',
                     border: `1px solid ${isDropHover || isTargeted ? 'var(--accent)' : 'var(--border)'}`,
                   }}
-                  title={`Click to target ${dev.name}`}
                 >
-                  <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
-                  <span className="min-w-0 block">
-                    <span className="block text-xs font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
-                      {dev.name}
+                  <InteractiveSurface
+                    onClick={() => {
+                      if (onToggleTargetDevice) {
+                        if ('vibrate' in navigator) navigator.vibrate?.(8);
+                        onToggleTargetDevice(dev.id);
+                      } else {
+                        handleDeviceClick(dev);
+                      }
+                    }}
+                    aria-pressed={onToggleTargetDevice ? isTargeted : undefined}
+                    className="apple-press flex items-center gap-2 px-3 py-2 rounded-xl transition-all duration-150"
+                    title={`Click to target ${dev.name}`}
+                  >
+                    <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
+                    <span className="min-w-0 block">
+                      <span className="block text-xs font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
+                        {dev.name}
+                      </span>
+                      <span className="block text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                        {isDropHover ? 'Drop here' : dev.os}
+                      </span>
                     </span>
-                    <span className="block text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-                      {isDropHover ? 'Drop here' : dev.os}
-                    </span>
-                  </span>
-                  {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ms-0.5" />}
-                </InteractiveSurface>
+                    {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ms-0.5" />}
+                  </InteractiveSurface>
+                  {onMessagePeer && (
+                    <button
+                      type="button"
+                      onClick={() => onMessagePeer(dev.id)}
+                      className={`apple-press min-w-[28px] min-h-[28px] me-1.5 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ab-icon-btn-muted ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                      title={t('radar.messagePeer', { name: dev.name })}
+                      aria-label={t('radar.messagePeer', { name: dev.name })}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>
