@@ -82,14 +82,6 @@ async function collectUploadItems(inputPaths, cwd = process.cwd()) {
   return { items, skippedHidden };
 }
 
-async function openFileBlob(filePath) {
-  if (typeof fs.openAsBlob === 'function') {
-    return fs.openAsBlob(filePath);
-  }
-  const buffer = await fs.promises.readFile(filePath);
-  return new Blob([buffer]);
-}
-
 async function uploadItems(options) {
   const {
     baseUrl,
@@ -109,7 +101,7 @@ async function uploadItems(options) {
   }
 
   for (const item of items) {
-    const blob = await openFileBlob(item.fullPath);
+    const blob = await fs.openAsBlob(item.fullPath);
     form.append('files', blob, item.filename);
   }
 
