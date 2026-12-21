@@ -159,8 +159,11 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </div>
 
             {useMdns && fallbackIpPort && (
-              <p className="text-[11px] text-ab-textSecondary font-mono tabular-nums text-center">
-                Fallback IP: {fallbackIpPort}
+              <p className="text-[11px] text-ab-textSecondary tabular-nums text-center">
+                {t('pairing.fallbackIp')}{' '}
+                <span dir="ltr" className="font-mono inline-block">
+                  {fallbackIpPort}
+                </span>
               </p>
             )}
 

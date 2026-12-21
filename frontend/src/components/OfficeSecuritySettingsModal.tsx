@@ -113,7 +113,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     tabs: HOST_SETTINGS_TABS,
     activeTab: effectiveHostTab,
     onChange: setActiveHostTab,
-    label: 'Host settings sections',
+    label: t('hostSettings.tabsLabel'),
     panelMode: 'per-tab',
   });
   const currentDownloadsDir = serverInfo?.downloadsDir || '~/Downloads/AirBridge';
@@ -276,7 +276,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     const trimmed = netPatternInput.trim();
     if (!trimmed) return;
     if (!isValidInterfacePattern(trimmed)) {
-      setNetError('Invalid pattern. Use IP wildcards (e.g. 172.17.*) or adapter names (e.g. docker0).');
+      setNetError(t('networkSettings.invalidPatternHint'));
       return;
     }
     const lower = trimmed.toLowerCase();
@@ -301,7 +301,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     const pendingInput = netPatternInput.trim();
     if (pendingInput) {
       if (!isValidInterfacePattern(pendingInput)) {
-        setNetError('Invalid pattern. Use IP wildcards (e.g. 172.17.*) or adapter names (e.g. docker0).');
+        setNetError(t('networkSettings.invalidPatternHint'));
         return;
       }
       if (!patternsToSave.some((p) => p.toLowerCase() === pendingInput.toLowerCase())) {
@@ -311,13 +311,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setNetPatternInput('');
     }
 
-    const validation = validateNetworkSettingsDraft({
-      httpPort: netHttpPort,
-      httpsEnabled: netHttpsEnabled,
-      httpsPort: netHttpsPort,
-      interfaceFilterMode: netFilterMode,
-      interfacePatterns: patternsToSave,
-    });
+    const validation = validateNetworkSettingsDraft(
+      {
+        httpPort: netHttpPort,
+        httpsEnabled: netHttpsEnabled,
+        httpsPort: netHttpsPort,
+        interfaceFilterMode: netFilterMode,
+        interfacePatterns: patternsToSave,
+      },
+      t
+    );
     if (!validation.ok) {
       setNetError(validation.error);
       return;
@@ -336,7 +339,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        setNetError(data?.error || 'Could not save network settings');
+        setNetError(data?.error || t('networkSettings.saveError'));
         return;
       }
       if (data?.networkSettings) {
@@ -357,11 +360,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
       showToast(
         data?.restartRequired
-          ? 'Network settings saved. Restart AirBridge to apply port changes.'
-          : 'Network settings saved'
+          ? t('networkSettings.savedRestartRequired')
+          : t('networkSettings.saved')
       );
     } catch {
-      setNetError('Failed to save network settings');
+      setNetError(t('networkSettings.saveFailed'));
     } finally {
       setIsSavingNetwork(false);
     }
@@ -442,7 +445,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalRequireReceiveReview(!next);
-      showToast('Failed to update receive review setting');
+      showToast(t('officeSecurity.receiveReviewSaveFailed'));
     }
   };
 
@@ -451,7 +454,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
     const trimmed = defaultFolderInput.trim();
     if (!trimmed) {
-      setDefaultFolderError('Please enter a directory path');
+      setDefaultFolderError(t('officeSecurity.saveFolderRequired'));
       return;
     }
     setIsSavingDefaultFolder(true);
@@ -459,7 +462,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     try {
       const result = await onUpdateVaultDestination(trimmed);
       if (!result.ok) {
-        setDefaultFolderError(result.error || 'Could not update save folder');
+        setDefaultFolderError(result.error || t('officeSecurity.saveFolderUpdateFailed'));
       }
     } finally {
       setIsSavingDefaultFolder(false);
@@ -533,18 +536,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       </button>
 
       {/* Header */}
-      <div className="flex items-start gap-3 mb-4 pr-8">
+      <div className="flex items-start gap-3 mb-4 pe-8">
         <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[#059669] dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
           <ShieldCheck className="w-5 h-5" />
         </div>
         <div>
           <h3 id={titleId} className="font-display text-[17px] font-bold tracking-tight text-[#0F1115] dark:text-[#F3F4F6] leading-snug">
-            {isHost ? 'Host Settings' : t('officeSecurity.title')}
+            {isHost ? t('hostSettings.title') : t('officeSecurity.title')}
           </h3>
           <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5 leading-relaxed">
-            {isHost
-              ? 'Configure room security, listening ports, and network adapters.'
-              : t('officeSecurity.subtitle')}
+            {isHost ? t('hostSettings.subtitle') : t('officeSecurity.subtitle')}
           </p>
         </div>
       </div>
@@ -557,8 +558,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         >
           {(
             [
-              { id: 'security' as const, label: 'Security & Room' },
-              { id: 'network' as const, label: 'Network & Interfaces' },
+              { id: 'security' as const, label: t('hostSettings.tabSecurity') },
+              { id: 'network' as const, label: t('hostSettings.tabNetwork') },
             ]
           ).map((tab) => {
             const selected = effectiveHostTab === tab.id;
@@ -584,17 +585,18 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           {/* Server Ports & HTTPS Card */}
           <section className="bento-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
-              Server Ports &amp; HTTPS
+              {t('networkSettings.serverPortsTitle')}
             </h4>
 
             {/* HTTP Port Row */}
             <div className="flex items-center justify-between gap-4">
               <label htmlFor="airbridge-http-port" className="text-sm font-medium text-[#0F1115] dark:text-white">
-                HTTP Port
+                {t('networkSettings.httpPort')}
               </label>
               <input
                 id="airbridge-http-port"
                 type="text"
+                dir="ltr"
                 inputMode="numeric"
                 value={netHttpPort}
                 onChange={(e) => {
@@ -612,13 +614,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-4">
                 <span className="text-sm font-medium text-[#0F1115] dark:text-white">
-                  HTTPS Encryption
+                  {t('networkSettings.httpsEncryption')}
                 </span>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={netHttpsEnabled}
-                  aria-label="Toggle HTTPS Encryption"
+                  aria-label={t('networkSettings.toggleHttps')}
                   onClick={() => {
                     setNetHttpsEnabled((prev) => !prev);
                     if (netError) setNetError('');
@@ -629,7 +631,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 >
                   <span
                     className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                      netHttpsEnabled ? 'translate-x-5' : 'translate-x-0'
+                      netHttpsEnabled ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
                     }`}
                   />
                 </button>
@@ -644,11 +646,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       : 'text-[#64748B] dark:text-zinc-500'
                   }`}
                 >
-                  HTTPS Port
+                  {t('networkSettings.httpsPort')}
                 </label>
                 <input
                   id="airbridge-https-port"
                   type="text"
+                  dir="ltr"
                   inputMode="numeric"
                   value={netHttpsPort}
                   onChange={(e) => {
@@ -665,20 +668,20 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           {/* Adapter Filtering Card */}
           <section className="bento-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
-              Adapter Filtering
+              {t('networkSettings.adapterFilteringTitle')}
             </h4>
 
             {/* 3-Way Mode Selector */}
             <div
               role="group"
-              aria-label="Adapter filtering mode"
+              aria-label={t('networkSettings.filterModeLabel')}
               className="w-full bg-black/[0.05] dark:bg-zinc-950/80 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-xl grid grid-cols-3 gap-1"
             >
               {(
                 [
-                  { id: 'none' as const, label: 'Off' },
-                  { id: 'allowlist' as const, label: 'Allowlist' },
-                  { id: 'blocklist' as const, label: 'Blocklist' },
+                  { id: 'none' as const, label: t('common.off') },
+                  { id: 'allowlist' as const, label: t('networkSettings.modeAllowlist') },
+                  { id: 'blocklist' as const, label: t('networkSettings.modeBlocklist') },
                 ]
               ).map((mode) => {
                 const active = netFilterMode === mode.id;
@@ -707,7 +710,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             <div className="flex items-center gap-2">
               <input
                 type="text"
-                aria-label="Add IP pattern or adapter"
+                aria-label={t('networkSettings.patternInputLabel')}
                 value={netPatternInput}
                 onChange={(e) => {
                   setNetPatternInput(e.target.value);
@@ -719,7 +722,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     handleAddPattern();
                   }
                 }}
-                placeholder="Add IP pattern or adapter (e.g. 172.17.*)"
+                placeholder={t('networkSettings.patternPlaceholder')}
                 className="bento-input flex-1 px-3 py-1.5 text-xs"
               />
               <button
@@ -728,7 +731,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 disabled={!netPatternInput.trim()}
                 className="bento-btn-secondary px-3 py-2 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
               >
-                Add
+                {t('networkSettings.addPattern')}
               </button>
             </div>
 
@@ -738,14 +741,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 {netPatterns.map((pattern) => (
                   <span
                     key={pattern}
-                    className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 max-w-full rounded-full bg-black/[0.06] dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/10 text-xs font-mono text-[#0F1115] dark:text-zinc-200"
+                    className="inline-flex items-center gap-1 ps-2.5 pe-1 py-0.5 max-w-full rounded-full bg-black/[0.06] dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/10 text-xs font-mono text-[#0F1115] dark:text-zinc-200"
                   >
-                    <span className="truncate">{pattern}</span>
+                    <span dir="ltr" className="truncate">{pattern}</span>
                     <button
                       type="button"
                       onClick={() => handleRemovePattern(pattern)}
-                      aria-label={`Remove ${pattern}`}
-                      className="ab-target-min -my-0.5 -mr-0.5 rounded-full shrink-0 text-[#475569] hover:text-[#0F1115] hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
+                      aria-label={t('networkSettings.removePattern', { pattern })}
+                      className="ab-target-min -my-0.5 -me-0.5 rounded-full shrink-0 text-[#475569] hover:text-[#0F1115] hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -757,7 +760,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Live Adapter Preview */}
             <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2">
               <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
-                Live Preview
+                {t('networkSettings.livePreview')}
               </p>
 
               <LiveStatusRegion
@@ -767,15 +770,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               >
                 {adapterPreview.allIgnored && (
                   <div className="p-2.5 rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/30 text-[#92400E] dark:text-amber-300 text-[11px] leading-relaxed">
-                    All detected adapters are excluded by this filter. AirBridge will fall back to{' '}
-                    <span className="font-mono font-semibold">{adapterPreview.primaryIp}</span>.
+                    {t('networkSettings.allAdaptersExcluded', { ip: adapterPreview.primaryIp })}
                   </div>
                 )}
               </LiveStatusRegion>
 
               {adapterPreview.adapters.length === 0 ? (
                 <p className="text-xs font-mono text-[#64748B] dark:text-zinc-400">
-                  No external IPv4 adapters detected (using localhost).
+                  {t('networkSettings.noAdaptersDetected')}
                 </p>
               ) : (
                 <ul className="space-y-1.5 text-xs font-mono">
@@ -799,8 +801,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         aria-hidden="true"
                       />
                       <span className="truncate">
-                        {entry.interface} · {entry.address}
-                        {entry.isPrimary && !entry.ignored ? ' (Primary)' : ''}
+                        <span dir="ltr" className="inline-block">
+                          {entry.interface} · {entry.address}
+                        </span>
+                        {entry.isPrimary && !entry.ignored ? ` (${t('networkSettings.primaryBadge')})` : ''}
                       </span>
                     </li>
                   ))}
@@ -821,7 +825,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   <AlertCircle className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
                   <div>
                     <h4 className="text-xs font-semibold text-[#92400E] dark:text-amber-400">
-                      Restart required
+                      {t('networkSettings.restartRequired')}
                     </h4>
                     <p className="text-xs text-[#92400E] dark:text-amber-200/90 mt-1 leading-relaxed">
                       {formatRestartSummary(
@@ -831,7 +835,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                           httpsPort: Number.isInteger(parsedPendingHttps) ? parsedPendingHttps : (netActiveRuntime?.httpsPort || 5443),
                         },
                         netActiveRuntime,
-                        adapterPreview.primaryIp
+                        adapterPreview.primaryIp,
+                        t
                       )}
                     </p>
                   </div>
@@ -860,7 +865,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               disabled={isSavingNetwork}
               className="apple-press px-5 py-2.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
             >
-              {isSavingNetwork ? 'Saving...' : 'Save Network Settings'}
+              {isSavingNetwork ? t('officeSecurity.saving') : t('networkSettings.saveButton')}
             </button>
           </div>
         </div>
@@ -893,13 +898,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                           {t('header.saveFolder')}
                         </h4>
                         <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                          {t('incomingTransfer.destinationPlaceholder')}
+                          {t('officeSecurity.saveFolderDesc')}
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
+                        dir="ltr"
                         aria-label={t('header.saveFolder')}
                         value={defaultFolderInput}
                         onChange={(e) => {
@@ -907,7 +913,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                           if (defaultFolderError) setDefaultFolderError('');
                         }}
                         placeholder="~/Downloads/AirBridge"
-                        className="bento-input flex-1 py-1.5 px-2.5 text-xs font-mono"
+                        className="bento-input flex-1 py-1.5 px-2.5 text-xs font-mono text-start"
                       />
                       <button
                         type="submit"
@@ -933,13 +939,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
                 {onUpdateRoomSettings && (
                   <ToggleCard
-                    title="Per-Transfer Receive Review"
-                    description="Always prompt before saving incoming transfers so you can pick a folder, rename files, or resolve duplicates."
+                    title={t('officeSecurity.receiveReviewTitle')}
+                    description={t('officeSecurity.receiveReviewDesc')}
                     icon={<Inbox className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />}
                     checked={localRequireReceiveReview}
                     onChange={handleToggleReceiveReview}
                     activeColor="bg-[#0071E3]"
-                    ariaLabel="Toggle Per-Transfer Receive Review"
+                    ariaLabel={t('officeSecurity.receiveReviewAriaLabel')}
                   />
                 )}
               </div>
@@ -1213,8 +1219,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               <div className="mt-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2.5">
                 {serverInfo?.tlsFingerprint && (
                   <div className="p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] text-[11px]">
-                    <span className="font-semibold text-[#0F1115] dark:text-white block">Local HTTPS SHA-256 Fingerprint</span>
-                    <span className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] break-all">
+                    <span className="font-semibold text-[#0F1115] dark:text-white block">
+                      {t('officeSecurity.tlsFingerprintLabel')}
+                    </span>
+                    <span dir="ltr" className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] break-all block text-start">
                       {serverInfo.tlsFingerprint}
                     </span>
                   </div>
@@ -1223,7 +1231,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8] flex items-center gap-1.5">
                     <Activity className="w-3.5 h-3.5 text-[#10B981]" />
-                    <span>Security Audit Log</span>
+                    <span>{t('officeSecurity.auditLogTitle')}</span>
                   </span>
                   <button
                     type="button"
@@ -1238,12 +1246,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
                 {auditEvents.length === 0 ? (
                   <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04]">
-                    {t('officeSecurity.noApprovedDevices')}
+                    {t('officeSecurity.noAuditEvents')}
                   </p>
                 ) : (
                   <ScrollableRegion
                     role="region"
-                    aria-label="Security audit log"
+                    aria-label={t('officeSecurity.auditLogAriaLabel')}
                     className="max-h-36 overflow-y-auto space-y-1.5 pe-1"
                   >
                     {auditEvents.map((ev) => (
