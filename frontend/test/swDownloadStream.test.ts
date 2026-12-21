@@ -417,6 +417,21 @@ describe('Service Worker parallel range download streaming', () => {
     const env = setupSwStreamEnv();
     const abortController = new AbortController();
     let stalledSlice0Aborted = false;
+    let slice0Started = false;
+    let completedSlicesCount = 0;
+    let abortedAt = 0;
+    let abortScheduled = false;
+    let abortTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const maybeTriggerAbort = () => {
+      if (abortScheduled || !slice0Started || completedSlicesCount < 7) return;
+      abortScheduled = true;
+      // Yield a brief tick so workers that finished slices 1..7 advance into beforeRangeFetch for slices 8 & 9.
+      abortTimer = setTimeout(() => {
+        abortedAt = performance.now();
+        abortController.abort();
+      }, 10);
+    };
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -436,7 +451,13 @@ describe('Service Worker parallel range download streaming', () => {
             err.name = 'AbortError';
             reject(err);
           };
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
           init?.signal?.addEventListener('abort', onAbort, { once: true });
+          slice0Started = true;
+          maybeTriggerAbort();
         });
       }
       // Slices 1..7 complete quickly so workers advance to slices 8 & 9 and block in beforeRangeFetch
@@ -450,12 +471,14 @@ describe('Service Worker parallel range download streaming', () => {
         status: 206,
         headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
         body: null,
-        arrayBuffer: async () => buf.buffer,
+        arrayBuffer: async () => {
+          completedSlicesCount++;
+          maybeTriggerAbort();
+          return buf.buffer;
+        },
       } as unknown as Response;
     }) as typeof fetch;
 
-    const abortTimer = setTimeout(() => abortController.abort(), 35);
-    const startedAt = performance.now();
     try {
       const result = await downloadMod.downloadFileSafely(
         '/api/files/abort-waiters.mp4',
@@ -465,14 +488,15 @@ describe('Service Worker parallel range download streaming', () => {
         undefined,
         { signal: abortController.signal }
       );
-      const elapsedMs = performance.now() - startedAt;
+      assert.ok(abortedAt > 0, 'Expected abort to trigger after slice 0 stalled and slices 1..7 completed');
+      const elapsedMs = performance.now() - abortedAt;
 
       assert.equal(result.ok, false);
       assert.equal(result.status, 'cancelled');
       assert.equal(stalledSlice0Aborted, true);
       assert.ok(elapsedMs < 500, `Expected abort to release pending waiters promptly, took ${elapsedMs.toFixed(1)}ms`);
     } finally {
-      clearTimeout(abortTimer);
+      if (abortTimer) clearTimeout(abortTimer);
       env.closePort();
     }
   });
