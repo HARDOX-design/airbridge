@@ -1,5 +1,5 @@
 import React, { useState, useRef, Suspense } from 'react';
-import { FolderUp, Upload, Clock, QrCode, MessageSquare } from 'lucide-react';
+import { FolderUp, Upload, Clock, QrCode } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
