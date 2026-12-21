@@ -23,6 +23,7 @@ import {
   clearBroadcastChatHistory,
   clearChatHistory,
   clearClipboardHistory,
+  deleteClipboardItem as deleteCachedClipboardItem,
   hydrateHistory,
   putChatMessage,
   putChatMessages,
@@ -179,6 +180,7 @@ export interface ClipboardItem {
   filename?: string;
   sha256?: string;
   from: string;
+  fromId?: string;
   timestamp: number;
   isUrl: boolean;
   isPhone: boolean;
@@ -1199,6 +1201,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'clipboard_delete': {
+              const deletedId =
+                typeof data.id === 'string'
+                  ? data.id
+                  : data.payload && typeof data.payload.id === 'string'
+                    ? data.payload.id
+                    : '';
+              if (deletedId) {
+                const next = clipboardItemsRef.current.filter((item) => item.id !== deletedId);
+                clipboardItemsRef.current = next;
+                setClipboardItems(next);
+                void deleteCachedClipboardItem(deletedId);
+              }
+              break;
+            }
+
             case 'clipboard_cleared': {
               clipboardClearEpochRef.current += 1;
               clipboardItemsRef.current = [];
@@ -1666,6 +1684,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
 
+  const deleteClipboardItem = useCallback(async (id: string): Promise<boolean> => {
+    if (!id) return false;
+    try {
+      const headers = getAuthHeaders();
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl(`/api/clipboard/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const next = clipboardItemsRef.current.filter((item) => item.id !== id);
+        clipboardItemsRef.current = next;
+        setClipboardItems(next);
+        void deleteCachedClipboardItem(id);
+        return true;
+      }
+      showToast(data.error || 'Failed to delete clipboard item', 'error');
+      return false;
+    } catch {
+      showToast('Failed to delete clipboard item', 'error');
+      return false;
+    }
+  }, [showToast]);
+
   const clearClipboard = useCallback(async (): Promise<boolean> => {
     if (isClearingClipboardRef.current) return false;
     isClearingClipboardRef.current = true;
@@ -2038,6 +2081,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     activeToast,
     sendClipboard,
     sendClipboardImage,
+    deleteClipboardItem,
     clearClipboard,
     ringDevice,
     dismissRing,

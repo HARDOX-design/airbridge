@@ -463,6 +463,14 @@ class StateStore {
         ].slice(0, 100);
         break;
       }
+      case 'clipboard_delete': {
+        const id = typeof payload === 'string'
+          ? payload
+          : (payload && typeof payload === 'object' && typeof payload.id === 'string' ? payload.id : '');
+        if (!id) return;
+        this.state.clipboardHistory = this.state.clipboardHistory.filter((c) => c && c.id !== id);
+        break;
+      }
       case 'clipboard_clear': {
         this.state.clipboardHistory = [];
         break;
@@ -751,6 +759,11 @@ class StateStore {
 
   recordClipboardItem(clipItem) {
     return this.appendMutation('clipboard_add', clipItem);
+  }
+
+  recordClipboardDelete(id) {
+    if (typeof id !== 'string' || !id.trim()) return Promise.resolve();
+    return this.appendMutation('clipboard_delete', { id: id.trim() });
   }
 
   recordClipboardClear() {

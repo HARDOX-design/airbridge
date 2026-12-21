@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ExternalLink, Clock, Trash2, ImagePlus, Download, X } from 'lucide-react';
+import { ExternalLink, Clock, Trash2, ImagePlus, Download, X, ClipboardPaste, Search } from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
@@ -10,10 +10,13 @@ import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
 import {
+  canDeleteClipboardItem,
   copyToClipboard,
   copyImageToClipboard,
   extractImageFilesFromClipboardData,
+  filterClipboardItems,
   getClipboardImageSrc,
+  readTextFromClipboard,
 } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { formatByteCount } from '../utils/formatDuration';
@@ -41,7 +44,9 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
   const [inputText, setInputText] = useState(initialDraft || '');
   const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [isReadingClipboard, setIsReadingClipboard] = useState(false);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   if (initialDraft !== prevInitialDraft) {
     setPrevInitialDraft(initialDraft);
@@ -78,6 +83,30 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
     }
   };
 
+  const handlePasteAndSync = async () => {
+    if (isReadingClipboard) return;
+    setIsReadingClipboard(true);
+    try {
+      const result = await readTextFromClipboard();
+      if (result.ok) {
+        onSendClipboard(result.text);
+        return;
+      }
+      if (result.reason === 'empty') {
+        showToast(t('clipboard.clipboardEmpty'), 'info');
+        return;
+      }
+      textareaRef.current?.focus();
+      if (result.reason === 'permission-denied') {
+        showToast(t('clipboard.pastePermissionDenied'), 'warning');
+      } else {
+        showToast(t('clipboard.pasteFallbackHint'), 'info');
+      }
+    } finally {
+      setIsReadingClipboard(false);
+    }
+  };
+
   const handleSubmit = (
     e: React.SubmitEvent<HTMLFormElement> | React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
@@ -98,6 +127,7 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
 
       <form onSubmit={handleSubmit} className="space-y-3">
         <textarea
+          ref={textareaRef}
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           onPaste={(e) => {
@@ -132,7 +162,7 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
             ⌘ / Ctrl + Enter
           </span>
 
-          <div className="flex items-center gap-2 ms-auto">
+          <div className="flex items-center gap-2 ms-auto flex-wrap justify-end">
             {onSendClipboardImage && (
               <>
                 <input
@@ -159,6 +189,16 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
               </>
             )}
             <button
+              type="button"
+              disabled={isReadingClipboard}
+              onClick={() => void handlePasteAndSync()}
+              className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 border"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>{t('clipboard.readFromClipboard')}</span>
+            </button>
+            <button
               type="submit"
               disabled={!inputText.trim()}
               className="ab-btn ab-btn-primary text-xs h-9 px-4"
@@ -177,8 +217,11 @@ interface ClipboardHistoryCardProps {
   item: ClipboardItem;
   isCopied: boolean;
   isHost: boolean;
+  canDelete: boolean;
+  isDeleting: boolean;
   resolvedHostLabel: string;
   onCopyItem: (item: ClipboardItem) => void;
+  onDeleteItem?: (id: string) => void;
   onPreviewImage: (item: ClipboardItem) => void;
   onOpenRemoteMacUrl: (url: string) => void;
 }
@@ -187,8 +230,11 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   item,
   isCopied,
   isHost,
+  canDelete,
+  isDeleting,
   resolvedHostLabel,
   onCopyItem,
+  onDeleteItem,
   onPreviewImage,
   onOpenRemoteMacUrl,
 }) => {
@@ -276,53 +322,68 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
         </ScrollableRegion>
       )}
 
-      <div className="flex items-center gap-2 flex-wrap">
-        <button onClick={() => onCopyItem(item)} className="ab-btn ab-btn-ghost h-8 px-3 text-xs">
-          {isCopied ? (
-            <>
-              <M3CheckIcon className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
-              <span style={{ color: 'var(--success)' }}>{t('common.copied')}</span>
-            </>
-          ) : (
-            <>
-              <M3CopyIcon className="w-3.5 h-3.5" />
-              <span>{item.kind === 'image' ? 'Copy Image' : t('common.copy')}</span>
-            </>
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button type="button" onClick={() => onCopyItem(item)} className="ab-btn ab-btn-ghost h-8 px-3 text-xs">
+            {isCopied ? (
+              <>
+                <M3CheckIcon className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+                <span style={{ color: 'var(--success)' }}>{t('common.copied')}</span>
+              </>
+            ) : (
+              <>
+                <M3CopyIcon className="w-3.5 h-3.5" />
+                <span>{item.kind === 'image' ? 'Copy Image' : t('common.copy')}</span>
+              </>
+            )}
+          </button>
+
+          {item.kind === 'image' && item.imageUrl && (
+            <a
+              href={getClipboardImageSrc(item.imageUrl, true)}
+              download={item.filename || 'clipboard-image.png'}
+              className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t('common.download')}</span>
+            </a>
           )}
-        </button>
 
-        {item.kind === 'image' && item.imageUrl && (
-          <a
-            href={getClipboardImageSrc(item.imageUrl, true)}
-            download={item.filename || 'clipboard-image.png'}
-            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+          {item.kind !== 'image' && primaryUrl && (
+            isHost ? (
+              <button
+                type="button"
+                onClick={() => onOpenRemoteMacUrl(primaryUrl.href)}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                style={{ color: 'var(--accent)' }}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{t('common.open')} ({resolvedHostLabel})</span>
+              </button>
+            ) : (
+              <ExternalOpenLink
+                href={primaryUrl.href}
+                showIcon
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                style={{ color: 'var(--accent)' }}
+              >
+                <span>{t('common.open')}</span>
+              </ExternalOpenLink>
+            )
+          )}
+        </div>
+
+        {canDelete && onDeleteItem && (
+          <button
+            type="button"
+            disabled={isDeleting}
+            onClick={() => onDeleteItem(item.id)}
+            aria-label={t('clipboard.deleteItem')}
+            title={t('clipboard.deleteItem')}
+            className="apple-press ms-auto inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t('common.download')}</span>
-          </a>
-        )}
-
-        {item.kind !== 'image' && primaryUrl && (
-          isHost ? (
-            <button
-              type="button"
-              onClick={() => onOpenRemoteMacUrl(primaryUrl.href)}
-              className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-              style={{ color: 'var(--accent)' }}
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>{t('common.open')} ({resolvedHostLabel})</span>
-            </button>
-          ) : (
-            <ExternalOpenLink
-              href={primaryUrl.href}
-              showIcon
-              className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-              style={{ color: 'var(--accent)' }}
-            >
-              <span>{t('common.open')}</span>
-            </ExternalOpenLink>
-          )
+            <Trash2 className="w-4 h-4" />
+          </button>
         )}
       </div>
     </motion.div>
@@ -336,7 +397,9 @@ interface UniversalClipboardProps {
   onSendClipboard: (text: string) => boolean;
   onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
+  onDeleteClipboardItem?: (id: string) => Promise<boolean> | void;
   onClearClipboard?: () => Promise<boolean> | void;
+  myDeviceId?: string;
   isMac: boolean;
   isWindows?: boolean;
   hostLabel?: string;
@@ -351,7 +414,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   onSendClipboard,
   onSendClipboardImage,
   onPasteFiles,
+  onDeleteClipboardItem,
   onClearClipboard,
+  myDeviceId,
   isMac,
   isWindows = false,
   hostLabel,
@@ -362,11 +427,18 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 }) => {
   const { t } = useTranslation();
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const [searchQuery, setSearchQuery] = useState('');
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [previewItem, setPreviewItem] = useState<ClipboardItem | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canClearClipboard = Boolean(isHost);
+  const filteredItems = useMemo(
+    () => filterClipboardItems(items, searchQuery),
+    [items, searchQuery],
+  );
+  const isSearching = searchQuery.trim().length > 0;
 
   const [prevCanClearClipboard, setPrevCanClearClipboard] = useState(canClearClipboard);
   if (canClearClipboard !== prevCanClearClipboard) {
@@ -451,6 +523,29 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     }
   }, [resolvedHostLabel, showToast]);
 
+  const handleDeleteItem = useCallback(async (id: string) => {
+    if (!onDeleteClipboardItem) return;
+    setDeletingIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    try {
+      const result = await onDeleteClipboardItem(id);
+      if (result === true) {
+        showToast(t('clipboard.itemDeleted'), 'info');
+      }
+    } finally {
+      setDeletingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  }, [onDeleteClipboardItem, showToast, t]);
+
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Composer */}
@@ -465,25 +560,63 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
       {/* History Feed */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between px-1">
-          <div className="flex items-baseline gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-1">
+          <div className="flex items-center gap-2">
             <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               {t('nav.clipboard')}
             </h2>
-            <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-              {items.length}
+            <span
+              className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-mono tabular-nums"
+              style={{
+                background: 'var(--surface-alt)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              {isSearching ? `${filteredItems.length}/${items.length}` : items.length}
             </span>
           </div>
 
-          {canClearClipboard && items.length > 0 && onClearClipboard && (
-            <button
-              onClick={() => setIsConfirmOpen(true)}
-              className="apple-press p-1.5 rounded-lg ab-icon-btn-muted transition-colors"
-              title={t('common.clearAll')}
-              aria-label={t('common.clearAll')}
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
+          {items.length > 0 && (
+            <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end min-w-[200px]">
+              <div className="relative flex-1 sm:flex-initial sm:w-56 md:w-64">
+                <Search
+                  className="w-3.5 h-3.5 pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2"
+                  style={{ color: 'var(--text-tertiary)' }}
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t('clipboard.searchPlaceholder')}
+                  aria-label={t('clipboard.searchAriaLabel')}
+                  className="ab-input h-8 text-xs ps-8 pe-8 w-full"
+                />
+                {isSearching && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label={t('clipboard.clearSearch')}
+                    title={t('clipboard.clearSearch')}
+                    className="absolute end-1 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md inline-flex items-center justify-center ab-icon-btn-muted transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {canClearClipboard && onClearClipboard && (
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmOpen(true)}
+                  className="apple-press inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
+                  title={t('common.clearAll')}
+                  aria-label={t('common.clearAll')}
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -497,17 +630,36 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
               {t('clipboard.emptyHint')}
             </p>
           </div>
+        ) : filteredItems.length === 0 ? (
+          <div className="py-10 text-center rounded-2xl space-y-2.5" style={{ border: '1px solid var(--border)' }}>
+            <Search className="w-5 h-5 mx-auto" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+            <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {t('clipboard.noSearchResults')}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="ab-btn ab-btn-ghost h-8 px-3 text-xs mx-auto"
+            >
+              {t('clipboard.clearSearch')}
+            </button>
+          </div>
         ) : (
           <div className="space-y-2.5">
             <AnimatePresence>
-              {items.map((item) => (
+              {filteredItems.map((item) => (
                 <ClipboardHistoryCard
                   key={item.id}
                   item={item}
                   isCopied={copiedId === item.id}
                   isHost={isHost}
+                  canDelete={Boolean(
+                    onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
+                  )}
+                  isDeleting={deletingIds.has(item.id)}
                   resolvedHostLabel={resolvedHostLabel}
                   onCopyItem={handleCopyItem}
+                  onDeleteItem={handleDeleteItem}
                   onPreviewImage={setPreviewItem}
                   onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
                 />

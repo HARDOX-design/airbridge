@@ -563,5 +563,15 @@
   "chat.privateEmptyTitle": "Discussion privée avec {name}",
   "chat.privateEmptyHint": "Les messages envoyés ici ne sont visibles que par vous et {name}.",
   "chat.unreadLabel": "{count} non lu(s)",
-  "radar.messagePeer": "Envoyer un message à {name}"
+  "radar.messagePeer": "Envoyer un message à {name}",
+  "clipboard.readFromClipboard": "Coller et synchroniser",
+  "clipboard.clipboardEmpty": "Le presse-papiers est vide",
+  "clipboard.pastePermissionDenied": "Accès au presse-papiers refusé. Appuyez sur Ctrl+V / ⌘V dans le champ pour coller.",
+  "clipboard.pasteFallbackHint": "Appuyez sur Ctrl+V / ⌘V dans le champ pour coller en HTTP",
+  "clipboard.searchPlaceholder": "Rechercher dans le presse-papiers...",
+  "clipboard.searchAriaLabel": "Rechercher dans l'historique du presse-papiers",
+  "clipboard.clearSearch": "Effacer la recherche du presse-papiers",
+  "clipboard.noSearchResults": "Aucun élément du presse-papiers ne correspond à votre recherche",
+  "clipboard.deleteItem": "Supprimer l'élément du presse-papiers",
+  "clipboard.itemDeleted": "Élément du presse-papiers supprimé"
 }

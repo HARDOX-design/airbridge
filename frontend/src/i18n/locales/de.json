@@ -563,5 +563,15 @@
   "chat.privateEmptyTitle": "Privater Chat mit {name}",
   "chat.privateEmptyHint": "Nachrichten hier sind nur für dich und {name} sichtbar.",
   "chat.unreadLabel": "{count} ungelesen",
-  "radar.messagePeer": "Nachricht an {name}"
+  "radar.messagePeer": "Nachricht an {name}",
+  "clipboard.readFromClipboard": "Einfügen & Synchronisieren",
+  "clipboard.clipboardEmpty": "Zwischenablage ist leer",
+  "clipboard.pastePermissionDenied": "Zugriff auf die Zwischenablage verweigert. Drücke Strg+V / ⌘V im Feld zum Einfügen.",
+  "clipboard.pasteFallbackHint": "Drücke Strg+V / ⌘V im Feld, um über HTTP einzufügen",
+  "clipboard.searchPlaceholder": "Zwischenablage durchsuchen...",
+  "clipboard.searchAriaLabel": "Zwischenablage-Verlauf durchsuchen",
+  "clipboard.clearSearch": "Zwischenablage-Suche löschen",
+  "clipboard.noSearchResults": "Keine Einträge in der Zwischenablage entsprechen deiner Suche",
+  "clipboard.deleteItem": "Zwischenablage-Eintrag löschen",
+  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht"
 }

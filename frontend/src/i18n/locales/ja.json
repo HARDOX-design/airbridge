@@ -563,5 +563,15 @@
   "chat.privateEmptyTitle": "{name} とのプライベートチャット",
   "chat.privateEmptyHint": "ここで送信されたメッセージはあなたと {name} にのみ表示されます。",
   "chat.unreadLabel": "{count} 件の未読",
-  "radar.messagePeer": "{name} にメッセージ"
+  "radar.messagePeer": "{name} にメッセージ",
+  "clipboard.readFromClipboard": "貼り付けて同期",
+  "clipboard.clipboardEmpty": "クリップボードが空です",
+  "clipboard.pastePermissionDenied": "クリップボードへのアクセスが拒否されました。入力欄で Ctrl+V / ⌘V を押して貼り付けてください。",
+  "clipboard.pasteFallbackHint": "HTTP 環境では入力欄で Ctrl+V / ⌘V を押して貼り付けてください",
+  "clipboard.searchPlaceholder": "クリップボードを検索...",
+  "clipboard.searchAriaLabel": "クリップボード履歴を検索",
+  "clipboard.clearSearch": "クリップボード検索をクリア",
+  "clipboard.noSearchResults": "検索に一致するクリップボード項目がありません",
+  "clipboard.deleteItem": "クリップボード項目を削除",
+  "clipboard.itemDeleted": "クリップボード項目を削除しました"
 }

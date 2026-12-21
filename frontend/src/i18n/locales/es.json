@@ -563,5 +563,15 @@
   "chat.privateEmptyTitle": "Chat privado con {name}",
   "chat.privateEmptyHint": "Los mensajes enviados aquí solo son visibles para ti y {name}.",
   "chat.unreadLabel": "{count} sin leer",
-  "radar.messagePeer": "Enviar mensaje a {name}"
+  "radar.messagePeer": "Enviar mensaje a {name}",
+  "clipboard.readFromClipboard": "Pegar y sincronizar",
+  "clipboard.clipboardEmpty": "El portapapeles está vacío",
+  "clipboard.pastePermissionDenied": "Acceso al portapapeles denegado. Pulsa Ctrl+V / ⌘V en el cuadro para pegar.",
+  "clipboard.pasteFallbackHint": "Pulsa Ctrl+V / ⌘V en el cuadro para pegar sobre HTTP",
+  "clipboard.searchPlaceholder": "Buscar en el portapapeles...",
+  "clipboard.searchAriaLabel": "Buscar en el historial del portapapeles",
+  "clipboard.clearSearch": "Borrar búsqueda del portapapeles",
+  "clipboard.noSearchResults": "Ningún elemento del portapapeles coincide con tu búsqueda",
+  "clipboard.deleteItem": "Eliminar elemento del portapapeles",
+  "clipboard.itemDeleted": "Elemento del portapapeles eliminado"
 }

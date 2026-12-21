@@ -199,6 +199,7 @@ const RoomDashboardContent: React.FC = () => {
     activeToast,
     sendClipboard,
     sendClipboardImage,
+    deleteClipboardItem,
     clearClipboard,
     ringDevice,
     dismissRing,
@@ -1596,7 +1597,9 @@ const RoomDashboardContent: React.FC = () => {
                 onSendClipboard={sendClipboard}
                 onSendClipboardImage={sendClipboardImage}
                 onPasteFiles={handleClipboardFilePaste}
+                onDeleteClipboardItem={deleteClipboardItem}
                 onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
+                myDeviceId={myDeviceId}
                 isMac={isMac}
                 isWindows={isWindows}
                 hostLabel={getHostLabel(serverInfo)}

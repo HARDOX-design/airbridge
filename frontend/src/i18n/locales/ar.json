@@ -563,5 +563,15 @@
   "chat.privateEmptyTitle": "دردشة خاصة مع {name}",
   "chat.privateEmptyHint": "الرسائل المرسلة هنا مرئية لك ولـ {name} فقط.",
   "chat.unreadLabel": "{count} غير مقروءة",
-  "radar.messagePeer": "مراسلة {name}"
+  "radar.messagePeer": "مراسلة {name}",
+  "clipboard.readFromClipboard": "لصق ومزامنة",
+  "clipboard.clipboardEmpty": "الحافظة فارغة",
+  "clipboard.pastePermissionDenied": "تم رفض الوصول إلى الحافظة. اضغط Ctrl+V / ⌘V داخل الحقل للصق.",
+  "clipboard.pasteFallbackHint": "اضغط Ctrl+V / ⌘V داخل الحقل للصق عبر HTTP",
+  "clipboard.searchPlaceholder": "ابحث في الحافظة...",
+  "clipboard.searchAriaLabel": "البحث في سجل الحافظة",
+  "clipboard.clearSearch": "مسح بحث الحافظة",
+  "clipboard.noSearchResults": "لا توجد عناصر في الحافظة تطابق بحثك",
+  "clipboard.deleteItem": "حذف عنصر الحافظة",
+  "clipboard.itemDeleted": "تم حذف عنصر الحافظة"
 }

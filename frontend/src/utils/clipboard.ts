@@ -86,6 +86,91 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
+export type ClipboardReadFailureReason = 'empty' | 'permission-denied' | 'unsupported' | 'error';
+
+export type ClipboardReadResult =
+  | { ok: true; text: string }
+  | { ok: false; reason: ClipboardReadFailureReason };
+
+/**
+ * Reads plain text from the system clipboard via the Async Clipboard API.
+ * Returns structured outcomes so callers can gracefully fall back on non-secure
+ * HTTP LAN origins or when clipboard read permission is denied.
+ */
+export async function readTextFromClipboard(): Promise<ClipboardReadResult> {
+  if (typeof window !== 'undefined' && window.isSecureContext === false) {
+    return { ok: false, reason: 'unsupported' };
+  }
+
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.readText !== 'function'
+  ) {
+    return { ok: false, reason: 'unsupported' };
+  }
+
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text || !text.trim()) {
+      return { ok: false, reason: 'empty' };
+    }
+    return { ok: true, text };
+  } catch (err) {
+    const errName =
+      err && typeof err === 'object' && 'name' in err && typeof err.name === 'string'
+        ? err.name
+        : '';
+    if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+      return { ok: false, reason: 'permission-denied' };
+    }
+    if (errName === 'NotFoundError') {
+      return { ok: false, reason: 'empty' };
+    }
+    return { ok: false, reason: 'error' };
+  }
+}
+
+export interface ClipboardItemLike {
+  text: string;
+  from: string;
+  fromId?: string;
+  filename?: string;
+}
+
+/**
+ * Returns true if the local user (host or original sender) is permitted to delete a clipboard entry.
+ * Legacy entries without `fromId` can only be deleted by the host.
+ */
+export function canDeleteClipboardItem(
+  item: Pick<ClipboardItemLike, 'fromId'>,
+  isHost: boolean,
+  myDeviceId?: string | null
+): boolean {
+  if (isHost) return true;
+  const normalizedMyId = typeof myDeviceId === 'string' ? myDeviceId.trim() : '';
+  const normalizedFromId = typeof item.fromId === 'string' ? item.fromId.trim() : '';
+  return Boolean(normalizedMyId && normalizedFromId && normalizedMyId === normalizedFromId);
+}
+
+/**
+ * Filters clipboard items client-side by text snippet, sender name, or image filename.
+ */
+export function filterClipboardItems<T extends ClipboardItemLike>(
+  items: readonly T[],
+  query: string
+): T[] {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return [...items];
+  return items.filter((item) => {
+    const textMatch = typeof item.text === 'string' && item.text.toLowerCase().includes(normalized);
+    const fromMatch = typeof item.from === 'string' && item.from.toLowerCase().includes(normalized);
+    const filenameMatch =
+      typeof item.filename === 'string' && item.filename.toLowerCase().includes(normalized);
+    return textMatch || fromMatch || filenameMatch;
+  });
+}
+
 const MIME_EXTENSION_MAP: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
