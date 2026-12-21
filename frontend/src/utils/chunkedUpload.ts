@@ -1141,18 +1141,33 @@ export async function uploadFilesSmartly(
     const pendingFileUpdates = new Map<string, UploadFileProgressUpdate>();
     const lastFileStatuses = new Map<string, UploadFileStatus>();
     let fileProgressTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    let fileProgressMicrotaskScheduled = false;
     let lastFileFlushAt = 0;
 
     const flushFileProgress = () => {
+      fileProgressMicrotaskScheduled = false;
       if (fileProgressTimer !== undefined) {
         globalThis.clearTimeout(fileProgressTimer);
         fileProgressTimer = undefined;
+      }
+      if (signal?.aborted) {
+        pendingFileUpdates.clear();
+        return;
       }
       if (!onFileProgress || pendingFileUpdates.size === 0) return;
       const updates = Array.from(pendingFileUpdates.values());
       pendingFileUpdates.clear();
       lastFileFlushAt = performance.now();
       onFileProgress(updates);
+    };
+
+    const scheduleFileProgressMicrotask = () => {
+      if (fileProgressMicrotaskScheduled) return;
+      fileProgressMicrotaskScheduled = true;
+      queueMicrotask(() => {
+        if (!fileProgressMicrotaskScheduled) return;
+        flushFileProgress();
+      });
     };
 
     const emitFileProgress = (
@@ -1190,8 +1205,8 @@ export async function uploadFilesSmartly(
         performance.now() - lastFileFlushAt >= FILE_PROGRESS_FLUSH_MS;
 
       if (shouldFlushNow) {
-        flushFileProgress();
-      } else if (fileProgressTimer === undefined) {
+        scheduleFileProgressMicrotask();
+      } else if (!fileProgressMicrotaskScheduled && fileProgressTimer === undefined) {
         const delayMs = Math.max(10, FILE_PROGRESS_FLUSH_MS - (performance.now() - lastFileFlushAt));
         fileProgressTimer = globalThis.setTimeout(() => {
           fileProgressTimer = undefined;
@@ -1212,6 +1227,7 @@ export async function uploadFilesSmartly(
           emitFileProgress(item, 'failed', 0, 0, { error: preflight.error });
         }
       }
+      flushFileProgress();
       return {
         ok: false,
         status: outcomeStatus,
@@ -1250,6 +1266,7 @@ export async function uploadFilesSmartly(
         elapsedSecs: durationMs / 1000,
         etaSecs: 0,
       });
+      flushFileProgress();
       return {
         ok: true,
         status: 'completed',
