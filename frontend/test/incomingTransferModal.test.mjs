@@ -262,9 +262,9 @@ async function run() {
       await page.goto(`${baseUrl}/__incoming_modal_harness?mode=incoming&queueCount=3`, { waitUntil: 'networkidle' });
 
       // Header aria-label and queue badge
-      await page.getByRole('button', { name: 'Decline transfer' }).waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: 'Close' }).waitFor({ state: 'visible' });
       const queueBadge = page.getByLabel('3 transfers queued for review');
-      assert.equal((await queueBadge.textContent()).trim(), '1 of 3');
+      assert.equal((await queueBadge.textContent()).trim(), '1 / 3');
 
       if (captureScreenshots) {
         await page.screenshot({ path: '/tmp/receive-modal-initial.png' });
@@ -299,7 +299,7 @@ async function run() {
       const renameInput2 = page.getByLabel('Edit filename for Design_Assets/hero.png');
       await renameInput2.fill('Design_Assets/hero_v2.png');
       await page.keyboard.press('Enter');
-      await page.getByText('Review required').waitFor({ state: 'visible' });
+      await page.getByText('Conflict', { exact: true }).waitFor({ state: 'hidden' });
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 0);
 
       // Folder override to /all-conflicts surfaces 2 collisions
@@ -307,16 +307,16 @@ async function run() {
       const folderInput2 = page.getByLabel('Session destination folder override');
       await folderInput2.fill('/all-conflicts');
       await page.keyboard.press('Enter');
-      await page.getByText('2 filename conflicts detected').waitFor({ state: 'visible' });
+      await page.getByText('2 file name conflict(s) detected').waitFor({ state: 'visible' });
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 2);
 
-      // Skipping all files disables Accept Transfer (0 files)
+      // Skipping all files disables Accept (0)
       const skipButtons = page.getByRole('button', { name: 'Skip' });
       assert.equal(await skipButtons.count(), 2);
       await skipButtons.nth(0).click();
       await skipButtons.nth(1).click();
 
-      const acceptBtn = page.getByRole('button', { name: 'Accept Transfer (0 files)' });
+      const acceptBtn = page.getByRole('button', { name: 'Accept (0)' });
       assert.equal(await acceptBtn.isDisabled(), true, 'Accept button must be disabled when acceptedCount === 0');
 
       if (captureScreenshots) {
@@ -335,9 +335,9 @@ async function run() {
 
       // Wait longer than slow-override (180ms) to ensure stale response was discarded
       await page.waitForTimeout(300);
-      await page.getByText('Review required').waitFor({ state: 'visible' });
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 0);
-      const acceptEnabledBtn = page.getByRole('button', { name: 'Accept Transfer (2 files)' });
+      assert.equal(await page.getByText('file name conflict(s) detected').count(), 0);
+      const acceptEnabledBtn = page.getByRole('button', { name: 'Accept (2)' });
       assert.equal(await acceptEnabledBtn.isDisabled(), false, 'Accept button should re-enable after collisions clear');
 
       // Invalid folder override shows inline alert and keeps modal open

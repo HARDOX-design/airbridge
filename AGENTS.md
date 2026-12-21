@@ -31,6 +31,7 @@ npm test # requires Node.js 22 for native TypeScript (.test.ts) execution
 npm run test:contrast
 npm run test:scrollable
 npm run test:a11y-flows
+npm run test:incoming-modal
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
@@ -41,6 +42,7 @@ npm run test:a11y-flows
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
 - `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
 - `npm run test:a11y-flows`: Runs the Playwright colocated live-region accessibility flow suite (`contrast` job in CI).
+- `npm run test:incoming-modal`: Runs the Playwright suite for `IncomingTransferModal` (`contrast` job in CI).
 - `npm run build:extension`: Rebuilds `extension/assets/` when frontend sources change so the extension drift check in CI passes.
 
 ### Server (`server/`)
