@@ -5,7 +5,6 @@ const path = require('path');
 const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 const {
-  isSafeVaultPath,
   isSafeVaultPathAsync,
   resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
@@ -958,72 +957,72 @@ function createShareLinksPublicRouter({
   });
 
   const shareDropStorage = multer.diskStorage({
-    destination: function (req, file, cb) {
-      const ctx = shareUploadContextMap.get(req);
-      if (!ctx || !ctx.dropDir || !ctx.ROOT) {
-        const err = new Error('Upload context missing');
-        err.status = 400;
-        return cb(err);
-      }
-
-      let rawRel = file.originalname || '';
-      const pathsArray = getCachedUploadPaths(req);
-      if (pathsArray && pathsArray[ctx.fileCounter]) {
-        rawRel = pathsArray[ctx.fileCounter];
-      }
-      ctx.fileCounter += 1;
-
-      const rawStr = String(rawRel || '').replace(/\\/g, '/').trim();
-      const rawSegments = rawStr.split('/');
-      if (
-        !rawStr ||
-        rawStr.includes('\0') ||
-        rawStr.startsWith('/') ||
-        /^[a-zA-Z]:/.test(rawStr) ||
-        rawSegments.some((seg) => seg === '..')
-      ) {
-        const err = new Error('Access denied: Invalid upload path');
-        err.status = 403;
-        return cb(err);
-      }
-
-      if (hasHiddenPathSegment(rawStr)) {
-        const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
-        err.status = 403;
-        return cb(err);
-      }
-
-      const target = resolveUploadTarget(ctx.dropDir, rawStr);
-      if (hasHiddenPathSegment(target.cleanRel)) {
-        const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
-        err.status = 403;
-        return cb(err);
-      }
-
-      const resolvedTargetDir = path.resolve(target.targetDir);
-      const resolvedTargetFile = path.resolve(resolvedTargetDir, target.fileName);
-      if (
-        (resolvedTargetDir !== ctx.dropDir && !resolvedTargetDir.startsWith(ctx.dropDir + path.sep)) ||
-        !resolvedTargetFile.startsWith(ctx.dropDir + path.sep) ||
-        !resolvedTargetFile.startsWith(ctx.ROOT + path.sep)
-      ) {
-        const err = new Error('Access denied: Invalid upload path');
-        err.status = 403;
-        return cb(err);
-      }
-
-      if (!isSafeVaultPath(ctx.ROOT, resolvedTargetFile)) {
-        recordSecurityEvent('symlink_blocked', {
-          ip: getNormalizedRemoteAddress(req),
-          detail: `Receive-via-Link upload blocked symlink: ${rawStr.slice(0, 80)}`,
-        });
-        const err = new Error('Access denied: symbolic links are not allowed');
-        err.status = 403;
-        return cb(err);
-      }
-
+    destination: async function (req, file, cb) {
       try {
-        fs.mkdirSync(resolvedTargetDir, { recursive: true });
+        const ctx = shareUploadContextMap.get(req);
+        if (!ctx || !ctx.dropDir || !ctx.ROOT) {
+          const err = new Error('Upload context missing');
+          err.status = 400;
+          return cb(err);
+        }
+
+        let rawRel = file.originalname || '';
+        const pathsArray = getCachedUploadPaths(req);
+        if (pathsArray && pathsArray[ctx.fileCounter]) {
+          rawRel = pathsArray[ctx.fileCounter];
+        }
+        ctx.fileCounter += 1;
+
+        const rawStr = String(rawRel || '').replace(/\\/g, '/').trim();
+        const rawSegments = rawStr.split('/');
+        if (
+          !rawStr ||
+          rawStr.includes('\0') ||
+          rawStr.startsWith('/') ||
+          /^[a-zA-Z]:/.test(rawStr) ||
+          rawSegments.some((seg) => seg === '..')
+        ) {
+          const err = new Error('Access denied: Invalid upload path');
+          err.status = 403;
+          return cb(err);
+        }
+
+        if (hasHiddenPathSegment(rawStr)) {
+          const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
+          err.status = 403;
+          return cb(err);
+        }
+
+        const target = resolveUploadTarget(ctx.dropDir, rawStr);
+        if (hasHiddenPathSegment(target.cleanRel)) {
+          const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
+          err.status = 403;
+          return cb(err);
+        }
+
+        const resolvedTargetDir = path.resolve(target.targetDir);
+        const resolvedTargetFile = path.resolve(resolvedTargetDir, target.fileName);
+        if (
+          (resolvedTargetDir !== ctx.dropDir && !resolvedTargetDir.startsWith(ctx.dropDir + path.sep)) ||
+          !resolvedTargetFile.startsWith(ctx.dropDir + path.sep) ||
+          !resolvedTargetFile.startsWith(ctx.ROOT + path.sep)
+        ) {
+          const err = new Error('Access denied: Invalid upload path');
+          err.status = 403;
+          return cb(err);
+        }
+
+        if (!(await isSafeVaultPathAsync(ctx.ROOT, resolvedTargetFile, { verifiedDirs: ctx.verifiedDirs }))) {
+          recordSecurityEvent('symlink_blocked', {
+            ip: getNormalizedRemoteAddress(req),
+            detail: `Receive-via-Link upload blocked symlink: ${rawStr.slice(0, 80)}`,
+          });
+          const err = new Error('Access denied: symbolic links are not allowed');
+          err.status = 403;
+          return cb(err);
+        }
+
+        await fs.promises.mkdir(resolvedTargetDir, { recursive: true });
         shareUploadFileTargetMap.set(file, {
           targetDir: resolvedTargetDir,
           fileName: target.fileName,
@@ -1735,7 +1734,8 @@ function createShareLinksPublicRouter({
 
     const ROOT = path.resolve(resolveUploadsDir());
     const dropDir = path.resolve(ROOT, link.dropFolder);
-    if (!dropDir.startsWith(ROOT + path.sep) || !(await isSafeVaultPathAsync(ROOT, dropDir))) {
+    const verifiedDirs = new Set();
+    if (!dropDir.startsWith(ROOT + path.sep) || !(await isSafeVaultPathAsync(ROOT, dropDir, { verifiedDirs }))) {
       return res.status(403).json({ error: 'Forbidden: invalid drop folder' });
     }
 
@@ -1744,6 +1744,7 @@ function createShareLinksPublicRouter({
       ROOT,
       dropDir,
       fileCounter: 0,
+      verifiedDirs,
     });
 
     return shareDropUpload.array('files')(req, res, (err) => {
@@ -1789,7 +1790,7 @@ function createShareLinksPublicRouter({
     }
 
     const realRoot = await resolveVaultRealRootAsync(ROOT).catch(() => null);
-    const verifiedDirs = new Set();
+    const verifiedDirs = ctx.verifiedDirs instanceof Set ? ctx.verifiedDirs : new Set();
     const outcomes = await mapWithConcurrency(
       req.files,
       SHARE_BUNDLE_FS_CONCURRENCY,
