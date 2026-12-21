@@ -124,6 +124,7 @@
   "pairing.ticketLoading": "安全な QR を生成中...",
   "pairing.ticketError": "QR チケットを生成できません",
   "pairing.ticketErrorHint": "チケットを取得できませんでした。再試行してください。",
+  "pairing.ticketAutoRefreshed": "ペアリングQRコードを更新しました",
   "pairing.directBrowserLink": "ダイレクトブラウザーリンク",
   "pairing.singleUseLinkAutoRefresh": "使い捨て参加リンク · {time} 後に自動更新",
   "pairing.singleUseLinkRefreshing": "使い捨て参加リンク · 更新中...",

@@ -38,6 +38,10 @@ import { FileTransfer } from '/src/components/FileTransfer.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
 import { TransferTray } from '/src/components/TransferTray.tsx';
+import { DevicePairingQR } from '/src/components/DevicePairingQR.tsx';
+import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
+import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
+import { LazyBoundary } from '/src/components/LazyBoundary.tsx';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
@@ -440,6 +444,147 @@ function ColocatedLiveRegionsHarness() {
 
   if (flow === 'transfer-tray') {
     return React.createElement(TransferTrayHarness);
+  }
+
+  if (flow === 'pairing-qr') {
+    const mode = params.get('mode') || 'modal';
+    const pairingServerInfo = {
+      hostname: 'MacBook-Pro',
+      primaryIp: '192.168.1.42',
+      port: 5050,
+      isHost: true,
+      allIps: [{ interface: 'en0', address: '192.168.1.42', isWifi: true }],
+    };
+    if (mode === 'first-run') {
+      return React.createElement(
+        'main',
+        { className: 'min-h-screen p-6 max-w-4xl mx-auto', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+        React.createElement('h1', { className: 'sr-only' }, 'First Run Pairing Harness'),
+        React.createElement(FirstRunPairingStage, {
+          serverInfo: pairingServerInfo,
+          officeSecurityEnabled: true,
+          officePin: '1234',
+          onSkipToDropzone: () => {},
+          showToast: () => {},
+        })
+      );
+    }
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement('h1', { className: 'sr-only' }, 'Device Pairing Modal Harness'),
+      React.createElement(DevicePairingQR, {
+        isOpen: true,
+        onClose: () => {},
+        serverInfo: pairingServerInfo,
+        devices: [],
+        myDeviceId: 'dev-host',
+        officeSecurityEnabled: true,
+        officePin: '1234',
+      })
+    );
+  }
+
+  if (flow === 'incoming-transfer-error') {
+    const incomingSession = {
+      sessionId: 'sess-err-1',
+      sender: 'Pixel 9 Pro',
+      senderDeviceId: 'dev-pixel-9',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60000,
+      defaultDestinationDisplay: '~/Downloads/AirBridge',
+      totalBytes: 1048576,
+      collisionCount: 0,
+      requireReceiveReview: true,
+      files: [
+        {
+          relativePath: 'Quarterly_Plan.pdf',
+          name: 'Quarterly_Plan.pdf',
+          size: 1048576,
+          hasCollision: false,
+        },
+      ],
+    };
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement('h1', { className: 'sr-only' }, 'Incoming Transfer Error Harness'),
+      React.createElement(IncomingTransferModal, {
+        session: incomingSession,
+        queueCount: 1,
+        onPreview: async () => ({
+          ok: true,
+          destinationDisplay: '~/Downloads/AirBridge',
+          collisionCount: 0,
+          files: incomingSession.files,
+        }),
+        onRespond: async () => ({
+          ok: false,
+          error: 'Destination folder is read-only',
+        }),
+      })
+    );
+  }
+
+  if (flow === 'lazy-boundary') {
+    const LazyClipboard = React.useMemo(
+      () =>
+        React.lazy(
+          () =>
+            new Promise((resolve) => {
+              window.__resolveLazyClipboard = () =>
+                resolve({
+                  default: () =>
+                    React.createElement(
+                      'section',
+                      { 'data-testid': 'lazy-clipboard-loaded', className: 'p-4 rounded-xl border' },
+                      'Clipboard ready'
+                    ),
+                });
+            })
+        ),
+      []
+    );
+    const LazyQr = React.useMemo(
+      () =>
+        React.lazy(
+          () =>
+            new Promise((resolve) => {
+              window.__resolveLazyQr = () =>
+                resolve({
+                  default: () =>
+                    React.createElement(
+                      'div',
+                      { 'data-testid': 'lazy-qr-loaded', className: 'w-[110px] h-[110px] rounded-xl border flex items-center justify-center text-xs' },
+                      'QR Ready'
+                    ),
+                });
+            })
+        ),
+      []
+    );
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 max-w-2xl mx-auto space-y-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement('h1', { className: 'text-base font-semibold' }, 'LazyBoundary Harness'),
+      React.createElement(
+        LazyBoundary,
+        { label: 'Loading clipboard...', delayMs: 60, 'data-testid': 'lazy-clipboard-status' },
+        React.createElement(LazyClipboard)
+      ),
+      React.createElement(
+        LazyBoundary,
+        {
+          label: 'Loading pairing QR code...',
+          'data-testid': 'lazy-qr-status',
+          visualFallback: React.createElement('div', {
+            className: 'w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0',
+            'aria-hidden': 'true',
+          }),
+        },
+        React.createElement(LazyQr)
+      )
+    );
   }
 
   return null;
@@ -1124,26 +1269,33 @@ async function testFileTransferSaveFolderError(browser, baseUrl) {
     const folderInput = page.locator('#vault-folder-path-input');
     await folderInput.waitFor({ state: 'visible' });
 
-    // Initial state: valid and no aria-describedby
+    // Initial state: valid, no aria-describedby, and persistent empty sr-only alert container
     assert.equal(await folderInput.getAttribute('aria-invalid'), 'false');
     assert.equal(await folderInput.getAttribute('aria-describedby'), null);
-    assert.equal(await page.locator('#vault-folder-error').count(), 0);
+    const errorEl = page.locator('#vault-folder-error[role="alert"][aria-live="assertive"][aria-atomic="true"][data-testid="vault-folder-error"]');
+    assert.equal(await errorEl.count(), 1, '#vault-folder-error must be pre-mounted as a persistent LiveStatusRegion');
+    assert.equal(await errorEl.evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(((await errorEl.textContent()) || '').trim(), '');
 
     // Submit an invalid directory path
     await folderInput.fill('/tmp/invalid-vault-dir');
     await page.getByRole('button', { name: 'Save Folder' }).click();
 
-    const errorEl = page.locator('#vault-folder-error[role="alert"][data-testid="vault-folder-error"]');
     await errorEl.waitFor({ state: 'visible' });
+    assert.equal(await errorEl.evaluate((el) => el.classList.contains('sr-only')), false);
     assert.equal((await errorEl.textContent())?.trim(), 'Directory does not exist or is not writable');
     assert.equal(await folderInput.getAttribute('aria-invalid'), 'true');
     assert.equal(await folderInput.getAttribute('aria-describedby'), 'vault-folder-error');
     await maybeScreenshot(page, 'a11y-file-transfer-folder-error.png');
     await runAxeAudit(page, 'FileTransfer (save-folder error)');
 
-    // Editing the input clears the error, resets aria-invalid="false", and removes aria-describedby
+    // Editing the input clears the error, resets aria-invalid="false", removes aria-describedby, and keeps the persistent region mounted
     await folderInput.fill('/tmp/airbridge-vault-next');
-    await page.waitForFunction(() => !document.querySelector('#vault-folder-error'));
+    await page.waitForFunction(() => {
+      const el = document.querySelector('#vault-folder-error');
+      return Boolean(el && el.classList.contains('sr-only') && (el.textContent || '').trim() === '');
+    });
+    assert.equal(await errorEl.count(), 1);
     assert.equal(await folderInput.getAttribute('aria-invalid'), 'false');
     assert.equal(await folderInput.getAttribute('aria-describedby'), null);
     await runAxeAudit(page, 'FileTransfer (save-folder error cleared)');
@@ -1696,6 +1848,286 @@ async function testTransferTray(browser, baseUrl) {
   }
 }
 
+async function testPairingQrLiveRegions(browser, baseUrl) {
+  console.log('Testing Pairing QR live regions & auto-refresh (DevicePairingQR + FirstRunPairingStage)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    let callCount = 0;
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    await page.route('**/api/office/join-ticket', async (route) => {
+      callCount += 1;
+      if (callCount === 1) {
+        await firstGate;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Ticket service unavailable' }),
+        });
+        return;
+      }
+      if (callCount === 2) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ticket: 'tkt-initial-1', expiresInMs: 1200 }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ticket: `tkt-rotated-${callCount}`, expiresInMs: 300000 }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=pairing-qr&mode=modal`, { waitUntil: 'domcontentloaded' });
+
+    const loadingSelector = '[data-testid="pairing-qr-loading"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const errorSelector = '[data-testid="pairing-qr-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+    const autoRefreshSelector = '[data-testid="pairing-qr-autorefresh-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+
+    await page.locator(loadingSelector).waitFor({ state: 'visible' });
+    assert.equal(await page.locator(errorSelector).count(), 1, 'Pairing error LiveStatusRegion must be pre-mounted');
+    assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(await page.locator(autoRefreshSelector).count(), 1, 'Pairing auto-refresh LiveStatusRegion must be pre-mounted');
+    assert.equal(((await page.locator(autoRefreshSelector).textContent()) || '').trim(), '');
+
+    // Release first ticket fetch as 500 error
+    releaseFirst();
+    await page.locator(errorSelector).waitFor({ state: 'visible' });
+    assert.match((await page.locator(errorSelector).textContent()) || '', /Unable to generate QR ticket/);
+    await maybeScreenshot(page, 'a11y-pairing-qr-error.png');
+    await runAxeAudit(page, 'DevicePairingQR (ticket error)');
+
+    // Retry -> valid short-lived ticket -> background auto-refresh announces politely
+    await page.locator(errorSelector).getByRole('button', { name: 'Retry' }).click();
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel);
+        return Boolean(el && el.classList.contains('sr-only') && (el.textContent || '').trim() === '');
+      },
+      errorSelector
+    );
+
+    const refreshText = await waitForStatusText(page, autoRefreshSelector, 'Pairing QR code refreshed', 5000);
+    assert.equal(refreshText.trim(), 'Pairing QR code refreshed');
+    await runAxeAudit(page, 'DevicePairingQR (auto-refreshed)');
+
+    // Verify FirstRunPairingStage also mounts persistent LiveStatusRegion containers and announces auto-refresh
+    callCount = 1; // Next call returns short-lived ticket (callCount becomes 2), then auto-refreshes
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=pairing-qr&mode=first-run`, { waitUntil: 'domcontentloaded' });
+    const firstRunError = '[data-testid="first-run-qr-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+    const firstRunLoading = '[data-testid="first-run-qr-loading"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const firstRunAutoRefresh = '[data-testid="first-run-qr-autorefresh-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    assert.equal(await page.locator(firstRunError).count(), 1);
+    assert.equal(await page.locator(firstRunLoading).count(), 1);
+    assert.equal(await page.locator(firstRunAutoRefresh).count(), 1);
+    const firstRunRefreshText = await waitForStatusText(page, firstRunAutoRefresh, 'Pairing QR code refreshed', 5000);
+    assert.equal(firstRunRefreshText.trim(), 'Pairing QR code refreshed');
+    await runAxeAudit(page, 'FirstRunPairingStage (auto-refreshed)');
+
+    console.log('  [PASS] Pairing QR live regions & auto-refresh');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testIncomingTransferModalError(browser, baseUrl) {
+  console.log('Testing IncomingTransferModal persistent error live region (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=incoming-transfer-error`);
+
+    const errorSelector = '[data-testid="incoming-transfer-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+    const errorEl = page.locator(errorSelector);
+    await page.getByRole('dialog').waitFor({ state: 'visible' });
+
+    // Pre-mounted empty sr-only alert before error occurs
+    assert.equal(await errorEl.count(), 1);
+    assert.equal(await errorEl.evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(((await errorEl.textContent()) || '').trim(), '');
+
+    await page.getByRole('button', { name: /Accept/i }).click();
+    await errorEl.waitFor({ state: 'visible' });
+    assert.equal(await errorEl.evaluate((el) => el.classList.contains('sr-only')), false);
+    assert.match((await errorEl.textContent()) || '', /Destination folder is read-only/);
+    await maybeScreenshot(page, 'a11y-incoming-transfer-error.png');
+    await runAxeAudit(page, 'IncomingTransferModal (error)');
+
+    console.log('  [PASS] IncomingTransferModal persistent error live region');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testDecryptionProgressBar(browser, baseUrl) {
+  console.log('Testing decryption ProgressBar & stage-only LiveStatusRegion (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    // Intercept streamed encrypted download in-page so we can pause mid-stream at 50%
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.includes('/api/share/tok-enc/download')) {
+          const totalBytes = 64;
+          const half = new Uint8Array(32).fill(1);
+          const secondHalf = new Uint8Array(32).fill(2);
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(half);
+              window.__finishEncryptedStream = () => {
+                controller.enqueue(secondHalf);
+                controller.close();
+              };
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': String(totalBytes),
+            },
+          });
+        }
+        return originalFetch(input, init);
+      };
+    });
+
+    await page.route('**/api/share/tok-enc/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'send',
+          name: 'secret-notes.txt.abenc',
+          isDirectory: false,
+          isBundle: false,
+          size: 64,
+          fileCount: null,
+          items: [],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+          downloadCount: 0,
+          uploadCount: 0,
+          verified: true,
+        }),
+      });
+    });
+
+    await page.route('**/api/share/tok-enc/events**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: ': connected\n\n',
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-enc`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    const stageSelector = '[data-testid="share-decrypt-stage-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    const errorSelector = '[data-testid="share-decrypt-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+    const passphraseInput = page.locator('#share-passphrase');
+    await passphraseInput.waitFor({ state: 'visible' });
+
+    // Pre-mounted empty live regions before decryption begins
+    assert.equal(await page.locator(stageSelector).count(), 1);
+    assert.equal(((await page.locator(stageSelector).textContent()) || '').trim(), '');
+    assert.equal(await page.locator(errorSelector).count(), 1);
+    assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), true);
+
+    await passphraseInput.fill('wrong-passphrase');
+    await page.locator('form button[type="submit"]').click();
+
+    // Progressbar exposes standard ARIA attributes while stage LiveStatusRegion omits percentage spam
+    const progressBar = page.locator('[data-testid="share-decrypt-progressbar"][role="progressbar"]');
+    await progressBar.waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const bar = document.querySelector('[data-testid="share-decrypt-progressbar"]');
+      return bar?.getAttribute('aria-valuenow') === '50';
+    });
+    assert.equal(await progressBar.getAttribute('aria-valuemin'), '0');
+    assert.equal(await progressBar.getAttribute('aria-valuemax'), '100');
+    assert.equal(await progressBar.getAttribute('aria-valuenow'), '50');
+    assert.equal(await progressBar.getAttribute('aria-valuetext'), 'Downloading 50%');
+    assert.equal(await progressBar.getAttribute('aria-label'), 'Encrypted file download progress');
+
+    const stageText = ((await page.locator(stageSelector).textContent()) || '').trim();
+    assert.equal(stageText, 'Downloading encrypted file...');
+    assert.ok(!stageText.includes('%'), 'Decryption stage live region must not announce per-tick percentages');
+
+    await maybeScreenshot(page, 'a11y-decryption-progressbar.png');
+    await runAxeAudit(page, 'ShareDownloadPage (decryption progressbar)');
+
+    // Finish stream -> invalid ciphertext triggers persistent alert error
+    await page.evaluate(() => window.__finishEncryptedStream?.());
+    await page.locator(errorSelector).waitFor({ state: 'visible' });
+    assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), false);
+    await runAxeAudit(page, 'ShareDownloadPage (decryption error)');
+
+    console.log('  [PASS] Decryption ProgressBar & stage-only LiveStatusRegion');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testLazyBoundary(browser, baseUrl) {
+  console.log('Testing LazyBoundary loading status & visualFallback (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=lazy-boundary`, { waitUntil: 'domcontentloaded' });
+
+    const clipboardStatus = page.locator('[data-testid="lazy-clipboard-status"][role="status"][aria-live="polite"][aria-busy="true"]');
+    const qrStatus = page.locator('[data-testid="lazy-qr-status"][role="status"][aria-live="polite"][aria-busy="true"]');
+
+    // Wait for delayed visual indicator to appear (delayMs=60)
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="lazy-clipboard-status"]');
+      return Boolean(el && !el.classList.contains('sr-only'));
+    });
+    await clipboardStatus.waitFor({ state: 'visible' });
+    assert.equal(((await clipboardStatus.textContent()) || '').trim(), 'Loading clipboard...');
+
+    // Skeleton fallback keeps aria-hidden visual box + sr-only status label
+    await qrStatus.waitFor({ state: 'visible' });
+    assert.equal(((await qrStatus.textContent()) || '').trim(), 'Loading pairing QR code...');
+    assert.equal(await qrStatus.locator('[aria-hidden="true"]').count(), 1);
+    assert.equal(await qrStatus.locator('.sr-only').count(), 1);
+
+    await maybeScreenshot(page, 'a11y-lazy-boundary.png');
+    await runAxeAudit(page, 'LazyBoundary (loading)');
+
+    // Resolve both lazy chunks
+    await page.evaluate(() => {
+      window.__resolveLazyClipboard?.();
+      window.__resolveLazyQr?.();
+    });
+    await page.locator('[data-testid="lazy-clipboard-loaded"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="lazy-qr-loaded"]').waitFor({ state: 'visible' });
+    assert.equal(await clipboardStatus.count(), 0);
+    assert.equal(await qrStatus.count(), 0);
+    await runAxeAudit(page, 'LazyBoundary (resolved)');
+
+    console.log('  [PASS] LazyBoundary');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -1756,12 +2188,16 @@ async function main() {
     await testOfficeSecurityNetworkSettingsStates(browser, baseUrl);
     await testStagingQueueCard(browser, baseUrl);
     await testTransferTray(browser, baseUrl);
+    await testPairingQrLiveRegions(browser, baseUrl);
+    await testIncomingTransferModalError(browser, baseUrl);
+    await testDecryptionProgressBar(browser, baseUrl);
+    await testLazyBoundary(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();
   }
 
-  console.log('\nAll 12 colocated live region and error binding flows passed.');
+  console.log('\nAll 16 colocated live region and error binding flows passed.');
 }
 
 main().catch((err) => {

@@ -124,6 +124,7 @@
   "pairing.ticketLoading": "Génération du QR sécurisé...",
   "pairing.ticketError": "Impossible de générer le ticket QR",
   "pairing.ticketErrorHint": "Ticket indisponible. Réessayez pour générer un lien sécurisé.",
+  "pairing.ticketAutoRefreshed": "Code QR d’association actualisé",
   "pairing.directBrowserLink": "Lien direct du navigateur",
   "pairing.singleUseLinkAutoRefresh": "Lien à usage unique · Actualisation dans {time}",
   "pairing.singleUseLinkRefreshing": "Lien à usage unique · Actualisation...",

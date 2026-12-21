@@ -36,6 +36,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     loadingTicket,
     ticketStatus,
     ticketError,
+    autoRefreshCount,
     refreshJoinTicket,
     selectIp,
     setAddressMode,
@@ -81,6 +82,8 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             onRetry={refreshJoinTicket}
             errorTestId="first-run-qr-error"
             loadingTestId="first-run-qr-loading"
+            autoRefreshCount={autoRefreshCount}
+            autoRefreshTestId="first-run-qr-autorefresh-status"
           >
             <QRCodeSVG
               value={currentUrl || 'http://localhost:5050'}

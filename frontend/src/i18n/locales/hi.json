@@ -124,6 +124,7 @@
   "pairing.ticketLoading": "सुरक्षित QR बनाया जा रहा है...",
   "pairing.ticketError": "QR टिकट नहीं बन सका",
   "pairing.ticketErrorHint": "टिकट उपलब्ध नहीं है। सुरक्षित लिंक बनाने के लिए पुनः प्रयास करें।",
+  "pairing.ticketAutoRefreshed": "पेयरिंग QR कोड रीफ़्रेश हो गया",
   "pairing.directBrowserLink": "सीधा ब्राउज़र लिंक",
   "pairing.singleUseLinkAutoRefresh": "एकल-उपयोग जॉइन लिंक · {time} में ऑटो-रीफ़्रेश",
   "pairing.singleUseLinkRefreshing": "एकल-उपयोग जॉइन लिंक · रीफ़्रेश हो रहा है...",

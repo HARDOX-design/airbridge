@@ -27,6 +27,7 @@ export interface UsePairingStateResult {
   expiresAt: number | null;
   remainingSeconds: number;
   ticketError: string | null;
+  autoRefreshCount: number;
   refreshJoinTicket: () => Promise<void>;
   selectedIp: string;
   setSelectedIp: (ip: string) => void;
@@ -66,6 +67,7 @@ export function usePairingState({
     expiresAt,
     remainingSeconds,
     error: ticketError,
+    autoRefreshCount,
     refreshJoinTicket,
   } = usePairingTicket({
     enabled,
@@ -118,6 +120,7 @@ export function usePairingState({
     expiresAt,
     remainingSeconds,
     ticketError,
+    autoRefreshCount,
     refreshJoinTicket,
     selectedIp,
     setSelectedIp,

@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, Lock, RefreshCw, Wifi } from 'lucide-react';
 import { useTranslation } from '../i18n';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import {
   formatNetworkIpOptionLabel,
   type PairingAddressMode,
@@ -23,6 +24,8 @@ interface PairingQrFrameProps {
   onRetry: () => void | Promise<void>;
   errorTestId: string;
   loadingTestId: string;
+  autoRefreshCount?: number;
+  autoRefreshTestId?: string;
   islandTheme?: IslandThemeClasses;
   children: React.ReactNode;
 }
@@ -34,25 +37,24 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
   onRetry,
   errorTestId,
   loadingTestId,
+  autoRefreshCount = 0,
+  autoRefreshTestId,
   islandTheme,
   children,
 }) => {
   const { t } = useTranslation();
 
   if (variant === 'island') {
-    if (!isPending) {
-      return <>{children}</>;
-    }
-
     const softBg = islandTheme?.softBg ?? '';
     const border = islandTheme?.border ?? '';
     const pillActive = islandTheme?.pillActive ?? '';
     const muted = islandTheme?.muted ?? '';
 
-    if (error) {
-      return (
-        <div
-          role="alert"
+    return (
+      <>
+        <LiveStatusRegion
+          politeness="assertive"
+          active={Boolean(isPending && error)}
           data-testid={errorTestId}
           className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${softBg} ${border}`}
         >
@@ -68,21 +70,28 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
             <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
             <span>{t('pairing.ticketRetry')}</span>
           </button>
-        </div>
-      );
-    }
-
-    return (
-      <div
-        role="status"
-        data-testid={loadingTestId}
-        className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${softBg} ${border}`}
-      >
-        <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
-        <span className={`text-[10px] leading-tight ${muted}`}>
-          {t('pairing.ticketRefreshing')}
-        </span>
-      </div>
+        </LiveStatusRegion>
+        <LiveStatusRegion
+          politeness="polite"
+          active={Boolean(isPending && !error)}
+          data-testid={loadingTestId}
+          className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${softBg} ${border}`}
+        >
+          <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
+          <span className={`text-[10px] leading-tight ${muted}`}>
+            {t('pairing.ticketRefreshing')}
+          </span>
+        </LiveStatusRegion>
+        <LiveStatusRegion
+          politeness="polite"
+          visuallyHidden
+          active={autoRefreshCount > 0}
+          data-testid={autoRefreshTestId}
+        >
+          {autoRefreshCount > 0 ? t('pairing.ticketAutoRefreshed') : null}
+        </LiveStatusRegion>
+        {!isPending && children}
+      </>
     );
   }
 
@@ -99,42 +108,54 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
 
   return (
     <div className={`${outerBaseClass} ${outerSurfaceClass}`}>
-      {isPending ? (
-        error ? (
-          <div role="alert" data-testid={errorTestId} className={innerSizeClass}>
-            <AlertCircle
-              className={`${isModal ? 'w-6 h-6' : 'w-5 h-5'} text-ab-statusDanger shrink-0`}
-              aria-hidden="true"
-            />
-            <p
-              className={`${isModal ? 'text-xs' : 'text-[11px]'} font-medium text-ab-statusDanger leading-snug`}
-            >
-              {t('pairing.ticketError')}
-            </p>
-            <button
-              type="button"
-              onClick={() => void onRetry()}
-              className={
-                isModal
-                  ? 'bento-btn-secondary px-3 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5'
-                  : 'ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full'
-              }
-            >
-              <RefreshCw className="w-3 h-3" aria-hidden="true" />
-              <span>{t('pairing.ticketRetry')}</span>
-            </button>
-          </div>
-        ) : (
-          <div role="status" data-testid={loadingTestId} className={innerSizeClass}>
-            <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
-            <span className={`${isModal ? 'text-xs' : 'text-[11px]'} text-ab-textSecondary`}>
-              {t('pairing.ticketLoading')}
-            </span>
-          </div>
-        )
-      ) : (
-        children
-      )}
+      <LiveStatusRegion
+        politeness="assertive"
+        active={Boolean(isPending && error)}
+        data-testid={errorTestId}
+        className={innerSizeClass}
+      >
+        <AlertCircle
+          className={`${isModal ? 'w-6 h-6' : 'w-5 h-5'} text-ab-statusDanger shrink-0`}
+          aria-hidden="true"
+        />
+        <p
+          className={`${isModal ? 'text-xs' : 'text-[11px]'} font-medium text-ab-statusDanger leading-snug`}
+        >
+          {t('pairing.ticketError')}
+        </p>
+        <button
+          type="button"
+          onClick={() => void onRetry()}
+          className={
+            isModal
+              ? 'bento-btn-secondary px-3 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5'
+              : 'ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full'
+          }
+        >
+          <RefreshCw className="w-3 h-3" aria-hidden="true" />
+          <span>{t('pairing.ticketRetry')}</span>
+        </button>
+      </LiveStatusRegion>
+      <LiveStatusRegion
+        politeness="polite"
+        active={Boolean(isPending && !error)}
+        data-testid={loadingTestId}
+        className={innerSizeClass}
+      >
+        <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
+        <span className={`${isModal ? 'text-xs' : 'text-[11px]'} text-ab-textSecondary`}>
+          {t('pairing.ticketLoading')}
+        </span>
+      </LiveStatusRegion>
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        active={autoRefreshCount > 0}
+        data-testid={autoRefreshTestId}
+      >
+        {autoRefreshCount > 0 ? t('pairing.ticketAutoRefreshed') : null}
+      </LiveStatusRegion>
+      {!isPending && children}
     </div>
   );
 };

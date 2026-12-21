@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -45,6 +45,7 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
 
+import { LazyBoundary } from './LazyBoundary';
 import {
   LazyCommandPaletteModal,
   LazyDevicePairingQR,
@@ -200,6 +201,7 @@ export const Header: React.FC<HeaderProps> = ({
     loadingTicket: loadingIslandTicket,
     ticketStatus: islandTicketStatus,
     ticketError: islandTicketError,
+    autoRefreshCount: islandAutoRefreshCount,
     refreshJoinTicket: refreshIslandTicket,
     setProtocol: setPairingProtocol,
     setAddressMode: setPairingAddressMode,
@@ -986,6 +988,8 @@ export const Header: React.FC<HeaderProps> = ({
                                   onRetry={refreshIslandTicket}
                                   errorTestId="quick-qr-error"
                                   loadingTestId="quick-qr-loading"
+                                  autoRefreshCount={islandAutoRefreshCount}
+                                  autoRefreshTestId="quick-qr-autorefresh-status"
                                   islandTheme={{
                                     softBg: islandSoftBg,
                                     border: islandBorder,
@@ -993,8 +997,10 @@ export const Header: React.FC<HeaderProps> = ({
                                     muted: islandMuted,
                                   }}
                                 >
-                                  <Suspense
-                                    fallback={
+                                  <LazyBoundary
+                                    label="Loading pairing QR code..."
+                                    data-testid="quick-qr-lazy-status"
+                                    visualFallback={
                                       <div
                                         className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
                                         aria-hidden="true"
@@ -1002,7 +1008,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     }
                                   >
                                     <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
-                                  </Suspense>
+                                  </LazyBoundary>
                                 </PairingQrFrame>
                                 <div className="w-full space-y-1.5 text-center sm:text-start min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">

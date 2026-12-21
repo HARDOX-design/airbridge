@@ -6,6 +6,7 @@ import type { PendingShareRequest, ShareLinkRecord } from '../hooks/useShareLink
 import { useAnnouncer, useHasLiveAnnouncer } from '../hooks/useAnnouncer';
 import { AccessibleModal } from './AccessibleModal';
 import { AccessibleSwitch } from './AccessibleSwitch';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
@@ -744,25 +745,25 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 </div>
               )}
 
-              {error && (
-                <div
-                  role="alert"
-                  className="w-full px-3 py-2.5 rounded-lg text-xs bg-rose-500/10 border border-rose-500/25 flex items-center justify-between gap-3"
+              <LiveStatusRegion
+                politeness="assertive"
+                active={Boolean(error)}
+                data-testid="share-link-error"
+                className="w-full px-3 py-2.5 rounded-lg text-xs bg-rose-500/10 border border-rose-500/25 flex items-center justify-between gap-3"
+                style={{ color: 'var(--status-danger-text)' }}
+              >
+                <span className="min-w-0">{error}</span>
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  disabled={isBusy}
+                  className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold shrink-0 border border-rose-500/30 hover:bg-rose-500/15 transition-colors disabled:opacity-50"
                   style={{ color: 'var(--status-danger-text)' }}
                 >
-                  <span className="min-w-0">{error}</span>
-                  <button
-                    type="button"
-                    onClick={handleRetry}
-                    disabled={isBusy}
-                    className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold shrink-0 border border-rose-500/30 hover:bg-rose-500/15 transition-colors disabled:opacity-50"
-                    style={{ color: 'var(--status-danger-text)' }}
-                  >
-                    <RotateCw className="w-3 h-3" />
-                    <span>{t('common.retry')}</span>
-                  </button>
-                </div>
-              )}
+                  <RotateCw className="w-3 h-3" aria-hidden="true" />
+                  <span>{t('common.retry')}</span>
+                </button>
+              </LiveStatusRegion>
 
               {isEncryptedTarget && (
                 <div

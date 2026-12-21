@@ -10,6 +10,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { AirBridgeEmblem } from './AirBridgeLogo';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTabList } from '../hooks/useTabList';
 import { useTheme } from '../hooks/useTheme';
 import { copyToClipboard } from '../utils/clipboard';
@@ -426,11 +427,15 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                         placeholder="http://192.168.1.42:5050"
                         className="ab-input h-10 text-sm font-mono"
                       />
-                      {lanHostError && (
-                        <p className="text-xs" style={{ color: 'var(--status-danger-text)' }} role="alert">
-                          {lanHostError}
-                        </p>
-                      )}
+                      <LiveStatusRegion
+                        politeness="assertive"
+                        active={Boolean(lanHostError)}
+                        data-testid="extension-lan-host-error"
+                        className="text-xs"
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        {lanHostError}
+                      </LiveStatusRegion>
                       <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
                         Opens the host dashboard in a normal browser tab. No extra extension permissions required.
                       </p>

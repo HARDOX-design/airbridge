@@ -62,6 +62,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     ticketStatus,
     remainingSeconds,
     ticketError,
+    autoRefreshCount,
     refreshJoinTicket,
     selectIp,
     setProtocol,
@@ -196,6 +197,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               onRetry={refreshJoinTicket}
               errorTestId="pairing-qr-error"
               loadingTestId="pairing-qr-loading"
+              autoRefreshCount={autoRefreshCount}
+              autoRefreshTestId="pairing-qr-autorefresh-status"
             >
               <QRCodeSVG
                 value={currentUrl}

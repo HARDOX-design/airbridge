@@ -39,6 +39,7 @@ export const RouteLoadingShell: React.FC<RouteLoadingShellProps> = ({ statusText
       <div
         role="status"
         aria-live="polite"
+        aria-busy="true"
         data-testid="route-loading-shell"
         className="w-full max-w-sm ab-card p-8 flex flex-col items-center justify-center text-center gap-4 shadow-sm"
       >
@@ -110,6 +111,7 @@ export const TabLoadingShell: React.FC<TabLoadingShellProps> = ({
       <div
         role="status"
         aria-live="polite"
+        aria-busy="true"
         className="py-12 sm:py-16 flex flex-col items-center justify-center text-center"
       >
         <div className="mb-5">
@@ -146,6 +148,7 @@ export const InlineLoadingShell: React.FC<InlineLoadingShellProps> = ({
     <div
       role="status"
       aria-live="polite"
+      aria-busy="true"
       data-testid="inline-loading-shell"
       className="w-full p-5 sm:p-6 rounded-2xl flex items-center justify-between gap-4"
       style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
@@ -251,6 +254,7 @@ export const ModalLoadingShell: React.FC<ModalLoadingShellProps> = ({
           <div
             role="status"
             aria-live="polite"
+            aria-busy="true"
             className="py-10 flex flex-col items-center justify-center text-center gap-3.5"
           >
             <LoadingSpinner size="md" />

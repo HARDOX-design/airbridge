@@ -1,6 +1,7 @@
 import React, { useState, useId, useRef, useEffect } from 'react';
 import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
 import { formatByteCount } from '../utils/formatDuration';
@@ -538,15 +539,15 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
       </ScrollableRegion>
 
       {/* Inline Validation Error */}
-      {errorMessage && (
-        <div
-          role="alert"
-          className="flex items-center gap-2 border-t border-red-500/20 bg-red-500/10 px-6 py-2.5 text-xs font-medium text-red-700 dark:text-red-300"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>{errorMessage}</span>
-        </div>
-      )}
+      <LiveStatusRegion
+        politeness="assertive"
+        active={Boolean(errorMessage)}
+        data-testid="incoming-transfer-error"
+        className="flex items-center gap-2 border-t border-red-500/20 bg-red-500/10 px-6 py-2.5 text-xs font-medium text-red-700 dark:text-red-300"
+      >
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>{errorMessage}</span>
+      </LiveStatusRegion>
 
       {/* Modal Footer */}
       <div className="flex items-center justify-between gap-3 border-t border-black/[0.08] dark:border-[#242428] bg-ab-surface px-6 py-4">

@@ -124,6 +124,7 @@
   "pairing.ticketLoading": "جارٍ إنشاء رمز QR آمن...",
   "pairing.ticketError": "تعذّر إنشاء تذكرة QR",
   "pairing.ticketErrorHint": "التذكرة غير متاحة. أعد المحاولة لإنشاء رابط آمن.",
+  "pairing.ticketAutoRefreshed": "تم تحديث رمز QR للاقتران",
   "pairing.directBrowserLink": "رابط المتصفح المباشر",
   "pairing.singleUseLinkAutoRefresh": "رابط انضمام لمرة واحدة · يتجدد تلقائياً خلال {time}",
   "pairing.singleUseLinkRefreshing": "رابط انضمام لمرة واحدة · جارٍ التحديث...",
