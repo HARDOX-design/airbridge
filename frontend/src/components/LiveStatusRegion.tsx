@@ -9,8 +9,10 @@ export interface LiveStatusRegionProps {
   active?: boolean;
   /** Keep the live region visually hidden (sr-only) even when active. */
   visuallyHidden?: boolean;
-  /** Optional className applied to the persistent outer live-region container. */
+  /** Optional className applied to the persistent outer live-region container when visible. */
   className?: string;
+  /** Optional inline styles applied to the persistent outer live-region container when visible. */
+  style?: React.CSSProperties;
   id?: string;
   'data-testid'?: string;
   children?: React.ReactNode;
@@ -21,6 +23,7 @@ export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
   active,
   visuallyHidden = false,
   className,
+  style,
   id,
   'data-testid': dataTestId,
   children,
@@ -28,7 +31,11 @@ export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
   const isActive =
     active ?? (children !== null && children !== undefined && children !== false && children !== '');
   const isHidden = visuallyHidden || !isActive;
-  const resolvedClassName = [isHidden ? 'sr-only' : '', className || ''].filter(Boolean).join(' ') || undefined;
+  const resolvedClassName = isHidden ? 'sr-only' : className || undefined;
+
+  const resolvedStyle: React.CSSProperties = isHidden
+    ? { transitionProperty: 'none' }
+    : { transitionProperty: 'none', ...style };
 
   return (
     <div
@@ -37,6 +44,7 @@ export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
       aria-live={politeness}
       aria-atomic="true"
       className={resolvedClassName}
+      style={resolvedStyle}
       data-testid={dataTestId}
     >
       {isActive ? children : null}

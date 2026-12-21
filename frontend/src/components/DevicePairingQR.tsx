@@ -32,6 +32,7 @@ import {
   type PairingAddressMode,
 } from '../utils/pairing';
 import { usePairingTicket } from '../hooks/usePairingTicket';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
@@ -70,6 +71,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     status: ticketStatus,
     remainingSeconds,
     error: ticketError,
+    autoRefreshCount,
     refreshJoinTicket,
   } = usePairingTicket({
     enabled: shouldFetchTicket,
@@ -279,37 +281,43 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                   : 'bg-white border-[#E2E8F0]'
               }`}
             >
-              {shouldFetchTicket && !hasValidTicket ? (
-                ticketError ? (
-                  <div
-                    role="alert"
-                    data-testid="pairing-qr-error"
-                    className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3"
-                  >
-                    <AlertCircle className="w-6 h-6 text-ab-statusDanger shrink-0" aria-hidden="true" />
-                    <p className="text-xs font-medium text-ab-statusDanger leading-snug">
-                      {t('pairing.ticketError')}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void refreshJoinTicket()}
-                      className="bento-btn-secondary px-3 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5"
-                    >
-                      <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                      <span>{t('pairing.ticketRetry')}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div
-                    role="status"
-                    data-testid="pairing-qr-loading"
-                    className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3"
-                  >
-                    <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
-                    <span className="text-xs text-ab-textSecondary">{t('pairing.ticketLoading')}</span>
-                  </div>
-                )
-              ) : (
+              <LiveStatusRegion
+                politeness="assertive"
+                active={Boolean(shouldFetchTicket && !hasValidTicket && ticketError)}
+                data-testid="pairing-qr-error"
+                className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3"
+              >
+                <AlertCircle className="w-6 h-6 text-ab-statusDanger shrink-0" aria-hidden="true" />
+                <p className="text-xs font-medium text-ab-statusDanger leading-snug">
+                  {t('pairing.ticketError')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void refreshJoinTicket()}
+                  className="bento-btn-secondary px-3 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  <span>{t('pairing.ticketRetry')}</span>
+                </button>
+              </LiveStatusRegion>
+              <LiveStatusRegion
+                politeness="polite"
+                active={Boolean(shouldFetchTicket && !hasValidTicket && !ticketError)}
+                data-testid="pairing-qr-loading"
+                className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3"
+              >
+                <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
+                <span className="text-xs text-ab-textSecondary">{t('pairing.ticketLoading')}</span>
+              </LiveStatusRegion>
+              <LiveStatusRegion
+                politeness="polite"
+                visuallyHidden
+                active={autoRefreshCount > 0}
+                data-testid="pairing-qr-autorefresh-status"
+              >
+                {autoRefreshCount > 0 ? t('pairing.ticketAutoRefreshed') : null}
+              </LiveStatusRegion>
+              {(!shouldFetchTicket || hasValidTicket) && (
                 <QRCodeSVG
                   value={currentUrl}
                   size={180}

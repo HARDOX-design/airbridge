@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useRef, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useRef, lazy } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -34,6 +34,9 @@ import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
+import { LiveStatusRegion } from './LiveStatusRegion';
+import { LazyBoundary } from './LazyBoundary';
+import { ProgressBar } from './ProgressBar';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { PassphraseInput } from './PassphraseInput';
@@ -1073,7 +1076,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Folder Browser (extracted self-contained component) */}
       {activeOpenedFolder ? (
-        <Suspense fallback={null}>
+        <LazyBoundary label="Loading folder browser...">
           <FolderBrowser
             key={activeOpenedFolder.name}
             folder={activeOpenedFolder}
@@ -1089,7 +1092,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             showToast={showToast}
             onRefreshVault={onRefreshFiles}
           />
-        </Suspense>
+        </LazyBoundary>
       ) : filteredFiles.length === 0 ? (
         <div
           {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
@@ -1691,7 +1694,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {previewFile && (
-        <Suspense fallback={null}>
+        <LazyBoundary label="Loading file preview..." visuallyHidden>
           <FilePreviewModal
             file={previewFile}
             files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
@@ -1700,11 +1703,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onClose={() => setPreviewFile(null)}
             showToast={showToast}
           />
-        </Suspense>
+        </LazyBoundary>
       )}
 
       {shareModalConfig && (
-        <Suspense fallback={null}>
+        <LazyBoundary label="Loading share link dialog..." visuallyHidden>
           <ShareLinkModal
             config={shareModalConfig}
             onClose={() => {
@@ -1715,10 +1718,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             serverInfo={serverInfo}
             showToast={showToast}
           />
-        </Suspense>
+        </LazyBoundary>
       )}
 
-      <Suspense fallback={null}>
+      <LazyBoundary label="Loading active links..." visuallyHidden>
         <ActiveLinksDrawer
           isOpen={isActiveLinksOpen}
           onClose={() => setIsActiveLinksOpen(false)}
@@ -1754,7 +1757,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           decidingRequestId={decidingShareRequestId}
           showToast={showToast}
         />
-      </Suspense>
+      </LazyBoundary>
 
       <ConfirmModal
         isOpen={!!deleteTarget}
@@ -1858,8 +1861,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 disabled={isDecrypting}
               />
 
+              <LiveStatusRegion
+                politeness="polite"
+                visuallyHidden
+                active={isDecrypting}
+                data-testid="vault-decrypt-stage-status"
+              >
+                {isDecrypting
+                  ? decryptStage === 'decrypting'
+                    ? 'Decrypting file...'
+                    : 'Downloading encrypted file...'
+                  : null}
+              </LiveStatusRegion>
+
               {isDecrypting && (
-                <div className="space-y-1.5" role="status" aria-live="polite">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                     <span>
                       {decryptStage === 'decrypting'
@@ -1876,23 +1892,32 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
-                    <div
-                      className="h-full rounded-full transition-all duration-200"
-                      style={{
-                        background: 'var(--success)',
-                        width: decryptStage === 'decrypting' ? '100%' : `${decryptProgress?.percent ?? 15}%`,
-                      }}
-                    />
-                  </div>
+                  <ProgressBar
+                    value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
+                    label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
+                    valueText={
+                      decryptStage === 'decrypting'
+                        ? 'Decrypting file'
+                        : decryptProgress && decryptProgress.percent !== null
+                          ? `Downloading ${decryptProgress.percent}%`
+                          : 'Downloading'
+                    }
+                    trackStyle={{ background: 'var(--surface-alt)' }}
+                    fillStyle={{ background: 'var(--success)' }}
+                    data-testid="vault-decrypt-progressbar"
+                  />
                 </div>
               )}
 
-              {decryptError && (
-                <p role="alert" className="text-xs font-medium" style={{ color: 'var(--status-danger-text)' }}>
-                  {decryptError}
-                </p>
-              )}
+              <LiveStatusRegion
+                politeness="assertive"
+                active={Boolean(decryptError)}
+                data-testid="vault-decrypt-error"
+                className="text-xs font-medium"
+                style={{ color: 'var(--status-danger-text)' }}
+              >
+                {decryptError}
+              </LiveStatusRegion>
 
               <div className="flex items-center justify-end gap-2">
                 <button
@@ -1988,16 +2013,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               />
             </div>
 
-            {folderError && (
-              <p
-                id="vault-folder-error"
-                role="alert"
-                data-testid="vault-folder-error"
-                className="text-xs text-ab-statusDanger font-medium"
-              >
-                {folderError}
-              </p>
-            )}
+            <LiveStatusRegion
+              id="vault-folder-error"
+              politeness="assertive"
+              active={Boolean(folderError)}
+              data-testid="vault-folder-error"
+              className="text-xs text-ab-statusDanger font-medium"
+            >
+              {folderError}
+            </LiveStatusRegion>
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button

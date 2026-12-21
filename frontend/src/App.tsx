@@ -1,4 +1,5 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy } from 'react';
+import { LazyBoundary } from './components/LazyBoundary';
 
 const RoomDashboardApp = lazy(() =>
   import('./RoomDashboardApp').then((m) => ({ default: m.RoomDashboardApp }))
@@ -22,15 +23,15 @@ export const App: React.FC = () => {
   const shareToken = getScopedShareTokenFromLocation();
   if (shareToken) {
     return (
-      <Suspense fallback={null}>
+      <LazyBoundary label="Loading shared link...">
         <ShareDownloadPage token={shareToken} />
-      </Suspense>
+      </LazyBoundary>
     );
   }
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary label="Loading AirBridge dashboard...">
       <RoomDashboardApp />
-    </Suspense>
+    </LazyBoundary>
   );
 };
 

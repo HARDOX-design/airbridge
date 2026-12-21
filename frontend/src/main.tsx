@@ -1,7 +1,8 @@
-import { StrictMode, lazy, Suspense } from 'react'
+import { StrictMode, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
+import { LazyBoundary } from './components/LazyBoundary.tsx'
 import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
 import { I18nProvider } from './i18n/I18nProvider.tsx'
 
@@ -12,9 +13,9 @@ const ExtensionHostGate = lazy(() =>
 
 const dashboard = window.location.protocol === 'chrome-extension:'
   ? (
-    <Suspense fallback={null}>
+    <LazyBoundary label="Loading AirBridge extension...">
       <ExtensionHostGate><App /></ExtensionHostGate>
-    </Suspense>
+    </LazyBoundary>
   )
   : <App />
 

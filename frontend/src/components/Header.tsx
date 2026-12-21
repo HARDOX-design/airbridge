@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useId, lazy } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -51,6 +51,8 @@ const HeaderQuickQr = lazy(() =>
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePairingTicket } from '../hooks/usePairingTicket';
+import { LiveStatusRegion } from './LiveStatusRegion';
+import { LazyBoundary } from './LazyBoundary';
 import {
   buildPairingBaseUrl,
   formatPairingQrLabel,
@@ -188,6 +190,7 @@ export const Header: React.FC<HeaderProps> = ({
     status: islandTicketStatus,
     remainingSeconds: islandTicketRemainingSeconds,
     error: islandTicketError,
+    autoRefreshCount: islandAutoRefreshCount,
     refreshJoinTicket: refreshIslandTicket,
   } = usePairingTicket({
     enabled: shouldFetchIslandTicket,
@@ -950,41 +953,49 @@ export const Header: React.FC<HeaderProps> = ({
                               className="overflow-hidden"
                             >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
-                                {shouldFetchIslandTicket && !hasValidIslandTicket ? (
-                                  islandTicketError ? (
-                                    <div
-                                      role="alert"
-                                      data-testid="quick-qr-error"
-                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
-                                    >
-                                      <AlertCircle className="w-4 h-4 text-ab-statusDanger shrink-0" aria-hidden="true" />
-                                      <span className="text-[10px] font-medium text-ab-statusDanger leading-tight">
-                                        {t('pairing.ticketError')}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => void refreshIslandTicket()}
-                                        className={`apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${islandPillActive}`}
-                                      >
-                                        <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
-                                        <span>{t('pairing.ticketRetry')}</span>
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <div
-                                      role="status"
-                                      data-testid="quick-qr-loading"
-                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
-                                    >
-                                      <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
-                                      <span className={`text-[10px] leading-tight ${islandMuted}`}>
-                                        {t('pairing.ticketRefreshing')}
-                                      </span>
-                                    </div>
-                                  )
-                                ) : (
-                                  <Suspense
-                                    fallback={
+                                <LiveStatusRegion
+                                  politeness="assertive"
+                                  active={Boolean(shouldFetchIslandTicket && !hasValidIslandTicket && islandTicketError)}
+                                  data-testid="quick-qr-error"
+                                  className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
+                                >
+                                  <AlertCircle className="w-4 h-4 text-ab-statusDanger shrink-0" aria-hidden="true" />
+                                  <span className="text-[10px] font-medium text-ab-statusDanger leading-tight">
+                                    {t('pairing.ticketError')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void refreshIslandTicket()}
+                                    className={`apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${islandPillActive}`}
+                                  >
+                                    <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
+                                    <span>{t('pairing.ticketRetry')}</span>
+                                  </button>
+                                </LiveStatusRegion>
+                                <LiveStatusRegion
+                                  politeness="polite"
+                                  active={Boolean(shouldFetchIslandTicket && !hasValidIslandTicket && !islandTicketError)}
+                                  data-testid="quick-qr-loading"
+                                  className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
+                                >
+                                  <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
+                                  <span className={`text-[10px] leading-tight ${islandMuted}`}>
+                                    {t('pairing.ticketRefreshing')}
+                                  </span>
+                                </LiveStatusRegion>
+                                <LiveStatusRegion
+                                  politeness="polite"
+                                  visuallyHidden
+                                  active={islandAutoRefreshCount > 0}
+                                  data-testid="quick-qr-autorefresh-status"
+                                >
+                                  {islandAutoRefreshCount > 0 ? t('pairing.ticketAutoRefreshed') : null}
+                                </LiveStatusRegion>
+                                {(!shouldFetchIslandTicket || hasValidIslandTicket) && (
+                                  <LazyBoundary
+                                    label="Loading pairing QR code..."
+                                    data-testid="quick-qr-lazy-status"
+                                    visualFallback={
                                       <div
                                         className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
                                         aria-hidden="true"
@@ -992,7 +1003,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     }
                                   >
                                     <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
-                                  </Suspense>
+                                  </LazyBoundary>
                                 )}
                                 <div className="w-full space-y-1.5 text-center sm:text-start min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">

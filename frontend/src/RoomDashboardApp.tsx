@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, lazy } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
 import { Header } from './components/Header';
@@ -6,6 +6,7 @@ import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
+import { LazyBoundary } from './components/LazyBoundary';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
@@ -1279,7 +1280,7 @@ const RoomDashboardContent: React.FC = () => {
             className="space-y-8"
           >
             {showFirstRunPairingStage ? (
-              <Suspense fallback={null}>
+              <LazyBoundary label="Loading device pairing...">
                 <FirstRunPairingStage
                   serverInfo={serverInfo}
                   officeSecurityEnabled={officeSecurityEnabled}
@@ -1287,7 +1288,7 @@ const RoomDashboardContent: React.FC = () => {
                   onSkipToDropzone={() => setPairingStageDismissed(true)}
                   showToast={showToast}
                 />
-              </Suspense>
+              </LazyBoundary>
             ) : (
               <AirDropRadar
                 devices={cleanDevices}
@@ -1457,7 +1458,7 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <LazyBoundary label="Loading clipboard...">
               <UniversalClipboard
                 items={clipboardItems}
                 onSendClipboard={sendClipboard}
@@ -1471,7 +1472,7 @@ const RoomDashboardContent: React.FC = () => {
                 initialDraft={sharedClipboardDraft}
                 onConsumeDraft={() => setSharedClipboardDraft('')}
               />
-            </Suspense>
+            </LazyBoundary>
           </motion.div>
         )}
 
@@ -1482,7 +1483,7 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <LazyBoundary label="Loading chat...">
               <PeerChat
                 devices={cleanDevices}
                 myDeviceId={myDeviceId}
@@ -1501,7 +1502,7 @@ const RoomDashboardContent: React.FC = () => {
                 initialDraft={sharedChatDraft}
                 onConsumeDraft={() => setSharedChatDraft('')}
               />
-            </Suspense>
+            </LazyBoundary>
           </motion.div>
         )}
 
@@ -1512,7 +1513,7 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <LazyBoundary label="Loading tools...">
               <DeviceRemoteTools
                 isConnected={isConnected}
                 devices={cleanDevices}
@@ -1524,7 +1525,7 @@ const RoomDashboardContent: React.FC = () => {
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}
               />
-            </Suspense>
+            </LazyBoundary>
           </motion.div>
         )}
       </main>
@@ -1601,7 +1602,7 @@ const RoomDashboardContent: React.FC = () => {
       />
 
       {/* Modals */}
-      <Suspense fallback={null}>
+      <LazyBoundary label="Loading dialog..." visuallyHidden>
         {isQrOpen && (
           <DevicePairingQR
             isOpen={isQrOpen}
@@ -1717,7 +1718,7 @@ const RoomDashboardContent: React.FC = () => {
             }}
           />
         )}
-      </Suspense>
+      </LazyBoundary>
     </div>
     </MotionConfig>
   );

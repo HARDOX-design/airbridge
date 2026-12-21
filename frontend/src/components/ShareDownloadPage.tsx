@@ -21,6 +21,8 @@ import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { PassphraseInput } from './PassphraseInput';
+import { LiveStatusRegion } from './LiveStatusRegion';
+import { ProgressBar } from './ProgressBar';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import {
@@ -1043,15 +1045,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </button>
                   </div>
 
-                  {pinError && (
-                    <p
-                      role="alert"
-                      className="text-xs font-medium"
-                      style={{ color: 'var(--status-danger-text)' }}
-                    >
-                      {pinError}
-                    </p>
-                  )}
+                  <LiveStatusRegion
+                    politeness="assertive"
+                    active={Boolean(pinError)}
+                    data-testid="share-pin-error"
+                    className="text-xs font-medium"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    {pinError}
+                  </LiveStatusRegion>
                 </form>
               ) : pendingApproval ? (
                 <div className="py-4 flex flex-col items-center text-center gap-3">
@@ -1199,17 +1201,25 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </span>
                   </button>
 
-                  {approvalFeedback && (
-                    <p role="alert" className="text-xs font-medium text-center" style={{ color: 'var(--status-danger-text)' }}>
-                      {approvalFeedback}
-                    </p>
-                  )}
+                  <LiveStatusRegion
+                    politeness="assertive"
+                    active={Boolean(approvalFeedback)}
+                    data-testid="share-receive-approval-error"
+                    className="text-xs font-medium text-center"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    {approvalFeedback}
+                  </LiveStatusRegion>
 
-                  {uploadError && (
-                    <p role="alert" className="text-xs font-medium text-center" style={{ color: 'var(--status-danger-text)' }}>
-                      {uploadError}
-                    </p>
-                  )}
+                  <LiveStatusRegion
+                    politeness="assertive"
+                    active={Boolean(uploadError)}
+                    data-testid="share-upload-error"
+                    className="text-xs font-medium text-center"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    {uploadError}
+                  </LiveStatusRegion>
 
                   <div
                     role="status"
@@ -1274,15 +1284,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       Download encrypted file
                     </button>
 
-                    {(downloadError || approvalFeedback) && (
-                      <p
-                        role="alert"
-                        className="text-xs font-medium text-center"
-                        style={{ color: 'var(--status-danger-text)' }}
-                      >
-                        {downloadError || approvalFeedback}
-                      </p>
-                    )}
+                    <LiveStatusRegion
+                      politeness="assertive"
+                      active={Boolean(downloadError || approvalFeedback)}
+                      data-testid="share-encrypted-fallback-error"
+                      className="text-xs font-medium text-center"
+                      style={{ color: 'var(--status-danger-text)' }}
+                    >
+                      {downloadError || approvalFeedback}
+                    </LiveStatusRegion>
                   </div>
                 ) : (
                   <form onSubmit={(e) => void handleDecryptAndSave(e)} className="flex flex-col gap-3.5">
@@ -1308,8 +1318,21 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       />
                     </div>
 
+                    <LiveStatusRegion
+                      politeness="polite"
+                      visuallyHidden
+                      active={decryptStage !== 'idle'}
+                      data-testid="share-decrypt-stage-status"
+                    >
+                      {decryptStage === 'decrypting'
+                        ? 'Decrypting file...'
+                        : decryptStage === 'downloading'
+                          ? 'Downloading encrypted file...'
+                          : null}
+                    </LiveStatusRegion>
+
                     {decryptStage !== 'idle' && (
-                      <div className="space-y-1.5" role="status" aria-live="polite">
+                      <div className="space-y-1.5">
                         <div
                           className="flex items-center justify-between text-[11px] font-mono tabular-nums"
                           style={{ color: 'var(--text-secondary)' }}
@@ -1329,27 +1352,32 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                             </span>
                           )}
                         </div>
-                        <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface)' }}>
-                          <div
-                            className="h-full rounded-full transition-all duration-200"
-                            style={{
-                              background: 'var(--success)',
-                              width: decryptStage === 'decrypting' ? '100%' : `${decryptProgress?.percent ?? 15}%`,
-                            }}
-                          />
-                        </div>
+                        <ProgressBar
+                          value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
+                          label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
+                          valueText={
+                            decryptStage === 'decrypting'
+                              ? 'Decrypting file'
+                              : decryptProgress && decryptProgress.percent !== null
+                                ? `Downloading ${decryptProgress.percent}%`
+                                : 'Downloading'
+                          }
+                          trackStyle={{ background: 'var(--surface)' }}
+                          fillStyle={{ background: 'var(--success)' }}
+                          data-testid="share-decrypt-progressbar"
+                        />
                       </div>
                     )}
 
-                    {(decryptError || approvalFeedback) && (
-                      <p
-                        role="alert"
-                        className="text-xs font-medium"
-                        style={{ color: 'var(--status-danger-text)' }}
-                      >
-                        {decryptError || approvalFeedback}
-                      </p>
-                    )}
+                    <LiveStatusRegion
+                      politeness="assertive"
+                      active={Boolean(decryptError || approvalFeedback)}
+                      data-testid="share-decrypt-error"
+                      className="text-xs font-medium"
+                      style={{ color: 'var(--status-danger-text)' }}
+                    >
+                      {decryptError || approvalFeedback}
+                    </LiveStatusRegion>
 
                     <button
                       type="submit"
@@ -1482,15 +1510,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </span>
                   </button>
 
-                  {(downloadError || approvalFeedback) && (
-                    <p
-                      role="alert"
-                      className="text-xs font-medium text-center"
-                      style={{ color: 'var(--status-danger-text)' }}
-                    >
-                      {downloadError || approvalFeedback}
-                    </p>
-                  )}
+                  <LiveStatusRegion
+                    politeness="assertive"
+                    active={Boolean(downloadError || approvalFeedback)}
+                    data-testid="share-download-error"
+                    className="text-xs font-medium text-center"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    {downloadError || approvalFeedback}
+                  </LiveStatusRegion>
 
                   <div
                     role="status"

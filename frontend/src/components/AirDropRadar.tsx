@@ -1,4 +1,4 @@
-import React, { useState, useRef, lazy, Suspense } from 'react';
+import React, { useState, useRef, lazy } from 'react';
 import { FolderUp, Upload, Clock, Lock, Unlock, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
@@ -11,6 +11,7 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface } from './InteractiveSurface';
+import { LazyBoundary } from './LazyBoundary';
 const StagingQueueCard = lazy(() =>
   import('./StagingQueueCard').then((m) => ({ default: m.StagingQueueCard }))
 );
@@ -205,7 +206,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         }}
       >
         {hasStagedItems ? (
-          <Suspense fallback={null}>
+          <LazyBoundary label="Loading staging queue...">
             <StagingQueueCard
               items={stagedItems}
               recipientSummary={recipientSummary}
@@ -227,7 +228,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               onClearAll={() => onClearStagedItems?.()}
               onSend={() => onSendStaged?.()}
             />
-          </Suspense>
+          </LazyBoundary>
         ) : (
         <div className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}>
           <div
