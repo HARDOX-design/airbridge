@@ -1,7 +1,7 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useCallback, useId, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -10,7 +10,7 @@ import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
-import { useTranslation } from '../i18n';
+import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
 import {
   evaluateAdapterPreview,
@@ -22,17 +22,16 @@ import {
   type NetworkAdapterEntry,
   type NetworkRuntimeInfo,
 } from '../utils/networkInterfaceFilter';
+import {
+  createInitialSecurityAuditState,
+  getAuditLogViewState,
+  isAbortError,
+  securityAuditReducer,
+  toggleExpandedAuditId,
+} from '../utils/securityAuditHelpers';
 
 type HostSettingsTabId = 'security' | 'network';
 const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network'];
-
-interface SecurityAuditEvent {
-  id: string;
-  timestamp: string;
-  type: string;
-  ip: string;
-  detail: string;
-}
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
@@ -67,6 +66,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const titleId = useId();
   const [copiedPin, setCopiedPin] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedFingerprint, setCopiedFingerprint] = useState(false);
+  const copiedFingerprintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const auditAbortRef = useRef<AbortController | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [isGeneratingPin, setIsGeneratingPin] = useState(false);
   const [customPin, setCustomPin] = useState(officePin || '');
@@ -74,8 +76,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [defaultFolderInput, setDefaultFolderInput] = useState<string>(serverInfo?.downloadsDir || '~/Downloads/AirBridge');
   const [isSavingDefaultFolder, setIsSavingDefaultFolder] = useState(false);
   const [defaultFolderError, setDefaultFolderError] = useState('');
-  const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
-  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [auditState, dispatchAudit] = useReducer(
+    securityAuditReducer,
+    Boolean(isOpen && serverInfo?.isHost),
+    createInitialSecurityAuditState
+  );
+  const [expandedAuditIds, setExpandedAuditIds] = useState<Set<string>>(() => new Set());
 
   // Host Settings tab state (Security & Room vs Network & Interfaces)
   const [activeHostTab, setActiveHostTab] = useState<HostSettingsTabId>('security');
@@ -132,24 +138,47 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setLocalRequireReceiveReview(requireReceiveReview);
   }
 
+  useEffect(() => {
+    return () => {
+      if (copiedFingerprintTimerRef.current) {
+        clearTimeout(copiedFingerprintTimerRef.current);
+        copiedFingerprintTimerRef.current = null;
+      }
+      auditAbortRef.current?.abort();
+      auditAbortRef.current = null;
+    };
+  }, []);
+
   const fetchAuditEvents = useCallback(async () => {
     if (!isHost) return;
-    setLoadingAudit(true);
+    auditAbortRef.current?.abort();
+    const controller = new AbortController();
+    auditAbortRef.current = controller;
+    dispatchAudit({ type: 'FETCH_START' });
     try {
       const res = await fetch(buildServerUrl('/api/office/security-audit?limit=15'), {
         headers: getAuthHeaders(),
+        signal: controller.signal,
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (Array.isArray(data?.events)) {
-        setAuditEvents(data.events);
+        dispatchAudit({ type: 'FETCH_SUCCESS', events: data.events });
+      } else {
+        dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
       }
-    } catch {
-      // Ignore transient poll failure
+    } catch (err) {
+      if (isAbortError(err)) return;
+      dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
     } finally {
-      setLoadingAudit(false);
+      if (auditAbortRef.current === controller) {
+        auditAbortRef.current = null;
+      }
     }
-  }, [isHost]);
+  }, [isHost, t]);
 
   const maxParticipantsStr = String(roomSettings?.maxParticipants || 0);
   const [prevMaxParticipantsStr, setPrevMaxParticipantsStr] = useState(maxParticipantsStr);
@@ -159,11 +188,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   }
 
   const shouldLoadAudit = isOpen && isHost;
-  const [prevShouldLoadAudit, setPrevShouldLoadAudit] = useState(false);
+  const [prevShouldLoadAudit, setPrevShouldLoadAudit] = useState(shouldLoadAudit);
   if (shouldLoadAudit !== prevShouldLoadAudit) {
     setPrevShouldLoadAudit(shouldLoadAudit);
     if (shouldLoadAudit) {
-      setLoadingAudit(true);
+      dispatchAudit({ type: 'FETCH_START' });
     }
   }
 
@@ -175,23 +204,30 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       headers: getAuthHeaders(),
       signal: controller.signal,
     })
-      .then((res) => (res.ok ? res.json().catch(() => null) : null))
-      .then((data) => {
-        if (!cancelled && Array.isArray(data?.events)) {
-          setAuditEvents(data.events);
+      .then(async (res) => {
+        if (!res.ok) {
+          if (!cancelled) {
+            dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+          }
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (Array.isArray(data?.events)) {
+          dispatchAudit({ type: 'FETCH_SUCCESS', events: data.events });
+        } else {
+          dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
         }
       })
-      .catch(() => {
-        // Ignore transient poll failure
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingAudit(false);
+      .catch((err) => {
+        if (cancelled || isAbortError(err)) return;
+        dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
       });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [shouldLoadAudit]);
+  }, [shouldLoadAudit, t]);
 
   // Fetch persisted network settings & live adapter list for host users when modal opens
   useEffect(() => {
@@ -499,6 +535,25 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setTimeout(() => setCopiedPin(false), 2000);
     }
   };
+
+  const handleCopyFingerprint = async () => {
+    const fingerprint = serverInfo?.tlsFingerprint;
+    if (!fingerprint) return;
+    const ok = await copyToClipboard(fingerprint);
+    if (ok) {
+      setCopiedFingerprint(true);
+      showToast(t('officeSecurity.tlsFingerprintCopied'));
+      if (copiedFingerprintTimerRef.current) {
+        clearTimeout(copiedFingerprintTimerRef.current);
+      }
+      copiedFingerprintTimerRef.current = setTimeout(() => {
+        setCopiedFingerprint(false);
+        copiedFingerprintTimerRef.current = null;
+      }, 2000);
+    }
+  };
+
+  const auditViewState = getAuditLogViewState(auditState);
 
   const handleCopyLink = async () => {
     if (!baseJoinUrl) return;
@@ -1226,11 +1281,26 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {isHost && (
               <div className="mt-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2.5">
                 {serverInfo?.tlsFingerprint && (
-                  <div className="p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] text-[11px]">
-                    <span className="font-semibold text-[#0F1115] dark:text-white block">
-                      {t('officeSecurity.tlsFingerprintLabel')}
-                    </span>
-                    <span dir="ltr" className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] break-all block text-start">
+                  <div className="p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] text-[11px] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0F1115] dark:text-white">
+                        {t('officeSecurity.tlsFingerprintLabel')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyFingerprint()}
+                        aria-label={t('officeSecurity.copyTlsFingerprint')}
+                        className="apple-press inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded-lg bg-white dark:bg-white/[0.08] border border-black/[0.1] dark:border-white/[0.12] hover:bg-black/[0.04] dark:hover:bg-white/[0.14] text-[10px] font-semibold text-[#0F1115] dark:text-white shrink-0 transition-colors cursor-pointer"
+                      >
+                        {copiedFingerprint ? (
+                          <Check className="w-3 h-3 text-[#059669] dark:text-emerald-400" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-[#475569] dark:text-[#CBD5E1]" aria-hidden="true" />
+                        )}
+                        <span>{copiedFingerprint ? t('common.copied') : t('common.copy')}</span>
+                      </button>
+                    </div>
+                    <span dir="ltr" className="font-mono text-[10px] text-[#475569] dark:text-[#94A3B8] break-all block text-start">
                       {serverInfo.tlsFingerprint}
                     </span>
                   </div>
@@ -1244,40 +1314,112 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   <button
                     type="button"
                     onClick={() => void fetchAuditEvents()}
-                    disabled={loadingAudit}
-                    className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline"
+                    disabled={auditState.loading}
+                    className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline disabled:opacity-60 cursor-pointer"
                   >
-                    <RefreshCw className={`w-3 h-3 ${loadingAudit ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3 h-3 ${auditState.loading ? 'animate-spin' : ''}`} />
                     <span>{t('common.refresh')}</span>
                   </button>
                 </div>
 
-                {auditEvents.length === 0 ? (
+                <LiveStatusRegion
+                  politeness="assertive"
+                  active={Boolean(auditState.error)}
+                  data-testid="audit-log-error"
+                >
+                  {auditState.error && (
+                    <div className="flex items-start justify-between gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 text-[11px] text-red-700 dark:text-red-300">
+                      <div className="flex items-start gap-1.5 min-w-0">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span className="leading-snug">{auditState.error}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void fetchAuditEvents()}
+                        disabled={auditState.loading}
+                        className="apple-press shrink-0 px-2.5 py-1 min-h-[24px] rounded-lg bg-red-700 hover:bg-red-800 dark:bg-red-500 dark:hover:bg-red-400 text-white dark:text-zinc-950 text-[10px] font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                      >
+                        {t('common.retry')}
+                      </button>
+                    </div>
+                  )}
+                </LiveStatusRegion>
+
+                {auditViewState === 'loading' ? (
+                  <div
+                    role="status"
+                    aria-label={t('officeSecurity.auditLoading')}
+                    className="space-y-1.5"
+                  >
+                    <span className="sr-only">{t('officeSecurity.auditLoading')}</span>
+                    {[0, 1, 2].map((skeletonIdx) => (
+                      <div
+                        key={skeletonIdx}
+                        aria-hidden="true"
+                        className="px-2.5 py-2 rounded-lg bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] animate-pulse space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="h-2.5 w-28 rounded bg-black/[0.08] dark:bg-white/[0.1]" />
+                          <div className="h-2.5 w-20 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+                        </div>
+                        <div className="h-2 w-4/5 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+                      </div>
+                    ))}
+                  </div>
+                ) : auditViewState === 'empty' ? (
                   <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04]">
                     {t('officeSecurity.noAuditEvents')}
                   </p>
-                ) : (
+                ) : auditViewState === 'list' || auditViewState === 'stale_error' ? (
                   <ScrollableRegion
                     role="region"
                     aria-label={t('officeSecurity.auditLogAriaLabel')}
-                    className="max-h-36 overflow-y-auto space-y-1.5 pe-1"
+                    className="max-h-44 overflow-y-auto space-y-1.5 pe-1"
                   >
-                    {auditEvents.map((ev) => (
-                      <div
-                        key={ev.id}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] text-[10px]"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono font-semibold text-[#0F1115] dark:text-white">{ev.type}</span>
-                          <span className="font-mono text-[#64748B] dark:text-[#94A3B8]">
-                            {ev.ip ? `${ev.ip} · ` : ''}{new Date(ev.timestamp).toLocaleTimeString(locale)}
-                          </span>
+                    {auditState.events.map((ev) => {
+                      const eventLabel = translateSecurityAuditEventType(locale, ev.type);
+                      const hasDetail = Boolean(ev.detail && ev.detail.trim().length > 0);
+                      const isExpanded = expandedAuditIds.has(ev.id);
+                      return (
+                        <div
+                          key={ev.id}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] text-[10px]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              title={ev.type}
+                              className="font-semibold text-[#0F1115] dark:text-white truncate min-w-0"
+                            >
+                              {eventLabel}
+                            </span>
+                            <span className="font-mono text-[#475569] dark:text-[#94A3B8] shrink-0">
+                              {ev.ip ? `${ev.ip} · ` : ''}{new Date(ev.timestamp).toLocaleTimeString(locale)}
+                            </span>
+                          </div>
+                          {hasDetail && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedAuditIds((prev) => toggleExpandedAuditId(prev, ev.id))}
+                              aria-expanded={isExpanded}
+                              aria-label={isExpanded ? t('officeSecurity.collapseEventDetail') : t('officeSecurity.expandEventDetail')}
+                              title={ev.detail}
+                              className="w-full text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <span className={isExpanded ? 'whitespace-pre-wrap break-words min-w-0 flex-1' : 'truncate min-w-0 flex-1'}>
+                                {ev.detail}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+                              )}
+                            </button>
+                          )}
                         </div>
-                        <p className="text-[#475569] dark:text-[#CBD5E1] truncate mt-0.5">{ev.detail}</p>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </ScrollableRegion>
-                )}
+                ) : null}
               </div>
             )}
 

@@ -18,6 +18,8 @@ export {
   selectPlural,
   formatDurationLocalized,
   translatePreflightError,
+  SECURITY_AUDIT_EVENT_KEY_MAP,
+  translateSecurityAuditEventType,
 } from './locale.ts';
 export { CATALOGS } from './catalogs.ts';
 export type {
