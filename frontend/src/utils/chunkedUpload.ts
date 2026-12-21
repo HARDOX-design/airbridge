@@ -243,6 +243,101 @@ function watchUploadActivity(
   return { markActivity: reset, cleanup: clear };
 }
 
+interface SendXhrFormDataParams<T> {
+  endpoint: string;
+  formData: FormData;
+  options?: UploadOptions;
+  onProgress: (loaded: number) => void;
+  parseResponse: (xhr: XMLHttpRequest) => T;
+  httpErrorFallback: string;
+  networkErrorMessage: string;
+  timeoutErrorMessage: string;
+}
+
+async function sendXhrFormData<T>({
+  endpoint,
+  formData,
+  options,
+  onProgress,
+  parseResponse,
+  httpErrorFallback,
+  networkErrorMessage,
+  timeoutErrorMessage,
+}: SendXhrFormDataParams<T>): Promise<T> {
+  const signal = options?.signal;
+  const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
+
+  if (signal?.aborted) throw createAbortError();
+  await options?.throttle?.waitIfThrottled(signal);
+  if (signal?.aborted) throw createAbortError();
+  await socketSemaphore.acquire(signal);
+
+  try {
+    if (signal?.aborted) throw createAbortError();
+    return await new Promise<T>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        activity.cleanup();
+        fn();
+      };
+
+      const onAbort = () => {
+        try { xhr.abort(); } catch {}
+        done(() => reject(createAbortError()));
+      };
+
+      xhr.open('POST', serverUrl(endpoint));
+      const activity = watchUploadActivity(xhr, (err) => done(() => reject(err)), signal);
+
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      xhr.upload.onprogress = (e) => {
+        activity.markActivity();
+        if (e.lengthComputable) {
+          onProgress(e.loaded);
+        }
+      };
+
+      xhr.onload = () => {
+        if (signal?.aborted) {
+          done(() => reject(createAbortError()));
+          return;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          done(() => resolve(parseResponse(xhr)));
+        } else {
+          done(() => reject(uploadError(xhr, httpErrorFallback)));
+        }
+      };
+
+      xhr.onabort = () => done(() => reject(createAbortError()));
+      xhr.onerror = () => done(() => reject(new Error(networkErrorMessage)));
+      xhr.ontimeout = () => done(() => reject(new Error(timeoutErrorMessage)));
+
+      Object.entries(getAuthHeaders()).forEach(([key, val]) => {
+        xhr.setRequestHeader(key, val);
+      });
+      if (options?.preflightToken) {
+        xhr.setRequestHeader('X-Airbridge-Preflight-Token', options.preflightToken);
+      }
+
+      xhr.send(formData);
+    });
+  } finally {
+    socketSemaphore.release();
+  }
+}
+
 export interface UploadE2eeOptions {
   passphrase: string;
   encryptFile?: typeof encryptFileAesGcm;
@@ -601,7 +696,6 @@ function uploadOneChunk(
   expectedSha256?: string | null
 ): Promise<any> {
   const signal = options?.signal;
-  const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
   const start = chunkIndex * chunkSize;
   const end = Math.min(file.size, start + chunkSize);
   const chunkBlob = file.slice(start, end);
@@ -611,92 +705,37 @@ function uploadOneChunk(
 
   const tryOnce = async (): Promise<any> => {
     if (signal?.aborted) throw createAbortError();
-    await options?.throttle?.waitIfThrottled(signal);
-    if (signal?.aborted) throw createAbortError();
-    await socketSemaphore.acquire(signal);
-    try {
-      if (signal?.aborted) throw createAbortError();
-      return await new Promise<any>((resolve, reject) => {
-        const formData = new FormData();
-        formData.append('fileId', fileId);
-        formData.append('chunkIndex', String(chunkIndex));
-        formData.append('totalChunks', String(totalChunks));
-        formData.append('chunkSize', String(chunkSize));
-        formData.append('filename', file.name);
-        formData.append('relativePath', relativePath);
-        formData.append('sender', sender);
-        formData.append('fileSize', String(file.size));
-        if (expectedSha256) {
-          formData.append('expectedSha256', expectedSha256);
-        }
-        appendUploadOptions(formData, options);
-        formData.append('chunk', chunkBlob, file.name);
-
-        const xhr = new XMLHttpRequest();
-        let settled = false;
-        const done = (fn: () => void) => {
-          if (settled) return;
-          settled = true;
-          signal?.removeEventListener('abort', onAbort);
-          activity.cleanup();
-          fn();
-        };
-
-        const onAbort = () => {
-          try { xhr.abort(); } catch {}
-          done(() => reject(createAbortError()));
-        };
-
-        xhr.open('POST', serverUrl('/api/upload-parallel'));
-        const activity = watchUploadActivity(xhr, (err) => done(() => reject(err)), signal);
-
-        if (signal) {
-          if (signal.aborted) {
-            onAbort();
-            return;
-          }
-          signal.addEventListener('abort', onAbort, { once: true });
-        }
-
-        xhr.upload.onprogress = (e) => {
-          activity.markActivity();
-          if (e.lengthComputable) {
-            onChunkProgress(Math.min(chunkBlob.size, e.loaded));
-          }
-        };
-
-        xhr.onload = () => {
-          if (signal?.aborted) {
-            done(() => reject(createAbortError()));
-            return;
-          }
-          if (xhr.status >= 200 && xhr.status < 300) {
-            try {
-              done(() => resolve(JSON.parse(xhr.responseText)));
-            } catch {
-              done(() => resolve({ success: true }));
-            }
-          } else {
-            done(() => reject(uploadError(xhr, 'Chunk upload failed')));
-          }
-        };
-
-        xhr.onabort = () => done(() => reject(createAbortError()));
-        xhr.onerror = () => done(() => reject(new Error('Network error during chunk upload')));
-        xhr.ontimeout = () => done(() => reject(new Error('Chunk upload timed out')));
-
-        Object.entries(getAuthHeaders()).forEach(([key, val]) => {
-          xhr.setRequestHeader(key, val);
-        });
-        if (options?.preflightToken) {
-          xhr.setRequestHeader('X-Airbridge-Preflight-Token', options.preflightToken);
-        }
-
-        xhr.send(formData);
-      });
-    } finally {
-      socketSemaphore.release();
+    const formData = new FormData();
+    formData.append('fileId', fileId);
+    formData.append('chunkIndex', String(chunkIndex));
+    formData.append('totalChunks', String(totalChunks));
+    formData.append('chunkSize', String(chunkSize));
+    formData.append('filename', file.name);
+    formData.append('relativePath', relativePath);
+    formData.append('sender', sender);
+    formData.append('fileSize', String(file.size));
+    if (expectedSha256) {
+      formData.append('expectedSha256', expectedSha256);
     }
+    appendUploadOptions(formData, options);
+    formData.append('chunk', chunkBlob, file.name);
+
+    return sendXhrFormData<any>({
+      endpoint: '/api/upload-parallel',
+      formData,
+      options,
+      onProgress: (loaded) => onChunkProgress(Math.min(chunkBlob.size, loaded)),
+      parseResponse: (xhr) => {
+        try {
+          return JSON.parse(xhr.responseText);
+        } catch {
+          return { success: true };
+        }
+      },
+      httpErrorFallback: 'Chunk upload failed',
+      networkErrorMessage: 'Network error during chunk upload',
+      timeoutErrorMessage: 'Chunk upload timed out',
+    });
   };
 
   const attempt = async (): Promise<any> => {
@@ -975,7 +1014,6 @@ async function uploadSmallBatch(
   options?: UploadOptions
 ): Promise<void> {
   const signal = options?.signal;
-  const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
 
   if (signal?.aborted) throw createAbortError();
   const expectedSha256s = new Array<string>(batch.length);
@@ -1014,84 +1052,26 @@ async function uploadSmallBatch(
     await Promise.all(hashWorkers);
   }
   if (signal?.aborted) throw createAbortError();
-  await options?.throttle?.waitIfThrottled(signal);
-  if (signal?.aborted) throw createAbortError();
-  await socketSemaphore.acquire(signal);
+  const formData = new FormData();
+  const paths = batch.map((item) => item.relativePath);
+  formData.append('paths', JSON.stringify(paths));
+  formData.append('expectedSha256s', JSON.stringify(expectedSha256s));
+  formData.append('sender', sender);
+  appendUploadOptions(formData, options);
+  batch.forEach(({ file, relativePath }) => {
+    formData.append('files', file, relativePath);
+  });
 
-  try {
-    if (signal?.aborted) throw createAbortError();
-    await new Promise<void>((resolve, reject) => {
-      const formData = new FormData();
-      const paths = batch.map((item) => item.relativePath);
-      formData.append('paths', JSON.stringify(paths));
-      formData.append('expectedSha256s', JSON.stringify(expectedSha256s));
-      formData.append('sender', sender);
-      appendUploadOptions(formData, options);
-      batch.forEach(({ file, relativePath }) => {
-        formData.append('files', file, relativePath);
-      });
-
-      const xhr = new XMLHttpRequest();
-      let settled = false;
-      const done = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener('abort', onAbort);
-        activity.cleanup();
-        fn();
-      };
-
-      const onAbort = () => {
-        try { xhr.abort(); } catch {}
-        done(() => reject(createAbortError()));
-      };
-
-      xhr.open('POST', serverUrl('/api/upload'));
-      const activity = watchUploadActivity(xhr, (err) => done(() => reject(err)), signal);
-
-      if (signal) {
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      xhr.upload.onprogress = (e) => {
-        activity.markActivity();
-        if (e.lengthComputable) {
-          onProgress(e.loaded);
-        }
-      };
-
-      xhr.onload = () => {
-        if (signal?.aborted) {
-          done(() => reject(createAbortError()));
-          return;
-        }
-        if (xhr.status >= 200 && xhr.status < 300) {
-          done(() => resolve());
-        } else {
-          done(() => reject(uploadError(xhr, 'Batch upload failed')));
-        }
-      };
-
-      xhr.onabort = () => done(() => reject(createAbortError()));
-      xhr.onerror = () => done(() => reject(new Error('Network error during batch upload')));
-      xhr.ontimeout = () => done(() => reject(new Error('Batch upload timed out')));
-
-      Object.entries(getAuthHeaders()).forEach(([key, val]) => {
-        xhr.setRequestHeader(key, val);
-      });
-      if (options?.preflightToken) {
-        xhr.setRequestHeader('X-Airbridge-Preflight-Token', options.preflightToken);
-      }
-
-      xhr.send(formData);
-    });
-  } finally {
-    socketSemaphore.release();
-  }
+  await sendXhrFormData<void>({
+    endpoint: '/api/upload',
+    formData,
+    options,
+    onProgress,
+    parseResponse: () => undefined,
+    httpErrorFallback: 'Batch upload failed',
+    networkErrorMessage: 'Network error during batch upload',
+    timeoutErrorMessage: 'Batch upload timed out',
+  });
 }
 
 /**
