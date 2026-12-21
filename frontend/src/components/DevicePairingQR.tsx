@@ -5,12 +5,8 @@ import {
   X,
   Battery,
   BatteryCharging,
-  Wifi,
   ShieldCheck,
-  Lock,
-  RefreshCw,
   Download,
-  AlertCircle,
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { 
@@ -22,16 +18,16 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   TICKET_EXPIRING_THRESHOLD_SECONDS,
-  buildPairingBaseUrl,
-  formatNetworkIpOptionLabel,
-  formatPairingQrLabel,
   formatTicketCountdown,
-  resolveActiveIp,
-  resolveDefaultAddressMode,
-  resolvePairingUrl,
-  type PairingAddressMode,
 } from '../utils/pairing';
-import { usePairingTicket } from '../hooks/usePairingTicket';
+import { usePairingState } from '../hooks/usePairingState';
+import {
+  PairingAddressModeToggle,
+  PairingIpSelector,
+  PairingProtocolToggle,
+  PairingQrFrame,
+  PairingTicketRefreshButton,
+} from './PairingControls';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
@@ -58,54 +54,35 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const { t } = useTranslation();
   const titleId = useId();
   const [copied, setCopied] = useState(false);
-  const [selectedIp, setSelectedIp] = useState<string>('');
-  const [protocol, setProtocol] = useState<'https' | 'http'>('http');
-  const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
 
   const isHost = Boolean(serverInfo?.isHost);
   const shouldFetchTicket = isOpen && officeSecurityEnabled && isHost;
   const {
-    joinTicket,
     loadingTicket,
-    status: ticketStatus,
+    ticketStatus,
     remainingSeconds,
-    error: ticketError,
+    ticketError,
     refreshJoinTicket,
-  } = usePairingTicket({
+    selectIp,
+    setProtocol,
+    setAddressMode,
+    hasHttps,
+    useHttps,
+    hasMdns,
+    useMdns,
+    activeIp,
+    fallbackIpPort,
+    hasValidTicket,
+    currentUrl,
+    qrLabel,
+    ticketButtonLabel,
+  } = usePairingState({
+    serverInfo,
     enabled: shouldFetchTicket,
     resetKey: officePin,
   });
 
-  const hasHttps = Boolean(serverInfo?.httpsPort);
-  const useHttps = hasHttps && protocol === 'https';
-  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
-  const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
-  const addressMode: PairingAddressMode = hasMdns
-    ? (addressModeOverride ?? defaultAddressMode)
-    : 'ip';
-  const useMdns = hasMdns && addressMode === 'mdns';
-
-  const activeIp = resolveActiveIp(serverInfo, selectedIp);
-  const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
-  const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
-  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
-  const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
-  const currentUrl = resolvePairingUrl(baseUrl, {
-    requiresTicket: shouldFetchTicket,
-    ticket: hasValidTicket ? joinTicket : '',
-  });
-  const qrLabel = formatPairingQrLabel(currentUrl);
-  const countdownText = formatTicketCountdown(remainingSeconds);
   const autoRefreshSeconds = Math.max(0, remainingSeconds - TICKET_EXPIRING_THRESHOLD_SECONDS);
-
-  const ticketButtonLabel =
-    ticketStatus === 'error'
-      ? t('pairing.ticketRetry')
-      : ticketStatus === 'expired'
-        ? t('pairing.ticketExpired')
-        : hasValidTicket
-          ? t('pairing.expiresIn', { time: countdownText })
-          : t('pairing.ticketRefreshing');
 
   const linkKickerText = !shouldFetchTicket
     ? t('pairing.directBrowserLink')
@@ -167,21 +144,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                     </div>
                   )}
                   {isHost && (
-                    <button
-                      type="button"
-                      onClick={() => void refreshJoinTicket()}
-                      disabled={loadingTicket}
-                      data-testid="pairing-ticket-refresh"
-                      className={`apple-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-medium tabular-nums transition-colors disabled:opacity-60 ${
-                        ticketStatus === 'error'
-                          ? 'bg-rose-500/10 text-ab-statusDanger border-rose-500/25'
-                          : 'bg-[#2563EB]/10 text-ab-accent border-[#2563EB]/25 hover:bg-[#2563EB]/15'
-                      }`}
-                      title={t('pairing.ticketTitle')}
-                    >
-                      <RefreshCw className={`w-3 h-3 ${loadingTicket ? 'animate-spin' : ''}`} aria-hidden="true" />
-                      <span>{ticketButtonLabel}</span>
-                    </button>
+                    <PairingTicketRefreshButton
+                      loading={loadingTicket}
+                      status={ticketStatus}
+                      label={ticketButtonLabel}
+                      onRefresh={refreshJoinTicket}
+                      testId="pairing-ticket-refresh"
+                      variant="modal"
+                    />
                   )}
                 </div>
               )}
@@ -192,70 +162,17 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               <div className="mb-3 flex flex-col items-center gap-2">
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   {hasHttps && (
-                    <div
-                      className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
-                      role="group"
-                      aria-label="Pairing protocol"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setProtocol('https')}
-                        aria-pressed={useHttps}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                          useHttps
-                            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
-                            : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
-                        }`}
-                      >
-                        <Lock className="w-3 h-3" />
-                        <span>HTTPS (PWA)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setProtocol('http')}
-                        aria-pressed={!useHttps}
-                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                          !useHttps
-                            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
-                            : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
-                        }`}
-                      >
-                        HTTP
-                      </button>
-                    </div>
+                    <PairingProtocolToggle
+                      useHttps={useHttps}
+                      onSelectProtocol={setProtocol}
+                    />
                   )}
 
                   {hasMdns && (
-                    <div
-                      className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
-                      role="group"
-                      aria-label="Pairing address mode"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setAddressModeOverride('mdns')}
-                        aria-pressed={useMdns}
-                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                          useMdns
-                            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
-                            : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
-                        }`}
-                      >
-                        .local
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAddressModeOverride('ip')}
-                        aria-pressed={!useMdns}
-                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                          !useMdns
-                            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
-                            : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
-                        }`}
-                      >
-                        IP
-                      </button>
-                    </div>
+                    <PairingAddressModeToggle
+                      useMdns={useMdns}
+                      onSelectAddressMode={setAddressMode}
+                    />
                   )}
                 </div>
 
@@ -272,54 +189,23 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             )}
 
             {/* QR Code Container */}
-            <div
-              className={`flex flex-col items-center justify-center p-3.5 rounded-xl border mx-auto w-fit ${
-                shouldFetchTicket && !hasValidTicket
-                  ? 'bg-[#F8FAFC] dark:bg-[#0E1117] border-[#E2E8F0] dark:border-white/[0.08]'
-                  : 'bg-white border-[#E2E8F0]'
-              }`}
+            <PairingQrFrame
+              variant="modal"
+              isPending={shouldFetchTicket && !hasValidTicket}
+              error={ticketError}
+              onRetry={refreshJoinTicket}
+              errorTestId="pairing-qr-error"
+              loadingTestId="pairing-qr-loading"
             >
-              {shouldFetchTicket && !hasValidTicket ? (
-                ticketError ? (
-                  <div
-                    role="alert"
-                    data-testid="pairing-qr-error"
-                    className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3"
-                  >
-                    <AlertCircle className="w-6 h-6 text-ab-statusDanger shrink-0" aria-hidden="true" />
-                    <p className="text-xs font-medium text-ab-statusDanger leading-snug">
-                      {t('pairing.ticketError')}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void refreshJoinTicket()}
-                      className="bento-btn-secondary px-3 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5"
-                    >
-                      <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                      <span>{t('pairing.ticketRetry')}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div
-                    role="status"
-                    data-testid="pairing-qr-loading"
-                    className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3"
-                  >
-                    <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
-                    <span className="text-xs text-ab-textSecondary">{t('pairing.ticketLoading')}</span>
-                  </div>
-                )
-              ) : (
-                <QRCodeSVG
-                  value={currentUrl}
-                  size={180}
-                  level="H"
-                  marginSize={4}
-                  title={qrLabel}
-                  aria-label={qrLabel}
-                />
-              )}
-            </div>
+              <QRCodeSVG
+                value={currentUrl}
+                size={180}
+                level="H"
+                marginSize={4}
+                title={qrLabel}
+                aria-label={qrLabel}
+              />
+            </PairingQrFrame>
 
             {/* Direct Link & Copy */}
             <div className="mt-4 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2">
@@ -391,25 +277,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             )}
 
             {/* Wi-Fi IP Dropdown if multiple */}
-            {serverInfo && serverInfo.allIps.length > 1 && (
-              <div className="mt-3 flex items-center gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                <Wifi className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="shrink-0">{t('pairing.networkIpShort')}</span>
-                <select
-                  value={activeIp}
-                  onChange={(e) => {
-                    setSelectedIp(e.target.value);
-                    setAddressModeOverride('ip');
-                  }}
-                  className="bento-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
-                >
-                  {serverInfo.allIps.map((ip) => (
-                    <option key={ip.address} value={ip.address}>
-                      {formatNetworkIpOptionLabel(ip)}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            {serverInfo && (
+              <PairingIpSelector
+                allIps={serverInfo.allIps}
+                activeIp={activeIp}
+                onSelectIp={selectIp}
+                variant="modal"
+              />
             )}
 
             {/* Connected Devices List */}
