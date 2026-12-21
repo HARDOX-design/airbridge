@@ -4,6 +4,30 @@ import { serverOrigin, serverUrl } from './serverUrl.ts';
 export type PairingProtocol = 'http' | 'https';
 export type PairingAddressMode = 'mdns' | 'ip';
 
+export const DEFAULT_JOIN_TICKET_TTL_MS = 5 * 60 * 1000;
+export const TICKET_AUTO_REFRESH_LEAD_MS = 30 * 1000;
+export const TICKET_EXPIRING_THRESHOLD_SECONDS = 30;
+
+export type PairingTicketStatus = 'idle' | 'loading' | 'ready' | 'expiring' | 'expired' | 'error';
+
+export interface MintJoinTicketSuccess {
+  ok: true;
+  ticket: string;
+  expiresInMs: number;
+  expiresAt: number;
+}
+
+export interface MintJoinTicketFailure {
+  ok: false;
+  ticket: '';
+  expiresInMs: 0;
+  expiresAt: null;
+  error: string;
+  aborted?: boolean;
+}
+
+export type MintJoinTicketResult = MintJoinTicketSuccess | MintJoinTicketFailure;
+
 export interface PairingNetworkIp {
   interface: string;
   address: string;
@@ -31,19 +55,137 @@ export function resolveDefaultAddressMode(
   return serverInfo?.mdnsActive && serverInfo?.localHostname ? 'mdns' : 'ip';
 }
 
-export async function mintJoinTicket(signal?: AbortSignal): Promise<string> {
+export async function mintJoinTicket(
+  signal?: AbortSignal,
+  now: number = Date.now()
+): Promise<MintJoinTicketResult> {
   try {
     const res = await fetch(serverUrl('/api/office/join-ticket'), {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       ...(signal ? { signal } : {}),
     });
-    if (!res.ok) return '';
     const data = await res.json().catch(() => null);
-    return typeof data?.ticket === 'string' ? data.ticket : '';
-  } catch {
-    return '';
+    if (!res.ok) {
+      const serverError =
+        typeof data?.error === 'string' && data.error.trim().length > 0
+          ? data.error.trim()
+          : `HTTP ${res.status}`;
+      return {
+        ok: false,
+        ticket: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: serverError,
+      };
+    }
+    if (typeof data?.ticket !== 'string' || data.ticket.trim().length === 0) {
+      return {
+        ok: false,
+        ticket: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Invalid join ticket response',
+      };
+    }
+    const expiresInMs =
+      typeof data.expiresInMs === 'number' &&
+      Number.isFinite(data.expiresInMs) &&
+      data.expiresInMs > 0
+        ? data.expiresInMs
+        : DEFAULT_JOIN_TICKET_TTL_MS;
+    const timestamp = Number.isFinite(now) ? now : Date.now();
+    return {
+      ok: true,
+      ticket: data.ticket,
+      expiresInMs,
+      expiresAt: timestamp + expiresInMs,
+    };
+  } catch (err) {
+    const isAbort =
+      Boolean(signal?.aborted) ||
+      (err instanceof Error && err.name === 'AbortError');
+    return {
+      ok: false,
+      ticket: '',
+      expiresInMs: 0,
+      expiresAt: null,
+      error: isAbort
+        ? 'Request aborted'
+        : err instanceof Error && err.message
+          ? err.message
+          : 'Network error',
+      ...(isAbort ? { aborted: true } : {}),
+    };
   }
+}
+
+export function computeRemainingSeconds(
+  expiresAt: number | null,
+  now: number = Date.now()
+): number {
+  if (expiresAt === null || !Number.isFinite(expiresAt)) return 0;
+  const remainingMs = expiresAt - now;
+  if (remainingMs <= 0) return 0;
+  return Math.ceil(remainingMs / 1000);
+}
+
+export function computeAutoRefreshDelayMs(
+  expiresAt: number | null,
+  now: number = Date.now(),
+  leadMs: number = TICKET_AUTO_REFRESH_LEAD_MS,
+  ttlMs?: number
+): number | null {
+  if (expiresAt === null || !Number.isFinite(expiresAt)) return null;
+  const effectiveLeadMs =
+    typeof ttlMs === 'number' && Number.isFinite(ttlMs) && ttlMs > 0 && ttlMs <= leadMs
+      ? Math.floor(ttlMs / 2)
+      : leadMs;
+  return Math.max(0, expiresAt - effectiveLeadMs - now);
+}
+
+export function derivePairingTicketStatus(params: {
+  enabled: boolean;
+  loading: boolean;
+  ticket: string;
+  expiresAt: number | null;
+  remainingSeconds: number;
+  error: string | null;
+}): PairingTicketStatus {
+  const { enabled, loading, ticket, expiresAt, remainingSeconds, error } = params;
+  if (!enabled) return 'idle';
+  if (error) return 'error';
+  if (!ticket || expiresAt === null) {
+    return loading ? 'loading' : 'expired';
+  }
+  if (remainingSeconds <= 0) return 'expired';
+  if (remainingSeconds <= TICKET_EXPIRING_THRESHOLD_SECONDS) return 'expiring';
+  return 'ready';
+}
+
+export function formatTicketCountdown(remainingSeconds: number): string {
+  const clamped = Number.isFinite(remainingSeconds)
+    ? Math.max(0, Math.floor(remainingSeconds))
+    : 0;
+  const minutes = Math.floor(clamped / 60);
+  const seconds = clamped % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function resolvePairingUrl(
+  baseUrl: string,
+  options: {
+    requiresTicket: boolean;
+    ticket?: string | null;
+  }
+): string {
+  if (!baseUrl) return '';
+  if (options.requiresTicket) {
+    const cleanTicket = typeof options.ticket === 'string' ? options.ticket.trim() : '';
+    if (!cleanTicket) return '';
+    return appendJoinTicket(baseUrl, cleanTicket);
+  }
+  return appendJoinTicket(baseUrl, options.ticket);
 }
 
 export function resolveActiveIp(

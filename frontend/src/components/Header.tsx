@@ -51,10 +51,11 @@ export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreference
 import { copyToClipboard } from '../utils/clipboard';
 import { usePairingTicket } from '../hooks/usePairingTicket';
 import {
-  appendJoinTicket,
   buildPairingBaseUrl,
   formatPairingQrLabel,
+  formatTicketCountdown,
   resolveDefaultAddressMode,
+  resolvePairingUrl,
   type PairingAddressMode,
 } from '../utils/pairing';
 import { formatSecondsCompact } from '../utils/formatDuration';
@@ -179,8 +180,15 @@ export const Header: React.FC<HeaderProps> = ({
   const isDark = theme === 'dark';
   const isHost = Boolean(serverInfo?.isHost);
 
-  const shouldFetchIslandTicket = showIslandQr && officeSecurityEnabled && isHost;
-  const { joinTicket: islandTicket } = usePairingTicket({
+  const shouldFetchIslandTicket = isExpanded && showIslandQr && officeSecurityEnabled && isHost;
+  const {
+    joinTicket: islandTicket,
+    loadingTicket: loadingIslandTicket,
+    status: islandTicketStatus,
+    remainingSeconds: islandTicketRemainingSeconds,
+    error: islandTicketError,
+    refreshJoinTicket: refreshIslandTicket,
+  } = usePairingTicket({
     enabled: shouldFetchIslandTicket,
     resetKey: officePin,
   });
@@ -210,8 +218,22 @@ export const Header: React.FC<HeaderProps> = ({
     protocol: pairingProtocol,
     addressMode: pairingAddressMode,
   });
-  const pairingUrl = appendJoinTicket(rawPairingUrl, shouldFetchIslandTicket ? islandTicket : '');
+  const hasValidIslandTicket =
+    Boolean(islandTicket) && islandTicketStatus !== 'expired' && !islandTicketError;
+  const pairingUrl = resolvePairingUrl(rawPairingUrl, {
+    requiresTicket: shouldFetchIslandTicket,
+    ticket: hasValidIslandTicket ? islandTicket : '',
+  });
   const quickQrLabel = formatPairingQrLabel(pairingUrl);
+  const islandTicketCountdown = formatTicketCountdown(islandTicketRemainingSeconds);
+  const islandTicketLabel =
+    islandTicketStatus === 'error'
+      ? t('pairing.ticketRetry')
+      : islandTicketStatus === 'expired'
+        ? t('pairing.ticketExpired')
+        : hasValidIslandTicket
+          ? t('pairing.expiresIn', { time: islandTicketCountdown })
+          : t('pairing.ticketRefreshing');
 
   useEffect(() => {
     if (!isExpanded) return;
@@ -922,16 +944,50 @@ export const Header: React.FC<HeaderProps> = ({
                               className="overflow-hidden"
                             >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
-                                <Suspense
-                                  fallback={
+                                {shouldFetchIslandTicket && !hasValidIslandTicket ? (
+                                  islandTicketError ? (
                                     <div
-                                      className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                  }
-                                >
-                                  <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
-                                </Suspense>
+                                      role="alert"
+                                      data-testid="quick-qr-error"
+                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
+                                    >
+                                      <AlertCircle className="w-4 h-4 text-ab-statusDanger shrink-0" aria-hidden="true" />
+                                      <span className="text-[10px] font-medium text-ab-statusDanger leading-tight">
+                                        {t('pairing.ticketError')}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => void refreshIslandTicket()}
+                                        className={`apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${islandPillActive}`}
+                                      >
+                                        <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
+                                        <span>{t('pairing.ticketRetry')}</span>
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div
+                                      role="status"
+                                      data-testid="quick-qr-loading"
+                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
+                                    >
+                                      <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
+                                      <span className={`text-[10px] leading-tight ${islandMuted}`}>
+                                        {t('pairing.ticketRefreshing')}
+                                      </span>
+                                    </div>
+                                  )
+                                ) : (
+                                  <Suspense
+                                    fallback={
+                                      <div
+                                        className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                    }
+                                  >
+                                    <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
+                                  </Suspense>
+                                )}
                                 <div className="space-y-1.5 text-center sm:text-start min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
                                     <p className="text-xs font-semibold">{t('header.scanToJoinRoom')}</p>
@@ -997,7 +1053,17 @@ export const Header: React.FC<HeaderProps> = ({
                                       </div>
                                     )}
                                   </div>
-                                  <p className="text-[11px] font-mono text-ab-statusInfo truncate">{pairingUrl}</p>
+                                  {shouldFetchIslandTicket && !hasValidIslandTicket ? (
+                                    <p
+                                      className={`text-[11px] truncate ${
+                                        islandTicketError ? 'text-ab-statusDanger font-medium' : islandMuted
+                                      }`}
+                                    >
+                                      {islandTicketError ? t('pairing.ticketErrorHint') : t('pairing.ticketLoading')}
+                                    </p>
+                                  ) : (
+                                    <p className="text-[11px] font-mono text-ab-statusInfo truncate">{pairingUrl}</p>
+                                  )}
                                   {hasHttps && (
                                     <p className={`text-[10px] leading-snug ${islandMuted}`}>
                                       {useHttps
@@ -1005,14 +1071,34 @@ export const Header: React.FC<HeaderProps> = ({
                                         : 'Fastest direct LAN speed & native Downloads. Switch to HTTPS for PWA.'}
                                     </p>
                                   )}
-                                  <button
-                                    type="button"
-                                    onClick={handleCopyPairingUrl}
-                                    className={`ab-focus-inset apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] ${islandSoftBg} ${islandHoverBg}`}
-                                  >
-                                    {copiedUrl ? <Check className="w-3 h-3 text-ab-statusSuccess" /> : <Copy className="w-3 h-3" />}
-                                    <span>{copiedUrl ? t('common.copied') : t('common.copyLink')}</span>
-                                  </button>
+                                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={handleCopyPairingUrl}
+                                      disabled={!pairingUrl}
+                                      className={`ab-focus-inset apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] disabled:opacity-40 disabled:pointer-events-none ${islandSoftBg} ${islandHoverBg}`}
+                                    >
+                                      {copiedUrl ? <Check className="w-3 h-3 text-ab-statusSuccess" /> : <Copy className="w-3 h-3" />}
+                                      <span>{copiedUrl ? t('common.copied') : t('common.copyLink')}</span>
+                                    </button>
+                                    {shouldFetchIslandTicket && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void refreshIslandTicket()}
+                                        disabled={loadingIslandTicket}
+                                        data-testid="quick-qr-ticket-refresh"
+                                        className={`ab-focus-inset apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums border transition-colors disabled:opacity-60 ${
+                                          islandTicketStatus === 'error'
+                                            ? 'bg-rose-500/10 text-ab-statusDanger border-rose-500/25'
+                                            : 'bg-[#2563EB]/10 text-ab-accent border-[#2563EB]/25 hover:bg-[#2563EB]/15'
+                                        }`}
+                                        title={t('pairing.ticketTitle')}
+                                      >
+                                        <RefreshCw className={`w-3 h-3 ${loadingIslandTicket ? 'animate-spin' : ''}`} aria-hidden="true" />
+                                        <span>{islandTicketLabel}</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             </motion.div>

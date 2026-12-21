@@ -1,16 +1,17 @@
 import React, { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { ArrowRight, Check, Copy, RefreshCw, Wifi } from 'lucide-react';
+import { AlertCircle, ArrowRight, Check, Copy, RefreshCw, Wifi } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import { usePairingTicket } from '../hooks/usePairingTicket';
 import { copyToClipboard } from '../utils/clipboard';
 import {
-  appendJoinTicket,
   buildPairingBaseUrl,
   formatNetworkIpOptionLabel,
   formatPairingQrLabel,
+  formatTicketCountdown,
   resolveActiveIp,
   resolveDefaultAddressMode,
+  resolvePairingUrl,
   type PairingAddressMode,
 } from '../utils/pairing';
 import { useTranslation } from '../i18n';
@@ -37,7 +38,14 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
   const isHost = Boolean(serverInfo?.isHost);
   const shouldFetchTicket = officeSecurityEnabled && isHost;
-  const { joinTicket, loadingTicket, refreshJoinTicket } = usePairingTicket({
+  const {
+    joinTicket,
+    loadingTicket,
+    status: ticketStatus,
+    remainingSeconds,
+    error: ticketError,
+    refreshJoinTicket,
+  } = usePairingTicket({
     enabled: shouldFetchTicket,
     resetKey: officePin,
   });
@@ -52,9 +60,22 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   const activeIp = resolveActiveIp(serverInfo, selectedIp);
   const fallbackIpPort = activeIp && serverInfo?.port ? `${activeIp}:${serverInfo.port}` : '';
   const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, addressMode });
-  const activeJoinTicket = shouldFetchTicket ? joinTicket : '';
-  const currentUrl = appendJoinTicket(baseUrl, activeJoinTicket);
+  const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
+  const currentUrl = resolvePairingUrl(baseUrl, {
+    requiresTicket: shouldFetchTicket,
+    ticket: hasValidTicket ? joinTicket : '',
+  });
   const qrLabel = formatPairingQrLabel(currentUrl);
+  const countdownText = formatTicketCountdown(remainingSeconds);
+
+  const ticketButtonLabel =
+    ticketStatus === 'error'
+      ? t('pairing.ticketRetry')
+      : ticketStatus === 'expired'
+        ? t('pairing.ticketExpired')
+        : hasValidTicket
+          ? t('pairing.expiresIn', { time: countdownText })
+          : t('pairing.ticketRefreshing');
 
   const handleCopy = async () => {
     if (!currentUrl) return;
@@ -76,37 +97,77 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-center">
         {/* Left Column: QR Code, PIN Badge, LAN URL & IP Selector */}
         <div className="md:col-span-5 flex flex-col items-center justify-center gap-3">
-          <div className="p-3 bg-white rounded-xl border border-[#E2E8F0] shadow-sm">
-            <QRCodeSVG
-              value={currentUrl || 'http://localhost:5050'}
-              size={160}
-              level="H"
-              marginSize={2}
-              title={qrLabel}
-              aria-label={qrLabel}
-            />
+          <div
+            className={`p-3 rounded-xl border shadow-sm ${
+              shouldFetchTicket && !hasValidTicket
+                ? 'bg-[#F8FAFC] dark:bg-[#0E1117] border-[#E2E8F0] dark:border-white/[0.08]'
+                : 'bg-white border-[#E2E8F0]'
+            }`}
+          >
+            {shouldFetchTicket && !hasValidTicket ? (
+              ticketError ? (
+                <div
+                  role="alert"
+                  data-testid="first-run-qr-error"
+                  className="w-[160px] h-[160px] flex flex-col items-center justify-center text-center gap-2 px-2"
+                >
+                  <AlertCircle className="w-5 h-5 text-ab-statusDanger shrink-0" aria-hidden="true" />
+                  <p className="text-[11px] font-medium text-ab-statusDanger leading-snug">
+                    {t('pairing.ticketError')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void refreshJoinTicket()}
+                    className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <span>{t('pairing.ticketRetry')}</span>
+                  </button>
+                </div>
+              ) : (
+                <div
+                  role="status"
+                  data-testid="first-run-qr-loading"
+                  className="w-[160px] h-[160px] flex flex-col items-center justify-center text-center gap-2 px-2"
+                >
+                  <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
+                  <span className="text-[11px] text-ab-textSecondary">{t('pairing.ticketLoading')}</span>
+                </div>
+              )
+            ) : (
+              <QRCodeSVG
+                value={currentUrl || 'http://localhost:5050'}
+                size={160}
+                level="H"
+                marginSize={2}
+                title={qrLabel}
+                aria-label={qrLabel}
+              />
+            )}
           </div>
 
-          {officeSecurityEnabled && officePin && (
+          {officeSecurityEnabled && (officePin || isHost) && (
             <div className="flex flex-wrap items-center justify-center gap-1.5">
-              <span className="inline-flex items-center px-2.5 py-1 rounded-full ab-badge-success text-xs font-mono font-semibold tabular-nums">
-                {t('pairing.roomPin', { pin: officePin })}
-              </span>
+              {officePin && (
+                <span className="inline-flex items-center px-2.5 py-1 rounded-full ab-badge-success text-xs font-mono font-semibold tabular-nums">
+                  {t('pairing.roomPin', { pin: officePin })}
+                </span>
+              )}
               {isHost && (
                 <button
                   type="button"
                   onClick={() => void refreshJoinTicket()}
                   disabled={loadingTicket}
-                  className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors"
-                  style={{
-                    background: 'var(--surface-alt)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-secondary)',
-                  }}
+                  data-testid="first-run-ticket-refresh"
+                  className={`apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border tabular-nums transition-colors disabled:opacity-60 ${
+                    ticketStatus === 'error'
+                      ? 'bg-rose-500/10 text-ab-statusDanger border-rose-500/25'
+                      : 'bg-[#2563EB]/10 text-ab-accent border-[#2563EB]/25 hover:bg-[#2563EB]/15'
+                  }`}
                   title={t('pairing.ticketTitle')}
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingTicket ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>{activeJoinTicket ? t('pairing.ticket5m') : t('pairing.newTicket')}</span>
+                  <span>{ticketButtonLabel}</span>
                 </button>
               )}
             </div>
@@ -151,11 +212,19 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               style={{
                 background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',
-                color: 'var(--text-primary)',
+                color: shouldFetchTicket && !hasValidTicket && ticketError
+                  ? 'var(--status-danger-text)'
+                  : shouldFetchTicket && !hasValidTicket
+                    ? 'var(--text-secondary)'
+                    : 'var(--text-primary)',
               }}
-              title={currentUrl}
+              title={currentUrl || undefined}
             >
-              {baseUrl || t('pairing.detectingAddress')}
+              {shouldFetchTicket && !hasValidTicket
+                ? ticketError
+                  ? t('pairing.ticketError')
+                  : t('pairing.ticketLoading')
+                : baseUrl || t('pairing.detectingAddress')}
             </div>
 
             {useMdns && fallbackIpPort && (
