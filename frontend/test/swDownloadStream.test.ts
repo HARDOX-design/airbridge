@@ -69,6 +69,7 @@ describe('Service Worker parallel range download streaming', () => {
     maxTouchPoints?: number;
     startDelayMs?: number;
     cancelDelayMs?: number;
+    manualCancel?: boolean;
   } = {}) {
     const receivedChunks: Uint8Array[] = [];
     let clickedHref = '';
@@ -135,7 +136,9 @@ describe('Service Worker parallel range download streaming', () => {
         appendChild(el: { src?: string }) {
           if (el.src && el.src.startsWith('/sw-download/')) {
             clickedHref = el.src;
-            if (options.cancelDelayMs !== undefined) {
+            if (options.manualCancel) {
+              // Caller triggers cancel explicitly once range fetches are in-flight.
+            } else if (options.cancelDelayMs !== undefined) {
               setTimeout(() => {
                 swPort?.postMessage({ type: 'cancel' });
                 swPort?.close();
@@ -158,6 +161,10 @@ describe('Service Worker parallel range download streaming', () => {
       getClickedHref: () => clickedHref,
       isSwEnded: () => swEnded,
       getSwPort: () => swPort,
+      triggerCancel: () => {
+        swPort?.postMessage({ type: 'cancel' });
+        swPort?.close();
+      },
       closePort: () => {
         try {
           if (swPort) {
@@ -386,7 +393,8 @@ describe('Service Worker parallel range download streaming', () => {
   it('aborts in-flight range fetches immediately when the OS Downloads manager cancels the SW stream', async () => {
     const TOTAL_SIZE = 72 * 1024 * 1024;
     let abortedFetchCount = 0;
-    setupSwStreamEnv({ cancelDelayMs: 25 });
+    let cancelTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+    const env = setupSwStreamEnv({ manualCancel: true });
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -400,15 +408,27 @@ describe('Service Worker parallel range download streaming', () => {
           err.name = 'AbortError';
           reject(err);
         };
+        if (init?.signal?.aborted) {
+          onAbort();
+          return;
+        }
         init?.signal?.addEventListener('abort', onAbort, { once: true });
+        if (!cancelTimer) {
+          cancelTimer = globalThis.setTimeout(() => env.triggerCancel(), 5);
+        }
       });
     }) as typeof fetch;
 
-    const result = await downloadMod.downloadFileSafely('/api/files/huge.mp4', 'huge.mp4', TOTAL_SIZE);
+    try {
+      const result = await downloadMod.downloadFileSafely('/api/files/huge.mp4', 'huge.mp4', TOTAL_SIZE);
 
-    assert.equal(result.ok, false);
-    assert.equal(result.status, 'cancelled');
-    assert.ok(abortedFetchCount >= 1, 'Expected active range fetches to abort on SW stream cancel');
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'cancelled');
+      assert.ok(abortedFetchCount >= 1, 'Expected active range fetches to abort on SW stream cancel');
+    } finally {
+      if (cancelTimer) clearTimeout(cancelTimer);
+      env.closePort();
+    }
   });
 
   it('releases pending beforeRangeFetch waiters cleanly when aborted via external AbortSignal', async () => {
@@ -417,6 +437,18 @@ describe('Service Worker parallel range download streaming', () => {
     const env = setupSwStreamEnv();
     const abortController = new AbortController();
     let stalledSlice0Aborted = false;
+    let slice0Started = false;
+    let completedOtherSlices = 0;
+    let abortTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+    let abortTriggeredAt = 0;
+
+    const maybeScheduleAbort = () => {
+      if (abortTimer || !slice0Started || completedOtherSlices < 7) return;
+      abortTimer = globalThis.setTimeout(() => {
+        abortTriggeredAt = performance.now();
+        abortController.abort();
+      }, 10);
+    };
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -436,7 +468,13 @@ describe('Service Worker parallel range download streaming', () => {
             err.name = 'AbortError';
             reject(err);
           };
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
           init?.signal?.addEventListener('abort', onAbort, { once: true });
+          slice0Started = true;
+          maybeScheduleAbort();
         });
       }
       // Slices 1..7 complete quickly so workers advance to slices 8 & 9 and block in beforeRangeFetch
@@ -450,12 +488,14 @@ describe('Service Worker parallel range download streaming', () => {
         status: 206,
         headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
         body: null,
-        arrayBuffer: async () => buf.buffer,
+        arrayBuffer: async () => {
+          completedOtherSlices++;
+          maybeScheduleAbort();
+          return buf.buffer;
+        },
       } as unknown as Response;
     }) as typeof fetch;
 
-    const abortTimer = setTimeout(() => abortController.abort(), 35);
-    const startedAt = performance.now();
     try {
       const result = await downloadMod.downloadFileSafely(
         '/api/files/abort-waiters.mp4',
@@ -465,14 +505,15 @@ describe('Service Worker parallel range download streaming', () => {
         undefined,
         { signal: abortController.signal }
       );
-      const elapsedMs = performance.now() - startedAt;
+      const elapsedMs = abortTriggeredAt > 0 ? performance.now() - abortTriggeredAt : 0;
 
       assert.equal(result.ok, false);
       assert.equal(result.status, 'cancelled');
       assert.equal(stalledSlice0Aborted, true);
+      assert.ok(abortTriggeredAt > 0, 'Expected abort to trigger after slice 0 started and slices 1..7 completed');
       assert.ok(elapsedMs < 500, `Expected abort to release pending waiters promptly, took ${elapsedMs.toFixed(1)}ms`);
     } finally {
-      clearTimeout(abortTimer);
+      if (abortTimer) clearTimeout(abortTimer);
       env.closePort();
     }
   });
