@@ -183,6 +183,162 @@ describe('mDNS responder lifecycle', () => {
     assert.equal(errorResponder.isActive(), false);
     assert.equal(created[0].destroyed, true);
   });
+
+  it('skips getNetworkIps on unrelated, unsupported, empty, and malformed queries', async () => {
+    const { factory, created } = createMockMdnsFactory();
+    let ipScanCount = 0;
+
+    const responder = createMdnsResponder({
+      hostname: 'Studio-Mac.local',
+      getDisplayName: () => 'Studio Mac',
+      getNetworkIps: () => {
+        ipScanCount += 1;
+        return { primaryIp: '192.168.1.42', allIps: [{ address: '192.168.1.42' }] };
+      },
+      getHttpPort: () => 5050,
+      getHttpsPort: () => 5443,
+      pollIntervalMs: 0,
+      createMdns: factory,
+    });
+
+    responder.start();
+    const mock = created[0];
+    mock.emit('ready');
+    ipScanCount = 0;
+    mock.responses.length = 0;
+
+    // Empty and non-array questions
+    mock.emit('query', null);
+    mock.emit('query', {});
+    mock.emit('query', { questions: [] });
+
+    // Unrelated service and host names
+    mock.emit('query', { questions: [{ name: '_googlecast._tcp.local', type: 'PTR' }] });
+    mock.emit('query', { questions: [{ name: 'other-host.local', type: 'A' }] });
+
+    // Unsupported record types for our own names
+    mock.emit('query', { questions: [{ name: 'studio-mac.local', type: 'AAAA' }] });
+    mock.emit('query', { questions: [{ name: SERVICE_TYPE, type: 'A' }] });
+    mock.emit('query', { questions: [{ name: DNS_SD_ENUM_NAME, type: 'TXT' }] });
+    mock.emit('query', { questions: [{ name: `Studio Mac.${SERVICE_TYPE}`, type: 'A' }] });
+
+    // Malformed question entries
+    mock.emit('query', {
+      questions: [
+        null,
+        undefined,
+        'not-an-object',
+        { name: 123, type: 'A' },
+        { name: null, type: 'PTR' },
+        { name: 'studio-mac.local', type: 42 },
+        { name: 'studio-mac.local', type: {} },
+      ],
+    });
+
+    assert.equal(ipScanCount, 0);
+    assert.equal(mock.responses.length, 0);
+
+    await responder.stop();
+  });
+
+  it('resolves live IP/port updates, reuses cached records when unchanged, handles uppercase trailing dots, and deduplicates multi-question packets', async () => {
+    const { factory, created } = createMockMdnsFactory();
+    let activeIp = '192.168.1.42';
+    let httpPort = 5050;
+    let httpsPort = 5443;
+    let ipScanCount = 0;
+
+    const responder = createMdnsResponder({
+      hostname: 'Studio-Mac.local',
+      getDisplayName: () => 'Studio Mac',
+      getNetworkIps: () => {
+        ipScanCount += 1;
+        return { primaryIp: activeIp, allIps: activeIp ? [{ address: activeIp }] : [] };
+      },
+      getHttpPort: () => httpPort,
+      getHttpsPort: () => httpsPort,
+      pollIntervalMs: 0,
+      createMdns: factory,
+    });
+
+    responder.start();
+    const mock = created[0];
+    mock.emit('ready');
+    ipScanCount = 0;
+    mock.responses.length = 0;
+
+    // Uppercase name with trailing dot and omitted type (defaults to ANY)
+    mock.emit('query', { questions: [{ name: 'STUDIO-MAC.LOCAL.' }] });
+    assert.equal(ipScanCount, 1);
+    assert.equal(mock.responses.length, 1);
+    const firstARecord = mock.responses[0].packet.answers[0];
+    assert.equal(firstARecord.type, 'A');
+    assert.equal(firstARecord.data, '192.168.1.42');
+
+    // Second identical query reuses cached record object when IP and ports are unchanged
+    mock.emit('query', { questions: [{ name: 'studio-mac.local', type: 'A' }] });
+    assert.equal(ipScanCount, 2);
+    assert.equal(mock.responses.length, 2);
+    assert.strictEqual(mock.responses[1].packet.answers[0], firstARecord);
+
+    // Multi-question packet with duplicates deduplicates answers and additionals
+    mock.emit('query', {
+      questions: [
+        { name: `${SERVICE_TYPE.toUpperCase()}.`, type: 'PTR' },
+        { name: SERVICE_TYPE, type: 'PTR' },
+        { name: `STUDIO MAC.${SERVICE_TYPE.toUpperCase()}.`, type: 'ANY' },
+        { name: `Studio Mac.${SERVICE_TYPE}`, type: 'TXT' },
+      ],
+    });
+    assert.equal(ipScanCount, 3);
+    assert.equal(mock.responses.length, 3);
+    const multiPacket = mock.responses[2].packet;
+    assert.deepEqual(
+      multiPacket.answers.map((r) => `${r.name}|${r.type}`),
+      [
+        `${SERVICE_TYPE}|PTR`,
+        `Studio Mac.${SERVICE_TYPE}|SRV`,
+        `Studio Mac.${SERVICE_TYPE}|TXT`,
+      ]
+    );
+    assert.deepEqual(
+      multiPacket.additionals.map((r) => `${r.name}|${r.type}`),
+      [
+        `Studio Mac.${SERVICE_TYPE}|SRV`,
+        `Studio Mac.${SERVICE_TYPE}|TXT`,
+        'studio-mac.local|A',
+      ]
+    );
+
+    // Live IP and HTTPS port change without calling refresh() rebuilds records
+    activeIp = '192.168.1.99';
+    httpsPort = 6443;
+    mock.emit('query', {
+      questions: [
+        { name: 'studio-mac.local', type: 'A' },
+        { name: `Studio Mac.${SERVICE_TYPE}`, type: 'TXT' },
+      ],
+    });
+    assert.equal(ipScanCount, 4);
+    assert.equal(mock.responses.length, 4);
+    const updatedPacket = mock.responses[3].packet;
+    const updatedA = updatedPacket.answers.find((r) => r.type === 'A');
+    const updatedTxt = updatedPacket.answers.find((r) => r.type === 'TXT');
+    assert.notStrictEqual(updatedA, firstARecord);
+    assert.equal(updatedA.data, '192.168.1.99');
+    assert.deepEqual(
+      updatedTxt.data.map((buf) => buf.toString('utf8')),
+      ['path=/', 'http=5050', 'https=6443']
+    );
+
+    // Skips responding when resolveCurrentTarget() returns no valid primaryIp
+    activeIp = '';
+    mock.emit('query', { questions: [{ name: 'studio-mac.local', type: 'A' }] });
+    assert.equal(ipScanCount, 5);
+    assert.equal(mock.responses.length, 4);
+
+    await responder.stop();
+  });
 });
 
 describe('TLS certificate .local SANs', () => {
