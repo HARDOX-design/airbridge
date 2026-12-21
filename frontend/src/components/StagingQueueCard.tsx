@@ -12,8 +12,6 @@ import {
   Folder,
   ChevronRight,
   ChevronDown,
-  Lock,
-  Unlock,
   AlertTriangle,
 } from 'lucide-react';
 import { formatByteCount } from '../utils/formatDuration';
@@ -21,6 +19,7 @@ import { isWebCryptoAvailable } from '../utils/e2ee';
 import {
   LARGE_BATCH_GROUP_THRESHOLD,
   evaluateStagingCapacity,
+  evaluateStagingEncryptionState,
   groupStagedItems,
   summarizeStagedItems,
   type StagedItem,
@@ -28,7 +27,7 @@ import {
 import { M3PhotosIcon } from './M3Icons';
 import { useTranslation } from '../i18n';
 import { LiveStatusRegion } from './LiveStatusRegion';
-import { PassphraseInput } from './PassphraseInput';
+import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
 
 const EXPANDED_GROUP_PAGE_SIZE = 50;
 
@@ -42,6 +41,7 @@ export interface StagingQueueCardProps {
   isSending?: boolean;
   encryptEnabled?: boolean;
   encryptPassphrase?: string;
+  httpsSwitchUrl?: string | null;
   onToggleEncrypt?: () => void;
   onChangeEncryptPassphrase?: (value: string) => void;
   onPickFiles: () => void;
@@ -134,6 +134,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   isSending = false,
   encryptEnabled = false,
   encryptPassphrase = '',
+  httpsSwitchUrl = null,
   onToggleEncrypt,
   onChangeEncryptPassphrase,
   onPickFiles,
@@ -183,6 +184,15 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
     () => evaluateStagingCapacity(totalBytes, availableUploadBytes),
     [totalBytes, availableUploadBytes],
   );
+  const encryptionState = evaluateStagingEncryptionState({
+    encryptEnabled,
+    webCryptoReady,
+    httpsSwitchUrl,
+    uploadsDisabled,
+    isSending,
+    fileCount,
+    isOverCapacity: capacity.isOverCapacity,
+  });
   const formattedAvailableSpace = capacity.availableUploadBytes !== null
     ? formatByteCount(capacity.availableUploadBytes)
     : null;
@@ -496,25 +506,16 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         </p>
       </div>
 
-      {/* E2EE Passphrase Field (when enabled) */}
-      {onToggleEncrypt && encryptEnabled && (
-        <div
-          className="mb-4 p-3 rounded-xl space-y-1.5"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-        >
-          <PassphraseInput
-            size="sm"
-            value={encryptPassphrase}
-            onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-            placeholder={t('stagingQueue.passphrasePlaceholder')}
-            aria-label={t('stagingQueue.passphrasePlaceholder')}
-          />
-          <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-            {webCryptoReady
-              ? t('stagingQueue.e2eeReadyHint')
-              : t('stagingQueue.e2eeUnavailableHint')}
-          </p>
-        </div>
+      {/* Encryption Passphrase Field or HTTPS Handoff (when enabled) */}
+      {onToggleEncrypt && (
+        <UploadEncryptionPanel
+          encryptEnabled={encryptEnabled}
+          webCryptoReady={webCryptoReady}
+          encryptPassphrase={encryptPassphrase}
+          onChangeEncryptPassphrase={onChangeEncryptPassphrase}
+          httpsSwitchUrl={encryptionState.httpsSwitchUrl}
+          variant="staging"
+        />
       )}
 
       {/* Inline Storage Capacity Warning / Overflow Alert */}
@@ -566,21 +567,12 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
       >
         <div className="flex flex-wrap items-center gap-3">
           {onToggleEncrypt && (
-            <button
-              type="button"
-              onClick={onToggleEncrypt}
-              aria-pressed={encryptEnabled}
-              className="apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors"
-              style={{
-                background: encryptEnabled ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                borderColor: encryptEnabled ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
-                color: encryptEnabled ? 'var(--success)' : 'var(--text-secondary)',
-              }}
-              title={t('stagingQueue.e2eeTitle')}
-            >
-              {encryptEnabled ? <Lock className="w-3.5 h-3.5" aria-hidden="true" /> : <Unlock className="w-3.5 h-3.5" aria-hidden="true" />}
-              <span>{encryptEnabled ? t('stagingQueue.e2eeOn') : t('fileTransfer.encryptUpload')}</span>
-            </button>
+            <UploadEncryptionToggle
+              encryptEnabled={encryptEnabled}
+              encryptionActive={encryptionState.encryptionActive}
+              onToggle={onToggleEncrypt}
+              size="md"
+            />
           )}
 
           <span className="text-xs" style={{ color: 'var(--text-secondary)' }} data-testid="staging-recipient-summary">
@@ -594,7 +586,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         <button
           type="button"
           onClick={onSend}
-          disabled={uploadsDisabled || isSending || fileCount === 0 || capacity.isOverCapacity}
+          disabled={!encryptionState.canSend}
           className="ab-btn ab-btn-primary h-10 px-4 sm:px-5 text-xs sm:text-sm tabular-nums w-full sm:w-auto"
           data-testid="staging-send-btn"
         >
