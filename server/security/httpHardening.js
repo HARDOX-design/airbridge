@@ -1,3 +1,4 @@
+const path = require('path');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const {
@@ -69,6 +70,68 @@ function applyNoStoreHeaders(_req, res, next) {
   next();
 }
 
+const SCOPED_SHARE_TRANSFER_RE = /^\/share\/[^/]+\/(?:download|upload)$/;
+
+function normalizeApiRateLimitPath(req) {
+  let rawPath = typeof req?.path === 'string' && req.path.length > 0 ? req.path : '';
+  if (!rawPath && typeof req?.url === 'string') {
+    const queryIndex = req.url.indexOf('?');
+    rawPath = queryIndex === -1 ? req.url : req.url.slice(0, queryIndex);
+  }
+  if (!rawPath) return '/';
+  const prefixed = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  let normalized = path.posix.normalize(prefixed);
+  if (normalized.length > 1 && normalized.endsWith('/')) {
+    normalized = normalized.slice(0, -1);
+  }
+  return normalized.toLowerCase();
+}
+
+function isTransferRateLimitExempt(req) {
+  const normalizedPath = normalizeApiRateLimitPath(req);
+  const method = String(req?.method || 'GET').toUpperCase();
+
+  // Upload routes
+  if (
+    normalizedPath === '/upload' ||
+    normalizedPath === '/upload-snap' ||
+    normalizedPath === '/upload-parallel' ||
+    normalizedPath.startsWith('/upload-parallel/') ||
+    normalizedPath === '/upload-preflight' ||
+    normalizedPath.startsWith('/upload-preflight/')
+  ) {
+    return true;
+  }
+
+  // Read-only file-serving routes (keep POST/DELETE mutations rate-limited)
+  if (method === 'GET' || method === 'HEAD') {
+    if (
+      normalizedPath === '/files' ||
+      normalizedPath.startsWith('/files/') ||
+      normalizedPath.startsWith('/files-ranged/') ||
+      normalizedPath.startsWith('/files-raw/')
+    ) {
+      return true;
+    }
+  }
+
+  // Archive download routes
+  if (
+    normalizedPath === '/download-batch-zip' ||
+    normalizedPath === '/download-zip' ||
+    normalizedPath.startsWith('/download-folder/')
+  ) {
+    return true;
+  }
+
+  // Scoped share-link transfer routes
+  if (SCOPED_SHARE_TRANSFER_RE.test(normalizedPath)) {
+    return true;
+  }
+
+  return false;
+}
+
 function createApiRateLimiter() {
   return rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -77,10 +140,8 @@ function createApiRateLimiter() {
     legacyHeaders: false,
     validate: { trustProxy: false },
     skip: (req) => {
-      const url = req.originalUrl || req.url || '';
-      if (url.includes('/upload') || url.includes('/files') || url.includes('/download')) return true;
       if (isHostRequest(req)) return true;
-      return false;
+      return isTransferRateLimitExempt(req);
     },
   });
 }

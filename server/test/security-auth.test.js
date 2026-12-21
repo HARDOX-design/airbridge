@@ -772,4 +772,136 @@ describe('Security & Auth Unit Tests', () => {
       );
     });
   });
+
+  describe('API Rate Limiter Path Matching', () => {
+    it('blocks query-string bypass attempts and counts non-allowlisted or mutating routes while skipping allowlisted transfers and host requests', async () => {
+      const { createApiRateLimiter } = require('../security');
+      const app = express();
+      app.use('/api', createApiRateLimiter());
+      app.all('/api/{*splat}', (_req, res) => res.status(200).json({ ok: true }));
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const base = `http://127.0.0.1:${server.address().port}`;
+      const peerHeaders = { 'x-airbridge-simulated-peer': '1' };
+
+      try {
+        // Baseline requests decrement RateLimit-Remaining
+        const b1 = await fetch(`${base}/api/info`, { headers: peerHeaders });
+        assert.equal(b1.status, 200);
+        assert.equal(b1.headers.get('ratelimit-limit'), '50000');
+        const rem1 = Number(b1.headers.get('ratelimit-remaining'));
+
+        const b2 = await fetch(`${base}/api/info`, { headers: peerHeaders });
+        assert.equal(b2.status, 200);
+        const rem2 = Number(b2.headers.get('ratelimit-remaining'));
+        assert.equal(rem2, rem1 - 1);
+
+        // Query-string bypass attempts must still be counted and receive RateLimit-* headers
+        for (const bypassPath of ['/api/info?/upload', '/api/info?/files', '/api/info?/download']) {
+          const res = await fetch(`${base}${bypassPath}`, { headers: peerHeaders });
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('ratelimit-limit'), '50000', `Expected RateLimit-Limit on ${bypassPath}`);
+          assert.notEqual(res.headers.get('ratelimit-remaining'), null, `Expected RateLimit-Remaining on ${bypassPath}`);
+        }
+
+        const b3 = await fetch(`${base}/api/info`, { headers: peerHeaders });
+        assert.equal(b3.status, 200);
+        assert.equal(Number(b3.headers.get('ratelimit-remaining')), rem2 - 4);
+        let expectedRemaining = rem2 - 4;
+
+        // Non-allowlisted routes, mutating file routes, and prefix tricks must remain rate-limited
+        const countedRequests = [
+          { method: 'POST', path: '/api/office/download-token' },
+          { method: 'POST', path: '/api/files/delete' },
+          { method: 'POST', path: '/api/files/bulk-delete' },
+          { method: 'DELETE', path: '/api/files/sample.txt' },
+          { method: 'POST', path: '/api/files/rename' },
+          { method: 'GET', path: '/api/share/tok123/meta' },
+          { method: 'GET', path: '/api/share/tok123/meta?/download' },
+          { method: 'GET', path: '/api/share/tok123/download/extra' },
+          { method: 'POST', path: '/api/upload-evil' },
+          { method: 'GET', path: '/api/files-other/doc.txt' },
+          { method: 'GET', path: '/api/download-zip-extra' },
+        ];
+
+        for (const { method, path: reqPath } of countedRequests) {
+          const res = await fetch(`${base}${reqPath}`, { method, headers: peerHeaders });
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('ratelimit-limit'), '50000', `Expected RateLimit-Limit on ${method} ${reqPath}`);
+          expectedRemaining -= 1;
+          assert.equal(
+            Number(res.headers.get('ratelimit-remaining')),
+            expectedRemaining,
+            `Expected ${method} ${reqPath} to decrement RateLimit-Remaining`
+          );
+        }
+
+        // Raw HTTP dot-segment path traversal must not bypass rate limiting
+        const traversalStatusAndHeaders = await new Promise((resolve, reject) => {
+          const req = http.request(
+            {
+              hostname: '127.0.0.1',
+              port: server.address().port,
+              method: 'GET',
+              path: '/api/files/../info',
+              headers: peerHeaders,
+            },
+            (res) => {
+              res.resume();
+              res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+            }
+          );
+          req.on('error', reject);
+          req.end();
+        });
+        assert.equal(traversalStatusAndHeaders.status, 200);
+        expectedRemaining -= 1;
+        assert.equal(Number(traversalStatusAndHeaders.headers['ratelimit-remaining']), expectedRemaining);
+
+        // Allowlisted high-volume transfer routes must skip the global API rate limiter
+        const exemptRequests = [
+          { method: 'POST', path: '/api/upload' },
+          { method: 'POST', path: '/api/upload/' },
+          { method: 'POST', path: '/api/upload-snap' },
+          { method: 'POST', path: '/api/upload-parallel' },
+          { method: 'GET', path: '/api/upload-parallel/file123/status' },
+          { method: 'POST', path: '/api/upload-preflight' },
+          { method: 'GET', path: '/api/upload-preflight/sess123/status' },
+          { method: 'GET', path: '/api/files' },
+          { method: 'HEAD', path: '/api/files/report.pdf' },
+          { method: 'GET', path: '/api/files-ranged/video.mp4' },
+          { method: 'GET', path: '/api/files-raw/photo.png' },
+          { method: 'POST', path: '/api/download-batch-zip' },
+          { method: 'GET', path: '/api/download-folder/project' },
+          { method: 'GET', path: '/api/download-zip' },
+          { method: 'GET', path: '/api/share/tok123/download' },
+          { method: 'HEAD', path: '/api/share/tok123/download' },
+          { method: 'POST', path: '/api/share/tok123/upload' },
+        ];
+
+        for (const { method, path: reqPath } of exemptRequests) {
+          const res = await fetch(`${base}${reqPath}`, { method, headers: peerHeaders });
+          assert.equal(res.status, 200);
+          assert.equal(
+            res.headers.get('ratelimit-remaining'),
+            null,
+            `Expected ${method} ${reqPath} to skip global API rate limiter`
+          );
+        }
+
+        // Local host requests must remain exempt
+        const hostRes = await fetch(`${base}/api/info`);
+        assert.equal(hostRes.status, 200);
+        assert.equal(hostRes.headers.get('ratelimit-remaining'), null);
+
+        // Confirm none of the exempt or host requests decremented the peer quota
+        const afterExempt = await fetch(`${base}/api/info`, { headers: peerHeaders });
+        assert.equal(afterExempt.status, 200);
+        assert.equal(Number(afterExempt.headers.get('ratelimit-remaining')), expectedRemaining - 1);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+  });
 });
