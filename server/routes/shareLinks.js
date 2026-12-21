@@ -1760,7 +1760,7 @@ function createShareLinksPublicRouter({
     }
 
     const { link, ROOT } = ctx;
-    if (!req.files || req.files.length === 0) {
+    if (!Array.isArray(req.files) || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 
