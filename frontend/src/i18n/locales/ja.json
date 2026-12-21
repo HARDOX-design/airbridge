@@ -516,6 +516,8 @@
   "networkSettings.restartRequired": "再起動が必要",
   "networkSettings.saveButton": "ネットワーク設定を保存",
   "networkSettings.invalidPatternHint": "無効なパターンです。IP ワイルドカード（例: 172.17.*）またはアダプター名（例: docker0）を使用してください。",
+  "networkSettings.loadError": "ネットワーク設定を読み込めませんでした",
+  "networkSettings.loadFailed": "ネットワーク設定の読み込みに失敗しました",
   "networkSettings.saveError": "ネットワーク設定を保存できませんでした",
   "networkSettings.savedRestartRequired": "ネットワーク設定を保存しました。ポート変更を適用するには AirBridge を再起動してください。",
   "networkSettings.saved": "ネットワーク設定を保存しました",

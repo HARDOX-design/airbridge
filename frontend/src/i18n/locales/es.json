@@ -516,6 +516,8 @@
   "networkSettings.restartRequired": "Reinicio necesario",
   "networkSettings.saveButton": "Guardar ajustes de red",
   "networkSettings.invalidPatternHint": "Patrón no válido. Usa comodines IP (p. ej. 172.17.*) o nombres de adaptador (p. ej. docker0).",
+  "networkSettings.loadError": "No se pudieron cargar los ajustes de red",
+  "networkSettings.loadFailed": "Error al cargar los ajustes de red",
   "networkSettings.saveError": "No se pudieron guardar los ajustes de red",
   "networkSettings.savedRestartRequired": "Ajustes de red guardados. Reinicia AirBridge para aplicar los cambios de puerto.",
   "networkSettings.saved": "Ajustes de red guardados",

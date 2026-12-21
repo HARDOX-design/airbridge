@@ -516,6 +516,8 @@
   "networkSettings.restartRequired": "Redémarrage requis",
   "networkSettings.saveButton": "Enregistrer les paramètres réseau",
   "networkSettings.invalidPatternHint": "Motif invalide. Utilisez des jokers IP (ex. 172.17.*) ou des noms d'adaptateur (ex. docker0).",
+  "networkSettings.loadError": "Impossible de charger les paramètres réseau",
+  "networkSettings.loadFailed": "Échec du chargement des paramètres réseau",
   "networkSettings.saveError": "Impossible d'enregistrer les paramètres réseau",
   "networkSettings.savedRestartRequired": "Paramètres réseau enregistrés. Redémarrez AirBridge pour appliquer les changements de port.",
   "networkSettings.saved": "Paramètres réseau enregistrés",
