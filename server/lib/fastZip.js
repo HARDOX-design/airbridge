@@ -1345,7 +1345,6 @@ async function streamCompressedZipResponse(entries, req, res) {
 
 module.exports = {
   HAS_NATIVE_CRC32,
-  INCOMPRESSIBLE_EXTS,
   isCompressiblePath,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
