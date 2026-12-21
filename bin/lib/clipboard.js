@@ -70,8 +70,53 @@ async function pushClipboardText(options) {
   return payload;
 }
 
+async function fetchClipboardHistory(options) {
+  const {
+    baseUrl,
+    pin = null,
+    fetchImpl = fetch,
+  } = options;
+
+  const headers = {
+    Accept: 'application/json',
+  };
+  if (pin) {
+    headers['X-AirBridge-Pin'] = pin;
+  }
+
+  const response = await fetchImpl(`${baseUrl}/api/clipboard`, {
+    method: 'GET',
+    headers,
+  });
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const reason = (payload && payload.error) || `Clipboard fetch failed with HTTP ${response.status}`;
+    const err = new Error(reason);
+    err.statusCode = response.status;
+    throw err;
+  }
+
+  const items = Array.isArray(payload && payload.items) ? payload.items : [];
+  const latest = items.find(
+    (item) => item && item.kind !== 'image' && typeof item.text === 'string' && item.text.length > 0
+  ) || null;
+
+  return {
+    items,
+    latest,
+  };
+}
+
 module.exports = {
   MAX_CLIPBOARD_BYTES,
   readStdinText,
   pushClipboardText,
+  fetchClipboardHistory,
 };

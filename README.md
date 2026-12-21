@@ -198,6 +198,36 @@ Other phones and laptops on the same local network join by scanning **Pair** or 
 
 The folder includes the compiled dashboard. After editing the frontend, run `npm run build:extension` from the project root, then reload AirBridge on the Chrome extensions page.
 
+### Command-Line Interface (CLI)
+
+AirBridge includes a terminal CLI (`bin/airbridge.js`) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts:
+
+```bash
+# Send files or folders (optionally targeting specific peer IDs)
+airbridge send ./report.pdf ./slides --url http://192.168.1.20:5050 --pin 1234
+airbridge send ./report.pdf --device dev_abc123
+
+# List shared files and folders
+airbridge ls --url http://192.168.1.20:5050 --pin 1234
+
+# Download a file, folder, or all shared items (with optional --zip or --overwrite)
+airbridge get report.csv --out ./downloads --url http://192.168.1.20:5050
+airbridge get project --zip --out ./downloads
+airbridge get --all --out ./downloads
+
+# Stream a shared file directly to stdout
+airbridge get report.csv --stdout | head -n 20
+
+# Push or read synced clipboard text
+airbridge clipboard "https://example.com"
+airbridge clipboard --get   # or: airbridge paste
+
+# List connected peer IDs for targeted transfers
+airbridge peers --url http://192.168.1.20:5050 --pin 1234
+```
+
+> **Note on `airbridge peers`:** Peer discovery opens a short-lived WebSocket connection to read the server `init` device list, filters out the CLI's own temporary `clientId`, and closes the socket immediately. Because it uses an ephemeral WebSocket handshake, it briefly appears as a room join and requires Node.js 22+ (global `WebSocket`) or installed `server/node_modules/ws` on Node.js 20.
+
 ---
 
 ## How to Uninstall

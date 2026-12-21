@@ -7,7 +7,9 @@ const { parseArgs, getHelpText } = require('./lib/args');
 const { ensureServerRunning, isLoopbackHost } = require('./lib/serverControl');
 const { collectUploadItems, uploadItems } = require('./lib/upload');
 const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
-const { readStdinText, pushClipboardText } = require('./lib/clipboard');
+const { readStdinText, pushClipboardText, fetchClipboardHistory } = require('./lib/clipboard');
+const { listRemoteFiles, downloadTargets } = require('./lib/receive');
+const { fetchPeers } = require('./lib/wsPeers');
 const { sendDesktopNotification } = require('./lib/notify');
 const {
   installContextMenu,
@@ -128,7 +130,179 @@ async function runCli(argv, io = {}) {
       return 0;
     }
 
+    if (parsed.command === 'ls') {
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        autoStart: parsed.autoStart,
+        projectRoot,
+        env,
+      });
+
+      const { files } = await listRemoteFiles({
+        baseUrl: parsed.baseUrl,
+        pin: parsed.pin,
+        fetchImpl: io.fetchImpl || undefined,
+      });
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify({ files, serverStarted: serverState.started }, null, 2)}\n`);
+      } else {
+        if (serverState.started) {
+          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+        }
+        if (files.length === 0) {
+          stdout.write(`No shared files found at ${parsed.baseUrl}.\n`);
+        } else {
+          for (const item of files) {
+            if (item.isDirectory) {
+              const countLabel = Number.isFinite(item.fileCount) ? `${item.fileCount} file(s), ` : '';
+              stdout.write(`dir   ${item.name}/  (${countLabel}${formatBytes(item.size)})\n`);
+            } else {
+              stdout.write(`file  ${item.name}  (${formatBytes(item.size)})\n`);
+            }
+          }
+        }
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'get') {
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        autoStart: parsed.autoStart,
+        projectRoot,
+        env,
+      });
+
+      const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
+      const result = await downloadTargets({
+        baseUrl: parsed.baseUrl,
+        targets: parsed.paths,
+        outDir,
+        toStdout: parsed.stdout,
+        zip: parsed.zip,
+        all: parsed.all,
+        overwrite: parsed.overwrite,
+        pin: parsed.pin,
+        stdout,
+        fetchImpl: io.fetchImpl || undefined,
+      });
+
+      if (parsed.stdout) {
+        return 0;
+      }
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify({ ...result, serverStarted: serverState.started }, null, 2)}\n`);
+      } else {
+        if (serverState.started) {
+          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+        }
+        if (result.files.length === 0) {
+          stdout.write(`No shared files to download from ${parsed.baseUrl}.\n`);
+        } else {
+          stdout.write(
+            `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`
+          );
+          for (const file of result.files) {
+            stdout.write(`  - ${file.remotePath} (${formatBytes(file.size)})\n`);
+          }
+        }
+      }
+
+      if (parsed.notify && result.files.length > 0) {
+        const msg = result.files.length === 1
+          ? `Received ${result.files[0].remotePath} (${formatBytes(result.totalBytes)})`
+          : `Received ${result.files.length} files (${formatBytes(result.totalBytes)})`;
+        await sendDesktopNotification('AirBridge', msg);
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'peers') {
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        autoStart: parsed.autoStart,
+        projectRoot,
+        env,
+      });
+
+      const result = await fetchPeers({
+        baseUrl: parsed.baseUrl,
+        pin: parsed.pin,
+        timeoutMs: io.wsTimeoutMs || undefined,
+        WebSocketImpl: io.WebSocketImpl || undefined,
+      });
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify({
+          peers: result.peers,
+          clientId: result.clientId,
+          serverStarted: serverState.started,
+        }, null, 2)}\n`);
+      } else {
+        if (serverState.started) {
+          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+        }
+        if (result.peers.length === 0) {
+          stdout.write(`No other peers currently connected to ${parsed.baseUrl}.\n`);
+        } else {
+          for (const peer of result.peers) {
+            const parts = [
+              peer.id || 'unknown',
+              peer.name || 'Device',
+              peer.os || 'Unknown',
+            ];
+            if (peer.ip) {
+              parts.push(peer.ip);
+            }
+            stdout.write(`${parts.join('\t')}\n`);
+          }
+        }
+      }
+      return 0;
+    }
+
     if (parsed.command === 'clipboard') {
+      if (parsed.get) {
+        const serverState = await ensureServerRunning({
+          baseUrl: parsed.baseUrl,
+          host: parsed.host,
+          port: parsed.port,
+          autoStart: parsed.autoStart,
+          projectRoot,
+          env,
+        });
+
+        const { items, latest } = await fetchClipboardHistory({
+          baseUrl: parsed.baseUrl,
+          pin: parsed.pin,
+          fetchImpl: io.fetchImpl || undefined,
+        });
+
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify({
+            items,
+            latest,
+            serverStarted: serverState.started,
+          }, null, 2)}\n`);
+          return 0;
+        }
+
+        if (!latest) {
+          throw new Error('No clipboard text available.');
+        }
+
+        stdout.write(latest.text);
+        return 0;
+      }
+
       let text = parsed.text;
       if (parsed.readStdin) {
         text = await readStdinText(stdin);
@@ -151,6 +325,7 @@ async function runCli(argv, io = {}) {
         text,
         sender: parsed.sender || undefined,
         pin: parsed.pin,
+        fetchImpl: io.fetchImpl || undefined,
       });
 
       if (parsed.json) {
