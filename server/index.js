@@ -32,7 +32,16 @@ const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
+const {
+  readOsClipboard,
+  writeOsClipboard,
+  getOsClipboardImageSignature,
+  readOsClipboardImage,
+  writeOsClipboardImage,
+} = require('./lib/osClipboard');
+const { createClipboardImageStore } = require('./lib/clipboardImages');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
+const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -77,7 +86,7 @@ const {
 const { createInfoRouter } = require('./routes/info');
 const { createNetworkSettingsRouter } = require('./routes/networkSettings');
 const { createOfficeRouter } = require('./routes/office');
-const { createChatRouter } = require('./routes/chat');
+const { createChatRouter, filterChatHistoryForClient } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
 const { createHostStageRouter } = require('./routes/hostStage');
@@ -105,6 +114,10 @@ const FALLBACK_UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
 // Initialize persistent state store with auto-migration from legacy uploads directory
 const stateStore = new StateStore({
   legacyUploadsDir: DEFAULT_DOWNLOADS_DIR,
+});
+
+const clipboardImageStore = createClipboardImageStore({
+  baseDir: stateStore.appDataDir,
 });
 
 // Resolve startup ports & HTTPS state (env vars override persisted networkSettings)
@@ -172,57 +185,9 @@ function getNetworkIps() {
   );
 }
 
-// Battery state helper for macOS
-function getMacBattery() {
-  return new Promise((resolve) => {
-    if (!isMac) return resolve(null);
-    execFile('pmset', ['-g', 'batt'], (err, stdout) => {
-      if (err || !stdout) return resolve(null);
-      const match = stdout.match(/(\d+)%/);
-      const isDischarging = /discharging/i.test(stdout);
-      const isCharging = !isDischarging && (/charging|AC Power/i.test(stdout));
-      if (match) {
-        resolve({
-          level: parseInt(match[1], 10),
-          charging: isCharging,
-        });
-      } else {
-        resolve(null);
-      }
-    });
-  });
-}
-
-// Battery state helper for Windows
-function getWindowsBattery() {
-  return new Promise((resolve) => {
-    if (!isWindows) return resolve(null);
-    execFile('powershell', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1 -Property EstimatedChargeRemaining, BatteryStatus | ConvertTo-Json'
-    ], (err, stdout) => {
-      if (err || !stdout) return resolve(null);
-      try {
-        const parsed = JSON.parse(stdout);
-        const level = parseInt(parsed.EstimatedChargeRemaining, 10);
-        const status = parseInt(parsed.BatteryStatus, 10);
-        const charging = status === 2 || status === 6 || status === 7 || status === 8;
-        if (!isNaN(level)) {
-          return resolve({ level, charging });
-        }
-      } catch (e) {}
-      resolve(null);
-    });
-  });
-}
-
-async function getHostBattery() {
-  if (isMac) return await getMacBattery();
-  if (isWindows) return await getWindowsBattery();
-  return null;
-}
+// Cached host battery provider with single-flight coalescing and subprocess timeouts
+const hostBatteryProvider = createHostBatteryProvider();
+const getHostBattery = () => hostBatteryProvider.getHostBattery();
 
 function sanitizeBattery(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -723,6 +688,165 @@ function broadcast(message, excludeWs = null) {
 const pendingUploadBatches = new Map();
 let uploadBroadcastTimer = null;
 
+function serializeUploadBroadcastFrame(batchEntry, files, isSelfUpload) {
+  return JSON.stringify({
+    type: 'files_uploaded',
+    files,
+    sender: batchEntry.sender,
+    senderDeviceId: batchEntry.senderDeviceId,
+    isSelfUpload,
+  });
+}
+
+function flushUploadBatches(batches, deps = {}) {
+  if (!Array.isArray(batches) || batches.length === 0) return;
+
+  const clients = deps.clients ?? wss.clients;
+  const clientInfoMap = deps.connectedClients ?? connectedClients;
+  const store = deps.stateStore ?? stateStore;
+  const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+
+  const state = store.getState ? store.getState() : {};
+  const isSecEnabled = Boolean(state?.officeSecurity?.enabled);
+
+  const eligibleClients = [];
+  for (const clientWs of clients) {
+    if (clientWs.readyState !== openReadyState) continue;
+    if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+    eligibleClients.push(clientWs);
+  }
+  if (eligibleClients.length === 0) return;
+
+  const hasGetTargetedFile = typeof store.getTargetedFile === 'function';
+  const isUntargetedFastPath =
+    !hasGetTargetedFile ||
+    (store.targetedFiles instanceof Map && store.targetedFiles.size === 0);
+  const now = isUntargetedFastPath ? 0 : (typeof deps.now === 'number' ? deps.now : Date.now());
+
+  for (const batchEntry of batches) {
+    if (!batchEntry || !Array.isArray(batchEntry.files) || batchEntry.files.length === 0) {
+      continue;
+    }
+
+    if (isUntargetedFastPath) {
+      let sharedFrame = null;
+      let selfFrame = null;
+
+      for (const clientWs of eligibleClients) {
+        const info = clientInfoMap.get(clientWs);
+        const isSelfUpload = Boolean(
+          batchEntry.senderDeviceId &&
+          info?.id &&
+          info.id === batchEntry.senderDeviceId
+        );
+        if (isSelfUpload) {
+          if (selfFrame === null) {
+            selfFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, true);
+          }
+          clientWs.send(selfFrame);
+        } else {
+          if (sharedFrame === null) {
+            sharedFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, false);
+          }
+          clientWs.send(sharedFrame);
+        }
+      }
+      continue;
+    }
+
+    const untargetedFiles = [];
+    const classifiedFiles = [];
+    const targetedRecipientIds = new Set();
+
+    for (const file of batchEntry.files) {
+      const fileKey = (file && typeof file.relativePath === 'string' && file.relativePath.length > 0)
+        ? file.relativePath
+        : file?.name;
+      const targetInfo = fileKey ? store.getTargetedFile(fileKey) : null;
+
+      if (!targetInfo) {
+        untargetedFiles.push(file);
+        classifiedFiles.push({ file, recipientSet: null });
+        continue;
+      }
+
+      if (targetInfo.expiresAt && now > targetInfo.expiresAt) continue;
+      if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) continue;
+
+      if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+        const recipientSet = new Set(targetInfo.recipientIds);
+        for (const recipientId of recipientSet) {
+          targetedRecipientIds.add(recipientId);
+        }
+        classifiedFiles.push({ file, recipientSet });
+      } else {
+        untargetedFiles.push(file);
+        classifiedFiles.push({ file, recipientSet: null });
+      }
+    }
+
+    const allFilesGloballyVisible =
+      untargetedFiles.length === batchEntry.files.length && targetedRecipientIds.size === 0;
+
+    let hostFrame = null;
+    let hostSelfFrame = null;
+    let untargetedFrame = null;
+    let untargetedSelfFrame = null;
+
+    for (const clientWs of eligibleClients) {
+      const info = clientInfoMap.get(clientWs);
+      const isSelfUpload = Boolean(
+        batchEntry.senderDeviceId &&
+        info?.id &&
+        info.id === batchEntry.senderDeviceId
+      );
+
+      if (clientWs.isHost || allFilesGloballyVisible) {
+        if (isSelfUpload) {
+          if (hostSelfFrame === null) {
+            hostSelfFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, true);
+          }
+          clientWs.send(hostSelfFrame);
+        } else {
+          if (hostFrame === null) {
+            hostFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, false);
+          }
+          clientWs.send(hostFrame);
+        }
+        continue;
+      }
+
+      const clientId = info?.id;
+      if (clientId && targetedRecipientIds.has(clientId)) {
+        const visibleFiles = [];
+        for (const entry of classifiedFiles) {
+          if (entry.recipientSet === null || entry.recipientSet.has(clientId)) {
+            visibleFiles.push(entry.file);
+          }
+        }
+        if (visibleFiles.length > 0) {
+          clientWs.send(serializeUploadBroadcastFrame(batchEntry, visibleFiles, isSelfUpload));
+        }
+        continue;
+      }
+
+      if (untargetedFiles.length > 0) {
+        if (isSelfUpload) {
+          if (untargetedSelfFrame === null) {
+            untargetedSelfFrame = serializeUploadBroadcastFrame(batchEntry, untargetedFiles, true);
+          }
+          clientWs.send(untargetedSelfFrame);
+        } else {
+          if (untargetedFrame === null) {
+            untargetedFrame = serializeUploadBroadcastFrame(batchEntry, untargetedFiles, false);
+          }
+          clientWs.send(untargetedFrame);
+        }
+      }
+    }
+  }
+}
+
 function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
   if (!Array.isArray(files) || files.length === 0) return;
 
@@ -760,57 +884,13 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
       const batches = Array.from(pendingUploadBatches.values());
       pendingUploadBatches.clear();
       uploadBroadcastTimer = null;
-
-      const state = stateStore.getState();
-      const isSecEnabled = Boolean(state.officeSecurity?.enabled);
-
-      for (const batchEntry of batches) {
-        for (const clientWs of wss.clients) {
-          if (clientWs.readyState !== WebSocket.OPEN) continue;
-          if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
-
-          const info = connectedClients.get(clientWs);
-          const visibleFiles = clientWs.isHost
-            ? batchEntry.files
-            : batchEntry.files.filter((file) => {
-                const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
-                  ? file.relativePath
-                  : file.name;
-                const normalizedKey = stateStore.normalizeTargetedKey
-                  ? stateStore.normalizeTargetedKey(fileKey)
-                  : fileKey;
-                const targetInfo = (normalizedKey && stateStore.getTargetedFile)
-                  ? stateStore.getTargetedFile(normalizedKey)
-                  : null;
-                if (!targetInfo) return true;
-                if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
-                if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) return false;
-                if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
-                  return Boolean(info?.id && targetInfo.recipientIds.includes(info.id));
-                }
-                return true;
-              });
-
-          if (visibleFiles.length > 0) {
-            const isSelfUpload = Boolean(
-              batchEntry.senderDeviceId &&
-              info?.id &&
-              info.id === batchEntry.senderDeviceId
-            );
-            clientWs.send(JSON.stringify({
-              type: 'files_uploaded',
-              files: visibleFiles,
-              sender: batchEntry.sender,
-              senderDeviceId: batchEntry.senderDeviceId,
-              isSelfUpload,
-            }));
-          }
-        }
-      }
+      flushUploadBatches(batches);
     }, 150);
     uploadBroadcastTimer.unref?.();
   }
 }
+
+broadcastFilesUploaded.flushBatches = flushUploadBatches;
 
 function getUniqueDevices() {
   const deviceMap = new Map();
@@ -1118,7 +1198,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       clientId,
       deviceInfo: initialDeviceInfo,
       devices: getUniqueDevices(),
-      chatHistory: s.chatHistory.slice(-200),
+      chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(-200),
       clipboardHistory: s.clipboardHistory.slice(-50),
       serverInfo: {
         downloadsDir: getSanitizedDownloadsDir(),
@@ -1344,6 +1424,64 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           }
           const trimmedText = msg.payload.text.trim().slice(0, 16384);
           if (!trimmedText) break;
+
+          const rawTargetId = typeof msg.payload.targetId === 'string' ? msg.payload.targetId.trim().slice(0, 80) : '';
+          const rawTargetName = typeof msg.payload.targetName === 'string' ? msg.payload.targetName.trim().slice(0, 80) : '';
+
+          if (rawTargetId) {
+            const isSecEnabled = Boolean(s.officeSecurity?.enabled);
+            const targetSockets = [];
+            let resolvedTargetName = rawTargetName;
+
+            for (const clientWs of wss.clients) {
+              if (clientWs.readyState !== WebSocket.OPEN) continue;
+              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+              const info = connectedClients.get(clientWs);
+              if (info && info.id === rawTargetId) {
+                targetSockets.push(clientWs);
+                if (!resolvedTargetName && info.name) {
+                  resolvedTargetName = info.name;
+                }
+              }
+            }
+
+            if (targetSockets.length === 0 && rawTargetId !== clientId) {
+              const offlineLabel = resolvedTargetName || 'Recipient';
+              ws.send(JSON.stringify({
+                type: 'toast',
+                toastType: 'error',
+                message: `${offlineLabel} is offline: private message not sent`,
+              }));
+              break;
+            }
+
+            const chatMsg = {
+              id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
+              text: trimmedText,
+              from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
+              fromId: clientId,
+              targetId: rawTargetId,
+              ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+              timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
+            };
+
+            await stateStore.recordChatMessage(chatMsg);
+
+            const serialized = JSON.stringify({
+              type: 'chat_message',
+              payload: chatMsg,
+            });
+            for (const clientWs of wss.clients) {
+              if (clientWs.readyState !== WebSocket.OPEN) continue;
+              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+              const info = connectedClients.get(clientWs);
+              if (info && (info.id === clientId || info.id === rawTargetId)) {
+                clientWs.send(serialized);
+              }
+            }
+            break;
+          }
+
           const chatMsg = {
             id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
             text: trimmedText,
@@ -1366,8 +1504,8 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear chat history' }));
             break;
           }
-          await stateStore.recordChatClear();
-          broadcast({ type: 'chat_cleared' });
+          await stateStore.recordChatClear({ scope: 'broadcast' });
+          broadcast({ type: 'chat_cleared', scope: 'broadcast' });
           break;
         }
 
@@ -1377,6 +1515,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             break;
           }
           await stateStore.recordClipboardClear();
+          await clipboardImageStore.clearAll();
           broadcast({ type: 'clipboard_cleared' });
           break;
         }
@@ -1412,45 +1551,25 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 });
 
 let lastSyncedOsClip = '';
-function readOsClipboard() {
-  return new Promise((resolve) => {
-    if (process.platform === 'darwin') {
-      execFile('pbpaste', { timeout: 1000, maxBuffer: 512 * 1024 }, (err, stdout) => {
-        resolve(err ? '' : String(stdout || ''));
-      });
-    } else if (process.platform === 'win32') {
-      execFile('powershell', ['-NoProfile', '-Command', 'Get-Clipboard'], { timeout: 1500, maxBuffer: 512 * 1024 }, (err, stdout) => {
-        resolve(err ? '' : String(stdout || '').replace(/\r?\n$/, ''));
-      });
-    } else {
-      resolve('');
-    }
-  });
-}
-
-function writeOsClipboard(text) {
-  if (!text) return;
-  try {
-    if (process.platform === 'darwin') {
-      const p = spawn('pbcopy');
-      p.stdin.end(text);
-    } else if (process.platform === 'win32') {
-      const p = spawn('clip');
-      p.stdin.end(text);
-    }
-  } catch (_) {}
-}
+let lastSyncedOsClipImageHash = '';
 
 let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
   osClipboardPoller = createOsClipboardPoller({
     readOsClipboard,
+    readOsClipboardImage,
+    getOsClipboardImageSignature,
+    clipboardImageStore,
     stateStore,
     connectedClients,
     broadcast,
     getLastSyncedOsClip: () => lastSyncedOsClip,
     setLastSyncedOsClip: (text) => {
       lastSyncedOsClip = text;
+    },
+    getLastSyncedOsClipImageHash: () => lastSyncedOsClipImageHash,
+    setLastSyncedOsClipImageHash: (hash) => {
+      lastSyncedOsClipImageHash = hash;
     },
   });
   osClipboardPoller.start();
@@ -1543,8 +1662,13 @@ app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
   broadcast,
   getDefaultSenderName: () => getSanitizedHostname(),
   writeOsClipboard,
+  writeOsClipboardImage,
+  clipboardImageStore,
   setLastSyncedOsClip: (text) => {
     lastSyncedOsClip = text;
+  },
+  setLastSyncedOsClipImageHash: (hash) => {
+    lastSyncedOsClipImageHash = hash;
   },
 }));
 

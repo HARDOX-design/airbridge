@@ -6,19 +6,18 @@ import React, {
 } from 'react';
 import {
   formatDurationLocalized,
-  formatNumber as formatNumberForLocale,
   getBrowserLanguages,
   getLocaleDirection,
+  isLocaleCatalogLoaded,
+  loadLocaleCatalog,
   normalizeLanguagePreference,
   resolveLocale,
-  selectPlural as selectPluralForLocale,
   translate,
   translatePreflightError as translatePreflightErrorForLocale,
 } from './locale.ts';
 import { I18nContext, type I18nContextValue } from './useTranslation.ts';
 import type {
   LanguagePreference,
-  PluralForms,
   SupportedLocale,
   TextDirection,
   TranslationKey,
@@ -47,15 +46,38 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     readSavedLanguagePreference
   );
   const [browserLanguages, setBrowserLanguages] = useState<readonly string[]>(getBrowserLanguages);
+  const [activeState, setActiveState] = useState<{ locale: SupportedLocale; version: number }>(() => {
+    const initial = resolveLocale(readSavedLanguagePreference(), getBrowserLanguages());
+    const initialLocale = isLocaleCatalogLoaded(initial)
+      ? initial
+      : isLocaleCatalogLoaded('en')
+        ? 'en'
+        : initial;
+    return { locale: initialLocale, version: 0 };
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleLanguageChange = () => {
-      setBrowserLanguages(getBrowserLanguages());
+      const nextLangs = getBrowserLanguages();
+      setBrowserLanguages(nextLangs);
+      const nextLocale = resolveLocale(readSavedLanguagePreference(), nextLangs);
+      if (isLocaleCatalogLoaded(nextLocale)) {
+        setActiveState((prev) =>
+          prev.locale === nextLocale ? prev : { locale: nextLocale, version: prev.version + 1 }
+        );
+      }
     };
     const handleStorage = (event: StorageEvent) => {
       if (event.key === 'airbridge_ui_prefs') {
-        setLanguagePreferenceState(readSavedLanguagePreference());
+        const nextPref = readSavedLanguagePreference();
+        setLanguagePreferenceState(nextPref);
+        const nextLocale = resolveLocale(nextPref, getBrowserLanguages());
+        if (isLocaleCatalogLoaded(nextLocale)) {
+          setActiveState((prev) =>
+            prev.locale === nextLocale ? prev : { locale: nextLocale, version: prev.version + 1 }
+          );
+        }
       }
     };
     window.addEventListener('languagechange', handleLanguageChange);
@@ -66,11 +88,31 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const locale = useMemo(
+  const requestedLocale = useMemo(
     () => resolveLocale(languagePreference, browserLanguages),
     [languagePreference, browserLanguages]
   );
 
+  useEffect(() => {
+    if (isLocaleCatalogLoaded(requestedLocale)) {
+      return;
+    }
+    let cancelled = false;
+    loadLocaleCatalog(requestedLocale)
+      .then(() => {
+        if (!cancelled) {
+          setActiveState((prev) => ({ locale: requestedLocale, version: prev.version + 1 }));
+        }
+      })
+      .catch(() => {
+        // Keep the currently active locale stable if the requested chunk fails to load.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [requestedLocale]);
+
+  const { locale, version } = activeState;
   const dir = useMemo(() => getLocaleDirection(locale), [locale]);
 
   useEffect(() => {
@@ -88,26 +130,24 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         JSON.stringify({ ...existing, language: normalized })
       );
     } catch {}
+    const nextLocale = resolveLocale(normalized, getBrowserLanguages());
+    if (isLocaleCatalogLoaded(nextLocale)) {
+      setActiveState((prev) =>
+        prev.locale === nextLocale ? prev : { locale: nextLocale, version: prev.version + 1 }
+      );
+    }
   }, []);
 
   const t = useCallback(
-    (key: TranslationKey, params?: TranslationParams) => translate(locale, key, params),
-    [locale]
-  );
-
-  const formatNumber = useCallback(
-    (value: number, options?: Intl.NumberFormatOptions) =>
-      formatNumberForLocale(locale, value, options),
-    [locale]
+    (key: TranslationKey, params?: TranslationParams) => {
+      void version;
+      return translate(locale, key, params);
+    },
+    [locale, version]
   );
 
   const formatDuration = useCallback(
     (totalSeconds: number) => formatDurationLocalized(locale, totalSeconds),
-    [locale]
-  );
-
-  const selectPlural = useCallback(
-    (count: number, forms: PluralForms) => selectPluralForLocale(locale, count, forms),
     [locale]
   );
 
@@ -124,9 +164,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       languagePreference,
       setLanguagePreference,
       t,
-      formatNumber,
       formatDuration,
-      selectPlural,
       translatePreflightError,
     }),
     [
@@ -135,9 +173,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       languagePreference,
       setLanguagePreference,
       t,
-      formatNumber,
       formatDuration,
-      selectPlural,
       translatePreflightError,
     ]
   );

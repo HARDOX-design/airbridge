@@ -1,0 +1,145 @@
+import { useCallback, useState } from 'react';
+import type { ServerInfo } from './useWebSocket';
+import { usePairingTicket } from './usePairingTicket';
+import { useTranslation } from '../i18n';
+import {
+  buildPairingBaseUrl,
+  formatPairingQrLabel,
+  formatTicketCountdown,
+  resolveActiveIp,
+  resolveDefaultAddressMode,
+  resolvePairingUrl,
+  type PairingAddressMode,
+  type PairingProtocol,
+  type PairingTicketStatus,
+} from '../utils/pairing';
+
+export interface UsePairingStateOptions {
+  serverInfo: ServerInfo | null;
+  enabled: boolean;
+  resetKey?: string;
+}
+
+export interface UsePairingStateResult {
+  joinTicket: string;
+  loadingTicket: boolean;
+  ticketStatus: PairingTicketStatus;
+  expiresAt: number | null;
+  remainingSeconds: number;
+  ticketError: string | null;
+  autoRefreshCount: number;
+  refreshJoinTicket: () => Promise<void>;
+  selectedIp: string;
+  setSelectedIp: (ip: string) => void;
+  selectIp: (ip: string) => void;
+  protocol: PairingProtocol;
+  setProtocol: (protocol: PairingProtocol) => void;
+  setAddressMode: (mode: PairingAddressMode) => void;
+  hasHttps: boolean;
+  useHttps: boolean;
+  hasMdns: boolean;
+  addressMode: PairingAddressMode;
+  useMdns: boolean;
+  activeIp: string;
+  fallbackIpPort: string;
+  baseUrl: string;
+  hasValidTicket: boolean;
+  currentUrl: string;
+  qrLabel: string;
+  countdownText: string;
+  ticketButtonLabel: string;
+}
+
+export function usePairingState({
+  serverInfo,
+  enabled,
+  resetKey = '',
+}: UsePairingStateOptions): UsePairingStateResult {
+  const { t } = useTranslation();
+  const [selectedIp, setSelectedIp] = useState<string>('');
+  const [protocol, setProtocol] = useState<PairingProtocol>('http');
+  const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
+
+  const {
+    joinTicket,
+    loadingTicket,
+    status: ticketStatus,
+    expiresAt,
+    remainingSeconds,
+    error: ticketError,
+    autoRefreshCount,
+    refreshJoinTicket,
+  } = usePairingTicket({
+    enabled,
+    resetKey,
+  });
+
+  const setAddressMode = useCallback((mode: PairingAddressMode) => {
+    setAddressModeOverride(mode);
+  }, []);
+
+  const selectIp = useCallback((ip: string) => {
+    setSelectedIp(ip);
+    setAddressModeOverride('ip');
+  }, []);
+
+  const hasHttps = Boolean(serverInfo?.httpsPort);
+  const useHttps = hasHttps && protocol === 'https';
+  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
+  const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
+  const addressMode: PairingAddressMode = hasMdns
+    ? (addressModeOverride ?? defaultAddressMode)
+    : 'ip';
+  const useMdns = hasMdns && addressMode === 'mdns';
+
+  const activeIp = resolveActiveIp(serverInfo, selectedIp);
+  const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
+  const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
+  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
+  const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
+  const currentUrl = resolvePairingUrl(baseUrl, {
+    requiresTicket: enabled,
+    ticket: hasValidTicket ? joinTicket : '',
+  });
+  const qrLabel = formatPairingQrLabel(currentUrl);
+  const countdownText = formatTicketCountdown(remainingSeconds);
+
+  const ticketButtonLabel =
+    ticketStatus === 'error'
+      ? t('pairing.ticketRetry')
+      : ticketStatus === 'expired'
+        ? t('pairing.ticketExpired')
+        : hasValidTicket
+          ? t('pairing.expiresIn', { time: countdownText })
+          : t('pairing.ticketRefreshing');
+
+  return {
+    joinTicket,
+    loadingTicket,
+    ticketStatus,
+    expiresAt,
+    remainingSeconds,
+    ticketError,
+    autoRefreshCount,
+    refreshJoinTicket,
+    selectedIp,
+    setSelectedIp,
+    selectIp,
+    protocol,
+    setProtocol,
+    setAddressMode,
+    hasHttps,
+    useHttps,
+    hasMdns,
+    addressMode,
+    useMdns,
+    activeIp,
+    fallbackIpPort,
+    baseUrl,
+    hasValidTicket,
+    currentUrl,
+    qrLabel,
+    countdownText,
+    ticketButtonLabel,
+  };
+}

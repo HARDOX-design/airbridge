@@ -7,6 +7,14 @@ import AxeBuilder from '@axe-core/playwright';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
+const extensionRoot = path.resolve(frontendRoot, '..', 'extension');
+
+const EXTENSION_POPUP_FILES = new Map([
+  ['/extension-popup/popup.html', { filePath: path.join(extensionRoot, 'popup.html'), contentType: 'text/html; charset=utf-8' }],
+  ['/extension-popup/popup.css', { filePath: path.join(extensionRoot, 'popup.css'), contentType: 'text/css; charset=utf-8' }],
+  ['/extension-popup/popup.js', { filePath: path.join(extensionRoot, 'popup.js'), contentType: 'text/javascript; charset=utf-8' }],
+  ['/extension-popup/icons/airbridge-48.png', { filePath: path.join(extensionRoot, 'icons', 'airbridge-48.png'), contentType: 'image/png' }],
+]);
 
 const HARNESS_HTML = `<!doctype html>
 <html lang="en">
@@ -645,9 +653,10 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
 
-    // Switch to Clipboard tab
+    // Switch to Clipboard tab (wait for lazy UniversalClipboard content, not TabLoadingShell)
     await page.getByRole('button', { name: 'Clipboard' }).first().click();
-    await page.waitForSelector('text=Universal Clipboard', { timeout: 5000 });
+    await page.waitForSelector('text=airbridge.local/shared-link', { timeout: 5000 });
+    await page.waitForTimeout(250);
     await runContrastCheck(page, `${theme}: Clipboard tab`, failures);
 
     // Switch to Chat tab
@@ -660,9 +669,10 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForTimeout(200);
     await runContrastCheck(page, `${theme}: Tools tab`, failures);
 
-    // Open DevicePairingQR modal
+    // Open DevicePairingQR modal (wait for lazy modal content, not ModalLoadingShell)
     await page.locator('button[title="Pair Device via QR"]').first().click();
-    await page.waitForSelector('text=AirBridge Pairing', { timeout: 5000 });
+    await page.waitForSelector('text=Single-Use Join Link', { timeout: 5000 });
+    await page.waitForTimeout(300);
     await runContrastCheck(page, `${theme}: DevicePairingQR modal`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `pairing-${theme}.png`) });
@@ -922,6 +932,270 @@ async function auditTheme(browser, baseUrl, theme, failures) {
   }
 }
 
+async function runExtensionPopupSwitchContrastCheck(page, label, state, failures, { checkFocus = false, minRatio = 3.0 } = {}) {
+  await page.waitForTimeout(260);
+  const measurement = await page.evaluate(({ includeFocus }) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') {
+        return { r: 0, g: 0, b: 0, a: 0 };
+      }
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return {
+        r: Number(match[1]),
+        g: Number(match[2]),
+        b: Number(match[3]),
+        a: match[4] !== undefined ? Number(match[4]) : 1,
+      };
+    }
+
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+        a: 1,
+      };
+    }
+
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        result = compositeOver(layers[i], result);
+      }
+      return result;
+    }
+
+    function toLinear(channel) {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+
+    function relativeLuminance(color) {
+      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+    }
+
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    function toHex(color) {
+      return (
+        '#' +
+        [color.r, color.g, color.b]
+          .map((v) => Math.round(v).toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase()
+      );
+    }
+
+    const row = document.querySelector('.switch-row');
+    const toggle = document.querySelector('#toggle.power-switch[role="switch"]');
+    const thumb = toggle ? toggle.querySelector('.switch-thumb') : null;
+    if (!row || !toggle || !thumb) {
+      return { missing: true };
+    }
+
+    const toggleStyle = getComputedStyle(toggle);
+    const rowBg = resolveEffectiveBackground(row);
+    const trackBg = resolveEffectiveBackground(toggle);
+    const thumbBg = resolveEffectiveBackground(thumb);
+    const parsedBorder = parseRgba(toggleStyle.borderTopColor);
+    const borderVisible = toggleStyle.borderTopStyle !== 'none' && parseFloat(toggleStyle.borderTopWidth) > 0 && parsedBorder;
+    const borderColor = borderVisible ? compositeOver(parsedBorder, rowBg) : null;
+
+    let focusVisible = false;
+    let outlineHex = null;
+    let outlineVsRow = null;
+    if (includeFocus) {
+      focusVisible = toggle.matches(':focus-visible');
+      const parsedOutline = parseRgba(toggleStyle.outlineColor);
+      const outlineVisible = toggleStyle.outlineStyle !== 'none' && parseFloat(toggleStyle.outlineWidth) > 0 && parsedOutline;
+      if (outlineVisible) {
+        const outlineColor = compositeOver(parsedOutline, rowBg);
+        outlineHex = toHex(outlineColor);
+        outlineVsRow = Number(contrastRatio(outlineColor, rowBg).toFixed(2));
+      }
+    }
+
+    return {
+      missing: false,
+      disabled: toggle.disabled,
+      ariaChecked: toggle.getAttribute('aria-checked'),
+      isOn: toggle.classList.contains('is-on'),
+      rowHex: toHex(rowBg),
+      trackHex: toHex(trackBg),
+      thumbHex: toHex(thumbBg),
+      borderHex: borderColor ? toHex(borderColor) : 'none',
+      borderVsRow: borderColor ? Number(contrastRatio(borderColor, rowBg).toFixed(2)) : 0,
+      borderVsTrack: borderColor ? Number(contrastRatio(borderColor, trackBg).toFixed(2)) : 0,
+      trackVsRow: Number(contrastRatio(trackBg, rowBg).toFixed(2)),
+      thumbVsTrack: Number(contrastRatio(thumbBg, trackBg).toFixed(2)),
+      focusVisible,
+      outlineHex,
+      outlineVsRow,
+      html: toggle.outerHTML,
+    };
+  }, { includeFocus: checkFocus });
+
+  if (measurement.missing) {
+    failures.push({
+      label,
+      target: '#toggle.power-switch[role="switch"]',
+      summary: 'Expected .switch-row, #toggle.power-switch[role="switch"], and .switch-thumb in extension popup.',
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: switch elements missing`);
+    return;
+  }
+
+  const pairChecks = [];
+  if (state === 'off') {
+    if (!checkFocus) {
+      pairChecks.push(
+        { name: 'off border vs .switch-row', fg: measurement.borderHex, bg: measurement.rowHex, ratio: measurement.borderVsRow },
+        { name: 'off border vs off track', fg: measurement.borderHex, bg: measurement.trackHex, ratio: measurement.borderVsTrack },
+        { name: '.switch-thumb vs off track', fg: measurement.thumbHex, bg: measurement.trackHex, ratio: measurement.thumbVsTrack }
+      );
+    } else {
+      if (!measurement.focusVisible || measurement.outlineVsRow === null) {
+        failures.push({
+          label,
+          target: '#toggle.power-switch:focus-visible',
+          summary: 'Expected #toggle.power-switch to match :focus-visible with a visible outline after keyboard Tab.',
+          html: measurement.html,
+        });
+        console.error(`  [FAIL] ${label}: :focus-visible outline missing`);
+        return;
+      }
+      pairChecks.push({
+        name: ':focus-visible outline vs .switch-row',
+        fg: measurement.outlineHex,
+        bg: measurement.rowHex,
+        ratio: measurement.outlineVsRow,
+      });
+    }
+  } else {
+    pairChecks.push(
+      { name: 'on border vs .switch-row', fg: measurement.borderHex, bg: measurement.rowHex, ratio: measurement.borderVsRow },
+      { name: 'on track vs .switch-row', fg: measurement.trackHex, bg: measurement.rowHex, ratio: measurement.trackVsRow },
+      { name: '.switch-thumb vs on track', fg: measurement.thumbHex, bg: measurement.trackHex, ratio: measurement.thumbVsTrack }
+    );
+  }
+
+  let failedCount = 0;
+  for (const pair of pairChecks) {
+    if (pair.ratio < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `#toggle.power-switch (${pair.name})`,
+        summary: `SC 1.4.11 non-text contrast failed: ${pair.fg} vs ${pair.bg} is ${pair.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: measurement.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 popup switch contrast check(s) failed`);
+  } else {
+    const summary = pairChecks.map((p) => `${p.name} ${p.fg}/${p.bg} (${p.ratio}:1)`).join('; ');
+    console.log(`  [PASS] ${label} [${summary}]`);
+  }
+}
+
+async function auditExtensionPopup(browser, baseUrl, failures) {
+  const popupContext = await browser.newContext({
+    viewport: { width: 330, height: 420 },
+    serviceWorkers: 'block',
+  });
+  await popupContext.addInitScript(() => {
+    const params = new URLSearchParams(window.location.search);
+    let running = params.get('running') === 'true';
+    window.chrome = {
+      runtime: {
+        id: 'airbridge-audit-extension-id',
+        getURL: (assetPath) => `/extension-popup/${assetPath}`,
+        sendNativeMessage: async (_host, payload) => {
+          if (payload?.action === 'getStatus') {
+            return { ok: true, running };
+          }
+          if (payload?.action === 'ensureServer') {
+            running = true;
+            return { ok: true, running };
+          }
+          if (payload?.action === 'stopServer') {
+            running = false;
+            return { ok: true, running };
+          }
+          return { ok: true, running };
+        },
+      },
+      tabs: {
+        create: async () => ({ id: 1 }),
+      },
+    };
+  });
+
+  try {
+    const page = await popupContext.newPage();
+
+    // Off state (active interactive switch)
+    await page.goto(`${baseUrl}/extension-popup/popup.html?running=false`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#toggle.power-switch[aria-checked="false"]:not([disabled])', { timeout: 5000 });
+    await runExtensionPopupSwitchContrastCheck(
+      page,
+      'extension-popup: off state (SC 1.4.11 switch contrast)',
+      'off',
+      failures
+    );
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-off.png') });
+    }
+
+    // Keyboard focus state (:focus-visible outline)
+    await page.keyboard.press('Tab');
+    await runExtensionPopupSwitchContrastCheck(
+      page,
+      'extension-popup: focus-visible outline (SC 1.4.11 switch contrast)',
+      'off',
+      failures,
+      { checkFocus: true }
+    );
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-off-focus.png') });
+    }
+
+    // On state (.power-switch.is-on)
+    await page.goto(`${baseUrl}/extension-popup/popup.html?running=true`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#toggle.power-switch.is-on[aria-checked="true"]:not([disabled])', { timeout: 5000 });
+    await runExtensionPopupSwitchContrastCheck(
+      page,
+      'extension-popup: on state (SC 1.4.11 switch contrast)',
+      'on',
+      failures
+    );
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-on.png') });
+    }
+  } finally {
+    await popupContext.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -936,10 +1210,17 @@ async function main() {
         name: 'airbridge-contrast-harness',
         configureServer(devServer) {
           devServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/contrast-harness.html') {
+            const reqPath = req.url ? req.url.split('?')[0] : '';
+            if (reqPath === '/contrast-harness.html') {
               const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
+              return;
+            }
+            const popupAsset = EXTENSION_POPUP_FILES.get(reqPath);
+            if (popupAsset) {
+              res.setHeader('Content-Type', popupAsset.contentType);
+              res.end(fs.readFileSync(popupAsset.filePath));
               return;
             }
             next();
@@ -973,6 +1254,8 @@ async function main() {
   try {
     await auditTheme(browser, baseUrl, 'light', failures);
     await auditTheme(browser, baseUrl, 'dark', failures);
+    console.log('\n=== Auditing extension popup (dark-only) ===');
+    await auditExtensionPopup(browser, baseUrl, failures);
   } finally {
     await browser.close();
     await server.close();

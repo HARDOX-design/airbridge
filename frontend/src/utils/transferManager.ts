@@ -226,6 +226,7 @@ interface InternalJobState {
   digestCache?: Map<string, string>;
   fileByKey?: Map<string, TraversedFile>;
   keyByItem?: WeakMap<TraversedFile, string>;
+  fileIndexByKey?: Map<string, number>;
   queuedRetryKeys?: Set<string>;
   originalTotalBytes?: number;
 }
@@ -307,11 +308,13 @@ function buildUploadFileRegistry(
   files: TransferFileEntry[];
   fileByKey: Map<string, TraversedFile>;
   keyByItem: WeakMap<TraversedFile, string>;
+  fileIndexByKey: Map<string, number>;
 } {
   const hasE2ee = Boolean(options?.e2ee);
   const files: TransferFileEntry[] = [];
   const fileByKey = new Map<string, TraversedFile>();
   const keyByItem = new WeakMap<TraversedFile, string>();
+  const fileIndexByKey = new Map<string, number>();
   const seenCounts = new Map<string, number>();
 
   for (const item of items) {
@@ -323,6 +326,7 @@ function buildUploadFileRegistry(
 
     fileByKey.set(fileKey, item);
     keyByItem.set(item, fileKey);
+    fileIndexByKey.set(fileKey, files.length);
     files.push({
       fileKey,
       name: item.file.name,
@@ -335,7 +339,7 @@ function buildUploadFileRegistry(
     });
   }
 
-  return { files, fileByKey, keyByItem };
+  return { files, fileByKey, keyByItem, fileIndexByKey };
 }
 
 function summarizeUploadFailures(files: TransferFileEntry[]): string | undefined {
@@ -495,6 +499,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     state.digestCache?.clear();
     state.chunkedFileIds?.clear();
     state.fileByKey?.clear();
+    state.fileIndexByKey?.clear();
     state.queuedRetryKeys?.clear();
     if (state.retryMeta.kind === 'upload') {
       state.retryMeta.items = [];
@@ -677,18 +682,56 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           updateByKey.set(update.fileKey, update);
         }
 
-        let changed = false;
-        const nextFiles = liveJob.files.map((entry) => {
-          const update = updateByKey.get(entry.fileKey);
-          if (!update) return entry;
+        let fileIndexByKey = state.fileIndexByKey;
+        if (!fileIndexByKey || fileIndexByKey.size !== liveJob.files.length) {
+          fileIndexByKey = new Map<string, number>();
+          for (let i = 0; i < liveJob.files.length; i++) {
+            fileIndexByKey.set(liveJob.files[i].fileKey, i);
+          }
+          state.fileIndexByKey = fileIndexByKey;
+        }
+
+        let uploadedCount = liveJob.uploadedCount;
+        let failedCount = liveJob.failedCount;
+        let skippedCount = liveJob.skippedCount;
+        if (uploadedCount === undefined || failedCount === undefined || skippedCount === undefined) {
+          uploadedCount = 0;
+          failedCount = 0;
+          skippedCount = 0;
+          for (const entry of liveJob.files) {
+            if (entry.status === 'completed') uploadedCount++;
+            else if (entry.status === 'failed') failedCount++;
+            else if (entry.status === 'skipped') skippedCount++;
+          }
+        }
+
+        let nextFiles: TransferFileEntry[] | null = null;
+
+        for (const [fileKey, update] of updateByKey) {
+          const index = fileIndexByKey.get(fileKey);
+          if (index === undefined) continue;
+          const sourceFiles = nextFiles ?? liveJob.files;
+          const entry = sourceFiles[index];
+          if (!entry || entry.fileKey !== fileKey) continue;
           if (entry.status === 'skipped' && update.status !== 'skipped') {
-            return entry;
+            continue;
           }
           if (update.status === 'completed' || update.status === 'skipped') {
             releaseRetainedFile(state, entry.fileKey, entry.relativePath);
           }
-          changed = true;
-          return {
+          if (!nextFiles) {
+            nextFiles = liveJob.files.slice();
+          }
+          if (entry.status !== update.status) {
+            if (entry.status === 'completed') uploadedCount--;
+            else if (entry.status === 'failed') failedCount--;
+            else if (entry.status === 'skipped') skippedCount--;
+
+            if (update.status === 'completed') uploadedCount++;
+            else if (update.status === 'failed') failedCount++;
+            else if (update.status === 'skipped') skippedCount++;
+          }
+          nextFiles[index] = {
             ...entry,
             size: update.size > 0 ? update.size : entry.size,
             status: update.status,
@@ -697,15 +740,15 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
             error: update.status === 'failed' ? update.error : undefined,
             canRetry: update.status === 'failed' && Boolean(state.fileByKey?.has(entry.fileKey)),
           };
-        });
+        }
 
-        if (!changed) return;
+        if (!nextFiles) return;
 
         updateJob(id, {
           files: nextFiles,
-          uploadedCount: nextFiles.filter((f) => f.status === 'completed').length,
-          failedCount: nextFiles.filter((f) => f.status === 'failed').length,
-          skippedCount: nextFiles.filter((f) => f.status === 'skipped').length,
+          uploadedCount,
+          failedCount,
+          skippedCount,
         });
       },
     };
@@ -1403,7 +1446,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         }
       : undefined;
 
-    const { files, fileByKey, keyByItem } = buildUploadFileRegistry(input.items, clonedOptions);
+    const { files, fileByKey, keyByItem, fileIndexByKey } = buildUploadFileRegistry(input.items, clonedOptions);
 
     const job: TransferJob = {
       id,
@@ -1443,6 +1486,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       digestCache: new Map(),
       fileByKey,
       keyByItem,
+      fileIndexByKey,
       queuedRetryKeys: new Set(),
       originalTotalBytes: totalBytes,
     });

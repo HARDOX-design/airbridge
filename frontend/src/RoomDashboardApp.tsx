@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
 import { Header } from './components/Header';
@@ -6,7 +6,6 @@ import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
-import { LazyBoundary } from './components/LazyBoundary';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
@@ -19,25 +18,47 @@ import {
 import { getHostLabel } from './utils/deviceOs';
 import {
   copyToClipboard,
+  copyImageToClipboard,
   extractFilesFromClipboardData,
+  extractImageFilesFromClipboardData,
   isEditableElement,
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 
-const FirstRunPairingStage = lazy(() => import('./components/FirstRunPairingStage').then((m) => ({ default: m.FirstRunPairingStage })));
-const OfficeLockModal = lazy(() => import('./components/OfficeLockModal').then((m) => ({ default: m.OfficeLockModal })));
-const DevicePairingQR = lazy(() => import('./components/DevicePairingQR').then((m) => ({ default: m.DevicePairingQR })));
-const UniversalClipboard = lazy(() => import('./components/UniversalClipboard').then((m) => ({ default: m.UniversalClipboard })));
-const DeviceRemoteTools = lazy(() => import('./components/DeviceRemoteTools').then((m) => ({ default: m.DeviceRemoteTools })));
-const PeerChat = lazy(() => import('./components/PeerChat').then((m) => ({ default: m.PeerChat })));
-const CameraRapidSnap = lazy(() => import('./components/CameraRapidSnap').then((m) => ({ default: m.CameraRapidSnap })));
-const RingingModal = lazy(() => import('./components/RingingModal').then((m) => ({ default: m.RingingModal })));
-const OnTheGoModal = lazy(() => import('./components/OnTheGoModal').then((m) => ({ default: m.OnTheGoModal })));
-const NetworkTroubleshooterModal = lazy(() => import('./components/NetworkTroubleshooterModal').then((m) => ({ default: m.NetworkTroubleshooterModal })));
-const OfficeSecuritySettingsModal = lazy(() => import('./components/OfficeSecuritySettingsModal').then((m) => ({ default: m.OfficeSecuritySettingsModal })));
-const IncomingTransferModal = lazy(() => import('./components/IncomingTransferModal').then((m) => ({ default: m.IncomingTransferModal })));
-const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
+import { ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
+import {
+  LazyCameraRapidSnap,
+  LazyCommandPaletteModal,
+  LazyDevicePairingQR,
+  LazyDeviceRemoteTools,
+  LazyFirstRunPairingStage,
+  LazyIncomingTransferModal,
+  LazyNetworkTroubleshooterModal,
+  LazyOfficeLockModal,
+  LazyOfficeSecuritySettingsModal,
+  LazyOnTheGoModal,
+  LazyPeerChat,
+  LazyRingingModal,
+  LazyUniversalClipboard,
+  createPrefetchHandlers,
+  preloadTab,
+} from './utils/lazyRegistry';
+
+const FirstRunPairingStage = LazyFirstRunPairingStage.Component;
+const OfficeLockModal = LazyOfficeLockModal.Component;
+const DevicePairingQR = LazyDevicePairingQR.Component;
+const UniversalClipboard = LazyUniversalClipboard.Component;
+const DeviceRemoteTools = LazyDeviceRemoteTools.Component;
+const PeerChat = LazyPeerChat.Component;
+const CameraRapidSnap = LazyCameraRapidSnap.Component;
+const RingingModal = LazyRingingModal.Component;
+const OnTheGoModal = LazyOnTheGoModal.Component;
+const NetworkTroubleshooterModal = LazyNetworkTroubleshooterModal.Component;
+const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
+const IncomingTransferModal = LazyIncomingTransferModal.Component;
+const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import { ROOM_BROADCAST_CHANNEL, getMessageChannelId } from './utils/chatChannels';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
   useShareLinks,
@@ -114,6 +135,31 @@ const RoomDashboardContent: React.FC = () => {
     });
   };
 
+  type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
+
+  const getInitialTab = (): TabType => {
+    try {
+      const hash = window.location.hash.replace('#', '').toLowerCase();
+      if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
+        return hash as TabType;
+      }
+      if (hash === 'airdrop') return 'files';
+
+      const saved = localStorage.getItem('airbridge_active_tab') as TabType;
+      if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
+        return saved;
+      }
+    } catch { }
+    return 'files';
+  };
+
+  const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
+  const activeTabRef = useRef<TabType>(activeTab);
+  const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
+  const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
+  const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
+  const myDeviceIdRef = useRef<string>('');
+
   const {
     isConnected,
     connectionState,
@@ -152,6 +198,7 @@ const RoomDashboardContent: React.FC = () => {
     respondToTransferReview,
     activeToast,
     sendClipboard,
+    sendClipboardImage,
     clearClipboard,
     ringDevice,
     dismissRing,
@@ -165,28 +212,28 @@ const RoomDashboardContent: React.FC = () => {
       const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
       announce(toast.message, politeness);
     },
+    onChatMessage: (message) => {
+      if (message.fromId === myDeviceIdRef.current) return;
+      const channelId = getMessageChannelId(message, myDeviceIdRef.current);
+      if (activeTabRef.current === 'chat' && activeChatChannelIdRef.current === channelId) {
+        return;
+      }
+      setUnreadByChannel((prev) => ({
+        ...prev,
+        [channelId]: (prev[channelId] || 0) + 1,
+      }));
+    },
     desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
   });
 
-  type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
+  useEffect(() => {
+    myDeviceIdRef.current = myDeviceId;
+  }, [myDeviceId]);
 
-  const getInitialTab = (): TabType => {
-    try {
-      const hash = window.location.hash.replace('#', '').toLowerCase();
-      if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
-        return hash as TabType;
-      }
-      if (hash === 'airdrop') return 'files';
+  useEffect(() => {
+    activeChatChannelIdRef.current = activeChatChannelId;
+  }, [activeChatChannelId]);
 
-      const saved = localStorage.getItem('airbridge_active_tab') as TabType;
-      if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
-        return saved;
-      }
-    } catch { }
-    return 'files';
-  };
-
-  const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
   const [pairingStageDismissed, setPairingStageDismissed] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
@@ -357,7 +404,6 @@ const RoomDashboardContent: React.FC = () => {
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
   const isConsumingShareRef = useRef(false);
   const stageIncomingFilesRef = useRef<((items: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void) | null>(null);
-  const activeTabRef = useRef<TabType>(activeTab);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
@@ -414,14 +460,39 @@ const RoomDashboardContent: React.FC = () => {
     return () => window.removeEventListener('keydown', handleCmdK);
   }, []);
 
+  const handleSelectChatChannel = useCallback((channelId: string) => {
+    setActiveChatChannelId(channelId);
+    activeChatChannelIdRef.current = channelId;
+    setUnreadByChannel((prev) => {
+      if (!prev[channelId]) return prev;
+      const next = { ...prev };
+      delete next[channelId];
+      return next;
+    });
+  }, []);
+
   const handleTabChange = useCallback((tab: TabType) => {
     setActiveTab(tab);
     activeTabRef.current = tab;
+    if (tab === 'chat') {
+      const ch = activeChatChannelIdRef.current;
+      setUnreadByChannel((prev) => {
+        if (!prev[ch]) return prev;
+        const next = { ...prev };
+        delete next[ch];
+        return next;
+      });
+    }
     try {
       localStorage.setItem('airbridge_active_tab', tab);
       window.history.replaceState(null, '', `#${tab}`);
     } catch { }
   }, []);
+
+  const handleMessagePeer = useCallback((deviceId: string) => {
+    handleSelectChatChannel(deviceId);
+    handleTabChange('chat');
+  }, [handleSelectChatChannel, handleTabChange]);
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -1280,7 +1351,16 @@ const RoomDashboardContent: React.FC = () => {
             className="space-y-8"
           >
             {showFirstRunPairingStage ? (
-              <LazyBoundary label="Loading device pairing...">
+              <Suspense
+                fallback={
+                  <TabLoadingShell
+                    title={t('pairing.heading')}
+                    subtitle={t('pairing.subheading')}
+                    onCancel={() => setPairingStageDismissed(true)}
+                    cancelLabel={t('pairing.skipToDropzone')}
+                  />
+                }
+              >
                 <FirstRunPairingStage
                   serverInfo={serverInfo}
                   officeSecurityEnabled={officeSecurityEnabled}
@@ -1288,7 +1368,7 @@ const RoomDashboardContent: React.FC = () => {
                   onSkipToDropzone={() => setPairingStageDismissed(true)}
                   showToast={showToast}
                 />
-              </LazyBoundary>
+              </Suspense>
             ) : (
               <AirDropRadar
                 devices={cleanDevices}
@@ -1300,6 +1380,7 @@ const RoomDashboardContent: React.FC = () => {
                   setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
+                onMessagePeer={handleMessagePeer}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
@@ -1344,7 +1425,19 @@ const RoomDashboardContent: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        const ok = await copyToClipboard(clipboardItems[0].text);
+                        const latest = clipboardItems[0];
+                        if (latest.kind === 'image' && latest.imageUrl) {
+                          const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
+                          if (res.ok) {
+                            setCopiedLatestClip(true);
+                            showToast('Image copied to clipboard');
+                            setTimeout(() => setCopiedLatestClip(false), 1600);
+                          } else if (res.method === 'unsupported') {
+                            showToast('Open Clipboard tab to download on HTTP', 'warning');
+                          }
+                          return;
+                        }
+                        const ok = await copyToClipboard(latest.text);
                         if (ok) {
                           setCopiedLatestClip(true);
                           showToast('Copied latest clip');
@@ -1366,6 +1459,23 @@ const RoomDashboardContent: React.FC = () => {
                     value={quickPasteDraft}
                     onChange={(e) => setQuickPasteDraft(e.target.value)}
                     onPaste={(e) => {
+                      const pastedImages = extractImageFilesFromClipboardData(e.clipboardData);
+                      if (pastedImages.length > 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent.stopPropagation();
+                        void (async () => {
+                          let count = 0;
+                          for (const img of pastedImages) {
+                            const saved = await sendClipboardImage(img, img.name);
+                            if (saved) count++;
+                          }
+                          if (count > 0) {
+                            showToast(count === 1 ? 'Image synced to clipboard' : `${count} images synced to clipboard`);
+                          }
+                        })();
+                        return;
+                      }
                       if (handleClipboardFilePaste(e.clipboardData)) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1395,7 +1505,9 @@ const RoomDashboardContent: React.FC = () => {
                     }}
                     placeholder={
                       clipboardItems[0]
-                        ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
+                        ? clipboardItems[0].kind === 'image'
+                          ? `Latest image (${clipboardItems[0].from}): ${clipboardItems[0].filename || 'clipboard.png'}`
+                          : `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
                         : t('app.quickPastePlaceholder')
                     }
                     className="ab-input h-9 text-xs flex-1 min-w-0"
@@ -1404,7 +1516,19 @@ const RoomDashboardContent: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        const ok = await copyToClipboard(clipboardItems[0].text);
+                        const latest = clipboardItems[0];
+                        if (latest.kind === 'image' && latest.imageUrl) {
+                          const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
+                          if (res.ok) {
+                            setCopiedLatestClip(true);
+                            showToast('Image copied to clipboard');
+                            setTimeout(() => setCopiedLatestClip(false), 1600);
+                          } else if (res.method === 'unsupported') {
+                            showToast('Open Clipboard tab to download on HTTP', 'warning');
+                          }
+                          return;
+                        }
+                        const ok = await copyToClipboard(latest.text);
                         if (ok) {
                           setCopiedLatestClip(true);
                           showToast('Copied to clipboard');
@@ -1458,10 +1582,19 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <LazyBoundary label="Loading clipboard...">
+            <Suspense
+              fallback={
+                <TabLoadingShell
+                  title={t('clipboard.title')}
+                  subtitle={t('clipboard.subtitle')}
+                  onCancel={() => handleTabChange('files')}
+                />
+              }
+            >
               <UniversalClipboard
                 items={clipboardItems}
                 onSendClipboard={sendClipboard}
+                onSendClipboardImage={sendClipboardImage}
                 onPasteFiles={handleClipboardFilePaste}
                 onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
                 isMac={isMac}
@@ -1472,7 +1605,7 @@ const RoomDashboardContent: React.FC = () => {
                 initialDraft={sharedClipboardDraft}
                 onConsumeDraft={() => setSharedClipboardDraft('')}
               />
-            </LazyBoundary>
+            </Suspense>
           </motion.div>
         )}
 
@@ -1483,7 +1616,15 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <LazyBoundary label="Loading chat...">
+            <Suspense
+              fallback={
+                <TabLoadingShell
+                  title={t('chat.title')}
+                  subtitle={t('chat.subtitle')}
+                  onCancel={() => handleTabChange('files')}
+                />
+              }
+            >
               <PeerChat
                 devices={cleanDevices}
                 myDeviceId={myDeviceId}
@@ -1501,8 +1642,11 @@ const RoomDashboardContent: React.FC = () => {
                 serverInfo={serverInfo}
                 initialDraft={sharedChatDraft}
                 onConsumeDraft={() => setSharedChatDraft('')}
+                activeChannelId={activeChatChannelId}
+                onSelectChannel={handleSelectChatChannel}
+                unreadByChannel={unreadByChannel}
               />
-            </LazyBoundary>
+            </Suspense>
           </motion.div>
         )}
 
@@ -1513,7 +1657,15 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <LazyBoundary label="Loading tools...">
+            <Suspense
+              fallback={
+                <TabLoadingShell
+                  title={t('tools.title')}
+                  subtitle={t('tools.subtitle')}
+                  onCancel={() => handleTabChange('files')}
+                />
+              }
+            >
               <DeviceRemoteTools
                 isConnected={isConnected}
                 devices={cleanDevices}
@@ -1525,7 +1677,7 @@ const RoomDashboardContent: React.FC = () => {
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}
               />
-            </LazyBoundary>
+            </Suspense>
           </motion.div>
         )}
       </main>
@@ -1564,6 +1716,7 @@ const RoomDashboardContent: React.FC = () => {
                 key={tab.id}
                 type="button"
                 onClick={() => handleTabChange(tab.id)}
+                {...createPrefetchHandlers(() => preloadTab(tab.id))}
                 aria-current={active ? 'page' : undefined}
                 data-sliding-active={active ? 'true' : undefined}
                 className="relative z-10 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
@@ -1602,8 +1755,15 @@ const RoomDashboardContent: React.FC = () => {
       />
 
       {/* Modals */}
-      <LazyBoundary label="Loading dialog..." visuallyHidden>
-        {isQrOpen && (
+      {isQrOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('pairing.modalTitle')}
+              onClose={() => setIsQrOpen(false)}
+            />
+          }
+        >
           <DevicePairingQR
             isOpen={isQrOpen}
             onClose={() => setIsQrOpen(false)}
@@ -1613,9 +1773,11 @@ const RoomDashboardContent: React.FC = () => {
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOfficeLocked && (
+      {isOfficeLocked && (
+        <Suspense fallback={<ModalLoadingShell title={t('officeLock.title')} />}>
           <OfficeLockModal
             isOpen={isOfficeLocked}
             isConnected={isConnected}
@@ -1623,9 +1785,18 @@ const RoomDashboardContent: React.FC = () => {
             showToast={showToast}
             serverInfo={serverInfo}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOfficeSecurityOpen && (
+      {isOfficeSecurityOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('officeSecurity.title')}
+              onClose={() => setIsOfficeSecurityOpen(false)}
+            />
+          }
+        >
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
             onClose={() => setIsOfficeSecurityOpen(false)}
@@ -1640,9 +1811,11 @@ const RoomDashboardContent: React.FC = () => {
             onApproveDevice={handleApproveDevice}
             showToast={showToast}
           />
-        )}
+        </Suspense>
+      )}
 
-        {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
+      {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
+        <Suspense fallback={<ModalLoadingShell title={t('incomingTransfer.title')} />}>
           <IncomingTransferModal
             key={pendingTransferReviews[0].sessionId}
             session={pendingTransferReviews[0]}
@@ -1650,9 +1823,18 @@ const RoomDashboardContent: React.FC = () => {
             onPreview={previewTransferReview}
             onRespond={respondToTransferReview}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isCameraSnapOpen && (
+      {isCameraSnapOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('camera.title')}
+              onClose={() => setIsCameraSnapOpen(false)}
+            />
+          }
+        >
           <CameraRapidSnap
             isOpen={isCameraSnapOpen}
             onClose={() => setIsCameraSnapOpen(false)}
@@ -1660,9 +1842,18 @@ const RoomDashboardContent: React.FC = () => {
             showToast={showToast}
             confettiEnabled={uiPrefs.confettiEnabled}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOnTheGoOpen && (
+      {isOnTheGoOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('onTheGo.title')}
+              onClose={() => setIsOnTheGoOpen(false)}
+            />
+          }
+        >
           <OnTheGoModal
             key={onTheGoTab}
             isOpen={isOnTheGoOpen}
@@ -1671,9 +1862,18 @@ const RoomDashboardContent: React.FC = () => {
             onInstallPwa={handleInstallPwa}
             initialTab={onTheGoTab}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isDiagnosticsOpen && (
+      {isDiagnosticsOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('troubleshooter.title')}
+              onClose={() => setIsDiagnosticsOpen(false)}
+            />
+          }
+        >
           <NetworkTroubleshooterModal
             isOpen={isDiagnosticsOpen}
             onClose={() => setIsDiagnosticsOpen(false)}
@@ -1685,17 +1885,35 @@ const RoomDashboardContent: React.FC = () => {
             onOpenOnTheGo={openOnTheGo}
             showToast={showToast}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isRinging && (
+      {isRinging && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('tools.ringDevice')}
+              onClose={dismissRing}
+            />
+          }
+        >
           <RingingModal
             isOpen={isRinging}
             ringSource={ringSource}
             onDismiss={dismissRing}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isCommandOpen && (
+      {isCommandOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('commandPalette.title')}
+              onClose={() => setIsCommandOpen(false)}
+            />
+          }
+        >
           <CommandPaletteModal
             isOpen={isCommandOpen}
             onClose={() => setIsCommandOpen(false)}
@@ -1717,8 +1935,8 @@ const RoomDashboardContent: React.FC = () => {
               });
             }}
           />
-        )}
-      </LazyBoundary>
+        </Suspense>
+      )}
     </div>
     </MotionConfig>
   );

@@ -1497,5 +1497,363 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.equal(job.error, undefined);
       manager.destroy();
     });
+
+    it('coalesces 2,000 preflight failure transitions into one onFileProgress flush before resolving', async () => {
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: 'Disk full on host' }), {
+          status: 507,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+
+      const items = Array.from({ length: 2000 }, (_, idx) => ({
+        file: new File(['x'], `file-${idx}.txt`, { type: 'text/plain' }),
+        relativePath: `Bulk/file-${idx}.txt`,
+      }));
+      const calls: Array<Array<{ fileKey: string; status: string; error?: string }>> = [];
+
+      const result = await uploadMod.uploadFilesSmartly(items, 'MacBook', undefined, {
+        onFileProgress: (updates) => {
+          calls.push(updates.map((u) => ({ fileKey: u.fileKey, status: u.status, error: u.error })));
+        },
+      });
+
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'failed');
+      assert.equal(calls.length, 1, 'Expected all 2,000 preflight failures to coalesce into one flush');
+      assert.equal(calls[0].length, 2000);
+      assert.equal(calls[0][0].status, 'failed');
+      assert.equal(calls[0][0].error, 'Disk full on host');
+      assert.equal(calls[0][1999].fileKey, 'Bulk/file-1999.txt');
+
+      // Ensure no duplicate late microtask flush fires after resolution
+      await delay(10);
+      assert.equal(calls.length, 1);
+    });
+
+    it('flushes coalesced skipped statuses before early return when preflight skips all files', async () => {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/api/upload-preflight')) {
+          return new Response(JSON.stringify({ status: 'pending', sessionId: 'sess-skip' }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            status: 'approved',
+            conflictActions: {
+              'SkipDir/a.txt': 'skip',
+              'SkipDir/b.txt': 'skip',
+            },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch;
+
+      const items = [
+        { file: new File(['a'], 'a.txt'), relativePath: 'SkipDir/a.txt' },
+        { file: new File(['b'], 'b.txt'), relativePath: 'SkipDir/b.txt' },
+      ];
+      const calls: Array<Array<{ fileKey: string; status: string }>> = [];
+
+      const result = await uploadMod.uploadFilesSmartly(items, 'MacBook', undefined, {
+        onFileProgress: (updates) => {
+          calls.push(updates.map((u) => ({ fileKey: u.fileKey, status: u.status })));
+        },
+      });
+
+      assert.equal(result.ok, true);
+      assert.equal(result.status, 'completed');
+      assert.equal(calls.length, 1, 'Expected all skipped transitions to flush in one batch before return');
+      assert.deepEqual(calls[0], [
+        { fileKey: 'SkipDir/a.txt', status: 'skipped' },
+        { fileKey: 'SkipDir/b.txt', status: 'skipped' },
+      ]);
+
+      await delay(10);
+      assert.equal(calls.length, 1);
+    });
+
+    it('cancels pending microtask flushes cleanly on abort and pause without stale updates', async () => {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/upload-preflight')) {
+          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as typeof fetch;
+
+      let activeAbortController: AbortController | null = null;
+      let callsBeforeAbort = 0;
+      let callsAfterAbort = 0;
+      class AbortingMockXHR {
+        upload: Record<string, any> = {
+          onprogress: null as ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null,
+          addEventListener() {},
+          removeEventListener() {},
+        };
+        status = 200;
+        responseText = JSON.stringify({ success: true });
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        addEventListener() {}
+        removeEventListener() {}
+        open() {}
+        setRequestHeader() {}
+        send() {
+          // Wait past FILE_PROGRESS_FLUSH_MS (80ms) so onprogress triggers shouldFlushNow -> queueMicrotask,
+          // then abort synchronously in the same turn before the queued microtask runs.
+          setTimeout(() => {
+            this.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 });
+            activeAbortController?.abort();
+          }, 95);
+        }
+        abort() {
+          this.onabort?.();
+        }
+      }
+      (globalThis as any).XMLHttpRequest = AbortingMockXHR;
+
+      const items = Array.from({ length: 10 }, (_, idx) => ({
+        file: new File(['payload'], `item-${idx}.txt`),
+        relativePath: `AbortDir/item-${idx}.txt`,
+      }));
+
+      // 1. Direct uploadFilesSmartly abort
+      activeAbortController = new AbortController();
+      const directResult = await uploadMod.uploadFilesSmartly(items, 'MacBook', undefined, {
+        signal: activeAbortController.signal,
+        onFileProgress: () => {
+          if (activeAbortController?.signal.aborted) {
+            callsAfterAbort++;
+          } else {
+            callsBeforeAbort++;
+          }
+        },
+      });
+      await delay(20);
+      assert.equal(directResult.status, 'cancelled');
+      assert.equal(callsBeforeAbort, 1, 'Expected initial batch-start flush before abort');
+      assert.equal(callsAfterAbort, 0, 'Expected queued microtask flush to cancel when aborted');
+
+      // 2. TransferManager pause path ignores any post-pause updates and stays paused
+      let pauseJobId = '';
+      let emittedAfterPause = false;
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (runItems, _sender, _onProgress, options) => {
+          await Promise.resolve();
+          options?.onFileProgress?.([
+            {
+              fileKey: 'PauseDir/big.bin',
+              name: 'big.bin',
+              relativePath: 'PauseDir/big.bin',
+              size: runItems[0].file.size,
+              status: 'uploading',
+              percent: 40,
+              loadedBytes: 40,
+            },
+          ]);
+          manager.pauseTransfer(pauseJobId);
+          // Simulate a late microtask attempting to emit after pause/abort
+          queueMicrotask(() => {
+            emittedAfterPause = true;
+            options?.onFileProgress?.([
+              {
+                fileKey: 'PauseDir/big.bin',
+                name: 'big.bin',
+                relativePath: 'PauseDir/big.bin',
+                size: runItems[0].file.size,
+                status: 'completed',
+                percent: 100,
+                loadedBytes: runItems[0].file.size,
+              },
+            ]);
+          });
+          await delay(20);
+          return {
+            ok: false,
+            status: 'paused',
+            durationMs: 20,
+            totalBytes: 40,
+            avgSpeedMBs: 0,
+            uploadedCount: 0,
+            failedItems: runItems,
+            failures: [],
+          };
+        },
+      });
+
+      const largeFile = new File([new Uint8Array(1024)], 'big.bin');
+      Object.defineProperty(largeFile, 'size', { value: 20 * 1024 * 1024 });
+      pauseJobId = manager.enqueueUpload({
+        items: [{ file: largeFile, relativePath: 'PauseDir/big.bin' }],
+        sender: 'MacBook',
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === pauseJobId)?.status === 'paused');
+      await delay(20);
+      assert.equal(emittedAfterPause, true);
+      const pausedJob = manager.getSnapshot().jobs.find((j) => j.id === pauseJobId)!;
+      assert.equal(pausedJob.status, 'paused');
+      assert.equal(pausedJob.uploadedCount, 0);
+      assert.equal(pausedJob.files?.[0].status, 'uploading');
+      manager.destroy();
+    });
+
+    it('updates per-file entries via indexed lookup and incremental count deltas across completion, failure, skip, and retry', async () => {
+      const fileA = { file: new File(['aaa'], 'a.txt'), relativePath: 'Indexed/a.txt' };
+      const fileB = { file: new File(['bbb'], 'b.txt'), relativePath: 'Indexed/b.txt' };
+      const fileC = { file: new File(['ccc'], 'c.txt'), relativePath: 'Indexed/c.txt' };
+      let runCount = 0;
+      let untouchedRefBefore: unknown;
+      let untouchedRefAfter: unknown;
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (runItems, _sender, _onProgress, options) => {
+          runCount++;
+          if (runCount === 1) {
+            const snapBefore = manager.getSnapshot().jobs[0];
+            untouchedRefBefore = snapBefore.files?.[2];
+
+            // Update only a.txt and b.txt; c.txt entry reference should remain untouched
+            options?.onFileProgress?.([
+              {
+                fileKey: 'Indexed/a.txt',
+                name: 'a.txt',
+                relativePath: 'Indexed/a.txt',
+                size: 3,
+                status: 'uploading',
+                percent: 50,
+                loadedBytes: 1,
+              },
+              {
+                fileKey: 'Indexed/a.txt',
+                name: 'a.txt',
+                relativePath: 'Indexed/a.txt',
+                size: 3,
+                status: 'completed',
+                percent: 100,
+                loadedBytes: 3,
+              },
+              {
+                fileKey: 'Indexed/b.txt',
+                name: 'b.txt',
+                relativePath: 'Indexed/b.txt',
+                size: 3,
+                status: 'failed',
+                percent: 0,
+                loadedBytes: 0,
+                error: 'Timeout',
+              },
+            ]);
+
+            const snapAfterFirst = manager.getSnapshot().jobs[0];
+            untouchedRefAfter = snapAfterFirst.files?.[2];
+            assert.equal(snapAfterFirst.uploadedCount, 1);
+            assert.equal(snapAfterFirst.failedCount, 1);
+            assert.equal(snapAfterFirst.skippedCount, 0);
+
+            // Skip c.txt, then attempt a stale non-skipped update on c.txt (must be ignored)
+            options?.onFileProgress?.([
+              {
+                fileKey: 'Indexed/c.txt',
+                name: 'c.txt',
+                relativePath: 'Indexed/c.txt',
+                size: 3,
+                status: 'skipped',
+                percent: 0,
+                loadedBytes: 0,
+              },
+            ]);
+            options?.onFileProgress?.([
+              {
+                fileKey: 'Indexed/c.txt',
+                name: 'c.txt',
+                relativePath: 'Indexed/c.txt',
+                size: 3,
+                status: 'completed',
+                percent: 100,
+                loadedBytes: 3,
+              },
+            ]);
+
+            const snapAfterSkip = manager.getSnapshot().jobs[0];
+            assert.equal(snapAfterSkip.uploadedCount, 1);
+            assert.equal(snapAfterSkip.failedCount, 1);
+            assert.equal(snapAfterSkip.skippedCount, 1);
+            assert.equal(snapAfterSkip.files?.[2].status, 'skipped');
+
+            return {
+              ok: false,
+              status: 'partial',
+              totalBytes: 3,
+              durationMs: 25,
+              avgSpeedMBs: 1,
+              uploadedCount: 1,
+              failedItems: [fileB],
+              failures: [{ item: fileB, error: 'Timeout' }],
+            };
+          }
+
+          // Per-file retry of b.txt
+          options?.onFileProgress?.([
+            {
+              fileKey: 'Indexed/b.txt',
+              name: 'b.txt',
+              relativePath: 'Indexed/b.txt',
+              size: 3,
+              status: 'uploading',
+              percent: 50,
+              loadedBytes: 2,
+            },
+          ]);
+          options?.onFileProgress?.([
+            {
+              fileKey: 'Indexed/b.txt',
+              name: 'b.txt',
+              relativePath: 'Indexed/b.txt',
+              size: 3,
+              status: 'completed',
+              percent: 100,
+              loadedBytes: 3,
+            },
+          ]);
+
+          return {
+            ok: true,
+            status: 'completed',
+            totalBytes: runItems.reduce((sum, item) => sum + item.file.size, 0),
+            durationMs: 15,
+            avgSpeedMBs: 1,
+            uploadedCount: runItems.length,
+            failedItems: [],
+            failures: [],
+          };
+        },
+      });
+
+      const jobId = manager.enqueueUpload({
+        items: [fileA, fileB, fileC],
+        sender: 'MacBook',
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+      assert.strictEqual(
+        untouchedRefBefore,
+        untouchedRefAfter,
+        'Expected indexed lookup to preserve object identity of untouched file entries'
+      );
+
+      manager.retryTransferFile(jobId, 'Indexed/b.txt');
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+
+      const finalJob = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(finalJob.uploadedCount, 2);
+      assert.equal(finalJob.failedCount, 0);
+      assert.equal(finalJob.skippedCount, 1);
+      assert.equal(finalJob.files?.[0].status, 'completed');
+      assert.equal(finalJob.files?.[1].status, 'completed');
+      assert.equal(finalJob.files?.[2].status, 'skipped');
+      manager.destroy();
+    });
   });
 });

@@ -5,6 +5,7 @@ import type { ServerInfo } from '../hooks/useWebSocket';
 import type { PendingShareRequest, ShareLinkRecord } from '../hooks/useShareLinks';
 import { useAnnouncer, useHasLiveAnnouncer } from '../hooks/useAnnouncer';
 import { AccessibleModal } from './AccessibleModal';
+import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
@@ -818,23 +819,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                       {t('shareLink.requirePin')}
                     </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={requirePin}
+                    <AccessibleSwitch
+                      checked={requirePin}
                       aria-label={t('shareLink.requirePin')}
                       disabled={isBusy}
-                      onClick={() => void applySettings({ expiresIn, requirePin: !requirePin, singleUse, autoAccept })}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
-                        requirePin ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          requirePin ? 'translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
+                      onChange={(nextRequirePin) =>
+                        void applySettings({ expiresIn, requirePin: nextRequirePin, singleUse, autoAccept })
+                      }
+                    />
                   </div>
 
                   <span
@@ -871,7 +863,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                               regeneratePin: true,
                             })
                           }
-                          className="text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
+                          className="ab-target-min -my-1 -me-1 rounded text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
                           title="Regenerate PIN"
                           aria-label="Regenerate PIN"
                         >
@@ -887,23 +879,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                     {t('shareLink.singleUse')}
                   </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={singleUse}
+                  <AccessibleSwitch
+                    checked={singleUse}
                     aria-label={t('shareLink.singleUse')}
                     disabled={isBusy}
-                    onClick={() => void applySettings({ expiresIn, requirePin, singleUse: !singleUse, autoAccept })}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
-                      singleUse ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                        singleUse ? 'translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
+                    onChange={(nextSingleUse) =>
+                      void applySettings({ expiresIn, requirePin, singleUse: nextSingleUse, autoAccept })
+                    }
+                  />
                 </div>
 
                 {/* Setting 4: Auto Accept */}
@@ -911,23 +894,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                     {t('shareLink.autoAccept')}
                   </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoAccept}
+                  <AccessibleSwitch
+                    checked={autoAccept}
                     aria-label={t('shareLink.autoAccept')}
                     disabled={isBusy}
-                    onClick={() => void applySettings({ expiresIn, requirePin, singleUse, autoAccept: !autoAccept })}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
-                      autoAccept ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                        autoAccept ? 'translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
+                    onChange={(nextAutoAccept) =>
+                      void applySettings({ expiresIn, requirePin, singleUse, autoAccept: nextAutoAccept })
+                    }
+                  />
                 </div>
 
                 {!link && (

@@ -43,7 +43,7 @@ process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { app, stateStore, UPLOADS_DIR } = require('../index');
-const { buildTargetedTopLevelSet } = require('../routes/files');
+const { buildTargetedTopLevelSet, CATALOG_SCAN_CONCURRENCY } = require('../routes/files');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const {
   issueSession,
@@ -617,6 +617,160 @@ describe('Shared Async Vault Catalog & Per-Request Auth Memoization', () => {
       }
       for (const dir of createdDirs) {
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+      }
+      await new Promise((r) => server.close(r));
+    }
+  });
+
+  it('bounds top-level catalog scan concurrency, skips dotfiles/symlinks/lstat errors, and sorts by modifiedAt descending', async () => {
+    const { server, baseUrl } = await createServer();
+    const origLstat = fs.promises.lstat;
+    const createdPaths = [];
+    const folderCount = CATALOG_SCAN_CONCURRENCY * 2 + 4; // 20 folders (> CATALOG_SCAN_CONCURRENCY)
+
+    try {
+      const baseTimeSec = Math.floor(Date.now() / 1000) + 100;
+      const expectedOrderedNames = [];
+
+      // Seed top-level folders with distinct descending mtimes
+      for (let i = 0; i < folderCount; i++) {
+        const dirName = `bounded_dir_${String(i).padStart(2, '0')}`;
+        const dirPath = path.join(UPLOADS_DIR, dirName);
+        fs.mkdirSync(dirPath, { recursive: true });
+        fs.writeFileSync(path.join(dirPath, 'payload.txt'), `dir-payload-${i}`);
+        const ts = baseTimeSec + (i + 1) * 10;
+        fs.utimesSync(dirPath, ts, ts);
+        createdPaths.push(dirPath);
+        expectedOrderedNames.push({ name: dirName, ts });
+      }
+
+      // Seed two regular files with distinct mtimes (one newest, one oldest among seeded entries)
+      const newestFilePath = path.join(UPLOADS_DIR, 'bounded_newest.txt');
+      fs.writeFileSync(newestFilePath, 'newest-content');
+      const newestTs = baseTimeSec + (folderCount + 5) * 10;
+      fs.utimesSync(newestFilePath, newestTs, newestTs);
+      createdPaths.push(newestFilePath);
+      expectedOrderedNames.push({ name: 'bounded_newest.txt', ts: newestTs });
+
+      const oldestFilePath = path.join(UPLOADS_DIR, 'bounded_oldest.txt');
+      fs.writeFileSync(oldestFilePath, 'oldest-content');
+      const oldestTs = baseTimeSec + 1;
+      fs.utimesSync(oldestFilePath, oldestTs, oldestTs);
+      createdPaths.push(oldestFilePath);
+      expectedOrderedNames.push({ name: 'bounded_oldest.txt', ts: oldestTs });
+
+      // Seed dotfiles, symlink, and an entry that will fail lstat transiently
+      const hiddenFilePath = path.join(UPLOADS_DIR, '.hidden_catalog_file');
+      fs.writeFileSync(hiddenFilePath, 'secret-dotfile');
+      createdPaths.push(hiddenFilePath);
+
+      const hiddenDirPath = path.join(UPLOADS_DIR, '.hidden_catalog_dir');
+      fs.mkdirSync(hiddenDirPath, { recursive: true });
+      fs.writeFileSync(path.join(hiddenDirPath, 'inside.txt'), 'hidden');
+      createdPaths.push(hiddenDirPath);
+
+      const symlinkPath = path.join(UPLOADS_DIR, 'bounded_symlink.txt');
+      fs.symlinkSync(newestFilePath, symlinkPath);
+      createdPaths.push(symlinkPath);
+
+      const transientErrPath = path.join(UPLOADS_DIR, 'bounded_transient_error.txt');
+      fs.writeFileSync(transientErrPath, 'vanishing');
+      createdPaths.push(transientErrPath);
+
+      // Invalidate catalog cache so GET /api/files performs a cold scan
+      const kickPath = path.join(UPLOADS_DIR, 'kick_bounded_cache.txt');
+      fs.writeFileSync(kickPath, 'kick');
+      const kickRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: 'kick_bounded_cache.txt' }),
+      });
+      assert.equal(kickRes.status, 200);
+
+      const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
+      let activeTopLevel = 0;
+      let peakTopLevel = 0;
+      let transientErrorTriggered = false;
+
+      fs.promises.lstat = async function (targetPath, ...args) {
+        const resolved = path.resolve(String(targetPath));
+        const isTopLevel = path.dirname(resolved) === resolvedUploadsDir;
+        if (!isTopLevel) {
+          return origLstat.call(this, targetPath, ...args);
+        }
+
+        activeTopLevel += 1;
+        if (activeTopLevel > peakTopLevel) {
+          peakTopLevel = activeTopLevel;
+        }
+        try {
+          await new Promise((r) => setTimeout(r, 15));
+          if (path.basename(resolved) === 'bounded_transient_error.txt') {
+            transientErrorTriggered = true;
+            const err = new Error('ENOENT: simulated transient lstat failure');
+            err.code = 'ENOENT';
+            throw err;
+          }
+          return await origLstat.call(this, targetPath, ...args);
+        } finally {
+          activeTopLevel -= 1;
+        }
+      };
+
+      const res = await fetch(`${baseUrl}/api/files`);
+      assert.equal(res.status, 200);
+      const data = await res.json();
+
+      assert.equal(transientErrorTriggered, true, 'Expected transient lstat error path to be exercised');
+      assert.ok(
+        peakTopLevel > 1,
+        `Expected concurrent top-level scans (> 1), got peak ${peakTopLevel}`
+      );
+      assert.ok(
+        peakTopLevel <= CATALOG_SCAN_CONCURRENCY,
+        `Expected peak top-level scan concurrency <= ${CATALOG_SCAN_CONCURRENCY}, got ${peakTopLevel}`
+      );
+
+      const names = data.files.map((f) => f.name);
+      assert.equal(names.includes('.hidden_catalog_file'), false, 'Dotfile must be skipped');
+      assert.equal(names.includes('.hidden_catalog_dir'), false, 'Hidden directory must be skipped');
+      assert.equal(names.includes('bounded_symlink.txt'), false, 'Symlink must be skipped');
+      assert.equal(names.includes('bounded_transient_error.txt'), false, 'Entry with transient lstat error must be skipped');
+
+      // Verify all seeded valid entries are present with expected metadata
+      for (let i = 0; i < folderCount; i++) {
+        const dirName = `bounded_dir_${String(i).padStart(2, '0')}`;
+        const entry = data.files.find((f) => f.name === dirName);
+        assert.ok(entry, `Expected folder ${dirName} in catalog`);
+        assert.equal(entry.isDirectory, true);
+        assert.equal(entry.fileCount, 1);
+      }
+      const newestEntry = data.files.find((f) => f.name === 'bounded_newest.txt');
+      assert.ok(newestEntry);
+      assert.equal(newestEntry.isDirectory, false);
+      assert.equal(newestEntry.size, Buffer.byteLength('newest-content'));
+
+      // Verify descending modifiedAt sort order across the entire response
+      for (let i = 1; i < data.files.length; i++) {
+        assert.ok(
+          data.files[i - 1].modifiedAt >= data.files[i].modifiedAt,
+          `Expected files sorted by modifiedAt descending at index ${i}: ${data.files[i - 1].name} (${data.files[i - 1].modifiedAt}) < ${data.files[i].name} (${data.files[i].modifiedAt})`
+        );
+      }
+
+      // Verify relative order of our explicitly timestamped entries
+      expectedOrderedNames.sort((a, b) => b.ts - a.ts);
+      const seededNamesInResponse = data.files
+        .map((f) => f.name)
+        .filter((name) => name.startsWith('bounded_'));
+      assert.deepEqual(
+        seededNamesInResponse,
+        expectedOrderedNames.map((e) => e.name)
+      );
+    } finally {
+      fs.promises.lstat = origLstat;
+      for (const p of createdPaths) {
+        try { fs.rmSync(p, { recursive: true, force: true }); } catch (_) {}
       }
       await new Promise((r) => server.close(r));
     }

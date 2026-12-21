@@ -36,6 +36,8 @@ import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySetti
 import { Header } from '/src/components/Header.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
 import { TransferTray } from '/src/components/TransferTray.tsx';
+import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
+import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
 const MOCK_SERVER_INFO = {
@@ -181,6 +183,13 @@ const MOCK_TRANSFER_CONTEXT = {
   getActiveDownloadForKey: () => undefined,
 };
 
+const MOCK_SHARE_TARGET = {
+  relPath: 'quarterly-presentation.pdf',
+  name: 'quarterly-presentation.pdf',
+  size: 2097152,
+  isDirectory: false,
+};
+
 function TargetSizeHarness() {
   const params = new URLSearchParams(window.location.search);
   const view = params.get('view') || 'security';
@@ -205,7 +214,7 @@ function TargetSizeHarness() {
         showToast: () => {},
       })
     );
-  } else if (view === 'header') {
+  } else if (view === 'header' || view === 'header-qr-error') {
     content = React.createElement(
       'main',
       { className: 'min-h-screen', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -263,6 +272,29 @@ function TargetSizeHarness() {
         })
       )
     );
+  } else if (view === 'share-link') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(ShareLinkModal, {
+        target: MOCK_SHARE_TARGET,
+        onClose: () => {},
+        serverInfo: MOCK_SERVER_INFO,
+        showToast: () => {},
+      })
+    );
+  } else if (view === 'first-run-pairing') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen max-w-4xl mx-auto p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(FirstRunPairingStage, {
+        serverInfo: MOCK_SERVER_INFO,
+        officeSecurityEnabled: true,
+        officePin: '1234',
+        onSkipToDropzone: () => {},
+        showToast: () => {},
+      })
+    );
   }
 
   return React.createElement(I18nProvider, null, content);
@@ -288,7 +320,9 @@ function resolveChromiumExecutable() {
   return undefined;
 }
 
-async function setupMockRoutes(page) {
+async function setupMockRoutes(page, options = {}) {
+  const { ticketError = false } = options;
+
   await page.route('**/api/network-settings', async (route) => {
     await route.fulfill({
       status: 200,
@@ -326,6 +360,14 @@ async function setupMockRoutes(page) {
   });
 
   await page.route('**/api/office/join-ticket*', async (route) => {
+    if (ticketError) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Ticket service unavailable' }),
+      });
+      return;
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -334,10 +376,63 @@ async function setupMockRoutes(page) {
   });
 
   await page.route('**/api/pairing-ticket*', async (route) => {
+    if (ticketError) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Ticket service unavailable' }),
+      });
+      return;
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ ticket: 'mock-ticket-123', expiresAt: Date.now() + 300000 }),
+    });
+  });
+
+  await page.route('**/api/share-links*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        links: [
+          {
+            id: 'link-mock-1',
+            token: 'mock-share-token',
+            sharePath: '/s/mock-share-token',
+            mode: 'send',
+            path: 'quarterly-presentation.pdf',
+            items: [
+              {
+                index: 0,
+                relPath: 'quarterly-presentation.pdf',
+                name: 'quarterly-presentation.pdf',
+                isDirectory: false,
+                size: 2097152,
+                fileCount: null,
+              },
+            ],
+            isBundle: false,
+            dropFolder: null,
+            name: 'quarterly-presentation.pdf',
+            isDirectory: false,
+            size: 2097152,
+            fileCount: null,
+            createdAt: Date.now() - 10000,
+            expiresAt: Date.now() + 3600000,
+            expiresIn: '1h',
+            requirePin: true,
+            pin: '4829',
+            singleUse: false,
+            autoAccept: false,
+            downloadCount: 0,
+            uploadCount: 0,
+            pendingRequests: [],
+            revoked: false,
+          },
+        ],
+      }),
     });
   });
 }
@@ -354,6 +449,7 @@ const VIEW_SPECS = [
       await page.locator('button[aria-label="Remove 172.17.*"]').waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
+      'button[role="switch"]',
       'button[aria-label="Remove 172.17.*"]',
       'button[aria-label="Remove utun*"]',
       'button[aria-label="Remove docker0"]',
@@ -461,11 +557,95 @@ const VIEW_SPECS = [
       'button[aria-label="Skip quarterly-presentation.pdf"]',
     ],
   },
+  {
+    view: 'share-link',
+    name: 'ShareLinkModal (PIN enabled switches & Regenerate PIN)',
+    async prepare(page) {
+      await page.locator('button[aria-label="Regenerate PIN"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.locator('button[role="switch"]').first().waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button[role="switch"][aria-checked="true"]',
+      'button[aria-label="Regenerate PIN"]',
+      'button[role="switch"][aria-checked="false"]',
+    ],
+    async extraChecks(page, label, failures) {
+      const issues = await page.evaluate(() => {
+        const problems = [];
+        const switches = Array.from(document.querySelectorAll('button[role="switch"]'));
+        if (switches.length < 3) {
+          problems.push(`Expected at least 3 switch controls in ShareLinkModal, found ${switches.length}`);
+        }
+        const regenBtn = document.querySelector('button[aria-label="Regenerate PIN"]');
+        if (regenBtn) {
+          const regenRect = regenBtn.getBoundingClientRect();
+          for (const sw of switches) {
+            const swRect = sw.getBoundingClientRect();
+            const overlapsX = regenRect.left < swRect.right && regenRect.right > swRect.left;
+            const overlapsY = regenRect.top < swRect.bottom && regenRect.bottom > swRect.top;
+            if (overlapsX && overlapsY) {
+              problems.push(`Regenerate PIN overlaps switch "${sw.getAttribute('aria-label') || ''}"`);
+            }
+          }
+        }
+        return problems;
+      });
+      for (const issue of issues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
+  {
+    view: 'first-run-pairing',
+    name: 'FirstRunPairingStage (Pairing actions & Skip to dropzone)',
+    async prepare(page) {
+      await page.locator('button:has-text("Skip to dropzone")').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button:has-text("Skip to dropzone")',
+    ],
+  },
+  {
+    view: 'header-qr-error',
+    name: 'Header (Dynamic Island Quick QR error Retry)',
+    routeOptions: { ticketError: true },
+    async prepare(page) {
+      const expandBtn = page.locator('button[aria-expanded="false"]').first();
+      await expandBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await expandBtn.click();
+      const quickQrBtn = page.getByRole('button', { name: /Quick QR/i });
+      await quickQrBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await quickQrBtn.click();
+      await page.locator('[data-testid="quick-qr-error"] button').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      '[data-testid="quick-qr-error"] button',
+    ],
+    async extraChecks(page, label, failures) {
+      const clippingIssues = await page.evaluate(() => {
+        const container = document.querySelector('[data-testid="quick-qr-error"]');
+        const retryBtn = container?.querySelector('button');
+        if (!container || !retryBtn) return [];
+        const cRect = container.getBoundingClientRect();
+        const bRect = retryBtn.getBoundingClientRect();
+        const issues = [];
+        if (bRect.left < cRect.left - 1 || bRect.right > cRect.right + 1 || bRect.top < cRect.top - 1 || bRect.bottom > cRect.bottom + 1) {
+          issues.push(
+            `Quick QR error Retry button (${bRect.width.toFixed(1)}x${bRect.height.toFixed(1)}px) overflows container (${cRect.width.toFixed(1)}x${cRect.height.toFixed(1)}px)`
+          );
+        }
+        return issues;
+      });
+      for (const issue of clippingIssues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
 ];
 
 async function measureInteractiveTargets(page) {
   return page.evaluate((minPx) => {
-    const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"]'));
+    const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"], [role="switch"]'));
     const checked = [];
     const violations = [];
 
@@ -521,7 +701,7 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
 
     try {
       const page = await context.newPage();
-      await setupMockRoutes(page);
+      await setupMockRoutes(page, spec.routeOptions);
       await page.goto(`${baseUrl}/target-size-harness.html?view=${encodeURIComponent(spec.view)}`, {
         waitUntil: 'domcontentloaded',
       });

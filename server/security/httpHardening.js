@@ -25,7 +25,7 @@ function createCorsMiddleware(getActiveOriginPorts) {
       });
       return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
     }
-    callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range'] });
+    callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range', 'X-Content-SHA256'] });
   });
 }
 

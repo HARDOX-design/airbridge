@@ -19,27 +19,19 @@ function isSymlinkSafe(targetPath) {
 function extractCertMetadata(certBuf) {
   if (!certBuf) return null;
   try {
-    if (typeof crypto.X509Certificate === 'function') {
-      const cert = new crypto.X509Certificate(certBuf);
-      const validToMs = Date.parse(cert.validTo);
-      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
-      const isExpiringSoon = Number.isFinite(validToMs) && validToMs - Date.now() < thirtyDaysMs;
-      return {
-        fingerprint256: cert.fingerprint256 || null,
-        validTo: cert.validTo || null,
-        isExpiringSoon,
-        certPem: certBuf.toString('utf8'),
-      };
-    }
+    const cert = new crypto.X509Certificate(certBuf);
+    const validToMs = Date.parse(cert.validTo);
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    const isExpiringSoon = Number.isFinite(validToMs) && validToMs - Date.now() < thirtyDaysMs;
+    return {
+      fingerprint256: cert.fingerprint256 || null,
+      validTo: cert.validTo || null,
+      isExpiringSoon,
+      certPem: certBuf.toString('utf8'),
+    };
   } catch {
     return null;
   }
-  return {
-    fingerprint256: null,
-    validTo: null,
-    isExpiringSoon: false,
-    certPem: certBuf.toString('utf8'),
-  };
 }
 
 /**

@@ -107,6 +107,9 @@ function createMdnsResponder(options = {}) {
     label
   );
   const serviceInstance = `${instanceLabel}.${SERVICE_TYPE}`;
+  const targetHostLower = localHostname.toLowerCase();
+  const serviceTypeLower = SERVICE_TYPE.toLowerCase();
+  const serviceInstanceLower = serviceInstance.toLowerCase();
 
   let mdns = null;
   let active = false;
@@ -114,6 +117,7 @@ function createMdnsResponder(options = {}) {
   let currentIp = null;
   let currentHttpPort = null;
   let currentHttpsPort = null;
+  let cachedRecords = null;
   let pollTimer = null;
 
   function resolveCurrentTarget() {
@@ -217,92 +221,162 @@ function createMdnsResponder(options = {}) {
     safeRespond({ answers });
   }
 
+  function getCachedRecords(ip, httpPort, httpsPort) {
+    if (
+      cachedRecords &&
+      cachedRecords.ip === ip &&
+      cachedRecords.httpPort === httpPort &&
+      cachedRecords.httpsPort === httpsPort
+    ) {
+      return cachedRecords;
+    }
+
+    cachedRecords = {
+      ip,
+      httpPort,
+      httpsPort,
+      aRecord: {
+        name: localHostname,
+        type: 'A',
+        ttl: DEFAULT_TTL_SECONDS,
+        flush: true,
+        data: ip,
+      },
+      srvRecord: {
+        name: serviceInstance,
+        type: 'SRV',
+        ttl: DEFAULT_TTL_SECONDS,
+        flush: true,
+        data: {
+          priority: 0,
+          weight: 0,
+          port: httpPort,
+          target: localHostname,
+        },
+      },
+      txtRecord: {
+        name: serviceInstance,
+        type: 'TXT',
+        ttl: DEFAULT_TTL_SECONDS,
+        flush: true,
+        data: buildTxtData(httpPort, httpsPort),
+      },
+      ptrRecord: {
+        name: SERVICE_TYPE,
+        type: 'PTR',
+        ttl: DEFAULT_TTL_SECONDS,
+        data: serviceInstance,
+      },
+      enumPtrRecord: {
+        name: DNS_SD_ENUM_NAME,
+        type: 'PTR',
+        ttl: DEFAULT_TTL_SECONDS,
+        data: SERVICE_TYPE,
+      },
+    };
+    return cachedRecords;
+  }
+
   function handleQuery(query) {
-    if (!active || !mdns || !query || !Array.isArray(query.questions)) return;
+    if (!active || !mdns || !query || !Array.isArray(query.questions) || query.questions.length === 0) {
+      return;
+    }
+
+    const MATCH_HOST_A = 1;
+    const MATCH_ENUM_PTR = 2;
+    const MATCH_SERVICE_PTR = 3;
+    const MATCH_INSTANCE_SRV = 4;
+    const MATCH_INSTANCE_TXT = 5;
+
+    let matchedActions = null;
+    for (const q of query.questions) {
+      if (!q || typeof q.name !== 'string') continue;
+      let qType;
+      if (q.type == null || q.type === '') {
+        qType = 'ANY';
+      } else if (typeof q.type === 'string') {
+        qType = q.type.toUpperCase();
+      } else {
+        continue;
+      }
+
+      const rawName = q.name.toLowerCase();
+      const qName = rawName.endsWith('.') ? rawName.slice(0, -1) : rawName;
+
+      if (qName === targetHostLower && (qType === 'A' || qType === 'ANY')) {
+        if (!matchedActions) matchedActions = [];
+        matchedActions.push(MATCH_HOST_A);
+      } else if (qName === DNS_SD_ENUM_NAME && (qType === 'PTR' || qType === 'ANY')) {
+        if (!matchedActions) matchedActions = [];
+        matchedActions.push(MATCH_ENUM_PTR);
+      } else if (qName === serviceTypeLower && (qType === 'PTR' || qType === 'ANY')) {
+        if (!matchedActions) matchedActions = [];
+        matchedActions.push(MATCH_SERVICE_PTR);
+      } else if (qName === serviceInstanceLower) {
+        if (qType === 'SRV' || qType === 'ANY') {
+          if (!matchedActions) matchedActions = [];
+          matchedActions.push(MATCH_INSTANCE_SRV);
+        }
+        if (qType === 'TXT' || qType === 'ANY') {
+          if (!matchedActions) matchedActions = [];
+          matchedActions.push(MATCH_INSTANCE_TXT);
+        }
+      }
+    }
+
+    if (!matchedActions) return;
+
     const { primaryIp, httpPort, httpsPort } = resolveCurrentTarget();
     if (!primaryIp) return;
     currentIp = primaryIp;
     currentHttpPort = httpPort;
     currentHttpsPort = httpsPort;
 
+    const { aRecord, srvRecord, txtRecord, ptrRecord, enumPtrRecord } = getCachedRecords(
+      currentIp,
+      currentHttpPort,
+      currentHttpsPort
+    );
+
+    const BIT_A = 1;
+    const BIT_SRV = 2;
+    const BIT_TXT = 4;
+    const BIT_PTR = 8;
+    const BIT_ENUM_PTR = 16;
+
     const answers = [];
     const additionals = [];
-    const seenAnswers = new Set();
-    const seenAdditionals = new Set();
+    let seenAnswers = 0;
+    let seenAdditionals = 0;
 
-    const pushUnique = (list, seen, record) => {
-      const key = `${record.name.toLowerCase()}|${record.type}|${typeof record.data === 'string' ? record.data : ''}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      list.push(record);
-    };
-
-    const aRecord = {
-      name: localHostname,
-      type: 'A',
-      ttl: DEFAULT_TTL_SECONDS,
-      flush: true,
-      data: currentIp,
-    };
-    const srvRecord = {
-      name: serviceInstance,
-      type: 'SRV',
-      ttl: DEFAULT_TTL_SECONDS,
-      flush: true,
-      data: {
-        priority: 0,
-        weight: 0,
-        port: currentHttpPort,
-        target: localHostname,
-      },
-    };
-    const txtRecord = {
-      name: serviceInstance,
-      type: 'TXT',
-      ttl: DEFAULT_TTL_SECONDS,
-      flush: true,
-      data: buildTxtData(currentHttpPort, currentHttpsPort),
-    };
-    const ptrRecord = {
-      name: SERVICE_TYPE,
-      type: 'PTR',
-      ttl: DEFAULT_TTL_SECONDS,
-      data: serviceInstance,
-    };
-    const enumPtrRecord = {
-      name: DNS_SD_ENUM_NAME,
-      type: 'PTR',
-      ttl: DEFAULT_TTL_SECONDS,
-      data: SERVICE_TYPE,
+    const pushAnswer = (bit, record) => {
+      if (seenAnswers & bit) return;
+      seenAnswers |= bit;
+      answers.push(record);
     };
 
-    const targetHostLower = localHostname.toLowerCase();
-    const serviceTypeLower = SERVICE_TYPE.toLowerCase();
-    const serviceInstanceLower = serviceInstance.toLowerCase();
+    const pushAdditional = (bit, record) => {
+      if (seenAdditionals & bit) return;
+      seenAdditionals |= bit;
+      additionals.push(record);
+    };
 
-    for (const q of query.questions) {
-      if (!q || typeof q.name !== 'string') continue;
-      const qName = q.name.toLowerCase().replace(/\.$/, '');
-      const qType = (q.type || 'ANY').toUpperCase();
-
-      if (qName === targetHostLower && (qType === 'A' || qType === 'ANY')) {
-        pushUnique(answers, seenAnswers, aRecord);
-      } else if (qName === DNS_SD_ENUM_NAME && (qType === 'PTR' || qType === 'ANY')) {
-        pushUnique(answers, seenAnswers, enumPtrRecord);
-      } else if (qName === serviceTypeLower && (qType === 'PTR' || qType === 'ANY')) {
-        pushUnique(answers, seenAnswers, ptrRecord);
-        pushUnique(additionals, seenAdditionals, srvRecord);
-        pushUnique(additionals, seenAdditionals, txtRecord);
-        pushUnique(additionals, seenAdditionals, aRecord);
-      } else if (qName === serviceInstanceLower) {
-        if (qType === 'SRV' || qType === 'ANY') {
-          pushUnique(answers, seenAnswers, srvRecord);
-          pushUnique(additionals, seenAdditionals, aRecord);
-          pushUnique(additionals, seenAdditionals, txtRecord);
-        }
-        if (qType === 'TXT' || qType === 'ANY') {
-          pushUnique(answers, seenAnswers, txtRecord);
-        }
+    for (const action of matchedActions) {
+      if (action === MATCH_HOST_A) {
+        pushAnswer(BIT_A, aRecord);
+      } else if (action === MATCH_ENUM_PTR) {
+        pushAnswer(BIT_ENUM_PTR, enumPtrRecord);
+      } else if (action === MATCH_SERVICE_PTR) {
+        pushAnswer(BIT_PTR, ptrRecord);
+        pushAdditional(BIT_SRV, srvRecord);
+        pushAdditional(BIT_TXT, txtRecord);
+        pushAdditional(BIT_A, aRecord);
+      } else if (action === MATCH_INSTANCE_SRV) {
+        pushAnswer(BIT_SRV, srvRecord);
+        pushAdditional(BIT_A, aRecord);
+        pushAdditional(BIT_TXT, txtRecord);
+      } else if (action === MATCH_INSTANCE_TXT) {
+        pushAnswer(BIT_TXT, txtRecord);
       }
     }
 

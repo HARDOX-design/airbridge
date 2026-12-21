@@ -3288,4 +3288,415 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
     }
   });
+
+  it('parallelizes multi-file Receive-via-Link upload canonicalization with shared realRoot and verifiedDirs while preserving order', async () => {
+    await withServer(async (url) => {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'ParallelDrop',
+          expiresIn: '1h',
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      const fileCount = 24;
+      const subdirs = ['grpA/leaf', 'grpB/leaf', 'grpC/leaf'];
+      const relPaths = [];
+      const form = new FormData();
+      for (let i = 0; i < fileCount; i++) {
+        const rel = `${subdirs[i % subdirs.length]}/item_${String(i).padStart(2, '0')}.txt`;
+        relPaths.push(rel);
+      }
+      form.append('paths', JSON.stringify(relPaths));
+      for (let i = 0; i < fileCount; i++) {
+        form.append('files', new Blob([`payload-${i}`], { type: 'text/plain' }), `item_${String(i).padStart(2, '0')}.txt`);
+      }
+
+      const origLstat = fs.promises.lstat;
+      const origRealpath = fs.promises.realpath;
+      const origRealpathNative = fs.realpath.native;
+      let lstatCount = 0;
+      let realpathCount = 0;
+      let inFlightLstat = 0;
+      let maxInFlightLstat = 0;
+
+      fs.promises.lstat = async (...args) => {
+        lstatCount += 1;
+        inFlightLstat += 1;
+        if (inFlightLstat > maxInFlightLstat) maxInFlightLstat = inFlightLstat;
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 4));
+          return await origLstat(...args);
+        } finally {
+          inFlightLstat -= 1;
+        }
+      };
+      fs.promises.realpath = async (...args) => {
+        realpathCount += 1;
+        return origRealpath(...args);
+      };
+      fs.realpath.native = (...args) => {
+        realpathCount += 1;
+        return origRealpathNative(...args);
+      };
+
+      try {
+        const uploadRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/upload`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: form,
+        });
+        assert.equal(uploadRes.status, 201);
+        const body = await uploadRes.json();
+        assert.equal(body.files.length, fileCount);
+        assert.deepEqual(
+          body.files.map((f) => f.name),
+          relPaths.map((rel) => path.basename(rel))
+        );
+        for (let i = 0; i < relPaths.length; i++) {
+          assert.equal(
+            fs.readFileSync(path.join(UPLOADS_DIR, created.dropFolder, relPaths[i]), 'utf8'),
+            `payload-${i}`
+          );
+        }
+
+        // Shared realRoot resolves ROOT once + 1 realpath per uploaded file (25 vs 48 unoptimized)
+        assert.equal(realpathCount, fileCount + 1, `Expected ${fileCount + 1} realpath calls, got ${realpathCount}`);
+        // 1 dropDir pre-check + 7 unique dirs (dropFolder + 3 grp + 3 leaf) + 24 leaf files = 32 lstats (vs 97 unoptimized)
+        assert.ok(lstatCount <= 36, `Expected deduplicated upload lstat calls <= 36, got ${lstatCount}`);
+        assert.ok(maxInFlightLstat > 1, `Expected parallel upload canonicalization, maxInFlightLstat=${maxInFlightLstat}`);
+        assert.ok(maxInFlightLstat <= 16, `Expected bounded concurrency <= 16, got ${maxInFlightLstat}`);
+      } finally {
+        fs.promises.lstat = origLstat;
+        fs.promises.realpath = origRealpath;
+        fs.realpath.native = origRealpathNative;
+      }
+    });
+  });
+
+  it('cleans up uploaded files once and returns the first 403 error in upload order when parallel Receive-via-Link checks fail', async () => {
+    await withServer(async (url) => {
+      // Scenario 1: Symlink failure in a multi-file batch cleans up all uploaded files once
+      const symLinkRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'SymCleanupDrop',
+          expiresIn: '1h',
+          autoAccept: true,
+        }),
+      });
+      assert.equal(symLinkRes.status, 201);
+      const symLink = await symLinkRes.json();
+
+      const symForm = new FormData();
+      symForm.append('files', new Blob(['ok-0'], { type: 'text/plain' }), 'ok_0.txt');
+      symForm.append('files', new Blob(['bad-1'], { type: 'text/plain' }), 'bad_sym_1.txt');
+      symForm.append('files', new Blob(['bad-2'], { type: 'text/plain' }), 'bad_sym_2.txt');
+
+      const origLstat = fs.promises.lstat;
+      const origUnlink = fs.promises.unlink;
+      const origRealpathNative = fs.realpath.native;
+      const unlinkedPaths = [];
+
+      fs.promises.lstat = async (targetPath, ...rest) => {
+        const st = await origLstat(targetPath, ...rest);
+        if (typeof targetPath === 'string' && path.basename(targetPath).startsWith('bad_sym_')) {
+          return {
+            ...st,
+            isSymbolicLink: () => true,
+            isDirectory: () => false,
+            isFile: () => false,
+          };
+        }
+        return st;
+      };
+      fs.promises.unlink = async (targetPath, ...rest) => {
+        unlinkedPaths.push(path.resolve(targetPath));
+        return origUnlink(targetPath, ...rest);
+      };
+
+      try {
+        const res = await fetch(`${url}/api/share/${encodeURIComponent(symLink.token)}/upload`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: symForm,
+        });
+        assert.equal(res.status, 403);
+        const body = await res.json();
+        assert.equal(body.error, 'Forbidden: symbolic links are not allowed');
+        assert.equal(unlinkedPaths.length, 3, 'Expected cleanupUploadedFiles() to unlink each uploaded file exactly once');
+        assert.equal(new Set(unlinkedPaths).size, 3);
+        for (const name of ['ok_0.txt', 'bad_sym_1.txt', 'bad_sym_2.txt']) {
+          assert.equal(fs.existsSync(path.join(UPLOADS_DIR, symLink.dropFolder, name)), false);
+        }
+      } finally {
+        fs.promises.lstat = origLstat;
+        fs.promises.unlink = origUnlink;
+      }
+
+      // Scenario 2: Earlier hidden-segment error wins over faster-settling later symlink error in req.files order
+      const hiddenLinkRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'HiddenOrderDrop',
+          expiresIn: '1h',
+          autoAccept: true,
+        }),
+      });
+      assert.equal(hiddenLinkRes.status, 201);
+      const hiddenLink = await hiddenLinkRes.json();
+
+      const orderForm = new FormData();
+      orderForm.append('files', new Blob(['ok'], { type: 'text/plain' }), 'ok_first.txt');
+      orderForm.append('files', new Blob(['hidden'], { type: 'text/plain' }), 'slow_hidden.txt');
+      orderForm.append('files', new Blob(['sym'], { type: 'text/plain' }), 'fast_sym.txt');
+
+      const realUploadsRoot = fs.realpathSync.native(UPLOADS_DIR);
+      const orderUnlinks = [];
+
+      fs.promises.lstat = async (targetPath, ...rest) => {
+        const base = typeof targetPath === 'string' ? path.basename(targetPath) : '';
+        if (base === 'slow_hidden.txt') {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        const st = await origLstat(targetPath, ...rest);
+        if (base === 'fast_sym.txt') {
+          return {
+            ...st,
+            isSymbolicLink: () => true,
+            isDirectory: () => false,
+            isFile: () => false,
+          };
+        }
+        return st;
+      };
+      fs.realpath.native = (targetPath, cb) => {
+        if (typeof targetPath === 'string' && path.basename(targetPath) === 'slow_hidden.txt') {
+          return process.nextTick(() => cb(null, path.join(realUploadsRoot, hiddenLink.dropFolder, '.hidden_dir', 'slow_hidden.txt')));
+        }
+        return origRealpathNative(targetPath, cb);
+      };
+      fs.promises.unlink = async (targetPath, ...rest) => {
+        orderUnlinks.push(path.resolve(targetPath));
+        return origUnlink(targetPath, ...rest);
+      };
+
+      try {
+        const res = await fetch(`${url}/api/share/${encodeURIComponent(hiddenLink.token)}/upload`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: orderForm,
+        });
+        assert.equal(res.status, 403);
+        const body = await res.json();
+        assert.equal(body.error, 'Forbidden: hidden dot-prefixed paths are not allowed');
+        assert.equal(orderUnlinks.length, 3, 'Expected single cleanup pass for all 3 files');
+        for (const name of ['ok_first.txt', 'slow_hidden.txt', 'fast_sym.txt']) {
+          assert.equal(fs.existsSync(path.join(UPLOADS_DIR, hiddenLink.dropFolder, name)), false);
+        }
+      } finally {
+        fs.promises.lstat = origLstat;
+        fs.realpath.native = origRealpathNative;
+        fs.promises.unlink = origUnlink;
+      }
+    });
+  });
+
+  it('resolves multi-folder bundle metadata and downloads with bounded concurrency while preserving order and skipping symlinks', async () => {
+    const express = require('express');
+    const {
+      createShareLinksManagementRouter,
+      createShareLinksPublicRouter,
+    } = require('../routes/shareLinks');
+    const { collectArchiveEntriesAsync } = require('../lib/fastZip');
+
+    const bundleRoot = path.join(UPLOADS_DIR, 'parallel-bundle-check');
+    const folderCount = 20;
+    const bundlePaths = [];
+    const expectedArchiveOrder = [];
+
+    for (let i = 0; i < folderCount; i++) {
+      const folderRel = `parallel-bundle-check/folder_${String(i).padStart(2, '0')}`;
+      const folderAbs = path.join(UPLOADS_DIR, folderRel);
+      fs.mkdirSync(path.join(folderAbs, 'nested'), { recursive: true });
+      const fileA = path.join(folderAbs, 'nested', 'a.txt');
+      const fileB = path.join(folderAbs, 'nested', 'b.txt');
+      fs.writeFileSync(fileA, `folder-${i}-a`);
+      fs.writeFileSync(fileB, `folder-${i}-b`);
+      bundlePaths.push(folderRel);
+      expectedArchiveOrder.push(`${folderRel}/nested/a.txt`, `${folderRel}/nested/b.txt`);
+    }
+    const standaloneRel = 'parallel-bundle-check/standalone.txt';
+    fs.writeFileSync(path.join(UPLOADS_DIR, standaloneRel), 'standalone-body');
+    bundlePaths.push(standaloneRel);
+    expectedArchiveOrder.push(standaloneRel);
+
+    // Mark one nested file as restricted targeted to ensure excludeTargeted filtering stays intact
+    stateStore.setTargetedFile('parallel-bundle-check/folder_00/nested/b.txt', {
+      recipientIds: ['dev_private_only'],
+      maxDownloads: null,
+      downloadCount: 0,
+      expiresAt: null,
+    });
+
+    let statsInFlight = 0;
+    let maxStatsInFlight = 0;
+    let injectSymlinkPath = null;
+
+    const trackedGetDirectoryStatsAsync = async (dirPath) => {
+      statsInFlight += 1;
+      if (statsInFlight > maxStatsInFlight) maxStatsInFlight = statsInFlight;
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const entries = await collectArchiveEntriesAsync(dirPath, '');
+        entries.sort((a, b) => a.archiveName.localeCompare(b.archiveName));
+        if (injectSymlinkPath && dirPath === path.dirname(path.dirname(injectSymlinkPath))) {
+          entries.push({
+            fullPath: injectSymlinkPath,
+            archiveName: 'nested/evil_sym.txt',
+            relFromUploads: path.relative(UPLOADS_DIR, injectSymlinkPath).replace(/\\/g, '/'),
+            size: 6,
+            mtimeMs: Date.now(),
+          });
+        }
+        let totalBytes = 0;
+        for (const entry of entries) {
+          totalBytes += entry.size;
+        }
+        return { totalBytes, count: entries.length, entries };
+      } finally {
+        statsInFlight -= 1;
+      }
+    };
+
+    let capturedExplicitEntries = null;
+    const customApp = express();
+    customApp.use(express.json());
+    customApp.use('/api/share-links', createShareLinksManagementRouter({
+      UPLOADS_DIR,
+      stateStore,
+      getDirectoryStatsAsync: trackedGetDirectoryStatsAsync,
+    }));
+    customApp.use('/api/share', createShareLinksPublicRouter({
+      UPLOADS_DIR,
+      stateStore,
+      getDirectoryStatsAsync: trackedGetDirectoryStatsAsync,
+      streamScopedBundleZip: (req, res, explicitEntries) => {
+        capturedExplicitEntries = explicitEntries;
+        return res.status(200).json({ entries: explicitEntries.map((e) => e.archiveName) });
+      },
+    }));
+
+    const customServer = http.createServer(customApp);
+    await new Promise((resolve) => customServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${customServer.address().port}`;
+
+    try {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: bundlePaths, expiresIn: '1h', autoAccept: true }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // 1. GET /meta resolves folder stats in parallel with bounded concurrency (<= 16) and preserves order
+      statsInFlight = 0;
+      maxStatsInFlight = 0;
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`);
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.ok(maxStatsInFlight > 1, `Expected parallel /meta folder stats, got maxStatsInFlight=${maxStatsInFlight}`);
+      assert.ok(maxStatsInFlight <= 16, `Expected /meta folder stats concurrency <= 16, got ${maxStatsInFlight}`);
+      assert.equal(meta.items.length, bundlePaths.length);
+      assert.deepEqual(meta.items.map((item) => item.index), bundlePaths.map((_, idx) => idx));
+      assert.deepEqual(meta.items.map((item) => item.name), bundlePaths.map((p) => path.basename(p)));
+      assert.equal(meta.items[0].fileCount, 1, 'Expected targeted file in folder_00 to be excluded from meta');
+      assert.equal(meta.items[1].fileCount, 2);
+      assert.equal(meta.items[folderCount].fileCount, null);
+      assert.equal(meta.fileCount, (folderCount * 2 - 1) + 1);
+
+      // 2. GET /download resolves folder stats and flat safety checks with bounded concurrency (<= 16),
+      // preserves exact archive entry order, excludes targeted files, and skips unsafe symlinks
+      const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-bundle-sym-'));
+      const outsideSecret = path.join(outsideDir, 'outside.txt');
+      fs.writeFileSync(outsideSecret, 'secret');
+      const symlinkFile = path.join(UPLOADS_DIR, 'parallel-bundle-check', 'folder_01', 'nested', 'evil_sym.txt');
+      let symlinkCreated = true;
+      try {
+        fs.symlinkSync(outsideSecret, symlinkFile, 'file');
+        injectSymlinkPath = symlinkFile;
+      } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+        else throw err;
+      }
+
+      const origLstat = fs.promises.lstat;
+      let lstatInFlight = 0;
+      let maxLstatInFlight = 0;
+      fs.promises.lstat = async (...args) => {
+        const trackSafetyPass = statsInFlight === 0;
+        if (trackSafetyPass) {
+          lstatInFlight += 1;
+          if (lstatInFlight > maxLstatInFlight) maxLstatInFlight = lstatInFlight;
+        }
+        try {
+          if (trackSafetyPass) {
+            await new Promise((resolve) => setTimeout(resolve, 4));
+          }
+          return await origLstat(...args);
+        } finally {
+          if (trackSafetyPass) {
+            lstatInFlight -= 1;
+          }
+        }
+      };
+
+      statsInFlight = 0;
+      maxStatsInFlight = 0;
+      capturedExplicitEntries = null;
+      try {
+        const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`);
+        assert.equal(dlRes.status, 200);
+        const dlBody = await dlRes.json();
+
+        assert.ok(maxStatsInFlight > 1, `Expected parallel /download folder stats, got maxStatsInFlight=${maxStatsInFlight}`);
+        assert.ok(maxStatsInFlight <= 16, `Expected /download folder stats concurrency <= 16, got ${maxStatsInFlight}`);
+        assert.ok(maxLstatInFlight > 1, `Expected parallel /download safety checks, got maxLstatInFlight=${maxLstatInFlight}`);
+        assert.ok(maxLstatInFlight <= 16, `Expected flat safety check concurrency <= 16, got ${maxLstatInFlight}`);
+
+        const filteredExpected = expectedArchiveOrder.filter((p) => p !== 'parallel-bundle-check/folder_00/nested/b.txt');
+        assert.ok(Array.isArray(capturedExplicitEntries));
+        assert.deepEqual(dlBody.entries, filteredExpected);
+        assert.ok(!dlBody.entries.includes('parallel-bundle-check/folder_00/nested/b.txt'));
+        if (symlinkCreated) {
+          assert.ok(!dlBody.entries.some((name) => name.includes('evil_sym.txt')));
+        }
+      } finally {
+        fs.promises.lstat = origLstat;
+        try { fs.rmSync(outsideDir, { recursive: true, force: true }); } catch (_) {}
+      }
+    } finally {
+      await new Promise((resolve) => customServer.close(resolve));
+      try { fs.rmSync(bundleRoot, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
 });
