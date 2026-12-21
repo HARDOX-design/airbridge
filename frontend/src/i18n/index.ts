@@ -7,9 +7,12 @@ export {
   matchLocaleTag,
   matchBrowserLocale,
   getBrowserLanguages,
+  getSavedLanguagePreference,
   resolveLocale,
   getLocaleDirection,
   getLocaleMetadata,
+  isLocaleCatalogLoaded,
+  loadLocaleCatalog,
   interpolate,
   translate,
   formatDurationLocalized,
@@ -17,7 +20,6 @@ export {
   SECURITY_AUDIT_EVENT_KEY_MAP,
   translateSecurityAuditEventType,
 } from './locale.ts';
-export { CATALOGS } from './catalogs.ts';
 export type {
   SupportedLocale,
   LanguagePreference,

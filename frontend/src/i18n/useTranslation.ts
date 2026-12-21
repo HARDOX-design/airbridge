@@ -1,6 +1,9 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import {
   formatDurationLocalized,
+  getFallbackTranslationLocale,
+  isLocaleCatalogLoaded,
+  loadLocaleCatalog,
   translate,
   translatePreflightError as translatePreflightErrorForLocale,
 } from './locale.ts';
@@ -22,19 +25,47 @@ export interface I18nContextValue {
   translatePreflightError: (errorCode?: string | null, fallbackMessage?: string | null) => string;
 }
 
-const DEFAULT_CONTEXT_VALUE: I18nContextValue = {
-  locale: 'en',
-  dir: 'ltr',
-  languagePreference: 'auto',
-  setLanguagePreference: () => {},
-  t: (key, params) => translate('en', key, params),
-  formatDuration: (totalSeconds) => formatDurationLocalized('en', totalSeconds),
-  translatePreflightError: (errorCode, fallbackMessage) =>
-    translatePreflightErrorForLocale('en', errorCode, fallbackMessage),
-};
+function createFallbackContextValue(): I18nContextValue {
+  return {
+    locale: 'en',
+    dir: 'ltr',
+    languagePreference: 'auto',
+    setLanguagePreference: () => {},
+    t: (key, params) => translate(getFallbackTranslationLocale(), key, params),
+    formatDuration: (totalSeconds) =>
+      formatDurationLocalized(getFallbackTranslationLocale(), totalSeconds),
+    translatePreflightError: (errorCode, fallbackMessage) =>
+      translatePreflightErrorForLocale(getFallbackTranslationLocale(), errorCode, fallbackMessage),
+  };
+}
+
+const DEFAULT_CONTEXT_VALUE: I18nContextValue = createFallbackContextValue();
+const LOADED_DEFAULT_CONTEXT_VALUE: I18nContextValue = createFallbackContextValue();
 
 export const I18nContext = createContext<I18nContextValue>(DEFAULT_CONTEXT_VALUE);
 
 export function useTranslation(): I18nContextValue {
-  return useContext(I18nContext);
+  const ctx = useContext(I18nContext);
+  const isDefault = ctx === DEFAULT_CONTEXT_VALUE;
+  const [fallbackReady, setFallbackReady] = useState(() => isLocaleCatalogLoaded('en'));
+
+  useEffect(() => {
+    if (!isDefault || isLocaleCatalogLoaded('en')) return;
+    let cancelled = false;
+    loadLocaleCatalog('en')
+      .then(() => {
+        if (!cancelled) {
+          setFallbackReady(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isDefault]);
+
+  if (isDefault) {
+    return fallbackReady ? LOADED_DEFAULT_CONTEXT_VALUE : DEFAULT_CONTEXT_VALUE;
+  }
+  return ctx;
 }

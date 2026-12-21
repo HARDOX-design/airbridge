@@ -1,12 +1,58 @@
-import { CATALOGS } from './catalogs.ts';
+import { importLocaleCatalog } from './catalogs.ts';
 import type {
   LanguagePreference,
   LocaleMetadata,
   SupportedLocale,
   TextDirection,
+  TranslationCatalog,
   TranslationKey,
   TranslationParams,
 } from './types.ts';
+
+const loadedCatalogs = new Map<SupportedLocale, TranslationCatalog>();
+const pendingCatalogLoads = new Map<SupportedLocale, Promise<TranslationCatalog>>();
+
+export function isLocaleCatalogLoaded(locale: SupportedLocale): boolean {
+  return loadedCatalogs.has(locale);
+}
+
+export function getLoadedLocaleCatalog(locale: SupportedLocale): TranslationCatalog | undefined {
+  return loadedCatalogs.get(locale);
+}
+
+export function loadLocaleCatalog(locale: SupportedLocale): Promise<TranslationCatalog> {
+  const cached = loadedCatalogs.get(locale);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+
+  const pending = pendingCatalogLoads.get(locale);
+  if (pending) {
+    return pending;
+  }
+
+  const request = importLocaleCatalog(locale)
+    .then((catalog) => {
+      loadedCatalogs.set(locale, catalog);
+      pendingCatalogLoads.delete(locale);
+      return catalog;
+    })
+    .catch((error: unknown) => {
+      pendingCatalogLoads.delete(locale);
+      throw error;
+    });
+
+  pendingCatalogLoads.set(locale, request);
+  return request;
+}
+
+export function getFallbackTranslationLocale(): SupportedLocale {
+  if (loadedCatalogs.has('en')) return 'en';
+  const active = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+  if (loadedCatalogs.has(active)) return active;
+  const firstLoaded = loadedCatalogs.keys().next().value;
+  return firstLoaded ?? 'en';
+}
 
 export const SUPPORTED_LOCALES: readonly SupportedLocale[] = [
   'en',
@@ -141,8 +187,9 @@ export function translate(
   key: TranslationKey,
   params?: TranslationParams
 ): string {
-  const catalog = CATALOGS[locale] ?? CATALOGS.en;
-  const raw = catalog[key] ?? CATALOGS.en[key] ?? key;
+  const catalog = loadedCatalogs.get(locale);
+  const fallback = loadedCatalogs.get('en');
+  const raw = catalog?.[key] ?? fallback?.[key] ?? key;
   return interpolate(raw, params);
 }
 
