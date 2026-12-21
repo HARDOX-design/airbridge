@@ -5,13 +5,18 @@ const { execFile } = require('node:child_process');
 function runBestEffort(command, args, options = {}) {
   return new Promise((resolve) => {
     try {
-      const child = execFile(command, args, {
-        timeout: 3000,
-        windowsHide: true,
-        ...options,
-      }, () => {
-        resolve();
-      });
+      const child = execFile(
+        command,
+        args,
+        {
+          timeout: 3000,
+          windowsHide: true,
+          ...options,
+        },
+        () => {
+          resolve();
+        },
+      );
       child.on('error', () => resolve());
     } catch {
       resolve();
@@ -19,15 +24,22 @@ function runBestEffort(command, args, options = {}) {
   });
 }
 
-async function sendDesktopNotification(title, message, platform = process.platform) {
+async function sendDesktopNotification(
+  title,
+  message,
+  platform = process.platform,
+) {
   const safeTitle = String(title || 'AirBridge').slice(0, 120);
   const safeMessage = String(message || '').slice(0, 300);
 
   if (platform === 'darwin') {
     await runBestEffort('/usr/bin/osascript', [
-      '-e', 'on run argv',
-      '-e', 'display notification (item 2 of argv) with title (item 1 of argv)',
-      '-e', 'end run',
+      '-e',
+      'on run argv',
+      '-e',
+      'display notification (item 2 of argv) with title (item 1 of argv)',
+      '-e',
+      'end run',
       '--',
       safeTitle,
       safeMessage,
@@ -36,7 +48,12 @@ async function sendDesktopNotification(title, message, platform = process.platfo
   }
 
   if (platform === 'linux') {
-    await runBestEffort('notify-send', ['--app-name=AirBridge', '--', safeTitle, safeMessage]);
+    await runBestEffort('notify-send', [
+      '--app-name=AirBridge',
+      '--',
+      safeTitle,
+      safeMessage,
+    ]);
     return;
   }
 
@@ -53,21 +70,25 @@ async function sendDesktopNotification(title, message, platform = process.platfo
       '$n.Dispose();',
     ].join(' ');
 
-    await runBestEffort('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-WindowStyle',
-      'Hidden',
-      '-Command',
-      psScript,
-    ], {
-      timeout: 6000,
-      env: {
-        ...process.env,
-        AIRBRIDGE_NOTIFY_TITLE: safeTitle,
-        AIRBRIDGE_NOTIFY_MESSAGE: safeMessage,
+    await runBestEffort(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-Command',
+        psScript,
+      ],
+      {
+        timeout: 6000,
+        env: {
+          ...process.env,
+          AIRBRIDGE_NOTIFY_TITLE: safeTitle,
+          AIRBRIDGE_NOTIFY_MESSAGE: safeMessage,
+        },
       },
-    });
+    );
   }
 }
 

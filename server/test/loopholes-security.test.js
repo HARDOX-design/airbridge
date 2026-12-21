@@ -6,15 +6,27 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-sec-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-sec-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
-const { app, server, stateStore, UPLOADS_DIR, BOOT_HOST_SECRET } = require('../index');
+const {
+  app,
+  server,
+  stateStore,
+  UPLOADS_DIR,
+  BOOT_HOST_SECRET,
+} = require('../index');
 const {
   DEVICE_TOKEN_COOKIE,
   isAllowedBrowserOrigin,
@@ -31,32 +43,47 @@ const {
 
 describe('Security Loophole Regression Tests', () => {
   it('requires the approved session on WebSocket even when the PIN and device ID are known', async () => {
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const state = stateStore.getState();
     const previous = { ...state.officeSecurity };
     const previousApproved = state.approvedDevices;
-    state.officeSecurity = { enabled: true, pin: '2468', requireApproval: true };
+    state.officeSecurity = {
+      enabled: true,
+      pin: '2468',
+      requireApproval: true,
+    };
     state.approvedDevices = ['approved_ws'];
     const token = issueSession('127.0.0.1', 'approved_ws');
-    setSessionApproval('approved_ws', verifySessionToken(token).sessionId, true);
+    setSessionApproval(
+      'approved_ws',
+      verifySessionToken(token).sessionId,
+      true,
+    );
     const sockets = [];
-    const connect = (cookie) => new Promise((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws?id=approved_ws&pin=2468`, {
-        headers: { 'x-airbridge-simulated-peer': 'true', ...(cookie ? { cookie } : {}) },
+    const connect = (cookie) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${server.address().port}/ws?id=approved_ws&pin=2468`,
+          {
+            headers: {
+              'x-airbridge-simulated-peer': 'true',
+              ...(cookie ? { cookie } : {}),
+            },
+          },
+        );
+        sockets.push(ws);
+        ws.once('message', (raw) => resolve(JSON.parse(raw.toString()).type));
+        ws.once('error', reject);
       });
-      sockets.push(ws);
-      ws.once('message', raw => resolve(JSON.parse(raw.toString()).type));
-      ws.once('error', reject);
-    });
     try {
       assert.equal(await connect(), 'auth_required');
       assert.equal(await connect(`airbridge_session=${token}`), 'init');
     } finally {
-      sockets.forEach(ws => ws.terminate());
+      sockets.forEach((ws) => ws.terminate());
       setSessionApproval('approved_ws', null, false);
       state.officeSecurity = previous;
       state.approvedDevices = previousApproved;
-      await new Promise(resolve => server.close(resolve));
+      await new Promise((resolve) => server.close(resolve));
     }
   });
   it('blocks non-host peers from calling /api/office/configure, /api/open-in-finder, and /api/open-url', async () => {
@@ -79,7 +106,9 @@ describe('Security Loophole Regression Tests', () => {
           'Content-Type': 'application/json',
           'x-airbridge-simulated-peer': 'true',
         },
-        body: JSON.stringify({ url: `${baseUrl}/api/info?marker=airbridge-open-url-canary` }),
+        body: JSON.stringify({
+          url: `${baseUrl}/api/info?marker=airbridge-open-url-canary`,
+        }),
       });
       assert.equal(peerOpenUrlUnauthRes.status, 403);
 
@@ -117,7 +146,9 @@ describe('Security Loophole Regression Tests', () => {
           'x-airbridge-simulated-peer': 'true',
           'x-airbridge-pin': '7777',
         },
-        body: JSON.stringify({ url: `${baseUrl}/api/info?marker=airbridge-open-url-canary` }),
+        body: JSON.stringify({
+          url: `${baseUrl}/api/info?marker=airbridge-open-url-canary`,
+        }),
       });
       assert.equal(peerOpenUrlPinRes.status, 403);
     } finally {
@@ -129,7 +160,12 @@ describe('Security Loophole Regression Tests', () => {
   });
 
   it('rejects arbitrary .local LAN origins in CORS validator', () => {
-    assert.equal(isAllowedBrowserOrigin({ headers: { origin: 'http://attacker-laptop.local:8080' } }), false);
+    assert.equal(
+      isAllowedBrowserOrigin({
+        headers: { origin: 'http://attacker-laptop.local:8080' },
+      }),
+      false,
+    );
   });
 
   it('prevents device-id header spoofing when held by another active IP', () => {
@@ -154,7 +190,9 @@ describe('Security Loophole Regression Tests', () => {
       const aliceToken = issueDeviceToken('dev_alice_bound');
       const legitReq = {
         socket: { remoteAddress: '192.168.1.25' },
-        headers: { cookie: `airbridge_device=${encodeURIComponent(aliceToken)}` },
+        headers: {
+          cookie: `airbridge_device=${encodeURIComponent(aliceToken)}`,
+        },
         query: {},
       };
       assert.equal(getClientDeviceId(legitReq), 'dev_alice_bound');
@@ -213,12 +251,18 @@ describe('Security Loophole Regression Tests', () => {
       // Connect with valid PIN while pending host approval -> must not receive clipboard_sync or PIN
       const receivedTypes = [];
       let leakedPin = false;
-      pendingWs = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_pending_ws&pin=2468`, {
-        headers: { 'x-airbridge-simulated-peer': 'true' },
-      });
+      pendingWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=dev_pending_ws&pin=2468`,
+        {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        },
+      );
 
       await new Promise((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('Timed out waiting for auth_required')), 3000);
+        const t = setTimeout(
+          () => reject(new Error('Timed out waiting for auth_required')),
+          3000,
+        );
         pendingWs.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           receivedTypes.push(msg.type);
@@ -240,15 +284,23 @@ describe('Security Loophole Regression Tests', () => {
 
       // Trigger clipboard and security update via host -> pending socket must not see clipboard or PIN
       const { broadcast } = require('../index');
-      broadcast({ type: 'clipboard_sync', payload: { id: 'c1', text: 'secret-token' } });
-      broadcast({ type: 'office_security_updated', officeSecurity: { enabled: true, pin: '2468', requireApproval: true } });
+      broadcast({
+        type: 'clipboard_sync',
+        payload: { id: 'c1', text: 'secret-token' },
+      });
+      broadcast({
+        type: 'office_security_updated',
+        officeSecurity: { enabled: true, pin: '2468', requireApproval: true },
+      });
 
       await new Promise((r) => setTimeout(r, 150));
       assert.equal(receivedTypes.includes('clipboard_sync'), false);
       assert.equal(leakedPin, false);
     } finally {
       if (pendingWs) {
-        try { pendingWs.terminate(); } catch (_) {}
+        try {
+          pendingWs.terminate();
+        } catch {}
       }
       state.officeSecurity.enabled = prevEnabled;
       state.officeSecurity.requireApproval = prevReqApproval;
@@ -256,7 +308,8 @@ describe('Security Loophole Regression Tests', () => {
       state.approvedDevices = prevApproved;
       state.pendingApprovalRequests = [];
       resetPinAttempts('127.0.0.1');
-      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      if (typeof server.closeAllConnections === 'function')
+        server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -286,13 +339,16 @@ describe('Security Loophole Regression Tests', () => {
       });
 
       // Unauthorized peer cannot download via /files-ranged, /download-zip, or delete it
-      const eveRanged = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
-        headers: {
-          'x-airbridge-device-id': 'dev_eve',
-          'x-airbridge-simulated-peer': 'true',
-          Range: 'bytes=0-3',
+      const eveRanged = await fetch(
+        `${baseUrl}/api/files-ranged/private_contract_test.txt`,
+        {
+          headers: {
+            'x-airbridge-device-id': 'dev_eve',
+            'x-airbridge-simulated-peer': 'true',
+            Range: 'bytes=0-3',
+          },
         },
-      });
+      );
       assert.equal(eveRanged.status, 403);
 
       const eveDelete = await fetch(`${baseUrl}/api/files/delete`, {
@@ -315,40 +371,54 @@ describe('Security Loophole Regression Tests', () => {
       });
       assert.equal(eveZip.status, 200);
       const zipBuf = Buffer.from(await eveZip.arrayBuffer());
-      assert.equal(zipBuf.includes(Buffer.from('private_contract_test.txt')), false);
+      assert.equal(
+        zipBuf.includes(Buffer.from('private_contract_test.txt')),
+        false,
+      );
 
       // Authorized recipient dev_alice can download multiple byte ranges under 1 credit lease
       const aliceToken = issueDeviceToken('dev_alice');
-      const aliceRange1 = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
-        headers: {
-          'x-airbridge-device-token': aliceToken,
-          'x-airbridge-simulated-peer': 'true',
-          Range: 'bytes=0-3',
+      const aliceRange1 = await fetch(
+        `${baseUrl}/api/files-ranged/private_contract_test.txt`,
+        {
+          headers: {
+            'x-airbridge-device-token': aliceToken,
+            'x-airbridge-simulated-peer': 'true',
+            Range: 'bytes=0-3',
+          },
         },
-      });
+      );
       assert.equal(aliceRange1.status, 206);
       assert.equal(await aliceRange1.text(), '0123');
 
-      const aliceRange2 = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
-        headers: {
-          'x-airbridge-device-token': aliceToken,
-          'x-airbridge-simulated-peer': 'true',
-          Range: 'bytes=4-7',
+      const aliceRange2 = await fetch(
+        `${baseUrl}/api/files-ranged/private_contract_test.txt`,
+        {
+          headers: {
+            'x-airbridge-device-token': aliceToken,
+            'x-airbridge-simulated-peer': 'true',
+            Range: 'bytes=4-7',
+          },
         },
-      });
+      );
       assert.equal(aliceRange2.status, 206);
       assert.equal(await aliceRange2.text(), '4567');
 
-      const metaAfterRanges = stateStore.getTargetedFile('private_contract_test.txt');
+      const metaAfterRanges = stateStore.getTargetedFile(
+        'private_contract_test.txt',
+      );
       assert.equal(metaAfterRanges.downloadCount, 1);
 
-      const repeatedRange = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
-        headers: {
-          'x-airbridge-device-token': aliceToken,
-          'x-airbridge-simulated-peer': 'true',
-          Range: 'bytes=0-3',
+      const repeatedRange = await fetch(
+        `${baseUrl}/api/files-ranged/private_contract_test.txt`,
+        {
+          headers: {
+            'x-airbridge-device-token': aliceToken,
+            'x-airbridge-simulated-peer': 'true',
+            Range: 'bytes=0-3',
+          },
         },
-      });
+      );
       assert.equal(repeatedRange.status, 403);
 
       const exhaustedZip = await fetch(`${baseUrl}/api/download-zip`, {
@@ -357,28 +427,60 @@ describe('Security Loophole Regression Tests', () => {
           'x-airbridge-simulated-peer': 'true',
         },
       });
-      assert.equal(Buffer.from(await exhaustedZip.arrayBuffer()).includes(Buffer.from('private_contract_test.txt')), false);
+      assert.equal(
+        Buffer.from(await exhaustedZip.arrayBuffer()).includes(
+          Buffer.from('private_contract_test.txt'),
+        ),
+        false,
+      );
 
       stateStore.setTargetedFile('private_contract_test.txt', {
-        recipientIds: ['dev_alice'], maxDownloads: 1, downloadCount: 0,
+        recipientIds: ['dev_alice'],
+        maxDownloads: 1,
+        downloadCount: 0,
       });
       const firstZip = await fetch(`${baseUrl}/api/download-zip`, {
-        headers: { 'x-airbridge-device-token': aliceToken, 'x-airbridge-simulated-peer': 'true' },
+        headers: {
+          'x-airbridge-device-token': aliceToken,
+          'x-airbridge-simulated-peer': 'true',
+        },
       });
-      assert.equal(Buffer.from(await firstZip.arrayBuffer()).includes(Buffer.from('private_contract_test.txt')), true);
-      assert.equal(stateStore.getTargetedFile('private_contract_test.txt').downloadCount, 1);
+      assert.equal(
+        Buffer.from(await firstZip.arrayBuffer()).includes(
+          Buffer.from('private_contract_test.txt'),
+        ),
+        true,
+      );
+      assert.equal(
+        stateStore.getTargetedFile('private_contract_test.txt').downloadCount,
+        1,
+      );
 
       // Untargeted raw SVG preview must force sandbox CSP & attachment disposition
-      const rawSvgRes = await fetch(`${baseUrl}/api/files-raw/malicious_preview_test.svg`);
+      const rawSvgRes = await fetch(
+        `${baseUrl}/api/files-raw/malicious_preview_test.svg`,
+      );
       assert.equal(rawSvgRes.status, 200);
-      assert.ok((rawSvgRes.headers.get('content-security-policy') || '').includes('sandbox'));
-      assert.ok((rawSvgRes.headers.get('content-disposition') || '').includes('attachment'));
+      assert.ok(
+        (rawSvgRes.headers.get('content-security-policy') || '').includes(
+          'sandbox',
+        ),
+      );
+      assert.ok(
+        (rawSvgRes.headers.get('content-disposition') || '').includes(
+          'attachment',
+        ),
+      );
     } finally {
       state.officeSecurity.enabled = prevEnabled;
       state.officeSecurity.requireApproval = prevReqApproval;
       stateStore.removeTargetedFile('private_contract_test.txt');
-      try { fs.unlinkSync(secretFile); } catch (_) {}
-      try { fs.unlinkSync(svgFile); } catch (_) {}
+      try {
+        fs.unlinkSync(secretFile);
+      } catch {}
+      try {
+        fs.unlinkSync(svgFile);
+      } catch {}
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
@@ -396,7 +498,10 @@ describe('Security Loophole Regression Tests', () => {
       form1.append('filename', 'bad.bin');
       form1.append('chunk', new Blob(['hello']), 'bad.bin');
 
-      const badIdRes = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: form1 });
+      const badIdRes = await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        body: form1,
+      });
       assert.equal(badIdRes.status, 400);
 
       const form2 = new FormData();
@@ -406,7 +511,10 @@ describe('Security Loophole Regression Tests', () => {
       form2.append('filename', 'bad.bin');
       form2.append('chunk', new Blob(['hello']), 'bad.bin');
 
-      const badIdxRes = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: form2 });
+      const badIdxRes = await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        body: form2,
+      });
       assert.equal(badIdxRes.status, 400);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
@@ -420,7 +528,14 @@ describe('Security Loophole Regression Tests', () => {
     const prevEnabled = state.officeSecurity.enabled;
     const prevChat = [...state.chatHistory];
     state.officeSecurity.enabled = false;
-    state.chatHistory = [{ id: 'msg_keep', text: 'important', from: 'Host', timestamp: Date.now() }];
+    state.chatHistory = [
+      {
+        id: 'msg_keep',
+        text: 'important',
+        from: 'Host',
+        timestamp: Date.now(),
+      },
+    ];
 
     let hostWs = null;
     let peerWs = null;
@@ -441,7 +556,9 @@ describe('Security Loophole Regression Tests', () => {
 
       // 2. Connect host and peer WebSockets
       hostWs = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_host_check`);
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_host_check`,
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') resolve(sock);
@@ -450,9 +567,12 @@ describe('Security Loophole Regression Tests', () => {
       });
 
       peerWs = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_peer_check`, {
-          headers: { 'x-airbridge-simulated-peer': 'true' },
-        });
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_peer_check`,
+          {
+            headers: { 'x-airbridge-simulated-peer': 'true' },
+          },
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') resolve(sock);
@@ -464,25 +584,48 @@ describe('Security Loophole Regression Tests', () => {
       hostWs.on('message', (raw) => {
         try {
           hostReceivedTypes.push(JSON.parse(raw.toString()).type);
-        } catch (_) {}
+        } catch {}
       });
 
       // 3. Peer attempts to spoof system events and wipe chat history
-      peerWs.send(JSON.stringify({ type: 'office_security_updated', officeSecurity: { enabled: false } }));
-      peerWs.send(JSON.stringify({ type: 'device_approval_resolved', deviceId: 'dev_peer_check', approved: true }));
+      peerWs.send(
+        JSON.stringify({
+          type: 'office_security_updated',
+          officeSecurity: { enabled: false },
+        }),
+      );
+      peerWs.send(
+        JSON.stringify({
+          type: 'device_approval_resolved',
+          deviceId: 'dev_peer_check',
+          approved: true,
+        }),
+      );
       peerWs.send(JSON.stringify({ type: 'clear_chat' }));
 
       await new Promise((r) => setTimeout(r, 150));
 
-      assert.equal(hostReceivedTypes.includes('office_security_updated'), false);
-      assert.equal(hostReceivedTypes.includes('device_approval_resolved'), false);
+      assert.equal(
+        hostReceivedTypes.includes('office_security_updated'),
+        false,
+      );
+      assert.equal(
+        hostReceivedTypes.includes('device_approval_resolved'),
+        false,
+      );
       assert.equal(hostReceivedTypes.includes('chat_cleared'), false);
       assert.equal(state.chatHistory.length, 1);
       assert.equal(state.chatHistory[0].id, 'msg_keep');
     } finally {
-      try { evilWs?.terminate(); } catch (_) {}
-      try { hostWs?.close(); } catch (_) {}
-      try { peerWs?.close(); } catch (_) {}
+      try {
+        evilWs?.terminate();
+      } catch {}
+      try {
+        hostWs?.close();
+      } catch {}
+      try {
+        peerWs?.close();
+      } catch {}
       state.officeSecurity.enabled = prevEnabled;
       state.chatHistory = prevChat;
       await new Promise((resolve) => server.close(resolve));
@@ -499,8 +642,22 @@ describe('Security Loophole Regression Tests', () => {
     const prevChat = [...state.chatHistory];
     const prevClip = [...state.clipboardHistory];
     state.officeSecurity.enabled = false;
-    state.chatHistory = [{ id: 'msg_keep_http', text: 'important chat', from: 'Host', timestamp: Date.now() }];
-    state.clipboardHistory = [{ id: 'clip_keep_http', text: 'important clip', from: 'Host', timestamp: Date.now() }];
+    state.chatHistory = [
+      {
+        id: 'msg_keep_http',
+        text: 'important chat',
+        from: 'Host',
+        timestamp: Date.now(),
+      },
+    ];
+    state.clipboardHistory = [
+      {
+        id: 'clip_keep_http',
+        text: 'important clip',
+        from: 'Host',
+        timestamp: Date.now(),
+      },
+    ];
 
     try {
       const peerClearChat = await fetch(`${baseUrl}/api/chat/clear`, {
@@ -531,14 +688,19 @@ describe('Security Loophole Regression Tests', () => {
   });
 
   it('rejects body deviceId spoofing on /api/office/verify-pin when deviceId is bound to another IP', async () => {
-    const { registerActiveDeviceIp, unregisterActiveDeviceIp } = require('../middleware/auth');
+    const {
+      registerActiveDeviceIp,
+      unregisterActiveDeviceIp,
+    } = require('../middleware/auth');
     const testServer = http.createServer(app);
     await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
 
     const state = stateStore.getState();
     const prevSec = { ...state.officeSecurity };
-    const prevApproved = Array.isArray(state.approvedDevices) ? [...state.approvedDevices] : [];
+    const prevApproved = Array.isArray(state.approvedDevices)
+      ? [...state.approvedDevices]
+      : [];
     const victimId = 'dev_victim_verify_pin_test';
     state.officeSecurity.enabled = true;
     state.officeSecurity.pin = '7788';
@@ -591,7 +753,9 @@ describe('Security Loophole Regression Tests', () => {
       assert.equal(buf[1], 0x4b); // 'K'
     } finally {
       state.officeSecurity.enabled = prevEnabled;
-      try { fs.rmSync(dashDir, { recursive: true, force: true }); } catch (_) {}
+      try {
+        fs.rmSync(dashDir, { recursive: true, force: true });
+      } catch {}
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
@@ -613,7 +777,10 @@ describe('Security Loophole Regression Tests', () => {
       form12Gb.append('fileSize', String(350 * 32 * 1024 * 1024 + 5));
       form12Gb.append('chunk', new Blob(['hello']), 'large_12gb.bin');
 
-      const res12Gb = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: form12Gb });
+      const res12Gb = await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        body: form12Gb,
+      });
       assert.equal(res12Gb.status, 200);
 
       const formTooManyChunks = new FormData();
@@ -623,10 +790,15 @@ describe('Security Loophole Regression Tests', () => {
       formTooManyChunks.append('filename', 'bad.bin');
       formTooManyChunks.append('chunk', new Blob(['hello']), 'bad.bin');
 
-      const resTooMany = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: formTooManyChunks });
+      const resTooMany = await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        body: formTooManyChunks,
+      });
       assert.equal(resTooMany.status, 400);
     } finally {
-      try { fs.unlinkSync(path.join(UPLOADS_DIR, partGlobPrefix)); } catch (_) {}
+      try {
+        fs.unlinkSync(path.join(UPLOADS_DIR, partGlobPrefix));
+      } catch {}
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
@@ -636,7 +808,9 @@ describe('Security Loophole Regression Tests', () => {
     await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
 
-    const jsonData = Buffer.from('{"id":1,"name":"airbridge","payload":"lossless"}\n'.repeat(4000)); // ~196KB
+    const jsonData = Buffer.from(
+      '{"id":1,"name":"airbridge","payload":"lossless"}\n'.repeat(4000),
+    ); // ~196KB
     const mediaData = Buffer.alloc(128 * 1024, 0xaa);
     const jsonPath = path.join(UPLOADS_DIR, 'range_compress_test.json');
     const jpgPath = path.join(UPLOADS_DIR, 'range_media_test.jpg');
@@ -648,31 +822,41 @@ describe('Security Loophole Regression Tests', () => {
     state.officeSecurity.enabled = false;
 
     try {
-      const compRes = await fetch(`${baseUrl}/api/files-ranged/range_compress_test.json?compress=1`, {
-        headers: {
-          Range: 'bytes=0-131071',
-          'Accept-Encoding': 'gzip',
+      const compRes = await fetch(
+        `${baseUrl}/api/files-ranged/range_compress_test.json?compress=1`,
+        {
+          headers: {
+            Range: 'bytes=0-131071',
+            'Accept-Encoding': 'gzip',
+          },
         },
-      });
+      );
       assert.equal(compRes.status, 206);
       assert.equal(compRes.headers.get('content-encoding'), 'gzip');
       const decoded = Buffer.from(await compRes.arrayBuffer());
       assert.equal(decoded.equals(jsonData.subarray(0, 131072)), true);
 
-      const jpgRes = await fetch(`${baseUrl}/api/files-ranged/range_media_test.jpg?compress=1`, {
-        headers: {
-          Range: 'bytes=0-65535',
-          'Accept-Encoding': 'gzip',
+      const jpgRes = await fetch(
+        `${baseUrl}/api/files-ranged/range_media_test.jpg?compress=1`,
+        {
+          headers: {
+            Range: 'bytes=0-65535',
+            'Accept-Encoding': 'gzip',
+          },
         },
-      });
+      );
       assert.equal(jpgRes.status, 206);
       assert.equal(jpgRes.headers.get('content-encoding'), null);
       const rawJpg = Buffer.from(await jpgRes.arrayBuffer());
       assert.equal(rawJpg.equals(mediaData.subarray(0, 65536)), true);
     } finally {
       state.officeSecurity.enabled = prevEnabled;
-      try { fs.unlinkSync(jsonPath); } catch (_) {}
-      try { fs.unlinkSync(jpgPath); } catch (_) {}
+      try {
+        fs.unlinkSync(jsonPath);
+      } catch {}
+      try {
+        fs.unlinkSync(jpgPath);
+      } catch {}
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
@@ -687,11 +871,14 @@ describe('Security Loophole Regression Tests', () => {
     // Distinct IP is refused and does not mutate activeDeviceIps or knownDeviceIps
     assert.equal(isDeviceIdBoundToOtherIp(devId, '192.168.50.20'), true);
     assert.equal(registerActiveDeviceIp(devId, '192.168.50.20'), false);
-    assert.equal(getClientDeviceId({
-      socket: { remoteAddress: '192.168.50.20' },
-      headers: { 'x-airbridge-device-id': devId },
-      query: {},
-    }), null);
+    assert.equal(
+      getClientDeviceId({
+        socket: { remoteAddress: '192.168.50.20' },
+        headers: { 'x-airbridge-device-id': devId },
+        query: {},
+      }),
+      null,
+    );
 
     // Offline protection remains enforced via knownDeviceIps after unregistering active socket
     unregisterActiveDeviceIp(devId, '192.168.50.10');
@@ -714,26 +901,32 @@ describe('Security Loophole Regression Tests', () => {
     const markerPath = path.join(UPLOADS_DIR, markerName);
     fs.writeFileSync(markerPath, 'targeted-secret-marker');
 
-    const httpRequestFromIp = (localAddress, reqPath, options = {}) => new Promise((resolve, reject) => {
-      const req = http.request({
-        host: '127.0.0.1',
-        port,
-        localAddress,
-        path: reqPath,
-        method: options.method || 'GET',
-        headers: options.headers || {},
-      }, (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve({
-          status: res.statusCode,
-          body: Buffer.concat(chunks).toString('utf8'),
-        }));
+    const httpRequestFromIp = (localAddress, reqPath, options = {}) =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            localAddress,
+            path: reqPath,
+            method: options.method || 'GET',
+            headers: options.headers || {},
+          },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode,
+                body: Buffer.concat(chunks).toString('utf8'),
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        if (options.body) req.write(options.body);
+        req.end();
       });
-      req.on('error', reject);
-      if (options.body) req.write(options.body);
-      req.end();
-    });
 
     let peerAWs1 = null;
     let peerAWs2 = null;
@@ -745,10 +938,13 @@ describe('Security Loophole Regression Tests', () => {
       const peerAToken = issueDeviceToken(peerAId);
       const peerACookie = `airbridge_device=${encodeURIComponent(peerAToken)}`;
       peerAWs1 = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA`, {
-          localAddress: '127.0.0.1',
-          headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
-        });
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA`,
+          {
+            localAddress: '127.0.0.1',
+            headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
+          },
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') {
@@ -761,10 +957,13 @@ describe('Security Loophole Regression Tests', () => {
 
       // Same-IP second tab for Peer A succeeds
       peerAWs2 = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA-Tab2`, {
-          localAddress: '127.0.0.1',
-          headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
-        });
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA-Tab2`,
+          {
+            localAddress: '127.0.0.1',
+            headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
+          },
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') {
@@ -785,29 +984,46 @@ describe('Security Loophole Regression Tests', () => {
       // Probe if 127.0.0.2 loopback alias is available (present on Linux, requires lo0 alias on macOS)
       const netMod = require('net');
       const canUseAltLoopback = await new Promise((resolve) => {
-        const probe = netMod.connect({ host: '127.0.0.1', port, localAddress: '127.0.0.2' });
-        probe.once('connect', () => { probe.destroy(); resolve(true); });
-        probe.once('error', () => { probe.destroy(); resolve(false); });
+        const probe = netMod.connect({
+          host: '127.0.0.1',
+          port,
+          localAddress: '127.0.0.2',
+        });
+        probe.once('connect', () => {
+          probe.destroy();
+          resolve(true);
+        });
+        probe.once('error', () => {
+          probe.destroy();
+          resolve(false);
+        });
       });
 
       if (canUseAltLoopback) {
         // 2. Peer B (127.0.0.2) is blocked from downloading targeted file before WS attempt
-        const beforeRes = await httpRequestFromIp('127.0.0.2', `/api/files/${markerName}`, {
-          headers: {
-            'x-airbridge-simulated-peer': '1',
-            'x-airbridge-device-id': peerAId,
+        const beforeRes = await httpRequestFromIp(
+          '127.0.0.2',
+          `/api/files/${markerName}`,
+          {
+            headers: {
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-device-id': peerAId,
+            },
           },
-        });
+        );
         assert.equal(beforeRes.status, 403);
 
         // 3. Peer B (127.0.0.2) attempts WebSocket connection with Peer A's device ID -> rejected
         const peerBOutcome = await new Promise((resolve) => {
           let gotInit = false;
           let upgradeStatus = null;
-          peerBWs = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerB`, {
-            localAddress: '127.0.0.2',
-            headers: { 'x-airbridge-simulated-peer': '1' },
-          });
+          peerBWs = new WebSocket(
+            `ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerB`,
+            {
+              localAddress: '127.0.0.2',
+              headers: { 'x-airbridge-simulated-peer': '1' },
+            },
+          );
           peerBWs.on('unexpected-response', (_req, res) => {
             upgradeStatus = res.statusCode;
             res.resume();
@@ -827,51 +1043,79 @@ describe('Security Loophole Regression Tests', () => {
         assert.equal(isDeviceIdBoundToOtherIp(peerAId, '127.0.0.2'), true);
 
         // 4. Peer B (127.0.0.2) still gets HTTP 403 on targeted file download and /api/office/verify-pin
-        const afterFileRes = await httpRequestFromIp('127.0.0.2', `/api/files/${markerName}`, {
-          headers: {
-            'x-airbridge-simulated-peer': '1',
-            'x-airbridge-device-id': peerAId,
+        const afterFileRes = await httpRequestFromIp(
+          '127.0.0.2',
+          `/api/files/${markerName}`,
+          {
+            headers: {
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-device-id': peerAId,
+            },
           },
-        });
+        );
         assert.equal(afterFileRes.status, 403);
 
-        const verifyPinRes = await httpRequestFromIp('127.0.0.2', '/api/office/verify-pin', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-simulated-peer': '1',
-            'x-airbridge-device-id': peerAId,
+        const verifyPinRes = await httpRequestFromIp(
+          '127.0.0.2',
+          '/api/office/verify-pin',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-device-id': peerAId,
+            },
+            body: JSON.stringify({
+              pin: '',
+              deviceId: peerAId,
+              deviceName: 'PeerB',
+            }),
           },
-          body: JSON.stringify({ pin: '', deviceId: peerAId, deviceName: 'PeerB' }),
-        });
+        );
         assert.equal(verifyPinRes.status, 403);
       } else {
         assert.equal(isDeviceIdBoundToOtherIp(peerAId, '127.0.0.2'), true);
         assert.equal(registerActiveDeviceIp(peerAId, '127.0.0.2'), false);
-        assert.equal(getClientDeviceId({
-          socket: { remoteAddress: '127.0.0.2' },
-          headers: { 'x-airbridge-device-id': peerAId },
-          query: {},
-        }), null);
+        assert.equal(
+          getClientDeviceId({
+            socket: { remoteAddress: '127.0.0.2' },
+            headers: { 'x-airbridge-device-id': peerAId },
+            query: {},
+          }),
+          null,
+        );
       }
 
       // Peer A (127.0.0.1) can still download its targeted file using its signed device cookie
-      const peerAFileRes = await httpRequestFromIp('127.0.0.1', `/api/files/${markerName}`, {
-        headers: {
-          'x-airbridge-simulated-peer': '1',
-          cookie: peerACookie,
+      const peerAFileRes = await httpRequestFromIp(
+        '127.0.0.1',
+        `/api/files/${markerName}`,
+        {
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            cookie: peerACookie,
+          },
         },
-      });
+      );
       assert.equal(peerAFileRes.status, 200);
       assert.equal(peerAFileRes.body, 'targeted-secret-marker');
     } finally {
-      try { peerAWs1?.terminate(); } catch (_) {}
-      try { peerAWs2?.terminate(); } catch (_) {}
-      try { peerBWs?.terminate(); } catch (_) {}
+      try {
+        peerAWs1?.terminate();
+      } catch {}
+      try {
+        peerAWs2?.terminate();
+      } catch {}
+      try {
+        peerBWs?.terminate();
+      } catch {}
       stateStore.removeTargetedFile(markerName);
-      try { fs.unlinkSync(markerPath); } catch (_) {}
+      try {
+        fs.unlinkSync(markerPath);
+      } catch {}
       state.officeSecurity = prevSec;
-      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      if (typeof server.closeAllConnections === 'function')
+        server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -894,29 +1138,41 @@ describe('Security Loophole Regression Tests', () => {
         headers: { Origin: `http://localhost:${foreignPort}` },
       });
       assert.equal(foreignInfoRes.status, 403);
-      assert.equal(foreignInfoRes.headers.get('access-control-allow-origin'), null);
+      assert.equal(
+        foreignInfoRes.headers.get('access-control-allow-origin'),
+        null,
+      );
 
       // 2. Foreign HTTPS port Origin (HTTPS disabled) returns 403 with no ACAO header
       const foreignHttpsRes = await fetch(`${baseUrl}/api/info`, {
         headers: { Origin: `https://127.0.0.1:${foreignPort}` },
       });
       assert.equal(foreignHttpsRes.status, 403);
-      assert.equal(foreignHttpsRes.headers.get('access-control-allow-origin'), null);
+      assert.equal(
+        foreignHttpsRes.headers.get('access-control-allow-origin'),
+        null,
+      );
 
       // 3. Active HTTP port Origin on GET /api/info succeeds and reflects ACAO
       const allowedInfoRes = await fetch(`${baseUrl}/api/info`, {
         headers: { Origin: `http://localhost:${port}` },
       });
       assert.equal(allowedInfoRes.status, 200);
-      assert.equal(allowedInfoRes.headers.get('access-control-allow-origin'), `http://localhost:${port}`);
+      assert.equal(
+        allowedInfoRes.headers.get('access-control-allow-origin'),
+        `http://localhost:${port}`,
+      );
       const infoData = await allowedInfoRes.json();
       assert.equal(infoData.hostToken, BOOT_HOST_SECRET);
 
       // 4. Foreign localhost port Origin on WebSocket upgrade is rejected with 403
       const wsForeignStatus = await new Promise((resolve) => {
-        foreignWs = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_foreign_port`, {
-          headers: { Origin: `http://localhost:${foreignPort}` },
-        });
+        foreignWs = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_foreign_port`,
+          {
+            headers: { Origin: `http://localhost:${foreignPort}` },
+          },
+        );
         foreignWs.on('unexpected-response', (_req, res) => {
           res.resume();
           resolve(res.statusCode);
@@ -927,9 +1183,12 @@ describe('Security Loophole Regression Tests', () => {
 
       // 5. Active localhost port Origin on WebSocket upgrade succeeds
       validWs = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_valid_port`, {
-          headers: { Origin: `http://localhost:${port}` },
-        });
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_valid_port`,
+          {
+            headers: { Origin: `http://localhost:${port}` },
+          },
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') resolve(sock);
@@ -942,10 +1201,15 @@ describe('Security Loophole Regression Tests', () => {
       });
       assert.ok(validWs);
     } finally {
-      try { foreignWs?.terminate(); } catch (_) {}
-      try { validWs?.close(); } catch (_) {}
+      try {
+        foreignWs?.terminate();
+      } catch {}
+      try {
+        validWs?.close();
+      } catch {}
       state.officeSecurity.enabled = prevEnabled;
-      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      if (typeof server.closeAllConnections === 'function')
+        server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -957,7 +1221,7 @@ describe('Security Loophole Regression Tests', () => {
 
     const state = stateStore.getState();
     const prevSec = { ...state.officeSecurity };
-    const prevSettings = { ...(state.roomSettings || {}) };
+    const prevSettings = { ...state.roomSettings };
     const prevApproved = [...(state.approvedDevices || [])];
     const prevPending = [...(state.pendingApprovalRequests || [])];
     const prevChat = [...(state.chatHistory || [])];
@@ -965,21 +1229,53 @@ describe('Security Loophole Regression Tests', () => {
 
     try {
       state.officeSecurity.enabled = false;
-      state.chatHistory = [{ id: 'msg_token_test', text: 'keep', from: 'Host', timestamp: Date.now() }];
-      state.clipboardHistory = [{ id: 'clip_token_test', text: 'keep', from: 'Host', timestamp: Date.now() }];
+      state.chatHistory = [
+        {
+          id: 'msg_token_test',
+          text: 'keep',
+          from: 'Host',
+          timestamp: Date.now(),
+        },
+      ];
+      state.clipboardHistory = [
+        {
+          id: 'clip_token_test',
+          text: 'keep',
+          from: 'Host',
+          timestamp: Date.now(),
+        },
+      ];
       state.approvedDevices = ['dev_kick_target'];
       state.pendingApprovalRequests = [
-        { id: 'dev_approve_target', name: 'Peer', ip: '10.0.0.9', requestedAt: Date.now(), sessionId: 'sess_test_1' },
+        {
+          id: 'dev_approve_target',
+          name: 'Peer',
+          ip: '10.0.0.9',
+          requestedAt: Date.now(),
+          sessionId: 'sess_test_1',
+        },
       ];
 
       const routes = [
-        { path: '/api/office/room-settings', body: { roomName: 'Token-Checked Room' } },
-        { path: '/api/office/approve-device', body: { deviceId: 'dev_approve_target', approved: true } },
+        {
+          path: '/api/office/room-settings',
+          body: { roomName: 'Token-Checked Room' },
+        },
+        {
+          path: '/api/office/approve-device',
+          body: { deviceId: 'dev_approve_target', approved: true },
+        },
         { path: '/api/office/configure', body: { enabled: false } },
-        { path: '/api/office/kick-device', body: { deviceId: 'dev_kick_target' } },
+        {
+          path: '/api/office/kick-device',
+          body: { deviceId: 'dev_kick_target' },
+        },
         { path: '/api/chat/clear', body: {} },
         { path: '/api/clipboard/clear', body: {} },
-        { path: '/api/open-in-finder', body: { filename: 'nonexistent_host_token_check.txt' } },
+        {
+          path: '/api/open-in-finder',
+          body: { filename: 'nonexistent_host_token_check.txt' },
+        },
         { path: '/api/open-url', body: { url: 'invalid-url-for-token-check' } },
       ];
 
@@ -990,7 +1286,11 @@ describe('Security Loophole Regression Tests', () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(route.body),
         });
-        assert.equal(noTokenRes.status, 403, `Expected 403 without token on ${route.path}`);
+        assert.equal(
+          noTokenRes.status,
+          403,
+          `Expected 403 without token on ${route.path}`,
+        );
 
         const badTokenRes = await fetch(`${baseUrl}${route.path}`, {
           method: 'POST',
@@ -1000,7 +1300,11 @@ describe('Security Loophole Regression Tests', () => {
           },
           body: JSON.stringify(route.body),
         });
-        assert.equal(badTokenRes.status, 403, `Expected 403 with invalid token on ${route.path}`);
+        assert.equal(
+          badTokenRes.status,
+          403,
+          `Expected 403 with invalid token on ${route.path}`,
+        );
       }
 
       // Verify none of the rejected requests mutated state
@@ -1024,7 +1328,11 @@ describe('Security Loophole Regression Tests', () => {
             : route.path === '/api/open-url'
               ? 400
               : 200;
-        assert.equal(validRes.status, expectedStatus, `Expected ${expectedStatus} with valid token on ${route.path}`);
+        assert.equal(
+          validRes.status,
+          expectedStatus,
+          `Expected ${expectedStatus} with valid token on ${route.path}`,
+        );
       }
 
       assert.equal(state.roomSettings.roomName, 'Token-Checked Room');
@@ -1061,28 +1369,35 @@ describe('Security Loophole Regression Tests', () => {
       return match ? match[1] : null;
     };
 
-    const connectWs = (deviceId, cookieToken) => new Promise((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`, {
-        headers: {
-          'x-airbridge-simulated-peer': '1',
-          cookie: `airbridge_session=${cookieToken}`,
-        },
+    const connectWs = (deviceId, cookieToken) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`,
+          {
+            headers: {
+              'x-airbridge-simulated-peer': '1',
+              cookie: `airbridge_session=${cookieToken}`,
+            },
+          },
+        );
+        sockets.push(ws);
+        const timer = setTimeout(
+          () => reject(new Error('Timed out waiting for WS response')),
+          3000,
+        );
+        ws.once('message', (raw) => {
+          clearTimeout(timer);
+          resolve({ status: 101, type: JSON.parse(raw.toString()).type, ws });
+        });
+        ws.once('unexpected-response', (_req, res) => {
+          clearTimeout(timer);
+          res.resume();
+          resolve({ status: res.statusCode, type: null, ws });
+        });
+        ws.once('error', () => {
+          // Handled via unexpected-response or close
+        });
       });
-      sockets.push(ws);
-      const timer = setTimeout(() => reject(new Error('Timed out waiting for WS response')), 3000);
-      ws.once('message', (raw) => {
-        clearTimeout(timer);
-        resolve({ status: 101, type: JSON.parse(raw.toString()).type, ws });
-      });
-      ws.once('unexpected-response', (_req, res) => {
-        clearTimeout(timer);
-        res.resume();
-        resolve({ status: res.statusCode, type: null, ws });
-      });
-      ws.once('error', () => {
-        // Handled via unexpected-response or close
-      });
-    });
 
     try {
       resetPinAttempts('127.0.0.1');
@@ -1094,7 +1409,11 @@ describe('Security Loophole Regression Tests', () => {
           'Content-Type': 'application/json',
           'x-airbridge-host-token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ enabled: true, requireApproval: false, pin: '4321' }),
+        body: JSON.stringify({
+          enabled: true,
+          requireApproval: false,
+          pin: '4321',
+        }),
       });
       assert.equal(cfgRes.status, 200);
 
@@ -1107,7 +1426,11 @@ describe('Security Loophole Regression Tests', () => {
           'x-airbridge-device-id': kickedDeviceId,
           'x-airbridge-device-token': issueDeviceToken(kickedDeviceId),
         },
-        body: JSON.stringify({ pin: '4321', deviceId: kickedDeviceId, deviceName: 'Kicked Peer' }),
+        body: JSON.stringify({
+          pin: '4321',
+          deviceId: kickedDeviceId,
+          deviceName: 'Kicked Peer',
+        }),
       });
       assert.equal(peer1AuthRes.status, 200);
       const peer1Cookie = extractSessionCookie(peer1AuthRes);
@@ -1124,7 +1447,11 @@ describe('Security Loophole Regression Tests', () => {
           'x-airbridge-device-id': otherDeviceId,
           'x-airbridge-device-token': issueDeviceToken(otherDeviceId),
         },
-        body: JSON.stringify({ pin: '4321', deviceId: otherDeviceId, deviceName: 'Remaining Peer' }),
+        body: JSON.stringify({
+          pin: '4321',
+          deviceId: otherDeviceId,
+          deviceName: 'Remaining Peer',
+        }),
       });
       assert.equal(peer2AuthRes.status, 200);
       const peer2Cookie = extractSessionCookie(peer2AuthRes);
@@ -1142,12 +1469,15 @@ describe('Security Loophole Regression Tests', () => {
       });
       assert.equal(preKickFiles.status, 200);
 
-      const preKickDlTokenRes = await fetch(`${baseUrl}/api/download-zip?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`, {
-        headers: {
-          'x-airbridge-simulated-peer': '1',
-          'x-airbridge-device-id': kickedDeviceId,
+      const preKickDlTokenRes = await fetch(
+        `${baseUrl}/api/download-zip?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`,
+        {
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-id': kickedDeviceId,
+          },
         },
-      });
+      );
       assert.equal(preKickDlTokenRes.status, 200);
       await preKickDlTokenRes.arrayBuffer();
 
@@ -1185,12 +1515,15 @@ describe('Security Loophole Regression Tests', () => {
       });
       assert.equal(postKickBearerRes.status, 401);
 
-      const postKickDlTokenRes = await fetch(`${baseUrl}/api/download-zip?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`, {
-        headers: {
-          'x-airbridge-simulated-peer': '1',
-          'x-airbridge-device-id': kickedDeviceId,
+      const postKickDlTokenRes = await fetch(
+        `${baseUrl}/api/download-zip?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`,
+        {
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-id': kickedDeviceId,
+          },
         },
-      });
+      );
       assert.equal(postKickDlTokenRes.status, 401);
 
       const postKickWs = await connectWs(kickedDeviceId, peer1Cookie);
@@ -1228,7 +1561,11 @@ describe('Security Loophole Regression Tests', () => {
           'x-airbridge-simulated-peer': '1',
           'x-airbridge-device-id': kickedDeviceId,
         },
-        body: JSON.stringify({ pin: '4321', deviceId: kickedDeviceId, deviceName: 'Kicked Peer' }),
+        body: JSON.stringify({
+          pin: '4321',
+          deviceId: kickedDeviceId,
+          deviceName: 'Kicked Peer',
+        }),
       });
       assert.equal(reauthRes.status, 200);
       const newCookie = extractSessionCookie(reauthRes);
@@ -1253,13 +1590,16 @@ describe('Security Loophole Regression Tests', () => {
       assert.equal(oldCookieStillRevoked.status, 401);
     } finally {
       sockets.forEach((ws) => {
-        try { ws.terminate(); } catch (_) {}
+        try {
+          ws.terminate();
+        } catch {}
       });
       state.officeSecurity = prevSec;
       state.approvedDevices = prevApproved;
       state.pendingApprovalRequests = prevPending;
       resetPinAttempts('127.0.0.1');
-      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      if (typeof server.closeAllConnections === 'function')
+        server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -1272,7 +1612,11 @@ describe('Security Loophole Regression Tests', () => {
     const state = stateStore.getState();
     const prevSec = { ...state.officeSecurity };
     const testPin = '7391';
-    state.officeSecurity = { enabled: true, pin: testPin, requireApproval: false };
+    state.officeSecurity = {
+      enabled: true,
+      pin: testPin,
+      requireApproval: false,
+    };
     resetPinAttempts('127.0.0.1');
 
     const testFileName = 'dltoken_scope_test.txt';
@@ -1341,7 +1685,11 @@ describe('Security Loophole Regression Tests', () => {
         const res = await fetch(`${baseUrl}${ep}${qs}`, {
           headers: { 'x-airbridge-simulated-peer': '1' },
         });
-        assert.equal(res.status, 401, `Expected 401 for ${ep} with dlToken only, got ${res.status}`);
+        assert.equal(
+          res.status,
+          401,
+          `Expected 401 for ${ep} with dlToken only, got ${res.status}`,
+        );
       }
 
       // 4. Legitimate browser download and preview routes must still succeed with dlToken
@@ -1351,37 +1699,52 @@ describe('Security Loophole Regression Tests', () => {
       assert.equal(fileRes.status, 200);
       assert.equal(await fileRes.text(), 'download-token-ok');
 
-      const headFileRes = await fetch(`${baseUrl}/api/files/${testFileName}${qs}`, {
-        method: 'HEAD',
-        headers: { 'x-airbridge-simulated-peer': '1' },
-      });
+      const headFileRes = await fetch(
+        `${baseUrl}/api/files/${testFileName}${qs}`,
+        {
+          method: 'HEAD',
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        },
+      );
       assert.equal(headFileRes.status, 200);
 
-      const rawRes = await fetch(`${baseUrl}/api/files-raw/${testFileName}${qs}`, {
-        headers: { 'x-airbridge-simulated-peer': '1' },
-      });
+      const rawRes = await fetch(
+        `${baseUrl}/api/files-raw/${testFileName}${qs}`,
+        {
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        },
+      );
       assert.equal(rawRes.status, 200);
       assert.equal(await rawRes.text(), 'download-token-ok');
 
-      const rangedRes = await fetch(`${baseUrl}/api/files-ranged/${testFileName}${qs}`, {
-        headers: {
-          'x-airbridge-simulated-peer': '1',
-          range: 'bytes=0-7',
+      const rangedRes = await fetch(
+        `${baseUrl}/api/files-ranged/${testFileName}${qs}`,
+        {
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            range: 'bytes=0-7',
+          },
         },
-      });
+      );
       assert.equal(rangedRes.status, 206);
       assert.equal(await rangedRes.text(), 'download');
 
       // Thumbnail route passes office auth (returns 404 for non-image text file, not 401)
-      const thumbRes = await fetch(`${baseUrl}/api/thumbnails/${testFileName}${qs}`, {
-        headers: { 'x-airbridge-simulated-peer': '1' },
-      });
+      const thumbRes = await fetch(
+        `${baseUrl}/api/thumbnails/${testFileName}${qs}`,
+        {
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        },
+      );
       assert.notEqual(thumbRes.status, 401);
       assert.equal(thumbRes.status, 404);
 
-      const folderZipRes = await fetch(`${baseUrl}/api/download-folder/${testFolderName}${qs}`, {
-        headers: { 'x-airbridge-simulated-peer': '1' },
-      });
+      const folderZipRes = await fetch(
+        `${baseUrl}/api/download-folder/${testFolderName}${qs}`,
+        {
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        },
+      );
       assert.equal(folderZipRes.status, 200);
       await folderZipRes.arrayBuffer();
 
@@ -1392,19 +1755,29 @@ describe('Security Loophole Regression Tests', () => {
       await allZipRes.arrayBuffer();
 
       // Targeted file download still resolves deviceId from dlToken on allowed download routes
-      const targetedRes = await fetch(`${baseUrl}/api/files/${targetedFileName}${qs}`, {
-        headers: { 'x-airbridge-simulated-peer': '1' },
-      });
+      const targetedRes = await fetch(
+        `${baseUrl}/api/files/${targetedFileName}${qs}`,
+        {
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        },
+      );
       assert.equal(targetedRes.status, 200);
       assert.equal(await targetedRes.text(), 'targeted-download-ok');
     } finally {
       stateStore.removeTargetedFile(targetedFileName);
-      try { fs.unlinkSync(testFilePath); } catch (_) {}
-      try { fs.unlinkSync(targetedFilePath); } catch (_) {}
-      try { fs.rmSync(testFolderPath, { recursive: true, force: true }); } catch (_) {}
+      try {
+        fs.unlinkSync(testFilePath);
+      } catch {}
+      try {
+        fs.unlinkSync(targetedFilePath);
+      } catch {}
+      try {
+        fs.rmSync(testFolderPath, { recursive: true, force: true });
+      } catch {}
       state.officeSecurity = prevSec;
       resetPinAttempts('127.0.0.1');
-      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      if (typeof server.closeAllConnections === 'function')
+        server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });

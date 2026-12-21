@@ -17,17 +17,18 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    cd airbridge
    ```
 
-2. Install dependencies for both frontend and server:
+2. Install dependencies for root tooling (`oxlint`, `prettier`), server, and frontend:
    ```bash
-   npm install --prefix server
-   npm install --prefix frontend
+   npm ci --ignore-scripts
+   npm ci --ignore-scripts --prefix server
+   npm ci --ignore-scripts --prefix frontend
    ```
 
 3. Enable the repository pre-commit hook (optional, recommended):
    ```bash
    npm run hooks:install
    ```
-   This configures `git config core.hooksPath .githooks` so staged JS/CJS/MJS syntax, `extension/manifest.json`, and `frontend/` lint checks run automatically before each commit (supported on macOS, Linux, and Windows via Git Bash).
+   This configures `git config core.hooksPath .githooks` so staged non-frontend JS/CJS/MJS syntax, `oxlint --deny-warnings`, and Prettier format checks (when root dependencies are installed), `extension/manifest.json` validation, and `frontend/` typecheck/lint checks run automatically before each commit (supported on macOS, Linux, and Windows via Git Bash).
 
 4. Start the development server and frontend:
    ```bash
@@ -48,11 +49,14 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    npm run lint --prefix frontend
    npm run build --prefix frontend
    ```
-4. Verify syntax across `server/`, `extension/`, `native-host/`, and `scripts/`, and run server tests:
+4. Verify syntax, lint, and formatting across `bin/`, `server/`, `extension/`, `native-host/`, and `scripts/`, and run server tests:
    ```bash
    npm run check:syntax
+   npm run lint:non-frontend
+   npm run format:check
    npm test --prefix server
    ```
+   Run `npm run format` to auto-format non-frontend JavaScript files with Prettier.
 5. If modifying GitHub Actions workflows, run workflow linters locally:
    ```bash
    actionlint

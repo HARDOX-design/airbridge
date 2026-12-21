@@ -44,7 +44,12 @@ function getPinLockoutKey(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
 function normalizePersistedLockoutKey(rawKey) {
   if (typeof rawKey !== 'string') return '';
   const trimmed = rawKey.trim();
-  if (!trimmed || trimmed === '__proto__' || trimmed === 'constructor' || trimmed === 'prototype') {
+  if (
+    !trimmed ||
+    trimmed === '__proto__' ||
+    trimmed === 'constructor' ||
+    trimmed === 'prototype'
+  ) {
     return '';
   }
   if (trimmed.startsWith('office:') || trimmed.startsWith('share:')) {
@@ -69,7 +74,8 @@ function prunePinLockouts(now = Date.now()) {
     if (
       !record.lockedUntil &&
       key.startsWith('share:') &&
-      (!record.lastAttemptAt || (now - record.lastAttemptAt) >= STALE_UNLOCKED_PIN_ATTEMPT_TTL_MS)
+      (!record.lastAttemptAt ||
+        now - record.lastAttemptAt >= STALE_UNLOCKED_PIN_ATTEMPT_TTL_MS)
     ) {
       pinLockouts.delete(key);
       removed = true;
@@ -114,7 +120,8 @@ function loadPersistedLockouts() {
         pinLockouts.set(key, {
           failedAttempts: Number(rec.failedAttempts) || 5,
           lockedUntil: rec.lockedUntil,
-          lastAttemptAt: typeof rec.lastAttemptAt === 'number' ? rec.lastAttemptAt : now,
+          lastAttemptAt:
+            typeof rec.lastAttemptAt === 'number' ? rec.lastAttemptAt : now,
         });
       }
     }
@@ -127,7 +134,9 @@ function persistLockouts() {
     const dir = path.dirname(LOCKOUTS_FILE);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') {
-      try { fs.chmodSync(dir, 0o700); } catch {}
+      try {
+        fs.chmodSync(dir, 0o700);
+      } catch {}
     }
     const now = Date.now();
     const out = Object.create(null);
@@ -141,7 +150,10 @@ function persistLockouts() {
       }
     }
     const tmp = `${LOCKOUTS_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(out), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(out), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
     fs.renameSync(tmp, LOCKOUTS_FILE);
   } catch {}
 }
@@ -156,7 +168,11 @@ const MAX_KNOWN_DEVICE_IPS_HARD_CAP = 2000;
 const MAX_IPS_PER_DEVICE = 16;
 const DEFAULT_WS_DEVICE_REG_WINDOW_MS = 60 * 1000;
 const DEFAULT_MAX_WS_NEW_DEVICES_PER_IP = 60;
-const FORBIDDEN_DEVICE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_DEVICE_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 const activeDeviceIps = new Map();
 const knownDeviceIps = new Map();
@@ -169,7 +185,10 @@ function resolvePositiveIntEnv(envName, fallback) {
 }
 
 function getPinnedRecipientIds() {
-  if (boundStateStore && typeof boundStateStore.getActiveTargetedRecipientIds === 'function') {
+  if (
+    boundStateStore &&
+    typeof boundStateStore.getActiveTargetedRecipientIds === 'function'
+  ) {
     return boundStateStore.getActiveTargetedRecipientIds();
   }
   return new Set();
@@ -183,7 +202,12 @@ function bindDeviceRegistryStateStore(store) {
     const persisted = boundStateStore.getKnownDeviceIps();
     if (persisted instanceof Map) {
       for (const [deviceId, ips] of persisted.entries()) {
-        if (!deviceId || FORBIDDEN_DEVICE_KEYS.has(deviceId) || !(ips instanceof Set) || ips.size === 0) {
+        if (
+          !deviceId ||
+          FORBIDDEN_DEVICE_KEYS.has(deviceId) ||
+          !(ips instanceof Set) ||
+          ips.size === 0
+        ) {
           continue;
         }
         let targetSet = knownDeviceIps.get(deviceId);
@@ -209,7 +233,11 @@ function bindDeviceRegistryStateStore(store) {
   };
 }
 
-function checkAndRecordDeviceRegistrationRate(ip, existingDeviceId = null, now = Date.now()) {
+function checkAndRecordDeviceRegistrationRate(
+  ip,
+  existingDeviceId = null,
+  now = Date.now(),
+) {
   const cleanIp = normalizeIpAddress(ip);
   if (!cleanIp) return { allowed: true };
 
@@ -218,21 +246,33 @@ function checkAndRecordDeviceRegistrationRate(ip, existingDeviceId = null, now =
     if (cleanId && !FORBIDDEN_DEVICE_KEYS.has(cleanId)) {
       const activeIps = activeDeviceIps.get(cleanId);
       const knownIps = knownDeviceIps.get(cleanId);
-      if ((activeIps && activeIps.has(cleanIp)) || (knownIps && knownIps.has(cleanIp))) {
+      if (
+        (activeIps && activeIps.has(cleanIp)) ||
+        (knownIps && knownIps.has(cleanIp))
+      ) {
         return { allowed: true };
       }
     }
   }
 
-  const windowMs = resolvePositiveIntEnv('AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS', DEFAULT_WS_DEVICE_REG_WINDOW_MS);
-  const maxPerIp = resolvePositiveIntEnv('AIRBRIDGE_MAX_WS_NEW_DEVICES_PER_IP', DEFAULT_MAX_WS_NEW_DEVICES_PER_IP);
+  const windowMs = resolvePositiveIntEnv(
+    'AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS',
+    DEFAULT_WS_DEVICE_REG_WINDOW_MS,
+  );
+  const maxPerIp = resolvePositiveIntEnv(
+    'AIRBRIDGE_MAX_WS_NEW_DEVICES_PER_IP',
+    DEFAULT_MAX_WS_NEW_DEVICES_PER_IP,
+  );
   const cutoff = now - windowMs;
 
   const existing = deviceRegTimestampsByIp.get(cleanIp);
   const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
   if (recent.length >= maxPerIp) {
     deviceRegTimestampsByIp.set(cleanIp, recent);
-    const retryAfterSeconds = Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000));
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((recent[0] + windowMs - now) / 1000),
+    );
     return { allowed: false, retryAfterSeconds };
   }
 
@@ -252,20 +292,26 @@ function resetDeviceRegistrationRateLimit(ip = null) {
   }
 }
 
-setInterval(() => {
-  const now = Date.now();
-  prunePinLockouts(now);
-  const windowMs = resolvePositiveIntEnv('AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS', DEFAULT_WS_DEVICE_REG_WINDOW_MS);
-  const cutoff = now - windowMs;
-  for (const [ip, timestamps] of deviceRegTimestampsByIp.entries()) {
-    const recent = timestamps.filter((ts) => ts > cutoff);
-    if (recent.length === 0) {
-      deviceRegTimestampsByIp.delete(ip);
-    } else if (recent.length !== timestamps.length) {
-      deviceRegTimestampsByIp.set(ip, recent);
+setInterval(
+  () => {
+    const now = Date.now();
+    prunePinLockouts(now);
+    const windowMs = resolvePositiveIntEnv(
+      'AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS',
+      DEFAULT_WS_DEVICE_REG_WINDOW_MS,
+    );
+    const cutoff = now - windowMs;
+    for (const [ip, timestamps] of deviceRegTimestampsByIp.entries()) {
+      const recent = timestamps.filter((ts) => ts > cutoff);
+      if (recent.length === 0) {
+        deviceRegTimestampsByIp.delete(ip);
+      } else if (recent.length !== timestamps.length) {
+        deviceRegTimestampsByIp.set(ip, recent);
+      }
     }
-  }
-}, 5 * 60 * 1000).unref?.();
+  },
+  5 * 60 * 1000,
+).unref?.();
 
 function isDeviceIdBoundToOtherIp(deviceId, ip) {
   if (!deviceId || !ip) return false;
@@ -310,7 +356,10 @@ function registerActiveDeviceIp(deviceId, ip, options = {}) {
       let evictKey = null;
       // Prefer evicting the oldest offline, unpinned deviceId first
       for (const candidateKey of knownDeviceIps.keys()) {
-        if (!pinnedIds.has(candidateKey) && !activeDeviceIps.has(candidateKey)) {
+        if (
+          !pinnedIds.has(candidateKey) &&
+          !activeDeviceIps.has(candidateKey)
+        ) {
           evictKey = candidateKey;
           break;
         }
@@ -326,10 +375,16 @@ function registerActiveDeviceIp(deviceId, ip, options = {}) {
       }
       if (evictKey !== null) {
         knownDeviceIps.delete(evictKey);
-        if (boundStateStore && typeof boundStateStore.removeKnownDeviceIp === 'function') {
+        if (
+          boundStateStore &&
+          typeof boundStateStore.removeKnownDeviceIp === 'function'
+        ) {
           boundStateStore.removeKnownDeviceIp(evictKey);
         }
-      } else if (knownDeviceIps.size >= MAX_KNOWN_DEVICE_IPS_HARD_CAP && !pinnedIds.has(cleanId)) {
+      } else if (
+        knownDeviceIps.size >= MAX_KNOWN_DEVICE_IPS_HARD_CAP &&
+        !pinnedIds.has(cleanId)
+      ) {
         return true;
       }
     }
@@ -346,7 +401,11 @@ function registerActiveDeviceIp(deviceId, ip, options = {}) {
     knownMutated = true;
   }
 
-  if (knownMutated && boundStateStore && typeof boundStateStore.setKnownDeviceIp === 'function') {
+  if (
+    knownMutated &&
+    boundStateStore &&
+    typeof boundStateStore.setKnownDeviceIp === 'function'
+  ) {
     boundStateStore.setKnownDeviceIp(cleanId, cleanIp);
     if (pinnedIds.has(cleanId) && typeof boundStateStore.save === 'function') {
       boundStateStore.save();
@@ -376,7 +435,11 @@ function recordFailedPinAttempt(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
     prunePinLockouts(now);
     evictOverflowPinLockouts();
   }
-  const current = pinLockouts.get(key) || { failedAttempts: 0, lockedUntil: 0, lastAttemptAt: now };
+  const current = pinLockouts.get(key) || {
+    failedAttempts: 0,
+    lockedUntil: 0,
+    lastAttemptAt: now,
+  };
   current.failedAttempts += 1;
   current.lastAttemptAt = now;
 
@@ -427,12 +490,15 @@ function getPinLockoutInfo(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
     !record.lockedUntil &&
     key.startsWith('share:') &&
     record.lastAttemptAt &&
-    (now - record.lastAttemptAt) >= STALE_UNLOCKED_PIN_ATTEMPT_TTL_MS
+    now - record.lastAttemptAt >= STALE_UNLOCKED_PIN_ATTEMPT_TTL_MS
   ) {
     pinLockouts.delete(key);
     return { locked: false, remainingAttempts: 5 };
   }
-  return { locked: false, remainingAttempts: Math.max(0, 5 - record.failedAttempts) };
+  return {
+    locked: false,
+    remainingAttempts: Math.max(0, 5 - record.failedAttempts),
+  };
 }
 
 // Per-request memoization cache so repeated targeted permission checks resolve deviceId once per request.
@@ -448,19 +514,23 @@ function getClientDeviceId(req, options = {}) {
   if (!req || typeof req !== 'object') return null;
 
   const allowDlTokenOption = options && options.allowDownloadToken;
-  const allowDlToken = allowDlTokenOption === true
-    ? true
-    : allowDlTokenOption === false
-      ? false
-      : isDownloadTokenAllowedRoute(req);
+  const allowDlToken =
+    allowDlTokenOption === true
+      ? true
+      : allowDlTokenOption === false
+        ? false
+        : isDownloadTokenAllowedRoute(req);
 
   const stateVersion = getSessionStateVersion();
   const cookieHeader = req.headers ? req.headers.cookie : undefined;
   const authHeader = req.headers ? req.headers.authorization : undefined;
-  const deviceTokenHeader = req.headers ? req.headers['x-airbridge-device-token'] : undefined;
-  const dlToken = (allowDlToken && req.query && typeof req.query.dlToken === 'string')
-    ? req.query.dlToken
-    : '';
+  const deviceTokenHeader = req.headers
+    ? req.headers['x-airbridge-device-token']
+    : undefined;
+  const dlToken =
+    allowDlToken && req.query && typeof req.query.dlToken === 'string'
+      ? req.query.dlToken
+      : '';
   const remoteIp = getNormalizedRemoteAddress(req);
 
   let result = null;

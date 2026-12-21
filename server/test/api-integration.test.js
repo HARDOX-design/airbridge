@@ -5,12 +5,18 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-api-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-api-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 const { app, stateStore } = require('../index');
@@ -87,20 +93,40 @@ describe('API & WebSocket Integration Tests', () => {
         if (relPath) {
           form.append('paths', JSON.stringify([relPath]));
         }
-        form.append('files', new Blob(['TEST'], { type: 'text/plain' }), filename);
+        form.append(
+          'files',
+          new Blob(['TEST'], { type: 'text/plain' }),
+          filename,
+        );
         const res = await fetch(`${baseUrl}/api/upload`, {
           method: 'POST',
           headers: peerHeaders,
           body: form,
         });
-        assert.equal(res.status, 403, `Expected 403 for POST /api/upload with ${relPath || filename}`);
+        assert.equal(
+          res.status,
+          403,
+          `Expected 403 for POST /api/upload with ${relPath || filename}`,
+        );
       }
-      assert.equal(fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')), false);
-      assert.equal(fs.existsSync(path.join(uploadsDir, 'sub', '.secret.txt')), false);
-      assert.equal(fs.existsSync(path.join(uploadsDir, '.git', 'config')), false);
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')),
+        false,
+      );
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, 'sub', '.secret.txt')),
+        false,
+      );
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, '.git', 'config')),
+        false,
+      );
 
       // 2. POST /api/upload-parallel rejects dot-prefixed paths
-      for (const target of ['.hidden_parallel.txt', 'nested/.hidden/chunk.bin']) {
+      for (const target of [
+        '.hidden_parallel.txt',
+        'nested/.hidden/chunk.bin',
+      ]) {
         const chunkForm = new FormData();
         chunkForm.append('fileId', 'dot_reject_test_1');
         chunkForm.append('chunkIndex', '0');
@@ -116,20 +142,33 @@ describe('API & WebSocket Integration Tests', () => {
           headers: peerHeaders,
           body: chunkForm,
         });
-        assert.equal(res.status, 403, `Expected 403 for POST /api/upload-parallel with ${target}`);
+        assert.equal(
+          res.status,
+          403,
+          `Expected 403 for POST /api/upload-parallel with ${target}`,
+        );
       }
 
       // 3. Seed hidden files/directories on disk to verify download, folder, manifest, and delete routes return 403
       fs.mkdirSync(path.join(uploadsDir, '.hidden_dir'), { recursive: true });
       fs.writeFileSync(path.join(uploadsDir, '.hidden_marker.txt'), 'TEST');
-      fs.writeFileSync(path.join(uploadsDir, '.active.bin.abc123.part'), 'PARTIAL');
-      fs.writeFileSync(path.join(uploadsDir, '.hidden_dir', 'inside.txt'), 'SECRET');
+      fs.writeFileSync(
+        path.join(uploadsDir, '.active.bin.abc123.part'),
+        'PARTIAL',
+      );
+      fs.writeFileSync(
+        path.join(uploadsDir, '.hidden_dir', 'inside.txt'),
+        'SECRET',
+      );
 
       // GET /api/files hides dotfiles
       const listRes = await fetch(`${baseUrl}/api/files`);
       assert.equal(listRes.status, 200);
       const listData = await listRes.json();
-      assert.equal(listData.files.some((f) => f.name.startsWith('.')), false);
+      assert.equal(
+        listData.files.some((f) => f.name.startsWith('.')),
+        false,
+      );
 
       // GET /api/files/*, /api/files-ranged/*, /api/files-raw/* reject dotfiles, %2e encoding, and .part files
       for (const endpoint of [
@@ -140,7 +179,9 @@ describe('API & WebSocket Integration Tests', () => {
         '/api/files/.active.bin.abc123.part',
         '/api/files/.hidden_dir/inside.txt',
       ]) {
-        const res = await fetch(`${baseUrl}${endpoint}`, { headers: peerHeaders });
+        const res = await fetch(`${baseUrl}${endpoint}`, {
+          headers: peerHeaders,
+        });
         assert.equal(res.status, 403, `Expected 403 for GET ${endpoint}`);
       }
 
@@ -151,7 +192,9 @@ describe('API & WebSocket Integration Tests', () => {
         '/api/folder-manifest/.hidden_dir',
         '/api/folder-manifest/%2ehidden_dir',
       ]) {
-        const res = await fetch(`${baseUrl}${endpoint}`, { headers: peerHeaders });
+        const res = await fetch(`${baseUrl}${endpoint}`, {
+          headers: peerHeaders,
+        });
         assert.equal(res.status, 403, `Expected 403 for GET ${endpoint}`);
       }
 
@@ -161,22 +204,34 @@ describe('API & WebSocket Integration Tests', () => {
         headers: peerHeaders,
       });
       assert.equal(delRes.status, 403);
-      assert.equal(fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')), true);
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')),
+        true,
+      );
 
       const bulkDelRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
         method: 'POST',
         headers: { ...peerHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filenames: ['.hidden_marker.txt', '.hidden_dir'] }),
+        body: JSON.stringify({
+          filenames: ['.hidden_marker.txt', '.hidden_dir'],
+        }),
       });
       assert.equal(bulkDelRes.status, 200);
       const bulkData = await bulkDelRes.json();
       assert.equal(bulkData.deletedCount, 0);
       assert.equal(bulkData.errors.length, 2);
-      assert.equal(fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')), true);
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')),
+        true,
+      );
 
       // 4. Normal filenames with interior dots (e.g. archive.tar.gz) still upload and download cleanly
       const normalForm = new FormData();
-      normalForm.append('files', new Blob(['ARCHIVE_DATA'], { type: 'application/gzip' }), 'archive.tar.gz');
+      normalForm.append(
+        'files',
+        new Blob(['ARCHIVE_DATA'], { type: 'application/gzip' }),
+        'archive.tar.gz',
+      );
       const normalUpload = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
         headers: peerHeaders,
@@ -184,7 +239,10 @@ describe('API & WebSocket Integration Tests', () => {
       });
       assert.equal(normalUpload.status, 200);
 
-      const normalDownload = await fetch(`${baseUrl}/api/files/archive.tar.gz`, { headers: peerHeaders });
+      const normalDownload = await fetch(
+        `${baseUrl}/api/files/archive.tar.gz`,
+        { headers: peerHeaders },
+      );
       assert.equal(normalDownload.status, 200);
       assert.equal(await normalDownload.text(), 'ARCHIVE_DATA');
     } finally {
@@ -250,7 +308,9 @@ describe('API & WebSocket Integration Tests', () => {
       assert.equal(authedPeerInfo.officeSecurity.requiresAuth, false);
       assert.equal(typeof authedPeerInfo.freeDiskBytes, 'number');
       assert.equal(typeof authedPeerInfo.availableUploadBytes, 'number');
-      assert.ok(authedPeerInfo.freeDiskBytes >= authedPeerInfo.availableUploadBytes);
+      assert.ok(
+        authedPeerInfo.freeDiskBytes >= authedPeerInfo.availableUploadBytes,
+      );
     } finally {
       state.officeSecurity.enabled = prevEnabled;
       state.officeSecurity.pin = prevPin;

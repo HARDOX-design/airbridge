@@ -4,7 +4,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-net-settings-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-net-settings-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -22,13 +24,17 @@ const { StateStore } = require('../lib/stateStore');
 const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
   try {
     if (server.listening) {
       await new Promise((resolve) => server.close(resolve));
     }
-  } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 const SAMPLE_INTERFACES = {
@@ -64,14 +70,21 @@ describe('networkSettings unit helpers', () => {
     assert.equal(isValidInterfacePattern('172.17.**'), false);
     assert.equal(isValidInterfacePattern('172.17.[0-9]+'), false);
 
-    const samePort = validateNetworkSettingsPayload({ httpPort: 5055, httpsPort: 5055 });
+    const samePort = validateNetworkSettingsPayload({
+      httpPort: 5055,
+      httpsPort: 5055,
+    });
     assert.equal(samePort.ok, false);
     assert.match(samePort.error, /different/i);
 
-    const badMode = validateNetworkSettingsPayload({ interfaceFilterMode: 'invalid' });
+    const badMode = validateNetworkSettingsPayload({
+      interfaceFilterMode: 'invalid',
+    });
     assert.equal(badMode.ok, false);
 
-    const badPattern = validateNetworkSettingsPayload({ interfacePatterns: ['172.17.*', 'bad[regex]'] });
+    const badPattern = validateNetworkSettingsPayload({
+      interfacePatterns: ['172.17.*', 'bad[regex]'],
+    });
     assert.equal(badPattern.ok, false);
 
     const valid = validateNetworkSettingsPayload({
@@ -98,10 +111,22 @@ describe('networkSettings unit helpers', () => {
     });
     assert.equal(blocked.primaryIp, '10.0.0.15');
     assert.equal(blocked.allIgnored, false);
-    assert.equal(blocked.allIps.find((x) => x.interface === 'en0').ignored, true);
-    assert.equal(blocked.allIps.find((x) => x.interface === 'docker0').ignored, true);
-    assert.equal(blocked.allIps.find((x) => x.interface === 'utun3').ignored, true);
-    assert.equal(blocked.allIps.find((x) => x.interface === 'eth0').ignored, false);
+    assert.equal(
+      blocked.allIps.find((x) => x.interface === 'en0').ignored,
+      true,
+    );
+    assert.equal(
+      blocked.allIps.find((x) => x.interface === 'docker0').ignored,
+      true,
+    );
+    assert.equal(
+      blocked.allIps.find((x) => x.interface === 'utun3').ignored,
+      true,
+    );
+    assert.equal(
+      blocked.allIps.find((x) => x.interface === 'eth0').ignored,
+      false,
+    );
 
     const allowed = evaluateNetworkInterfaces(SAMPLE_INTERFACES, {
       interfaceFilterMode: 'allowlist',
@@ -109,8 +134,14 @@ describe('networkSettings unit helpers', () => {
     });
     assert.equal(allowed.primaryIp, '10.0.0.15');
     assert.equal(allowed.allIgnored, false);
-    assert.equal(allowed.allIps.find((x) => x.interface === 'eth0').ignored, false);
-    assert.equal(allowed.allIps.find((x) => x.interface === 'en0').ignored, true);
+    assert.equal(
+      allowed.allIps.find((x) => x.interface === 'eth0').ignored,
+      false,
+    );
+    assert.equal(
+      allowed.allIps.find((x) => x.interface === 'en0').ignored,
+      true,
+    );
 
     const noneMatch = evaluateNetworkInterfaces(SAMPLE_INTERFACES, {
       interfaceFilterMode: 'allowlist',
@@ -134,21 +165,27 @@ describe('networkSettings unit helpers', () => {
     });
 
     assert.deepEqual(
-      resolveStartupNetworkConfig({ PORT: '6060', HTTPS_PORT: '6443', DISABLE_HTTPS: '0' }, persisted),
+      resolveStartupNetworkConfig(
+        { PORT: '6060', HTTPS_PORT: '6443', DISABLE_HTTPS: '0' },
+        persisted,
+      ),
       {
         httpPort: 6060,
         httpsEnabled: true,
         httpsPort: 6443,
-      }
+      },
     );
 
     assert.deepEqual(
-      resolveStartupNetworkConfig({ DISABLE_HTTPS: '1' }, { httpPort: 5050, httpsEnabled: true, httpsPort: 5443 }),
+      resolveStartupNetworkConfig(
+        { DISABLE_HTTPS: '1' },
+        { httpPort: 5050, httpsEnabled: true, httpsPort: 5443 },
+      ),
       {
         httpPort: 5050,
         httpsEnabled: false,
         httpsPort: 5443,
-      }
+      },
     );
   });
 
@@ -156,35 +193,37 @@ describe('networkSettings unit helpers', () => {
     assert.equal(
       isRestartRequired(
         { httpPort: 5050, httpsEnabled: true, httpsPort: 5443 },
-        { httpPort: 5050, httpsPort: 5443 }
+        { httpPort: 5050, httpsPort: 5443 },
       ),
-      false
+      false,
     );
     assert.equal(
       isRestartRequired(
         { httpPort: 5055, httpsEnabled: true, httpsPort: 5443 },
-        { httpPort: 5050, httpsPort: 5443 }
+        { httpPort: 5050, httpsPort: 5443 },
       ),
-      true
+      true,
     );
     assert.equal(
       isRestartRequired(
         { httpPort: 5050, httpsEnabled: false, httpsPort: 5443 },
-        { httpPort: 5050, httpsPort: 5443 }
+        { httpPort: 5050, httpsPort: 5443 },
       ),
-      true
+      true,
     );
     assert.equal(
       isRestartRequired(
         { httpPort: 5050, httpsEnabled: false, httpsPort: 5443 },
-        { httpPort: 5050, httpsPort: null }
+        { httpPort: 5050, httpsPort: null },
       ),
-      false
+      false,
     );
   });
 
   it('persists and reloads networkSettings via StateStore', async () => {
-    const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-net-store-'));
+    const storeDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-net-store-'),
+    );
     try {
       const store1 = new StateStore({ appDataDir: storeDir });
       store1.getState().networkSettings = {
@@ -276,7 +315,10 @@ describe('Host-only /api/network-settings endpoints', () => {
           'Content-Type': 'application/json',
           'x-airbridge-host-token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ interfaceFilterMode: 'blocklist', interfacePatterns: ['172.17.(0|1)'] }),
+        body: JSON.stringify({
+          interfaceFilterMode: 'blocklist',
+          interfacePatterns: ['172.17.(0|1)'],
+        }),
       });
       assert.equal(badPatternRes.status, 400);
 
@@ -306,14 +348,18 @@ describe('Host-only /api/network-settings endpoints', () => {
       assert.equal(saveBody.networkSettings.httpsEnabled, false);
       assert.equal(saveBody.networkSettings.httpsPort, 5444);
       assert.equal(saveBody.networkSettings.interfaceFilterMode, 'blocklist');
-      assert.deepEqual(saveBody.networkSettings.interfacePatterns, [patternToBlock]);
+      assert.deepEqual(saveBody.networkSettings.interfacePatterns, [
+        patternToBlock,
+      ]);
 
       // 5. GET /api/info reflects the ignored flag immediately without restart
       const infoRes = await fetch(`${baseUrl}/api/info`);
       assert.equal(infoRes.status, 200);
       const infoBody = await infoRes.json();
       if (firstIface) {
-        const matched = infoBody.allIps.find((entry) => entry.interface === firstIface.interface);
+        const matched = infoBody.allIps.find(
+          (entry) => entry.interface === firstIface.interface,
+        );
         assert.ok(matched);
         assert.equal(matched.ignored, true);
       }

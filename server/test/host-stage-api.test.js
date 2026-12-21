@@ -5,7 +5,9 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-host-stage-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-host-stage-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -18,8 +20,12 @@ const {
 } = require('../security/shareLinks');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
@@ -36,7 +42,7 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
           cleanup();
           resolve(msg);
         }
-      } catch (_) {}
+      } catch {}
     };
 
     const cleanup = () => {
@@ -57,7 +63,10 @@ describe('POST /api/host/stage security & local staging', () => {
     const port = server.address().port;
     const baseUrl = `http://127.0.0.1:${port}`;
     const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
-    const tokenFilePath = getHostTokenFilePath(process.env.AIRBRIDGE_DATA_DIR, port);
+    const tokenFilePath = getHostTokenFilePath(
+      process.env.AIRBRIDGE_DATA_DIR,
+      port,
+    );
 
     const sourceRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'source-'));
     const singleFile = path.join(sourceRoot, 'dataset.csv');
@@ -66,7 +75,10 @@ describe('POST /api/host/stage security & local staging', () => {
     fs.mkdirSync(nestedDir, { recursive: true });
     fs.writeFileSync(singleFile, 'id,value\n1,42\n');
     fs.writeFileSync(path.join(folderDir, 'readme.txt'), 'bundle readme');
-    fs.writeFileSync(path.join(folderDir, '.hidden-secret'), 'should be skipped');
+    fs.writeFileSync(
+      path.join(folderDir, '.hidden-secret'),
+      'should be skipped',
+    );
     fs.writeFileSync(path.join(nestedDir, 'part.bin'), 'nested binary payload');
 
     const hiddenTopLevel = path.join(sourceRoot, '.env');
@@ -97,7 +109,9 @@ describe('POST /api/host/stage security & local staging', () => {
       assert.equal(tokenPayload.port, port);
 
       // Connect a WebSocket peer to observe files_uploaded broadcasts
-      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=stage_peer_1&name=Phone&simulatePeer=1`);
+      ws = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=stage_peer_1&name=Phone&simulatePeer=1`,
+      );
       await new Promise((resolve, reject) => {
         ws.once('open', resolve);
         ws.once('error', reject);
@@ -147,7 +161,11 @@ describe('POST /api/host/stage security & local staging', () => {
       assert.equal(crossSiteRes.status, 403);
 
       // 6. Rejects path traversal and relative paths (403)
-      for (const badPath of ['../etc/passwd', `${sourceRoot}/../escape.txt`, 'relative/file.txt']) {
+      for (const badPath of [
+        '../etc/passwd',
+        `${sourceRoot}/../escape.txt`,
+        'relative/file.txt',
+      ]) {
         const traversalRes = await fetch(`${baseUrl}/api/host/stage`, {
           method: 'POST',
           headers: {
@@ -208,14 +226,19 @@ describe('POST /api/host/stage security & local staging', () => {
           'Content-Type': 'application/json',
           'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ paths: [path.join(sourceRoot, 'does-not-exist.txt')] }),
+        body: JSON.stringify({
+          paths: [path.join(sourceRoot, 'does-not-exist.txt')],
+        }),
       });
       assert.equal(missingRes.status, 404);
 
       // 10. Valid host-token request copies file + folder into UPLOADS_DIR and emits files_uploaded
       const broadcastPromise = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'files_uploaded' && Array.isArray(msg.files) && msg.files.length === 3
+        (msg) =>
+          msg.type === 'files_uploaded' &&
+          Array.isArray(msg.files) &&
+          msg.files.length === 3,
       );
 
       const stageRes = await fetch(`${baseUrl}/api/host/stage`, {
@@ -240,9 +263,21 @@ describe('POST /api/host/stage security & local staging', () => {
       assert.equal(wsEvent.sender, 'Host CLI');
       assert.equal(wsEvent.files.length, 3);
 
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dataset.csv'), 'utf8'), 'id,value\n1,42\n');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'bundle', 'readme.txt'), 'utf8'), 'bundle readme');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'bundle', 'nested', 'part.bin'), 'utf8'), 'nested binary payload');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'dataset.csv'), 'utf8'),
+        'id,value\n1,42\n',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'bundle', 'readme.txt'), 'utf8'),
+        'bundle readme',
+      );
+      assert.equal(
+        fs.readFileSync(
+          path.join(uploadsDir, 'bundle', 'nested', 'part.bin'),
+          'utf8',
+        ),
+        'nested binary payload',
+      );
 
       // 11. Rejects staging a file that is already inside UPLOADS_DIR (403)
       const insideVaultRes = await fetch(`${baseUrl}/api/host/stage`, {
@@ -328,7 +363,9 @@ describe('POST /api/host/stage security & local staging', () => {
     const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
     const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
 
-    const batchRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'concurrent-collisions-'));
+    const batchRoot = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'concurrent-collisions-'),
+    );
     const dirA = path.join(batchRoot, 'a');
     const dirB = path.join(batchRoot, 'b');
     const dirC = path.join(batchRoot, 'c');
@@ -385,11 +422,20 @@ describe('POST /api/host/stage security & local staging', () => {
       const autoData = await autoRes.json();
       assert.deepEqual(
         autoData.files.map((f) => f.name),
-        ['dup-auto.txt', 'dup-auto (2).txt', 'dup-auto (3).txt']
+        ['dup-auto.txt', 'dup-auto (2).txt', 'dup-auto (3).txt'],
       );
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-auto.txt'), 'utf8'), 'auto-A');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-auto (2).txt'), 'utf8'), 'auto-B');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-auto (3).txt'), 'utf8'), 'auto-C');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'dup-auto.txt'), 'utf8'),
+        'auto-A',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'dup-auto (2).txt'), 'utf8'),
+        'auto-B',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'dup-auto (3).txt'), 'utf8'),
+        'auto-C',
+      );
 
       // Second batch continues numbering deterministically from existing files on disk
       const autoRes2 = await fetch(`${baseUrl}/api/host/stage`, {
@@ -404,7 +450,7 @@ describe('POST /api/host/stage security & local staging', () => {
       const autoData2 = await autoRes2.json();
       assert.deepEqual(
         autoData2.files.map((f) => f.name),
-        ['dup-auto (4).txt', 'dup-auto (5).txt']
+        ['dup-auto (4).txt', 'dup-auto (5).txt'],
       );
 
       // 2. skip: first file succeeds, subsequent duplicates in the same batch are skipped
@@ -422,7 +468,10 @@ describe('POST /api/host/stage security & local staging', () => {
       assert.equal(skipData.files.length, 1);
       assert.equal(skipData.files[0].name, 'dup-skip.txt');
       assert.equal(skipData.skippedFiles.length, 2);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-skip.txt'), 'utf8'), 'skip-A');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'dup-skip.txt'), 'utf8'),
+        'skip-A',
+      );
 
       // 3. overwrite: serialized per destination path so last duplicate wins deterministically
       stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
@@ -437,7 +486,10 @@ describe('POST /api/host/stage security & local staging', () => {
       assert.equal(overRes.status, 200);
       const overData = await overRes.json();
       assert.equal(overData.files.length, 3);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'dup-over.txt'), 'utf8'), 'over-C');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'dup-over.txt'), 'utf8'),
+        'over-C',
+      );
 
       // 4. Deterministic pre-order DFS ordering of files and skippedHidden
       const treeRes = await fetch(`${baseUrl}/api/host/stage`, {
@@ -458,7 +510,7 @@ describe('POST /api/host/stage security & local staging', () => {
           'ordered_tree/alpha/sub/s2.txt',
           'ordered_tree/beta/b1.txt',
           'ordered_tree/z-last.txt',
-        ]
+        ],
       );
       assert.deepEqual(treeData.skippedHidden, [
         'ordered_tree/.root-hidden',
@@ -481,8 +533,12 @@ describe('POST /api/host/stage security & local staging', () => {
     const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
     const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
 
-    const symRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'concurrent-symlink-'));
-    const outsideDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'outside-target-'));
+    const symRoot = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'concurrent-symlink-'),
+    );
+    const outsideDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'outside-target-'),
+    );
 
     try {
       // 1. Symlink planted at auto_suffix candidate "sym_cand (2).txt"
@@ -515,8 +571,14 @@ describe('POST /api/host/stage security & local staging', () => {
       fs.mkdirSync(path.join(srcMulti, 'ok_sub'), { recursive: true });
       fs.mkdirSync(path.join(srcMulti, 'escaped_sub'), { recursive: true });
       for (let i = 0; i < 20; i++) {
-        fs.writeFileSync(path.join(srcMulti, 'ok_sub', `ok_${i}.txt`), `ok-${i}`);
-        fs.writeFileSync(path.join(srcMulti, 'escaped_sub', `bad_${i}.txt`), `bad-${i}`);
+        fs.writeFileSync(
+          path.join(srcMulti, 'ok_sub', `ok_${i}.txt`),
+          `ok-${i}`,
+        );
+        fs.writeFileSync(
+          path.join(srcMulti, 'escaped_sub', `bad_${i}.txt`),
+          `bad-${i}`,
+        );
       }
 
       const nestedSymRes = await fetch(`${baseUrl}/api/host/stage`, {
@@ -546,7 +608,9 @@ describe('POST /api/host/stage security & local staging', () => {
     const baseUrl = `http://127.0.0.1:${port}`;
     const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
 
-    const batchRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'targeted-batch-'));
+    const batchRoot = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'targeted-batch-'),
+    );
     const targetDir = path.join(batchRoot, 'targeted_batch');
     fs.mkdirSync(path.join(targetDir, 'sub'), { recursive: true });
     fs.writeFileSync(path.join(targetDir, 'alpha.txt'), 'alpha');
@@ -582,8 +646,20 @@ describe('POST /api/host/stage security & local staging', () => {
 
       const linkBundle = createShareLink({
         items: [
-          { relPath: 'targeted_batch/gamma.txt', name: 'gamma.txt', isDirectory: false, size: 5, fileCount: 1 },
-          { relPath: 'unrelated/keep.txt', name: 'keep.txt', isDirectory: false, size: 4, fileCount: 1 },
+          {
+            relPath: 'targeted_batch/gamma.txt',
+            name: 'gamma.txt',
+            isDirectory: false,
+            size: 5,
+            fileCount: 1,
+          },
+          {
+            relPath: 'unrelated/keep.txt',
+            name: 'keep.txt',
+            isDirectory: false,
+            size: 4,
+            fileCount: 1,
+          },
         ],
         name: 'Mixed Bundle',
         isDirectory: false,
@@ -611,7 +687,9 @@ describe('POST /api/host/stage security & local staging', () => {
         createdBy: { deviceId: 'host', name: 'Host', isHost: true },
       });
 
-      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=host_observer&name=Host`);
+      ws = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=host_observer&name=Host`,
+      );
       await new Promise((resolve, reject) => {
         ws.once('open', resolve);
         ws.once('error', reject);
@@ -621,10 +699,13 @@ describe('POST /api/host/stage security & local staging', () => {
       ws.on('message', (raw) => {
         try {
           const msg = JSON.parse(raw.toString('utf8'));
-          if (msg.type === 'share_links_updated' && msg.action === 'invalidated') {
+          if (
+            msg.type === 'share_links_updated' &&
+            msg.action === 'invalidated'
+          ) {
             invalidatedEvents.push(msg);
           }
-        } catch (_) {}
+        } catch {}
       });
 
       const res = await fetch(`${baseUrl}/api/host/stage`, {
@@ -647,7 +728,10 @@ describe('POST /api/host/stage security & local staging', () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
 
       assert.equal(getShareLinkById(linkAlpha.id).revoked, true);
-      assert.equal(getShareLinkById(linkAlpha.id).revokedReason, 'target_removed');
+      assert.equal(
+        getShareLinkById(linkAlpha.id).revokedReason,
+        'target_removed',
+      );
       assert.equal(getShareLinkById(linkBeta.id).revoked, true);
       assert.equal(getShareLinkById(linkBundle.id).revoked, true);
       assert.equal(getShareLinkById(linkUnrelated.id).revoked, false);
@@ -656,7 +740,7 @@ describe('POST /api/host/stage security & local staging', () => {
       assert.equal(
         invalidatedEvents.length,
         1,
-        `Expected a single batched share_links_updated notification, got ${invalidatedEvents.length}`
+        `Expected a single batched share_links_updated notification, got ${invalidatedEvents.length}`,
       );
     } finally {
       clearShareLinks();

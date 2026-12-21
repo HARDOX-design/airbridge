@@ -22,14 +22,86 @@ const FLAG_DATA_DESCRIPTOR = 0x0008;
  * wastes CPU for negligible savings. Everything else compresses losslessly.
  */
 const INCOMPRESSIBLE_EXTS = new Set([
-  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.avif', '.bmp', '.tif', '.tiff',
-  '.raw', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.orf', '.rw2', '.psd', '.psb', '.ai',
-  '.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm', '.wmv', '.flv',
-  '.mp3', '.aac', '.m4a', '.ogg', '.opus', '.flac', '.wma', '.wav', '.aif', '.aiff', '.caf',
-  '.zip', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.br', '.lz4', '.7z', '.rar', '.tar',
-  '.apk', '.xapk', '.apkm', '.apks', '.aab', '.obb', '.ipa', '.jar', '.war', '.woff', '.woff2',
-  '.dmg', '.pkg', '.deb', '.rpm', '.exe', '.msi', '.appimage', '.iso', '.img', '.vmdk', '.ova', '.vhd', '.vhdx',
-  '.pdf', '.bin', '.db', '.sqlite',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.heic',
+  '.heif',
+  '.avif',
+  '.bmp',
+  '.tif',
+  '.tiff',
+  '.raw',
+  '.cr2',
+  '.cr3',
+  '.nef',
+  '.arw',
+  '.dng',
+  '.orf',
+  '.rw2',
+  '.psd',
+  '.psb',
+  '.ai',
+  '.mp4',
+  '.mov',
+  '.m4v',
+  '.mkv',
+  '.avi',
+  '.webm',
+  '.wmv',
+  '.flv',
+  '.mp3',
+  '.aac',
+  '.m4a',
+  '.ogg',
+  '.opus',
+  '.flac',
+  '.wma',
+  '.wav',
+  '.aif',
+  '.aiff',
+  '.caf',
+  '.zip',
+  '.gz',
+  '.tgz',
+  '.bz2',
+  '.xz',
+  '.zst',
+  '.br',
+  '.lz4',
+  '.7z',
+  '.rar',
+  '.tar',
+  '.apk',
+  '.xapk',
+  '.apkm',
+  '.apks',
+  '.aab',
+  '.obb',
+  '.ipa',
+  '.jar',
+  '.war',
+  '.woff',
+  '.woff2',
+  '.dmg',
+  '.pkg',
+  '.deb',
+  '.rpm',
+  '.exe',
+  '.msi',
+  '.appimage',
+  '.iso',
+  '.img',
+  '.vmdk',
+  '.ova',
+  '.vhd',
+  '.vhdx',
+  '.pdf',
+  '.bin',
+  '.db',
+  '.sqlite',
 ]);
 
 function isCompressiblePath(filePath) {
@@ -74,13 +146,18 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
         let dirents;
         try {
           dirents = await fs.promises.readdir(current, { withFileTypes: true });
-        } catch (_) {
+        } catch {
           return;
         }
         const statJobs = [];
         for (const dirent of dirents) {
           const name = dirent.name;
-          if (name.startsWith('.') || name === 'Thumbs.db' || name.endsWith('.part')) continue;
+          if (
+            name.startsWith('.') ||
+            name === 'Thumbs.db' ||
+            name.endsWith('.part')
+          )
+            continue;
           const full = path.join(current, name);
           if (dirent.isDirectory()) {
             queue.push(full);
@@ -95,7 +172,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
               let st;
               try {
                 st = await fs.promises.lstat(full);
-              } catch (_) {
+              } catch {
                 return;
               }
               if (st.isDirectory()) {
@@ -110,10 +187,10 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
                   mtimeMs: st.mtimeMs,
                 });
               }
-            })
+            }),
           );
         }
-      })
+      }),
     );
   }
   entries.sort(compareArchiveName);
@@ -182,7 +259,14 @@ function buildStoredZipPlan(entries) {
     plan.length >= 0xffff || cdSize >= 0xffffffffn || cdOffset >= 0xffffffffn;
   const totalBytes = cdOffset + cdSize + (needZip64Eocd ? 56n + 20n : 0n) + 22n;
 
-  return { plan, cdOffset, cdSize, needZip64Eocd, totalBytes, activeRanges: new Set() };
+  return {
+    plan,
+    cdOffset,
+    cdSize,
+    needZip64Eocd,
+    totalBytes,
+    activeRanges: new Set(),
+  };
 }
 
 function writeWithBackpressure(res, buf, signal) {
@@ -225,7 +309,10 @@ function createCoalescedWriter(res, signal) {
 
   const flush = async () => {
     if (pendingBytes === 0) return;
-    const batch = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
+    const batch =
+      pendingChunks.length === 1
+        ? pendingChunks[0]
+        : Buffer.concat(pendingChunks, pendingBytes);
     pendingChunks = [];
     pendingBytes = 0;
     await writeWithBackpressure(res, batch, signal);
@@ -249,18 +336,28 @@ function createCoalescedWriter(res, signal) {
 }
 
 function buildLocalFileHeader(item) {
-  const flags = item.hasDescriptor ? (FLAG_UTF8 | FLAG_DATA_DESCRIPTOR) : FLAG_UTF8;
-  const buf = Buffer.allocUnsafe(30 + item.nameBuf.length + (item.needZip64 ? 20 : 0));
+  const flags = item.hasDescriptor
+    ? FLAG_UTF8 | FLAG_DATA_DESCRIPTOR
+    : FLAG_UTF8;
+  const buf = Buffer.allocUnsafe(
+    30 + item.nameBuf.length + (item.needZip64 ? 20 : 0),
+  );
   buf.writeUInt32LE(0x04034b50, 0);
   buf.writeUInt16LE(item.needZip64 ? 45 : 20, 4);
   buf.writeUInt16LE(flags, 6);
   buf.writeUInt16LE(item.method || 0, 8);
   buf.writeUInt16LE(item.dos.time, 10);
   buf.writeUInt16LE(item.dos.date, 12);
-  buf.writeUInt32LE(item.hasDescriptor ? 0 : (item.crc >>> 0), 14);
+  buf.writeUInt32LE(item.hasDescriptor ? 0 : item.crc >>> 0, 14);
   buf.writeUInt32LE(
-    item.hasDescriptor ? (item.needZip64 ? 0xffffffff : item.sizeNum) : (item.needZip64 ? 0xffffffff : item.compSizeNum),
-    18
+    item.hasDescriptor
+      ? item.needZip64
+        ? 0xffffffff
+        : item.sizeNum
+      : item.needZip64
+        ? 0xffffffff
+        : item.compSizeNum,
+    18,
   );
   buf.writeUInt32LE(item.needZip64 ? 0xffffffff : item.sizeNum, 22);
   buf.writeUInt16LE(item.nameBuf.length, 26);
@@ -272,7 +369,10 @@ function buildLocalFileHeader(item) {
     buf.writeUInt16LE(0x0001, ex);
     buf.writeUInt16LE(16, ex + 2);
     buf.writeBigUInt64LE(item.size, ex + 4);
-    buf.writeBigUInt64LE(item.hasDescriptor ? item.size : item.compSize, ex + 12);
+    buf.writeBigUInt64LE(
+      item.hasDescriptor ? item.size : item.compSize,
+      ex + 12,
+    );
   }
   return buf;
 }
@@ -297,7 +397,8 @@ function buildDataDescriptor(item) {
 function buildCentralDirectoryBuffer(plan) {
   let cdOffset = 0n;
   for (const item of plan) {
-    if (item.nextOffset && item.nextOffset > cdOffset) cdOffset = item.nextOffset;
+    if (item.nextOffset && item.nextOffset > cdOffset)
+      cdOffset = item.nextOffset;
   }
   const last = plan[plan.length - 1];
   if (last && last.endOffset !== undefined) {
@@ -313,12 +414,17 @@ function buildCentralDirectoryBuffer(plan) {
     const cdExtraPayload =
       (needCdUncomp64 ? 8 : 0) + (needCdComp64 ? 8 : 0) + (needCdOff64 ? 8 : 0);
     const cdExtraLen = cdExtraPayload > 0 ? 4 + cdExtraPayload : 0;
-    const flags = item.hasDescriptor ? (FLAG_UTF8 | FLAG_DATA_DESCRIPTOR) : FLAG_UTF8;
+    const flags = item.hasDescriptor
+      ? FLAG_UTF8 | FLAG_DATA_DESCRIPTOR
+      : FLAG_UTF8;
 
     const cd = Buffer.allocUnsafe(46 + item.nameBuf.length + cdExtraLen);
     cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE((3 << 8) | 45, 4);
-    cd.writeUInt16LE(item.needZip64 || needCdUncomp64 || needCdComp64 || needCdOff64 ? 45 : 20, 6);
+    cd.writeUInt16LE(
+      item.needZip64 || needCdUncomp64 || needCdComp64 || needCdOff64 ? 45 : 20,
+      6,
+    );
     cd.writeUInt16LE(flags, 8);
     cd.writeUInt16LE(item.method || 0, 10);
     cd.writeUInt16LE(item.dos.time, 12);
@@ -385,7 +491,10 @@ function buildCentralDirectoryBuffer(plan) {
   eocd.writeUInt16LE(plan.length >= 0xffff ? 0xffff : plan.length, 8);
   eocd.writeUInt16LE(plan.length >= 0xffff ? 0xffff : plan.length, 10);
   eocd.writeUInt32LE(cdSize >= 0xffffffffn ? 0xffffffff : Number(cdSize), 12);
-  eocd.writeUInt32LE(cdOffset >= 0xffffffffn ? 0xffffffff : Number(cdOffset), 16);
+  eocd.writeUInt32LE(
+    cdOffset >= 0xffffffffn ? 0xffffffff : Number(cdOffset),
+    16,
+  );
   eocd.writeUInt16LE(0, 20);
   parts.push(eocd);
 
@@ -494,13 +603,16 @@ function recordEntryCrcSlice(item, start, end, crc) {
   }
   if (item.crcSlices.length < 2) return false;
 
-  const sorted = item.crcSlices.slice().sort((a, b) => a.start - b.start || b.end - a.end);
+  const sorted = item.crcSlices
+    .slice()
+    .sort((a, b) => a.start - b.start || b.end - a.end);
   let cursor = 0;
   let combined = 0;
   for (const s of sorted) {
     if (s.start < cursor) continue;
     if (s.start > cursor) return false;
-    combined = cursor === 0 ? s.crc : crc32Combine(combined, s.crc, s.end - s.start + 1);
+    combined =
+      cursor === 0 ? s.crc : crc32Combine(combined, s.crc, s.end - s.start + 1);
     cursor = s.end + 1;
     if (cursor >= item.sizeNum) break;
   }
@@ -564,14 +676,17 @@ async function populatePlanCrcs(items, signal, concurrency = 8) {
   const pending = items.filter((it) => it.sizeNum > 0 && !it.crcComputed);
   if (pending.length === 0) return;
   let cursor = 0;
-  const workers = Array.from({ length: Math.min(concurrency, pending.length) }, async () => {
-    while (cursor < pending.length && !signal.aborted) {
-      const item = pending[cursor++];
-      if (item.crcComputed) continue;
-      const crc = await computeEntryCrcAsync(item);
-      recordEntryCrc(item, crc);
-    }
-  });
+  const workers = Array.from(
+    { length: Math.min(concurrency, pending.length) },
+    async () => {
+      while (cursor < pending.length && !signal.aborted) {
+        const item = pending[cursor++];
+        if (item.crcComputed) continue;
+        const crc = await computeEntryCrcAsync(item);
+        recordEntryCrc(item, crc);
+      }
+    },
+  );
   await Promise.all(workers);
 }
 
@@ -581,7 +696,7 @@ function isStoredZipPlan(value) {
     !Array.isArray(value) &&
     Array.isArray(value.plan) &&
     typeof value.cdOffset === 'bigint' &&
-    typeof value.totalBytes === 'bigint'
+    typeof value.totalBytes === 'bigint',
   );
 }
 
@@ -620,7 +735,8 @@ async function waitForSiblingRanges(siblings, res, signal) {
 }
 
 function parseSingleByteRange(rangeHeader, totalBytes) {
-  if (!rangeHeader || typeof rangeHeader !== 'string' || totalBytes <= 0n) return null;
+  if (!rangeHeader || typeof rangeHeader !== 'string' || totalBytes <= 0n)
+    return null;
   const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
   if (!m) return { invalid: true };
   const [, rawStart, rawEnd] = m;
@@ -671,7 +787,10 @@ function createStoredZipPrefetcher({ startIdx, plan, signal, shouldPrefetch }) {
         nextIdx++;
         continue;
       }
-      if (queuedBytes + candidate.sizeNum > STORED_PREFETCH_MAX_TOTAL_BYTES && inflight.size > 0) {
+      if (
+        queuedBytes + candidate.sizeNum > STORED_PREFETCH_MAX_TOTAL_BYTES &&
+        inflight.size > 0
+      ) {
         break;
       }
       const idx = nextIdx++;
@@ -679,7 +798,9 @@ function createStoredZipPrefetcher({ startIdx, plan, signal, shouldPrefetch }) {
       const entrySize = candidate.sizeNum;
       const p = fs.promises.readFile(candidate.fullPath).then((buf) => {
         if (buf.length !== entrySize) {
-          throw new Error(`Entry size changed during ZIP stream: ${candidate.fullPath}`);
+          throw new Error(
+            `Entry size changed during ZIP stream: ${candidate.fullPath}`,
+          );
         }
         const crc = zlib.crc32(buf) >>> 0;
         return { buf, crc };
@@ -736,11 +857,17 @@ function createLargeEntryHeadPrefetcher(plan, signal) {
         const buf = Buffer.allocUnsafe(headLen);
         let totalRead = 0;
         while (totalRead < headLen && !signal.aborted) {
-          const { bytesRead } = await fh.read(buf, totalRead, headLen - totalRead, totalRead);
+          const { bytesRead } = await fh.read(
+            buf,
+            totalRead,
+            headLen - totalRead,
+            totalRead,
+          );
           if (bytesRead === 0) break;
           totalRead += bytesRead;
         }
-        const headBuf = totalRead === headLen ? buf : buf.subarray(0, totalRead);
+        const headBuf =
+          totalRead === headLen ? buf : buf.subarray(0, totalRead);
         const headCrc = totalRead > 0 ? zlib.crc32(headBuf, 0) : 0;
         return { headBuf, bytesRead: totalRead, headCrc };
       } finally {
@@ -792,7 +919,10 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
     zipPlan.activeRanges = new Set();
   }
   const { plan, cdOffset, totalBytes } = zipPlan;
-  const rangeSpec = req && req.headers ? parseSingleByteRange(req.headers.range, totalBytes) : null;
+  const rangeSpec =
+    req && req.headers
+      ? parseSingleByteRange(req.headers.range, totalBytes)
+      : null;
 
   if (rangeSpec && rangeSpec.invalid) {
     if (!res.headersSent) {
@@ -809,7 +939,10 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
     if (rangeSpec) {
       const len = rangeSpec.end - rangeSpec.start + 1n;
       res.statusCode = 206;
-      res.setHeader('Content-Range', `bytes ${rangeSpec.start.toString()}-${rangeSpec.end.toString()}/${totalBytes.toString()}`);
+      res.setHeader(
+        'Content-Range',
+        `bytes ${rangeSpec.start.toString()}-${rangeSpec.end.toString()}/${totalBytes.toString()}`,
+      );
       res.setHeader('Content-Length', len.toString());
     } else {
       res.setHeader('Content-Length', totalBytes.toString());
@@ -827,13 +960,16 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
   const onAbort = () => {
     signal.aborted = true;
     if (activeReadStream) {
-      try { activeReadStream.destroy(); } catch (_) {}
+      try {
+        activeReadStream.destroy();
+      } catch {}
       activeReadStream = null;
     }
   };
   res.on('close', onAbort);
 
-  const { write: writeCoalesced, flush: flushCoalesced } = createCoalescedWriter(res, signal);
+  const { write: writeCoalesced, flush: flushCoalesced } =
+    createCoalescedWriter(res, signal);
 
   try {
     if (rangeSpec) {
@@ -882,9 +1018,17 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
             await writeCoalesced(part);
           }
 
-          if (item.sizeNum > 0 && rStart < item.dataEnd && rEnd >= item.dataStart) {
-            const fStart = rStart > item.dataStart ? Number(rStart - item.dataStart) : 0;
-            const fEnd = rEnd < item.dataEnd - 1n ? Number(rEnd - item.dataStart) : item.sizeNum - 1;
+          if (
+            item.sizeNum > 0 &&
+            rStart < item.dataEnd &&
+            rEnd >= item.dataStart
+          ) {
+            const fStart =
+              rStart > item.dataStart ? Number(rStart - item.dataStart) : 0;
+            const fEnd =
+              rEnd < item.dataEnd - 1n
+                ? Number(rEnd - item.dataStart)
+                : item.sizeNum - 1;
             const isFullEntry = fStart === 0 && fEnd === item.sizeNum - 1;
 
             if (rangePrefetch.has(idx)) {
@@ -915,7 +1059,9 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
               activeReadStream = null;
               if (signal.aborted) break;
               if (streamedBytes !== expected) {
-                throw new Error(`Entry size changed during ZIP range stream: ${item.fullPath}`);
+                throw new Error(
+                  `Entry size changed during ZIP range stream: ${item.fullPath}`,
+                );
               }
               if (isFullEntry) {
                 recordEntryCrc(item, sliceCrc >>> 0);
@@ -993,7 +1139,8 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
       startIdx: 0,
       plan,
       signal,
-      shouldPrefetch: (candidate) => candidate.sizeNum > 0 && candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES,
+      shouldPrefetch: (candidate) =>
+        candidate.sizeNum > 0 && candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES,
     });
     const largeHeadPrefetch = createLargeEntryHeadPrefetcher(plan, signal);
 
@@ -1019,7 +1166,9 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
           }
           let startOffset = 0;
           let bytesReadForEntry = 0;
-          const headPrefetched = largeHeadPrefetch.has(idx) ? await largeHeadPrefetch.take(idx) : null;
+          const headPrefetched = largeHeadPrefetch.has(idx)
+            ? await largeHeadPrefetch.take(idx)
+            : null;
           largeHeadPrefetch.pumpAfter(idx);
           if (signal.aborted) break;
           if (headPrefetched && headPrefetched.bytesRead > 0) {
@@ -1045,7 +1194,9 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
           }
           if (signal.aborted) break;
           if (bytesReadForEntry !== item.sizeNum) {
-            throw new Error(`Entry size changed during ZIP stream: ${item.fullPath}`);
+            throw new Error(
+              `Entry size changed during ZIP stream: ${item.fullPath}`,
+            );
           }
         }
       }
@@ -1063,7 +1214,9 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
   } finally {
     res.off('close', onAbort);
     if (activeReadStream) {
-      try { activeReadStream.destroy(); } catch (_) {}
+      try {
+        activeReadStream.destroy();
+      } catch {}
     }
     if (typeof largeHeadPrefetch !== 'undefined') {
       await largeHeadPrefetch.dispose().catch(() => {});
@@ -1151,7 +1304,9 @@ async function streamCompressedZipResponse(entries, req, res) {
     signal.aborted = true;
     clearPrefetchState();
     for (const s of activeStreams) {
-      try { s.destroy(); } catch (_) {}
+      try {
+        s.destroy();
+      } catch {}
     }
     activeStreams = [];
   };
@@ -1161,7 +1316,8 @@ async function streamCompressedZipResponse(entries, req, res) {
   let cursorOffset = 0n;
 
   // Coalesce thousands of small headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead
-  const { write: writeCoalesced, flush: flushCoalesced } = createCoalescedWriter(res, signal);
+  const { write: writeCoalesced, flush: flushCoalesced } =
+    createCoalescedWriter(res, signal);
 
   const pumpPrefetch = () => {
     while (
@@ -1175,7 +1331,10 @@ async function streamCompressedZipResponse(entries, req, res) {
         nextPrefetchIdx++;
         continue;
       }
-      if (queuedBytes + sz > COMPRESSED_PREFETCH_MAX_TOTAL_BYTES && prefetchPromises.size > 0) {
+      if (
+        queuedBytes + sz > COMPRESSED_PREFETCH_MAX_TOTAL_BYTES &&
+        prefetchPromises.size > 0
+      ) {
         break;
       }
       const idx = nextPrefetchIdx++;
@@ -1213,7 +1372,8 @@ async function streamCompressedZipResponse(entries, req, res) {
         if (signal.aborted || !prepared) break;
 
         prepared.offset = cursorOffset;
-        prepared.needZip64 = prepared.size >= 0xffffffffn || prepared.offset >= 0xffffffffn;
+        prepared.needZip64 =
+          prepared.size >= 0xffffffffn || prepared.offset >= 0xffffffffn;
         const lfh = buildLocalFileHeader(prepared);
         await writeCoalesced(lfh);
         cursorOffset += BigInt(lfh.length);
@@ -1288,7 +1448,10 @@ async function streamCompressedZipResponse(entries, req, res) {
       });
 
       if (useDeflate) {
-        const deflater = zlib.createDeflateRaw({ level: DEFLATE_LEVEL, chunkSize: 1024 * 1024 });
+        const deflater = zlib.createDeflateRaw({
+          level: DEFLATE_LEVEL,
+          chunkSize: 1024 * 1024,
+        });
         activeStreams = [rs, deflater];
         rs.on('data', (rawChunk) => {
           crc = zlib.crc32(rawChunk, crc);
@@ -1337,7 +1500,9 @@ async function streamCompressedZipResponse(entries, req, res) {
     res.off('close', onAbort);
     clearPrefetchState();
     for (const s of activeStreams) {
-      try { s.destroy(); } catch (_) {}
+      try {
+        s.destroy();
+      } catch {}
     }
     activeStreams = [];
   }

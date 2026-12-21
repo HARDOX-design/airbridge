@@ -5,15 +5,21 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-clipboard-api-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-clipboard-api-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { server, stateStore } = require('../index');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
@@ -30,7 +36,7 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
           cleanup();
           resolve(msg);
         }
-      } catch (_) {}
+      } catch {}
     };
 
     const cleanup = () => {
@@ -57,7 +63,9 @@ describe('POST /api/clipboard', () => {
 
     try {
       // Connect a WebSocket peer to verify clipboard_sync broadcasts
-      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=clip_peer_1&name=Phone&simulatePeer=1`);
+      ws = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=clip_peer_1&name=Phone&simulatePeer=1`,
+      );
       await new Promise((resolve, reject) => {
         ws.once('open', resolve);
         ws.once('error', reject);
@@ -66,13 +74,18 @@ describe('POST /api/clipboard', () => {
       // 1. Host loopback push succeeds, persists, and broadcasts
       const broadcastPromise = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'https://example.com/demo'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'https://example.com/demo',
       );
 
       const okRes = await fetch(`${baseUrl}/api/clipboard`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: 'https://example.com/demo', from: 'CLI Host' }),
+        body: JSON.stringify({
+          text: 'https://example.com/demo',
+          from: 'CLI Host',
+        }),
       });
       assert.equal(okRes.status, 201);
       const okData = await okRes.json();

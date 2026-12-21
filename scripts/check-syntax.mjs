@@ -7,7 +7,13 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
-const DEFAULT_TARGETS = ['bin', 'server', 'extension', 'native-host', 'scripts'];
+const DEFAULT_TARGETS = [
+  'bin',
+  'server',
+  'extension',
+  'native-host',
+  'scripts',
+];
 const JS_EXTENSIONS = new Set(['.js', '.cjs', '.mjs']);
 const EXCLUDED_DIR_NAMES = new Set(['node_modules', '.git', 'dist']);
 const EXCLUDED_RELATIVE_PREFIXES = [
@@ -128,7 +134,10 @@ function main() {
     : options.targets.map((target) =>
         path.isAbsolute(target)
           ? target
-          : path.resolve(options.root === DEFAULT_ROOT ? process.cwd() : options.root, target),
+          : path.resolve(
+              options.root === DEFAULT_ROOT ? process.cwd() : options.root,
+              target,
+            ),
       );
 
   const jsFiles = new Set();

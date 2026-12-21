@@ -27,12 +27,15 @@ function sanitizeDisplayPath(dirPath) {
       if (realHome && realHome !== home) {
         homeCandidates.push(realHome);
       }
-    } catch (_) {
+    } catch {
       // Fall back to raw os.homedir()
     }
   }
   for (const candidateHome of homeCandidates) {
-    if (dirPath === candidateHome || dirPath.startsWith(candidateHome + path.sep)) {
+    if (
+      dirPath === candidateHome ||
+      dirPath.startsWith(candidateHome + path.sep)
+    ) {
       return '~' + dirPath.slice(candidateHome.length);
     }
   }
@@ -40,7 +43,8 @@ function sanitizeDisplayPath(dirPath) {
 }
 
 function isUsableDirectorySync(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string' || dirPath.includes('\0')) return false;
+  if (!dirPath || typeof dirPath !== 'string' || dirPath.includes('\0'))
+    return false;
   try {
     const resolved = path.resolve(dirPath);
     const lstat = fs.lstatSync(resolved);
@@ -88,7 +92,11 @@ function getAllowedDestinationRoots() {
 
 async function validateWritableDirectory(rawPath) {
   if (typeof rawPath !== 'string') {
-    return { ok: false, status: 400, error: 'Destination folder path is required' };
+    return {
+      ok: false,
+      status: 400,
+      error: 'Destination folder path is required',
+    };
   }
   const expanded = expandHomeDir(rawPath);
   if (!expanded || expanded.includes('\0')) {
@@ -110,7 +118,12 @@ async function validateWritableDirectory(rawPath) {
     }
   }
   if (!safeDir) {
-    return { ok: false, status: 400, error: 'Selected folder must be inside your home directory, mounted drive, or temporary directory' };
+    return {
+      ok: false,
+      status: 400,
+      error:
+        'Selected folder must be inside your home directory, mounted drive, or temporary directory',
+    };
   }
 
   let lstat;
@@ -118,16 +131,32 @@ async function validateWritableDirectory(rawPath) {
     lstat = await fs.promises.lstat(safeDir);
   } catch (err) {
     if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-      return { ok: false, status: 400, error: 'Selected folder does not exist' };
+      return {
+        ok: false,
+        status: 400,
+        error: 'Selected folder does not exist',
+      };
     }
     if (err && err.code === 'EACCES') {
-      return { ok: false, status: 400, error: 'Selected folder is not accessible' };
+      return {
+        ok: false,
+        status: 400,
+        error: 'Selected folder is not accessible',
+      };
     }
-    return { ok: false, status: 400, error: 'Failed to inspect selected folder' };
+    return {
+      ok: false,
+      status: 400,
+      error: 'Failed to inspect selected folder',
+    };
   }
 
   if (lstat.isSymbolicLink()) {
-    return { ok: false, status: 400, error: 'Symbolic links cannot be used as the save folder' };
+    return {
+      ok: false,
+      status: 400,
+      error: 'Symbolic links cannot be used as the save folder',
+    };
   }
   if (!lstat.isDirectory()) {
     return { ok: false, status: 400, error: 'Selected path is not a folder' };
@@ -152,7 +181,11 @@ async function validateWritableDirectory(rawPath) {
     return canonicalDir.startsWith(prefix);
   });
   if (!canonicalAllowed) {
-    return { ok: false, status: 400, error: 'Selected folder resolves outside allowed storage directories' };
+    return {
+      ok: false,
+      status: 400,
+      error: 'Selected folder resolves outside allowed storage directories',
+    };
   }
 
   return { ok: true, dirPath: canonicalDir };
@@ -166,7 +199,10 @@ function createStorageManager({ defaultDir, fallbackDir, stateStore }) {
       try {
         fs.mkdirSync(defaultDir, { recursive: true });
       } catch (err) {
-        console.error('Failed to create default AirBridge directory, falling back to local uploads', err);
+        console.error(
+          'Failed to create default AirBridge directory, falling back to local uploads',
+          err,
+        );
       }
     }
     const candidate = fs.existsSync(defaultDir) ? defaultDir : fallbackDir;
@@ -180,12 +216,17 @@ function createStorageManager({ defaultDir, fallbackDir, stateStore }) {
     }
   }
 
-  const persisted = stateStore && typeof stateStore.getState === 'function'
-    ? stateStore.getState().vaultDestination
-    : null;
+  const persisted =
+    stateStore && typeof stateStore.getState === 'function'
+      ? stateStore.getState().vaultDestination
+      : null;
 
   let activeDir;
-  if (typeof persisted === 'string' && persisted.trim() && isUsableDirectorySync(persisted)) {
+  if (
+    typeof persisted === 'string' &&
+    persisted.trim() &&
+    isUsableDirectorySync(persisted)
+  ) {
     try {
       activeDir = fs.realpathSync(path.resolve(persisted));
     } catch {
@@ -230,7 +271,9 @@ function createStorageManager({ defaultDir, fallbackDir, stateStore }) {
         const state = stateStore.getState();
         state.vaultDestination = nextDir;
         if (typeof stateStore.setCaseInsensitive === 'function') {
-          stateStore.setCaseInsensitive(detectCaseInsensitiveFilesystem(nextDir));
+          stateStore.setCaseInsensitive(
+            detectCaseInsensitiveFilesystem(nextDir),
+          );
         }
         if (typeof stateStore.save === 'function') {
           await stateStore.save();
@@ -241,7 +284,10 @@ function createStorageManager({ defaultDir, fallbackDir, stateStore }) {
         try {
           listener(nextDir, previousDir);
         } catch (err) {
-          console.warn('[StorageManager] Listener error on destination switch:', err?.message || err);
+          console.warn(
+            '[StorageManager] Listener error on destination switch:',
+            err?.message || err,
+          );
         }
       }
 

@@ -5,7 +5,9 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-identify-ip-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-identify-ip-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -22,8 +24,12 @@ const { server, stateStore } = require('../index');
 
 after(async () => {
   auth.unregisterActiveDeviceIp = originalUnregister;
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function waitForMessage(ws, predicate, timeoutMs = 4000) {
@@ -40,7 +46,7 @@ function waitForMessage(ws, predicate, timeoutMs = 4000) {
           ws.off('message', onMessage);
           resolve(msg);
         }
-      } catch (_) {}
+      } catch {}
     };
     ws.on('message', onMessage);
   });
@@ -49,12 +55,15 @@ function waitForMessage(ws, predicate, timeoutMs = 4000) {
 function connectSocket(port, deviceId) {
   return new Promise((resolve, reject) => {
     const token = auth.issueDeviceToken(deviceId);
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`, {
-      headers: {
-        'x-airbridge-simulated-peer': 'true',
-        cookie: `airbridge_device=${encodeURIComponent(token)}`,
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`,
+      {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          cookie: `airbridge_device=${encodeURIComponent(token)}`,
+        },
       },
-    });
+    );
     const onInit = (raw) => {
       try {
         const msg = JSON.parse(raw.toString());
@@ -62,11 +71,15 @@ function connectSocket(port, deviceId) {
           ws.off('message', onInit);
           resolve({ ws, initMsg: msg });
         }
-      } catch (_) {}
+      } catch {}
     };
     ws.on('message', onInit);
     ws.once('unexpected-response', (_req, res) => {
-      reject(Object.assign(new Error(`Unexpected HTTP ${res.statusCode}`), { statusCode: res.statusCode }));
+      reject(
+        Object.assign(new Error(`Unexpected HTTP ${res.statusCode}`), {
+          statusCode: res.statusCode,
+        }),
+      );
     });
     ws.once('error', reject);
   });
@@ -98,22 +111,28 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
 
       const updatePromise = waitForMessage(
         peer1,
-        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === 'peer_forge_1' && d.name === 'Legit Name')
+        (msg) =>
+          msg.type === 'devices_update' &&
+          msg.devices.some(
+            (d) => d.id === 'peer_forge_1' && d.name === 'Legit Name',
+          ),
       );
 
-      peer1.send(JSON.stringify({
-        type: 'identify',
-        payload: {
-          name: 'Legit Name',
-          os: 'Linux',
-          deviceType: 'desktop',
-          battery: { level: 82.4, charging: true, injected: 'bad' },
-          ip: '198.51.100.1',
-          connectedAt: 1,
-          isHost: true,
-          unknownField: 'should-be-dropped',
-        },
-      }));
+      peer1.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: {
+            name: 'Legit Name',
+            os: 'Linux',
+            deviceType: 'desktop',
+            battery: { level: 82.4, charging: true, injected: 'bad' },
+            ip: '198.51.100.1',
+            connectedAt: 1,
+            isHost: true,
+            unknownField: 'should-be-dropped',
+          },
+        }),
+      );
 
       const updateMsg = await updatePromise;
       const reported = updateMsg.devices.find((d) => d.id === 'peer_forge_1');
@@ -127,7 +146,9 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
       assert.equal('isHost' in reported, false);
       assert.equal('unknownField' in reported, false);
 
-      const knownEntry = state.knownDevices.find((d) => d.id === 'peer_forge_1');
+      const knownEntry = state.knownDevices.find(
+        (d) => d.id === 'peer_forge_1',
+      );
       assert.ok(knownEntry, 'peer_forge_1 should be saved in knownDevices');
       assert.equal(knownEntry.ip, '127.0.0.1');
       assert.equal(knownEntry.connectedAt, originalConnectedAt);
@@ -141,12 +162,22 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
         sockets.push(ws);
         const ack = waitForMessage(
           ws,
-          (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === id && d.name === `VerifyPeer-${i}`)
+          (msg) =>
+            msg.type === 'devices_update' &&
+            msg.devices.some(
+              (d) => d.id === id && d.name === `VerifyPeer-${i}`,
+            ),
         );
-        ws.send(JSON.stringify({
-          type: 'identify',
-          payload: { name: `VerifyPeer-${i}`, os: 'Linux', ip: `198.51.100.${i}` },
-        }));
+        ws.send(
+          JSON.stringify({
+            type: 'identify',
+            payload: {
+              name: `VerifyPeer-${i}`,
+              os: 'Linux',
+              ip: `198.51.100.${i}`,
+            },
+          }),
+        );
         const msg = await ack;
         const dev = msg.devices.find((d) => d.id === id);
         assert.equal(dev.ip, '127.0.0.1');
@@ -155,7 +186,7 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
       // 3. The 26th concurrent socket from 127.0.0.1 must be rejected with HTTP 429
       await assert.rejects(
         () => connectSocket(port, 'peer_forge_26'),
-        (err) => err && err.statusCode === 429
+        (err) => err && err.statusCode === 429,
       );
 
       // 4. Disconnecting sockets unregisters the real IP (127.0.0.1), never the forged IP
@@ -163,13 +194,18 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
       sockets.length = 0;
       await new Promise((resolve) => setTimeout(resolve, 50));
 
-      const peer1Unreg = unregisteredCalls.find((c) => c.deviceId === 'peer_forge_1');
-      assert.ok(peer1Unreg, 'unregisterActiveDeviceIp should be called for peer_forge_1 on close');
+      const peer1Unreg = unregisteredCalls.find(
+        (c) => c.deviceId === 'peer_forge_1',
+      );
+      assert.ok(
+        peer1Unreg,
+        'unregisterActiveDeviceIp should be called for peer_forge_1 on close',
+      );
       assert.equal(peer1Unreg.ip, '127.0.0.1');
       assert.equal(
         unregisteredCalls.some((c) => String(c.ip).startsWith('198.51.100.')),
         false,
-        'forged IP must never be passed to unregisterActiveDeviceIp'
+        'forged IP must never be passed to unregisterActiveDeviceIp',
       );
 
       // After closing, a new connection from 127.0.0.1 succeeds again
@@ -198,30 +234,56 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
       // Set valid initial name and os
       const initialUpdate = waitForMessage(
         ws,
-        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === 'peer_edge_1' && d.name === 'Alice Laptop')
+        (msg) =>
+          msg.type === 'devices_update' &&
+          msg.devices.some(
+            (d) => d.id === 'peer_edge_1' && d.name === 'Alice Laptop',
+          ),
       );
-      ws.send(JSON.stringify({
-        type: 'identify',
-        payload: { name: 'Alice Laptop', os: 'macOS', battery: { level: 55, charging: false } },
-      }));
+      ws.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: {
+            name: 'Alice Laptop',
+            os: 'macOS',
+            battery: { level: 55, charging: false },
+          },
+        }),
+      );
       await initialUpdate;
 
       // Send null payload - must not crash and must preserve existing name, os, ip, battery
-      const nullUpdate = waitForMessage(ws, (msg) => msg.type === 'devices_update');
+      const nullUpdate = waitForMessage(
+        ws,
+        (msg) => msg.type === 'devices_update',
+      );
       ws.send(JSON.stringify({ type: 'identify', payload: null }));
-      const afterNull = (await nullUpdate).devices.find((d) => d.id === 'peer_edge_1');
+      const afterNull = (await nullUpdate).devices.find(
+        (d) => d.id === 'peer_edge_1',
+      );
       assert.equal(afterNull.name, 'Alice Laptop');
       assert.equal(afterNull.os, 'macOS');
       assert.equal(afterNull.ip, '127.0.0.1');
       assert.deepEqual(afterNull.battery, { level: 55, charging: false });
 
       // Send empty strings, invalid battery, and oversized name/os
-      const emptyUpdate = waitForMessage(ws, (msg) => msg.type === 'devices_update');
-      ws.send(JSON.stringify({
-        type: 'identify',
-        payload: { name: '   ', os: '', battery: { level: 999, charging: 'yes' } },
-      }));
-      const afterEmpty = (await emptyUpdate).devices.find((d) => d.id === 'peer_edge_1');
+      const emptyUpdate = waitForMessage(
+        ws,
+        (msg) => msg.type === 'devices_update',
+      );
+      ws.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: {
+            name: '   ',
+            os: '',
+            battery: { level: 999, charging: 'yes' },
+          },
+        }),
+      );
+      const afterEmpty = (await emptyUpdate).devices.find(
+        (d) => d.id === 'peer_edge_1',
+      );
       assert.equal(afterEmpty.name, 'Alice Laptop');
       assert.equal(afterEmpty.os, 'macOS');
       assert.deepEqual(afterEmpty.battery, { level: 55, charging: false });
@@ -231,13 +293,21 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
       const longOs = 'B'.repeat(100);
       const longUpdate = waitForMessage(
         ws,
-        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === 'peer_edge_1' && d.name.startsWith('AAAA'))
+        (msg) =>
+          msg.type === 'devices_update' &&
+          msg.devices.some(
+            (d) => d.id === 'peer_edge_1' && d.name.startsWith('AAAA'),
+          ),
       );
-      ws.send(JSON.stringify({
-        type: 'identify',
-        payload: { name: longName, os: longOs },
-      }));
-      const afterLong = (await longUpdate).devices.find((d) => d.id === 'peer_edge_1');
+      ws.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: { name: longName, os: longOs },
+        }),
+      );
+      const afterLong = (await longUpdate).devices.find(
+        (d) => d.id === 'peer_edge_1',
+      );
       assert.equal(afterLong.name.length, 80);
       assert.equal(afterLong.os.length, 40);
     } finally {
@@ -262,34 +332,54 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
 
       const initialUpdate = waitForMessage(
         ws,
-        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === 'peer_immutable_id' && d.name === 'Original Name')
+        (msg) =>
+          msg.type === 'devices_update' &&
+          msg.devices.some(
+            (d) => d.id === 'peer_immutable_id' && d.name === 'Original Name',
+          ),
       );
-      ws.send(JSON.stringify({
-        type: 'identify',
-        payload: { name: 'Original Name', os: 'Linux' },
-      }));
+      ws.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: { name: 'Original Name', os: 'Linux' },
+        }),
+      );
       await initialUpdate;
 
       unregisteredCalls.length = 0;
 
       // Send identify with a mismatched payload.id; handler must ignore it early
-      ws.send(JSON.stringify({
-        type: 'identify',
-        payload: { id: 'spoofed_other_id', name: 'Spoofed Name', os: 'Windows' },
-      }));
+      ws.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: {
+            id: 'spoofed_other_id',
+            name: 'Spoofed Name',
+            os: 'Windows',
+          },
+        }),
+      );
 
       // Send a subsequent valid identify to confirm the mismatched message was already processed
       const followUpUpdate = waitForMessage(
         ws,
-        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === 'peer_immutable_id' && d.battery?.level === 77)
+        (msg) =>
+          msg.type === 'devices_update' &&
+          msg.devices.some(
+            (d) => d.id === 'peer_immutable_id' && d.battery?.level === 77,
+          ),
       );
-      ws.send(JSON.stringify({
-        type: 'identify',
-        payload: { battery: { level: 77, charging: true } },
-      }));
+      ws.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: { battery: { level: 77, charging: true } },
+        }),
+      );
 
       const afterFollowUp = await followUpUpdate;
-      const reported = afterFollowUp.devices.find((d) => d.id === 'peer_immutable_id');
+      const reported = afterFollowUp.devices.find(
+        (d) => d.id === 'peer_immutable_id',
+      );
       assert.ok(reported, 'peer_immutable_id should remain registered');
       assert.equal(reported.name, 'Original Name');
       assert.equal(reported.os, 'Linux');
@@ -298,17 +388,17 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
       assert.equal(
         afterFollowUp.devices.some((d) => d.id === 'spoofed_other_id'),
         false,
-        'spoofed_other_id must not appear in devices_update'
+        'spoofed_other_id must not appear in devices_update',
       );
       assert.equal(
         state.knownDevices.some((d) => d.id === 'spoofed_other_id'),
         false,
-        'spoofed_other_id must not be recorded in knownDevices'
+        'spoofed_other_id must not be recorded in knownDevices',
       );
       assert.equal(
         unregisteredCalls.length,
         0,
-        'unregisterActiveDeviceIp must not be called for mismatched payload.id'
+        'unregisterActiveDeviceIp must not be called for mismatched payload.id',
       );
     } finally {
       sockets.forEach((ws) => ws.terminate());

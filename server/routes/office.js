@@ -44,7 +44,13 @@ const APPROVAL_BROADCAST_COOLDOWN_MS = 10 * 1000;
 
 function createOfficeRouter(options) {
   const router = express.Router();
-  const { stateStore, broadcast, isRoomFullForDevice, kickDeviceById, getCertInfo } = options;
+  const {
+    stateStore,
+    broadcast,
+    isRoomFullForDevice,
+    kickDeviceById,
+    getCertInfo,
+  } = options;
   const lastApprovalBroadcastByDeviceId = new Map();
 
   const verifyPinLimiter = rateLimit({
@@ -54,7 +60,10 @@ function createOfficeRouter(options) {
     legacyHeaders: false,
     validate: { trustProxy: false },
     skip: (req) => isHostRequest(req),
-    message: { error: 'Too many PIN verification requests from this IP. Please try again later.' },
+    message: {
+      error:
+        'Too many PIN verification requests from this IP. Please try again later.',
+    },
   });
 
   const redeemTicketLimiter = rateLimit({
@@ -71,11 +80,16 @@ function createOfficeRouter(options) {
       state.pendingApprovalRequests = [];
     } else {
       state.pendingApprovalRequests = state.pendingApprovalRequests.filter(
-        (entry) => entry && typeof entry.requestedAt === 'number' && (now - entry.requestedAt) < PENDING_APPROVAL_TTL_MS
+        (entry) =>
+          entry &&
+          typeof entry.requestedAt === 'number' &&
+          now - entry.requestedAt < PENDING_APPROVAL_TTL_MS,
       );
     }
 
-    const activeIds = new Set(state.pendingApprovalRequests.map((entry) => entry.id));
+    const activeIds = new Set(
+      state.pendingApprovalRequests.map((entry) => entry.id),
+    );
     for (const id of lastApprovalBroadcastByDeviceId.keys()) {
       if (!activeIds.has(id)) {
         lastApprovalBroadcastByDeviceId.delete(id);
@@ -87,29 +101,60 @@ function createOfficeRouter(options) {
   function resolveDeviceJoinContext(req) {
     const ip = getNormalizedRemoteAddress(req);
     const rawRequestedDeviceId =
-      (req.body && req.body.deviceId ? String(req.body.deviceId).trim() : null) ||
-      (req.headers && req.headers['x-airbridge-device-id'] ? String(req.headers['x-airbridge-device-id']).trim() : null) ||
-      (req.query && req.query.deviceId ? String(req.query.deviceId).trim() : null);
+      (req.body && req.body.deviceId
+        ? String(req.body.deviceId).trim()
+        : null) ||
+      (req.headers && req.headers['x-airbridge-device-id']
+        ? String(req.headers['x-airbridge-device-id']).trim()
+        : null) ||
+      (req.query && req.query.deviceId
+        ? String(req.query.deviceId).trim()
+        : null);
     const rawDeviceName =
-      req.body && req.body.deviceName !== undefined && req.body.deviceName !== null
+      req.body &&
+      req.body.deviceName !== undefined &&
+      req.body.deviceName !== null
         ? String(req.body.deviceName).trim().slice(0, MAX_DEVICE_NAME_LENGTH)
         : '';
     const deviceName = rawDeviceName || 'Colleague Device';
-    const isSimulatedPeer = Boolean(req.headers['x-airbridge-simulated-peer'] || (req.query && req.query.simulatePeer === '1'));
+    const isSimulatedPeer = Boolean(
+      req.headers['x-airbridge-simulated-peer'] ||
+      (req.query && req.query.simulatePeer === '1'),
+    );
     const isHost = isHostRequest(req) && !isSimulatedPeer;
 
-    if (rawRequestedDeviceId && rawRequestedDeviceId.length > MAX_DEVICE_ID_LENGTH) {
-      return { ip, rawRequestedDeviceId, verifiedDeviceId: null, deviceName, isHost, deviceIdTooLong: true };
+    if (
+      rawRequestedDeviceId &&
+      rawRequestedDeviceId.length > MAX_DEVICE_ID_LENGTH
+    ) {
+      return {
+        ip,
+        rawRequestedDeviceId,
+        verifiedDeviceId: null,
+        deviceName,
+        isHost,
+        deviceIdTooLong: true,
+      };
     }
 
     const verifiedDeviceId = getClientDeviceId(req);
-    const deviceIdTooLong = Boolean(verifiedDeviceId && verifiedDeviceId.length > MAX_DEVICE_ID_LENGTH);
-    return { ip, rawRequestedDeviceId, verifiedDeviceId, deviceName, isHost, deviceIdTooLong };
+    const deviceIdTooLong = Boolean(
+      verifiedDeviceId && verifiedDeviceId.length > MAX_DEVICE_ID_LENGTH,
+    );
+    return {
+      ip,
+      rawRequestedDeviceId,
+      verifiedDeviceId,
+      deviceName,
+      isHost,
+      deviceIdTooLong,
+    };
   }
 
   function ensureJoinDeviceIdentity(req, res, verifiedDeviceId) {
     const existingDevice = extractVerifiedDeviceToken(req);
-    const resolvedDeviceId = verifiedDeviceId || existingDevice?.deviceId || generateDeviceId();
+    const resolvedDeviceId =
+      verifiedDeviceId || existingDevice?.deviceId || generateDeviceId();
     const deviceToken = issueDeviceToken(resolvedDeviceId);
     if (!existingDevice || existingDevice.deviceId !== resolvedDeviceId) {
       setDeviceIdentityCookie(res, deviceToken);
@@ -130,16 +175,35 @@ function createOfficeRouter(options) {
     }
 
     const state = stateStore.getState();
-    const { rawRequestedDeviceId, verifiedDeviceId, deviceName, isHost, deviceIdTooLong } = resolveDeviceJoinContext(req);
+    const {
+      rawRequestedDeviceId,
+      verifiedDeviceId,
+      deviceName,
+      isHost,
+      deviceIdTooLong,
+    } = resolveDeviceJoinContext(req);
     if (deviceIdTooLong) {
-      res.status(400).json({ error: `Device ID must be at most ${MAX_DEVICE_ID_LENGTH} characters` });
+      res.status(400).json({
+        error: `Device ID must be at most ${MAX_DEVICE_ID_LENGTH} characters`,
+      });
       return null;
     }
-    if (!isHost && rawRequestedDeviceId && !verifiedDeviceId && isDeviceIdBoundToOtherIp(rawRequestedDeviceId, ip)) {
-      res.status(403).json({ error: 'Device ID is bound to another IP address' });
+    if (
+      !isHost &&
+      rawRequestedDeviceId &&
+      !verifiedDeviceId &&
+      isDeviceIdBoundToOtherIp(rawRequestedDeviceId, ip)
+    ) {
+      res
+        .status(403)
+        .json({ error: 'Device ID is bound to another IP address' });
       return null;
     }
-    const { deviceId, deviceToken } = ensureJoinDeviceIdentity(req, res, verifiedDeviceId);
+    const { deviceId, deviceToken } = ensureJoinDeviceIdentity(
+      req,
+      res,
+      verifiedDeviceId,
+    );
 
     if (typeof isRoomFullForDevice === 'function') {
       const capacity = isRoomFullForDevice(deviceId, isHost);
@@ -157,7 +221,12 @@ function createOfficeRouter(options) {
     return { ip, state, deviceId, deviceToken, deviceName, isHost };
   }
 
-  async function completeRoomJoin(req, res, state, { deviceId, deviceToken = null, deviceName, isHost, ip, viaTicket = false }) {
+  async function completeRoomJoin(
+    req,
+    res,
+    state,
+    { deviceId, deviceToken = null, deviceName, isHost, ip, viaTicket = false },
+  ) {
     if (!state.officeSecurity?.enabled) {
       const token = issueSession(ip, deviceId);
       const downloadToken = issueDownloadToken(ip, deviceId, true);
@@ -166,32 +235,67 @@ function createOfficeRouter(options) {
         sameSite: 'strict',
         maxAge: 24 * 60 * 60 * 1000,
       });
-      return res.json({ success: true, enabled: false, approved: true, token, downloadToken, deviceId, ...(deviceToken ? { deviceToken } : {}) });
+      return res.json({
+        success: true,
+        enabled: false,
+        approved: true,
+        token,
+        downloadToken,
+        deviceId,
+        ...(deviceToken ? { deviceToken } : {}),
+      });
     }
 
     resetPinAttempts(ip, 'office');
 
     if (state.officeSecurity.requireApproval && !isHost) {
-      const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
+      const approvedList = Array.isArray(state.approvedDevices)
+        ? state.approvedDevices
+        : [];
       const currentSession = extractVerifiedSession(req);
-      const approvedSessionDeviceId = isCurrentSession(currentSession) ? currentSession.deviceId : null;
-      if (approvedSessionDeviceId && approvedList.includes(approvedSessionDeviceId) && isSessionApproved(currentSession, state)) {
-        const downloadToken = issueDownloadToken(ip, approvedSessionDeviceId, true);
-        return res.json({ success: true, enabled: true, approved: true, downloadToken, deviceId: approvedSessionDeviceId, ...(deviceToken ? { deviceToken } : {}) });
+      const approvedSessionDeviceId = isCurrentSession(currentSession)
+        ? currentSession.deviceId
+        : null;
+      if (
+        approvedSessionDeviceId &&
+        approvedList.includes(approvedSessionDeviceId) &&
+        isSessionApproved(currentSession, state)
+      ) {
+        const downloadToken = issueDownloadToken(
+          ip,
+          approvedSessionDeviceId,
+          true,
+        );
+        return res.json({
+          success: true,
+          enabled: true,
+          approved: true,
+          downloadToken,
+          deviceId: approvedSessionDeviceId,
+          ...(deviceToken ? { deviceToken } : {}),
+        });
       }
 
       const now = Date.now();
       if (deviceId) {
         pruneExpiredPendingApprovals(state, now);
-        const existing = state.pendingApprovalRequests.find(r => r.id === deviceId);
+        const existing = state.pendingApprovalRequests.find(
+          (r) => r.id === deviceId,
+        );
         if (!existing) {
-          const perIpCount = state.pendingApprovalRequests.filter(r => r.ip === ip).length;
+          const perIpCount = state.pendingApprovalRequests.filter(
+            (r) => r.ip === ip,
+          ).length;
           if (perIpCount >= MAX_PENDING_APPROVAL_REQUESTS_PER_IP) {
             return res.status(429).json({
-              error: 'Too many pending approval requests from this IP address. Please wait for the host to respond.',
+              error:
+                'Too many pending approval requests from this IP address. Please wait for the host to respond.',
             });
           }
-          if (state.pendingApprovalRequests.length >= MAX_PENDING_APPROVAL_REQUESTS) {
+          if (
+            state.pendingApprovalRequests.length >=
+            MAX_PENDING_APPROVAL_REQUESTS
+          ) {
             return res.status(429).json({
               error: 'Approval request queue is full. Please try again later.',
             });
@@ -201,7 +305,11 @@ function createOfficeRouter(options) {
         const token = issueSession(ip, deviceId);
         const pendingSession = verifySessionToken(token);
         const sessionId = pendingSession.sessionId;
-        res.cookie('airbridge_session', token, { httpOnly: true, sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000 });
+        res.cookie('airbridge_session', token, {
+          httpOnly: true,
+          sameSite: 'strict',
+          maxAge: 24 * 60 * 60 * 1000,
+        });
 
         let shouldBroadcast = true;
         if (!existing) {
@@ -216,8 +324,11 @@ function createOfficeRouter(options) {
         } else {
           const lastBroadcastAt = lastApprovalBroadcastByDeviceId.has(deviceId)
             ? lastApprovalBroadcastByDeviceId.get(deviceId)
-            : (typeof existing.requestedAt === 'number' ? existing.requestedAt : 0);
-          shouldBroadcast = (now - lastBroadcastAt) >= APPROVAL_BROADCAST_COOLDOWN_MS;
+            : typeof existing.requestedAt === 'number'
+              ? existing.requestedAt
+              : 0;
+          shouldBroadcast =
+            now - lastBroadcastAt >= APPROVAL_BROADCAST_COOLDOWN_MS;
           existing.name = deviceName;
           existing.ip = ip;
           existing.requestedAt = now;
@@ -240,11 +351,18 @@ function createOfficeRouter(options) {
         }
       } else {
         const token = issueSession(ip, deviceId);
-        res.cookie('airbridge_session', token, { httpOnly: true, sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000 });
+        res.cookie('airbridge_session', token, {
+          httpOnly: true,
+          sameSite: 'strict',
+          maxAge: 24 * 60 * 60 * 1000,
+        });
       }
 
       if (viaTicket) {
-        recordSecurityEvent('ticket_redeemed_pending', { ip, detail: `${deviceName} pending approval via QR ticket` });
+        recordSecurityEvent('ticket_redeemed_pending', {
+          ip,
+          detail: `${deviceName} pending approval via QR ticket`,
+        });
       }
       return res.json({
         success: true,
@@ -252,7 +370,9 @@ function createOfficeRouter(options) {
         pendingApproval: true,
         deviceId,
         ...(deviceToken ? { deviceToken } : {}),
-        message: viaTicket ? 'QR join ticket verified. Waiting for host approval.' : 'PIN verified. Waiting for host approval.',
+        message: viaTicket
+          ? 'QR join ticket verified. Waiting for host approval.'
+          : 'PIN verified. Waiting for host approval.',
       });
     }
 
@@ -264,25 +384,50 @@ function createOfficeRouter(options) {
       maxAge: 24 * 60 * 60 * 1000,
     });
     if (viaTicket) {
-      recordSecurityEvent('ticket_redeemed', { ip, detail: `${deviceName} paired with single-use QR ticket` });
+      recordSecurityEvent('ticket_redeemed', {
+        ip,
+        detail: `${deviceName} paired with single-use QR ticket`,
+      });
     }
-    return res.json({ success: true, enabled: true, approved: true, token, downloadToken, deviceId, ...(deviceToken ? { deviceToken } : {}) });
+    return res.json({
+      success: true,
+      enabled: true,
+      approved: true,
+      token,
+      downloadToken,
+      deviceId,
+      ...(deviceToken ? { deviceToken } : {}),
+    });
   }
 
   // Check approval status (polled by waiting peer devices)
   router.get('/approval-status', (req, res) => {
     const state = stateStore.getState();
-    const isSimulatedPeer = Boolean(req.headers['x-airbridge-simulated-peer'] || (req.query && req.query.simulatePeer === '1'));
+    const isSimulatedPeer = Boolean(
+      req.headers['x-airbridge-simulated-peer'] ||
+      (req.query && req.query.simulatePeer === '1'),
+    );
     const isHost = isHostRequest(req) && !isSimulatedPeer;
 
-    if (!state.officeSecurity?.enabled || !state.officeSecurity?.requireApproval || isHost) {
+    if (
+      !state.officeSecurity?.enabled ||
+      !state.officeSecurity?.requireApproval ||
+      isHost
+    ) {
       return res.json({ approved: true, pending: false });
     }
 
     const deviceId = getClientDeviceId(req);
-    const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
+    const approvedList = Array.isArray(state.approvedDevices)
+      ? state.approvedDevices
+      : [];
     const session = extractVerifiedSession(req);
-    const isApproved = Boolean(deviceId && approvedList.includes(deviceId) && isCurrentSession(session) && isSessionApproved(session, state));
+    const isApproved = Boolean(
+      deviceId &&
+      approvedList.includes(deviceId) &&
+      isCurrentSession(session) &&
+      isSessionApproved(session, state),
+    );
 
     return res.json({
       approved: isApproved,
@@ -293,16 +438,32 @@ function createOfficeRouter(options) {
 
   // Strict PIN verification & Approval check
   router.post('/verify-pin', verifyPinLimiter, async (req, res) => {
-    const joinContext = runPreJoinGuards(req, res, 'Too many PIN verification attempts');
+    const joinContext = runPreJoinGuards(
+      req,
+      res,
+      'Too many PIN verification attempts',
+    );
     if (!joinContext) {
       return;
     }
 
-    const { ip, state, deviceId, deviceToken, deviceName, isHost } = joinContext;
-    const rawPin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
+    const { ip, state, deviceId, deviceToken, deviceName, isHost } =
+      joinContext;
+    const rawPin =
+      req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
 
-    if (!state.officeSecurity?.enabled || verifyPinTimingSafe(rawPin, state.officeSecurity.pin)) {
-      return completeRoomJoin(req, res, state, { deviceId, deviceToken, deviceName, isHost, ip, viaTicket: false });
+    if (
+      !state.officeSecurity?.enabled ||
+      verifyPinTimingSafe(rawPin, state.officeSecurity.pin)
+    ) {
+      return completeRoomJoin(req, res, state, {
+        deviceId,
+        deviceToken,
+        deviceName,
+        isHost,
+        ip,
+        viaTicket: false,
+      });
     }
 
     const updatedLockout = recordFailedPinAttempt(ip, 'office');
@@ -324,7 +485,9 @@ function createOfficeRouter(options) {
   // Mint a single-use QR join ticket (Host-only, valid 5 minutes)
   router.post('/join-ticket', (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can generate QR join tickets' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can generate QR join tickets' });
     }
     const ttlMs = 5 * 60 * 1000;
     const ticket = issueJoinTicket(ttlMs);
@@ -333,13 +496,21 @@ function createOfficeRouter(options) {
 
   // Exchange a single-use QR join ticket for an authenticated session cookie/token
   router.post('/redeem-ticket', redeemTicketLimiter, async (req, res) => {
-    const joinContext = runPreJoinGuards(req, res, 'Too many verification attempts');
+    const joinContext = runPreJoinGuards(
+      req,
+      res,
+      'Too many verification attempts',
+    );
     if (!joinContext) {
       return;
     }
 
-    const { ip, state, deviceId, deviceToken, deviceName, isHost } = joinContext;
-    const rawTicket = req.body && typeof req.body.ticket === 'string' ? req.body.ticket.trim() : '';
+    const { ip, state, deviceId, deviceToken, deviceName, isHost } =
+      joinContext;
+    const rawTicket =
+      req.body && typeof req.body.ticket === 'string'
+        ? req.body.ticket.trim()
+        : '';
 
     const ticketPayload = consumeJoinTicket(rawTicket);
     if (!ticketPayload) {
@@ -347,16 +518,27 @@ function createOfficeRouter(options) {
         ip,
         detail: 'Invalid, expired, or already-used QR join ticket',
       });
-      return res.status(401).json({ error: 'QR join ticket is invalid, expired, or already used' });
+      return res
+        .status(401)
+        .json({ error: 'QR join ticket is invalid, expired, or already used' });
     }
 
-    return completeRoomJoin(req, res, state, { deviceId, deviceToken, deviceName, isHost, ip, viaTicket: true });
+    return completeRoomJoin(req, res, state, {
+      deviceId,
+      deviceToken,
+      deviceName,
+      isHost,
+      ip,
+      viaTicket: true,
+    });
   });
 
   // Host Endpoint: Live ring-buffered security audit log (IPs, rate limits, failed PINs, symlink blocks)
   router.get('/security-audit', (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can view security audit logs' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can view security audit logs' });
     }
     const limit = Number(req.query?.limit) || 50;
     return res.json({ events: getSecurityEvents(limit) });
@@ -364,15 +546,21 @@ function createOfficeRouter(options) {
 
   // Public certificate endpoint for peer manual pinning/inspection (never returns key.pem)
   router.get('/tls-cert', (_req, res) => {
-    const certInfo = typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo();
+    const certInfo =
+      typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo();
     if (!certInfo || !certInfo.certPem) {
-      return res.status(404).json({ error: 'Local HTTPS certificate is not initialized' });
+      return res
+        .status(404)
+        .json({ error: 'Local HTTPS certificate is not initialized' });
     }
     if (certInfo.fingerprint256) {
       res.setHeader('X-Certificate-SHA256', certInfo.fingerprint256);
     }
     res.setHeader('Content-Type', 'application/x-pem-file; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="airbridge-local-cert.pem"');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="airbridge-local-cert.pem"',
+    );
     return res.send(certInfo.certPem);
   });
 
@@ -380,13 +568,21 @@ function createOfficeRouter(options) {
   router.post('/download-token', (req, res) => {
     const state = stateStore.getState();
     if (!isAuthorizedRequest(req, state)) {
-      return res.status(401).json({ error: 'Office Space authorization required' });
+      return res
+        .status(401)
+        .json({ error: 'Office Space authorization required' });
     }
-    const isSimulatedPeer = Boolean(req.headers['x-airbridge-simulated-peer'] || (req.query && req.query.simulatePeer === '1'));
+    const isSimulatedPeer = Boolean(
+      req.headers['x-airbridge-simulated-peer'] ||
+      (req.query && req.query.simulatePeer === '1'),
+    );
     const isHost = isHostRequest(req) && !isSimulatedPeer;
     const ip = getNormalizedRemoteAddress(req);
     const devId = getClientDeviceId(req);
-    const approved = !state.officeSecurity?.requireApproval || isHost || Boolean(devId && (state.approvedDevices || []).includes(devId));
+    const approved =
+      !state.officeSecurity?.requireApproval ||
+      isHost ||
+      Boolean(devId && (state.approvedDevices || []).includes(devId));
     const ttlMs = 2 * 60 * 1000;
     const token = issueDownloadToken(ip, devId, approved, ttlMs);
     return res.json({ success: true, token, expiresInMs: ttlMs });
@@ -395,7 +591,9 @@ function createOfficeRouter(options) {
   // Host Endpoint: Approve or Deny a connecting colleague device
   router.post('/approve-device', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can approve devices' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can approve devices' });
     }
 
     const { deviceId, approved } = req.body || {};
@@ -405,11 +603,19 @@ function createOfficeRouter(options) {
 
     const state = stateStore.getState();
     if (!Array.isArray(state.approvedDevices)) state.approvedDevices = [];
-    if (!Array.isArray(state.pendingApprovalRequests)) state.pendingApprovalRequests = [];
+    if (!Array.isArray(state.pendingApprovalRequests))
+      state.pendingApprovalRequests = [];
 
-    const pending = state.pendingApprovalRequests.find(r => r.id === deviceId);
-    if (approved && !pending?.sessionId) return res.status(400).json({ error: 'No pending session for this device' });
-    state.pendingApprovalRequests = state.pendingApprovalRequests.filter(r => r.id !== deviceId);
+    const pending = state.pendingApprovalRequests.find(
+      (r) => r.id === deviceId,
+    );
+    if (approved && !pending?.sessionId)
+      return res
+        .status(400)
+        .json({ error: 'No pending session for this device' });
+    state.pendingApprovalRequests = state.pendingApprovalRequests.filter(
+      (r) => r.id !== deviceId,
+    );
     lastApprovalBroadcastByDeviceId.delete(deviceId);
     setSessionApproval(deviceId, pending?.sessionId, Boolean(approved));
 
@@ -418,7 +624,9 @@ function createOfficeRouter(options) {
         state.approvedDevices.push(deviceId);
       }
     } else {
-      state.approvedDevices = state.approvedDevices.filter(id => id !== deviceId);
+      state.approvedDevices = state.approvedDevices.filter(
+        (id) => id !== deviceId,
+      );
     }
 
     await stateStore.save();
@@ -439,7 +647,9 @@ function createOfficeRouter(options) {
   // Configure Office Security (Strictly host-only)
   router.post('/configure', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can configure office security' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can configure office security' });
     }
 
     const state = stateStore.getState();
@@ -462,14 +672,18 @@ function createOfficeRouter(options) {
     if (regenerate || !state.officeSecurity.pin) {
       state.officeSecurity.pin = generateRoomPin();
     } else if (pin && typeof pin === 'string') {
-      const raw = pin.trim().replace(/[^0-9]/g, '').slice(0, 8);
+      const raw = pin
+        .trim()
+        .replace(/[^0-9]/g, '')
+        .slice(0, 8);
       const num = parseInt(raw, 10);
       if (!isNaN(num) && num >= 1000) {
         state.officeSecurity.pin = String(num);
       }
     }
 
-    const securityChanged = previousSecurity !== JSON.stringify(state.officeSecurity);
+    const securityChanged =
+      previousSecurity !== JSON.stringify(state.officeSecurity);
     if (securityChanged) rotateSessions();
     await stateStore.save();
     if (securityChanged) {
@@ -500,7 +714,9 @@ function createOfficeRouter(options) {
   // Update customizable Room Settings (Room Name, Member Limit, Permissions) - strictly host-only
   router.post('/room-settings', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can customize room settings' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can customize room settings' });
     }
 
     const state = stateStore.getState();
@@ -516,7 +732,15 @@ function createOfficeRouter(options) {
       };
     }
 
-    const { roomName, maxParticipants, allowUploads, allowChat, allowClipboard, collisionPolicy, requireReceiveReview } = req.body || {};
+    const {
+      roomName,
+      maxParticipants,
+      allowUploads,
+      allowChat,
+      allowClipboard,
+      collisionPolicy,
+      requireReceiveReview,
+    } = req.body || {};
 
     if (typeof roomName === 'string') {
       const cleanName = roomName.trim().slice(0, 40);
@@ -526,21 +750,30 @@ function createOfficeRouter(options) {
     if (maxParticipants !== undefined && maxParticipants !== null) {
       const parsed = parseInt(maxParticipants, 10);
       if (isNaN(parsed) || parsed < 0 || parsed > 100) {
-        return res.status(400).json({ error: 'maxParticipants must be between 0 (unlimited) and 100' });
+        return res.status(400).json({
+          error: 'maxParticipants must be between 0 (unlimited) and 100',
+        });
       }
       state.roomSettings.maxParticipants = parsed;
     }
 
-    if (typeof allowUploads === 'boolean') state.roomSettings.allowUploads = allowUploads;
-    if (typeof allowChat === 'boolean') state.roomSettings.allowChat = allowChat;
-    if (typeof allowClipboard === 'boolean') state.roomSettings.allowClipboard = allowClipboard;
-    if (typeof requireReceiveReview === 'boolean') state.roomSettings.requireReceiveReview = requireReceiveReview;
+    if (typeof allowUploads === 'boolean')
+      state.roomSettings.allowUploads = allowUploads;
+    if (typeof allowChat === 'boolean')
+      state.roomSettings.allowChat = allowChat;
+    if (typeof allowClipboard === 'boolean')
+      state.roomSettings.allowClipboard = allowClipboard;
+    if (typeof requireReceiveReview === 'boolean')
+      state.roomSettings.requireReceiveReview = requireReceiveReview;
 
     if (collisionPolicy !== undefined) {
       if (!isValidCollisionPolicy(collisionPolicy)) {
-        return res.status(400).json({ error: 'collisionPolicy must be auto_suffix, overwrite, or skip' });
+        return res.status(400).json({
+          error: 'collisionPolicy must be auto_suffix, overwrite, or skip',
+        });
       }
-      state.roomSettings.collisionPolicy = normalizeCollisionPolicy(collisionPolicy);
+      state.roomSettings.collisionPolicy =
+        normalizeCollisionPolicy(collisionPolicy);
     }
 
     await stateStore.save();
@@ -559,7 +792,9 @@ function createOfficeRouter(options) {
   // Kick/Disconnect a connected peer from the room (Host-only)
   router.post('/kick-device', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can remove participants' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can remove participants' });
     }
 
     const { deviceId } = req.body || {};
@@ -568,10 +803,14 @@ function createOfficeRouter(options) {
     }
 
     const state = stateStore.getState();
-    state.approvedDevices = (state.approvedDevices || []).filter(id => id !== deviceId);
+    state.approvedDevices = (state.approvedDevices || []).filter(
+      (id) => id !== deviceId,
+    );
     setSessionApproval(deviceId, null, false);
     revokeDeviceSessions(deviceId);
-    state.pendingApprovalRequests = (state.pendingApprovalRequests || []).filter(r => r.id !== deviceId);
+    state.pendingApprovalRequests = (
+      state.pendingApprovalRequests || []
+    ).filter((r) => r.id !== deviceId);
     lastApprovalBroadcastByDeviceId.delete(deviceId);
     await stateStore.save();
     recordSecurityEvent('device_kicked', {

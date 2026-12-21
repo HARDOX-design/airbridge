@@ -5,7 +5,11 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { monitorEventLoopDelay } = require('perf_hooks');
-const { cleanupAbandonedChunks, startChunkReaper, computeFileSha256 } = require('../lib/chunkReaper');
+const {
+  cleanupAbandonedChunks,
+  startChunkReaper,
+  computeFileSha256,
+} = require('../lib/chunkReaper');
 
 describe('Chunk Reaper & File Checksum Verification', () => {
   it('computes accurate SHA-256 checksum for binary contents and empty files', async () => {
@@ -22,15 +26,20 @@ describe('Chunk Reaper & File Checksum Verification', () => {
     const emptyFile = path.join(tempDir, 'empty.bin');
     fs.writeFileSync(emptyFile, '');
     const emptyHash = await computeFileSha256(emptyFile);
-    assert.equal(emptyHash, 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    assert.equal(
+      emptyHash,
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
 
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch (_) {}
+    } catch {}
   });
 
   it('cleans up abandoned chunks older than TTL while keeping recent ones', async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-chunks-test-'));
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-chunks-test-'),
+    );
 
     try {
       const staleChunk = path.join(tempDir, 'chunk_stale.tmp');
@@ -43,7 +52,10 @@ describe('Chunk Reaper & File Checksum Verification', () => {
       const threeHoursAgo = (Date.now() - 3 * 60 * 60 * 1000) / 1000;
       fs.utimesSync(staleChunk, threeHoursAgo, threeHoursAgo);
 
-      const { cleaned, errors } = await cleanupAbandonedChunks(tempDir, 2 * 60 * 60 * 1000);
+      const { cleaned, errors } = await cleanupAbandonedChunks(
+        tempDir,
+        2 * 60 * 60 * 1000,
+      );
       assert.equal(cleaned, 1);
       assert.equal(errors, 0);
       assert.equal(fs.existsSync(staleChunk), false);
@@ -54,12 +66,17 @@ describe('Chunk Reaper & File Checksum Verification', () => {
   });
 
   it('creates missing chunk directory with 0o700 mode and returns zero counts', async () => {
-    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-chunks-missing-'));
+    const sandbox = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-chunks-missing-'),
+    );
     const missingDir = path.join(sandbox, 'nested', 'chunks');
 
     try {
       assert.equal(fs.existsSync(missingDir), false);
-      const result = await cleanupAbandonedChunks(missingDir, 2 * 60 * 60 * 1000);
+      const result = await cleanupAbandonedChunks(
+        missingDir,
+        2 * 60 * 60 * 1000,
+      );
       assert.deepEqual(result, { cleaned: 0, errors: 0 });
       assert.equal(fs.existsSync(missingDir), true);
 
@@ -73,7 +90,9 @@ describe('Chunk Reaper & File Checksum Verification', () => {
   });
 
   it('ignores ENOENT races during per-file operations and reports non-ENOENT directory errors', async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-chunks-enoent-'));
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-chunks-enoent-'),
+    );
     const filePath = path.join(tempDir, 'vanishing.tmp');
     fs.writeFileSync(filePath, 'temp');
 
@@ -104,7 +123,9 @@ describe('Chunk Reaper & File Checksum Verification', () => {
   });
 
   it('skips overlapping interval ticks in startChunkReaper while a sweep is in flight', async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-chunks-overlap-'));
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-chunks-overlap-'),
+    );
     const origReaddir = fs.promises.readdir;
     let readdirCalls = 0;
     let releaseFirstSweep;
@@ -128,12 +149,19 @@ describe('Chunk Reaper & File Checksum Verification', () => {
 
       // Wait across several 20ms interval ticks while the initial sweep is still pending
       await new Promise((resolve) => setTimeout(resolve, 90));
-      assert.equal(readdirCalls, 1, 'Expected overlapping timer ticks to be skipped while sweep is in flight');
+      assert.equal(
+        readdirCalls,
+        1,
+        'Expected overlapping timer ticks to be skipped while sweep is in flight',
+      );
 
       // Release the initial sweep and verify a subsequent tick runs once inFlight resets
       releaseFirstSweep();
       await new Promise((resolve) => setTimeout(resolve, 60));
-      assert.ok(readdirCalls >= 2, `Expected reaper to resume after sweep completed, saw ${readdirCalls} call(s)`);
+      assert.ok(
+        readdirCalls >= 2,
+        `Expected reaper to resume after sweep completed, saw ${readdirCalls} call(s)`,
+      );
     } finally {
       if (timer) clearInterval(timer);
       fs.promises.readdir = origReaddir;
@@ -144,7 +172,9 @@ describe('Chunk Reaper & File Checksum Verification', () => {
   });
 
   it('keeps event-loop delay bounded during a large sweep', async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-chunks-perf-'));
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-chunks-perf-'),
+    );
     const fileCount = 1500;
     const threeHoursAgo = (Date.now() - 3 * 60 * 60 * 1000) / 1000;
 
@@ -166,7 +196,7 @@ describe('Chunk Reaper & File Checksum Verification', () => {
       assert.equal(fs.readdirSync(tempDir).length, 0);
       assert.ok(
         maxDelayMs < 100,
-        `Expected non-blocking event-loop max delay < 100ms for ${fileCount} files, got ${maxDelayMs.toFixed(2)}ms`
+        `Expected non-blocking event-loop max delay < 100ms for ${fileCount} files, got ${maxDelayMs.toFixed(2)}ms`,
       );
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });

@@ -12,13 +12,17 @@ const HOST_NAME = 'com.airbridge.host';
 const DEFAULT_EXTENSION_ID = 'mmcdohjcjbkehiabglfbjoppdlclnndc';
 
 function xmlEscape(value) {
-  return value.replace(/[&<>"']/g, (character) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&apos;',
-  })[character]);
+  return value.replace(
+    /[&<>"']/g,
+    (character) =>
+      ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&apos;',
+      })[character],
+  );
 }
 
 function shellQuote(value) {
@@ -58,14 +62,19 @@ function samePath(first, second) {
 function buildNativeManifest(launcherPath, extensionOrigin) {
   return {
     name: HOST_NAME,
-    description: 'Starts the local AirBridge service for the AirBridge extension.',
+    description:
+      'Starts the local AirBridge service for the AirBridge extension.',
     path: launcherPath,
     type: 'stdio',
     allowed_origins: [extensionOrigin],
   };
 }
 
-function validateManifestFile(manifestPath, expectedLauncherPath, expectedOrigin) {
+function validateManifestFile(
+  manifestPath,
+  expectedLauncherPath,
+  expectedOrigin,
+) {
   const raw = fs.readFileSync(manifestPath, 'utf8');
   const parsed = JSON.parse(raw);
   if (
@@ -76,34 +85,51 @@ function validateManifestFile(manifestPath, expectedLauncherPath, expectedOrigin
     !Array.isArray(parsed.allowed_origins) ||
     !parsed.allowed_origins.includes(expectedOrigin)
   ) {
-    throw new Error(`Native messaging manifest validation failed at ${manifestPath}`);
+    throw new Error(
+      `Native messaging manifest validation failed at ${manifestPath}`,
+    );
   }
   if (!fs.statSync(expectedLauncherPath, { throwIfNoEntry: false })?.isFile()) {
-    throw new Error(`Native messaging launcher is missing at ${expectedLauncherPath}`);
+    throw new Error(
+      `Native messaging launcher is missing at ${expectedLauncherPath}`,
+    );
   }
   return parsed;
 }
 
-function serviceIsCurrent(servicePlist, projectDir, nodePath, serverPath, extensionId, execFileSyncFn) {
+function serviceIsCurrent(
+  servicePlist,
+  projectDir,
+  nodePath,
+  serverPath,
+  extensionId,
+  execFileSyncFn,
+) {
   if (!fs.existsSync(servicePlist)) return false;
   try {
-    const plist = JSON.parse(execFileSyncFn('/usr/bin/plutil', [
-      '-convert', 'json', '-o', '-', servicePlist,
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    const plist = JSON.parse(
+      execFileSyncFn(
+        '/usr/bin/plutil',
+        ['-convert', 'json', '-o', '-', servicePlist],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      ),
+    );
     const args = plist.ProgramArguments;
     const environment = plist.EnvironmentVariables;
-    return plist.Label === SERVICE_LABEL
-      && samePath(plist.WorkingDirectory, projectDir)
-      && Array.isArray(args)
-      && args.length === 2
-      && samePath(args[0], nodePath)
-      && typeof args[1] === 'string'
-      && samePath(path.resolve(projectDir, args[1]), serverPath)
-      && environment?.PORT === '5050'
-      && environment?.AUTO_OPEN === 'false'
-      && environment?.AIRBRIDGE_EXTENSION_ID === extensionId
-      && plist.RunAtLoad === true
-      && plist.KeepAlive === true;
+    return (
+      plist.Label === SERVICE_LABEL &&
+      samePath(plist.WorkingDirectory, projectDir) &&
+      Array.isArray(args) &&
+      args.length === 2 &&
+      samePath(args[0], nodePath) &&
+      typeof args[1] === 'string' &&
+      samePath(path.resolve(projectDir, args[1]), serverPath) &&
+      environment?.PORT === '5050' &&
+      environment?.AUTO_OPEN === 'false' &&
+      environment?.AIRBRIDGE_EXTENSION_ID === extensionId &&
+      plist.RunAtLoad === true &&
+      plist.KeepAlive === true
+    );
   } catch {
     return false;
   }
@@ -121,9 +147,16 @@ function installMacOS({
   applicationsDirectories,
 }) {
   const supportDirectory = path.join(homeDir, 'Library', 'Application Support');
-  const nativeDirectory = path.join(supportDirectory, 'AirBridge', 'native-host');
+  const nativeDirectory = path.join(
+    supportDirectory,
+    'AirBridge',
+    'native-host',
+  );
   const launchAgentDirectory = path.join(homeDir, 'Library', 'LaunchAgents');
-  const servicePlist = path.join(launchAgentDirectory, `${SERVICE_LABEL}.plist`);
+  const servicePlist = path.join(
+    launchAgentDirectory,
+    `${SERVICE_LABEL}.plist`,
+  );
   fs.mkdirSync(nativeDirectory, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') fs.chmodSync(nativeDirectory, 0o700);
   fs.mkdirSync(launchAgentDirectory, { recursive: true });
@@ -131,27 +164,55 @@ function installMacOS({
   const installedHost = path.join(nativeDirectory, 'host.cjs');
   const launcher = path.join(nativeDirectory, 'airbridge-native-host');
   writeAtomic(installedHost, fs.readFileSync(hostSource), 0o600);
-  writeAtomic(path.join(nativeDirectory, 'config.json'), JSON.stringify({
-    platform: 'darwin',
-    projectDir,
-    nodePath,
-    serviceLabel: SERVICE_LABEL,
-    servicePlist,
-    extensionOrigin: selectedOrigin,
-  }, null, 2) + '\n', 0o600);
-  writeAtomic(launcher, `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(installedHost)} "$@"\n`, 0o700);
+  writeAtomic(
+    path.join(nativeDirectory, 'config.json'),
+    JSON.stringify(
+      {
+        platform: 'darwin',
+        projectDir,
+        nodePath,
+        serviceLabel: SERVICE_LABEL,
+        servicePlist,
+        extensionOrigin: selectedOrigin,
+      },
+      null,
+      2,
+    ) + '\n',
+    0o600,
+  );
+  writeAtomic(
+    launcher,
+    `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(installedHost)} "$@"\n`,
+    0o700,
+  );
 
-  if (!serviceIsCurrent(servicePlist, projectDir, nodePath, serverPath, extensionId, execFileSyncFn)) {
+  if (
+    !serviceIsCurrent(
+      servicePlist,
+      projectDir,
+      nodePath,
+      serverPath,
+      extensionId,
+      execFileSyncFn,
+    )
+  ) {
     try {
       if (typeof process.getuid === 'function') {
-        execFileSyncFn('/bin/launchctl', ['bootout', `gui/${process.getuid()}/${SERVICE_LABEL}`],
-          { stdio: 'ignore' });
+        execFileSyncFn(
+          '/bin/launchctl',
+          ['bootout', `gui/${process.getuid()}/${SERVICE_LABEL}`],
+          { stdio: 'ignore' },
+        );
       }
-    } catch { /* It may not be running yet. */ }
+    } catch {
+      /* It may not be running yet. */
+    }
     const logDirectory = path.join(homeDir, 'Library', 'Logs', 'AirBridge');
     fs.mkdirSync(logDirectory, { recursive: true, mode: 0o700 });
     const logFile = path.join(logDirectory, 'server.log');
-    writeAtomic(servicePlist, `<?xml version="1.0" encoding="UTF-8"?>
+    writeAtomic(
+      servicePlist,
+      `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -172,37 +233,68 @@ function installMacOS({
   <key>StandardErrorPath</key><string>${xmlEscape(logFile)}</string>
 </dict>
 </plist>
-`, 0o600);
+`,
+      0o600,
+    );
   }
 
-  const manifestJson = JSON.stringify(buildNativeManifest(launcher, selectedOrigin), null, 2) + '\n';
+  const manifestJson =
+    JSON.stringify(buildNativeManifest(launcher, selectedOrigin), null, 2) +
+    '\n';
   const browserDirectories = [
     { name: 'Chrome', directory: ['Google', 'Chrome'], required: true },
     { name: 'Chromium', directory: ['Chromium'], app: 'Chromium.app' },
     { name: 'Edge', directory: ['Microsoft Edge'], app: 'Microsoft Edge.app' },
-    { name: 'Brave', directory: ['BraveSoftware', 'Brave-Browser'], app: 'Brave Browser.app' },
+    {
+      name: 'Brave',
+      directory: ['BraveSoftware', 'Brave-Browser'],
+      app: 'Brave Browser.app',
+    },
   ];
   const registered = [];
   const manifestPaths = [];
-  const searchAppDirs = applicationsDirectories || ['/Applications', path.join(homeDir, 'Applications')];
+  const searchAppDirs = applicationsDirectories || [
+    '/Applications',
+    path.join(homeDir, 'Applications'),
+  ];
   for (const browser of browserDirectories) {
-    if (!browser.required && !searchAppDirs
-      .some(directory => fs.existsSync(path.join(directory, browser.app)))) continue;
+    if (
+      !browser.required &&
+      !searchAppDirs.some((directory) =>
+        fs.existsSync(path.join(directory, browser.app)),
+      )
+    )
+      continue;
     try {
-      const registrationDirectory = path.join(supportDirectory, ...browser.directory, 'NativeMessagingHosts');
+      const registrationDirectory = path.join(
+        supportDirectory,
+        ...browser.directory,
+        'NativeMessagingHosts',
+      );
       fs.mkdirSync(registrationDirectory, { recursive: true });
-      const manifestPath = path.join(registrationDirectory, `${HOST_NAME}.json`);
+      const manifestPath = path.join(
+        registrationDirectory,
+        `${HOST_NAME}.json`,
+      );
       writeAtomic(manifestPath, manifestJson, 0o600);
       validateManifestFile(manifestPath, launcher, selectedOrigin);
       registered.push(browser.name);
       manifestPaths.push(manifestPath);
     } catch (error) {
       if (browser.required) throw error;
-      console.error(`Optional ${browser.name} setup was unavailable. AirBridge setup continues for Chrome.`);
+      console.error(
+        `Optional ${browser.name} setup was unavailable. AirBridge setup continues for Chrome.`,
+      );
     }
   }
 
-  return { registered, manifestPaths, launcher, nativeDirectory, serviceFile: servicePlist };
+  return {
+    registered,
+    manifestPaths,
+    launcher,
+    nativeDirectory,
+    serviceFile: servicePlist,
+  };
 }
 
 function installLinux({
@@ -229,18 +321,32 @@ function installLinux({
   const launcher = path.join(nativeDirectory, 'airbridge-native-host');
   const pidFile = path.join(nativeDirectory, 'server.pid');
   writeAtomic(installedHost, fs.readFileSync(hostSource), 0o600);
-  writeAtomic(path.join(nativeDirectory, 'config.json'), JSON.stringify({
-    platform: 'linux',
-    projectDir,
-    nodePath,
-    serviceLabel: SERVICE_LABEL,
-    serviceUnit,
-    pidFile,
-    extensionOrigin: selectedOrigin,
-  }, null, 2) + '\n', 0o600);
-  writeAtomic(launcher, `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(installedHost)} "$@"\n`, 0o700);
+  writeAtomic(
+    path.join(nativeDirectory, 'config.json'),
+    JSON.stringify(
+      {
+        platform: 'linux',
+        projectDir,
+        nodePath,
+        serviceLabel: SERVICE_LABEL,
+        serviceUnit,
+        pidFile,
+        extensionOrigin: selectedOrigin,
+      },
+      null,
+      2,
+    ) + '\n',
+    0o600,
+  );
+  writeAtomic(
+    launcher,
+    `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(installedHost)} "$@"\n`,
+    0o700,
+  );
 
-  writeAtomic(serviceUnit, `[Unit]
+  writeAtomic(
+    serviceUnit,
+    `[Unit]
 Description=AirBridge Local File Transfer Server
 After=network-online.target
 
@@ -256,14 +362,22 @@ RestartSec=2
 
 [Install]
 WantedBy=default.target
-`, 0o600);
+`,
+    0o600,
+  );
 
-  const manifestJson = JSON.stringify(buildNativeManifest(launcher, selectedOrigin), null, 2) + '\n';
+  const manifestJson =
+    JSON.stringify(buildNativeManifest(launcher, selectedOrigin), null, 2) +
+    '\n';
   const browserDirectories = [
     { name: 'Chrome', directory: ['google-chrome'], required: true },
     { name: 'Chromium', directory: ['chromium'], required: false },
     { name: 'Edge', directory: ['microsoft-edge'], required: false },
-    { name: 'Brave', directory: ['BraveSoftware', 'Brave-Browser'], required: false },
+    {
+      name: 'Brave',
+      directory: ['BraveSoftware', 'Brave-Browser'],
+      required: false,
+    },
   ];
   const registered = [];
   const manifestPaths = [];
@@ -271,20 +385,34 @@ WantedBy=default.target
     const browserRoot = path.join(configHome, ...browser.directory);
     if (!browser.required && !fs.existsSync(browserRoot)) continue;
     try {
-      const registrationDirectory = path.join(browserRoot, 'NativeMessagingHosts');
+      const registrationDirectory = path.join(
+        browserRoot,
+        'NativeMessagingHosts',
+      );
       fs.mkdirSync(registrationDirectory, { recursive: true });
-      const manifestPath = path.join(registrationDirectory, `${HOST_NAME}.json`);
+      const manifestPath = path.join(
+        registrationDirectory,
+        `${HOST_NAME}.json`,
+      );
       writeAtomic(manifestPath, manifestJson, 0o600);
       validateManifestFile(manifestPath, launcher, selectedOrigin);
       registered.push(browser.name);
       manifestPaths.push(manifestPath);
     } catch (error) {
       if (browser.required) throw error;
-      console.error(`Optional ${browser.name} setup was unavailable. AirBridge setup continues for Chrome.`);
+      console.error(
+        `Optional ${browser.name} setup was unavailable. AirBridge setup continues for Chrome.`,
+      );
     }
   }
 
-  return { registered, manifestPaths, launcher, nativeDirectory, serviceFile: serviceUnit };
+  return {
+    registered,
+    manifestPaths,
+    launcher,
+    nativeDirectory,
+    serviceFile: serviceUnit,
+  };
 }
 
 function installWindows({
@@ -298,7 +426,8 @@ function installWindows({
   env,
   execFileSyncFn,
 }) {
-  const localAppData = env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
+  const localAppData =
+    env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
   const nativeDirectory = path.join(localAppData, 'AirBridge', 'native-host');
   fs.mkdirSync(nativeDirectory, { recursive: true });
 
@@ -309,15 +438,23 @@ function installWindows({
   const manifestPath = path.join(nativeDirectory, `${HOST_NAME}.json`);
 
   writeAtomic(installedHost, fs.readFileSync(hostSource), 0o600);
-  writeAtomic(path.join(nativeDirectory, 'config.json'), JSON.stringify({
-    platform: 'win32',
-    projectDir,
-    nodePath,
-    serviceLabel: SERVICE_LABEL,
-    serverLauncher,
-    pidFile,
-    extensionOrigin: selectedOrigin,
-  }, null, 2) + '\n', 0o600);
+  writeAtomic(
+    path.join(nativeDirectory, 'config.json'),
+    JSON.stringify(
+      {
+        platform: 'win32',
+        projectDir,
+        nodePath,
+        serviceLabel: SERVICE_LABEL,
+        serverLauncher,
+        pidFile,
+        extensionOrigin: selectedOrigin,
+      },
+      null,
+      2,
+    ) + '\n',
+    0o600,
+  );
   writeAtomic(
     launcher,
     `@echo off\r\n${cmdQuote(nodePath)} ${cmdQuote(installedHost)} %*\r\n`,
@@ -329,44 +466,80 @@ function installWindows({
     0o700,
   );
 
-  const manifestJson = JSON.stringify(buildNativeManifest(launcher, selectedOrigin), null, 2) + '\n';
+  const manifestJson =
+    JSON.stringify(buildNativeManifest(launcher, selectedOrigin), null, 2) +
+    '\n';
   writeAtomic(manifestPath, manifestJson, 0o600);
   validateManifestFile(manifestPath, launcher, selectedOrigin);
 
   const registryTargets = [
-    { name: 'Chrome', key: `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`, required: true },
-    { name: 'Edge', key: `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${HOST_NAME}`, required: false },
-    { name: 'Brave', key: `HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\${HOST_NAME}`, required: false },
-    { name: 'Chromium', key: `HKCU\\Software\\Chromium\\NativeMessagingHosts\\${HOST_NAME}`, required: false },
+    {
+      name: 'Chrome',
+      key: `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`,
+      required: true,
+    },
+    {
+      name: 'Edge',
+      key: `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${HOST_NAME}`,
+      required: false,
+    },
+    {
+      name: 'Brave',
+      key: `HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\${HOST_NAME}`,
+      required: false,
+    },
+    {
+      name: 'Chromium',
+      key: `HKCU\\Software\\Chromium\\NativeMessagingHosts\\${HOST_NAME}`,
+      required: false,
+    },
   ];
   const registered = [];
   for (const target of registryTargets) {
     try {
-      execFileSyncFn('reg.exe', ['add', target.key, '/ve', '/t', 'REG_SZ', '/d', manifestPath, '/f'], {
-        stdio: 'ignore',
-      });
+      execFileSyncFn(
+        'reg.exe',
+        ['add', target.key, '/ve', '/t', 'REG_SZ', '/d', manifestPath, '/f'],
+        {
+          stdio: 'ignore',
+        },
+      );
       registered.push(target.name);
     } catch (error) {
       if (target.required) throw error;
-      console.error(`Optional ${target.name} registry setup was unavailable. AirBridge setup continues for Chrome.`);
+      console.error(
+        `Optional ${target.name} registry setup was unavailable. AirBridge setup continues for Chrome.`,
+      );
     }
   }
 
-  return { registered, manifestPaths: [manifestPath], launcher, nativeDirectory, serviceFile: serverLauncher };
+  return {
+    registered,
+    manifestPaths: [manifestPath],
+    launcher,
+    nativeDirectory,
+    serviceFile: serverLauncher,
+  };
 }
 
 function install(options = {}) {
-  const extensionId = options.extensionId || process.argv[2] || DEFAULT_EXTENSION_ID;
+  const extensionId =
+    options.extensionId || process.argv[2] || DEFAULT_EXTENSION_ID;
   if (!/^[a-p]{32}$/.test(extensionId)) {
-    throw new Error('Pass the 32-letter extension ID shown in the Chrome extensions page or Chrome Web Store dashboard.');
+    throw new Error(
+      'Pass the 32-letter extension ID shown in the Chrome extensions page or Chrome Web Store dashboard.',
+    );
   }
   const selectedOrigin = `chrome-extension://${extensionId}/`;
   const platform = options.platform || process.platform;
   if (!['darwin', 'linux', 'win32'].includes(platform)) {
-    throw new Error(`Unsupported operating system: ${platform}. AirBridge supports macOS, Windows, and Linux.`);
+    throw new Error(
+      `Unsupported operating system: ${platform}. AirBridge supports macOS, Windows, and Linux.`,
+    );
   }
 
-  const projectDir = options.projectDir || fs.realpathSync(path.resolve(__dirname, '..'));
+  const projectDir =
+    options.projectDir || fs.realpathSync(path.resolve(__dirname, '..'));
   const serverPath = path.join(projectDir, 'server', 'index.js');
   const hostSource = options.hostSource || path.join(__dirname, 'host.cjs');
   const dashboardPath = path.join(projectDir, 'server', 'public', 'index.html');
@@ -380,10 +553,15 @@ function install(options = {}) {
     : [serverPath, hostSource, dashboardPath];
   for (const requiredFile of requiredFiles) {
     if (!fs.statSync(requiredFile, { throwIfNoEntry: false })?.isFile()) {
-      throw new Error(`Required AirBridge file is missing. Run npm run setup in ${projectDir} and try again. Missing file ${requiredFile}`);
+      throw new Error(
+        `Required AirBridge file is missing. Run npm run setup in ${projectDir} and try again. Missing file ${requiredFile}`,
+      );
     }
   }
-  fs.accessSync(nodePath, platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);
+  fs.accessSync(
+    nodePath,
+    platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK,
+  );
 
   if (!options.skipDependencyCheck) {
     const serverRequire = createRequire(serverPath);
@@ -392,7 +570,9 @@ function install(options = {}) {
       try {
         serverRequire.resolve(dependency);
       } catch {
-        throw new Error(`AirBridge dependency ${dependency} is missing. Run npm run setup in ${projectDir} and try again.`);
+        throw new Error(
+          `AirBridge dependency ${dependency} is missing. Run npm run setup in ${projectDir} and try again.`,
+        );
       }
     }
   }
@@ -420,10 +600,16 @@ function install(options = {}) {
   }
 
   if (!options.silent) {
-    console.log(`AirBridge host helper installed for ${result.registered.join(', ')} (${platform}).`);
+    console.log(
+      `AirBridge host helper installed for ${result.registered.join(', ')} (${platform}).`,
+    );
     console.log(`Authorized Chrome extension ID: ${extensionId}`);
-    console.log('Open or reload AirBridge in Chrome, then click its icon to connect.');
-    console.log('Other devices can join from their browsers using the pairing QR code.');
+    console.log(
+      'Open or reload AirBridge in Chrome, then click its icon to connect.',
+    );
+    console.log(
+      'Other devices can join from their browsers using the pairing QR code.',
+    );
   }
 
   return result;

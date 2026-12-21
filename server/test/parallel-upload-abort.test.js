@@ -6,7 +6,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-parallel-abort-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-parallel-abort-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -15,27 +17,36 @@ const { CHUNKS_TEMP_DIR } = require('../lib/chunkReaper');
 const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function buildMultipartBody(fields, chunk, filename) {
-  const boundary = '----AirBridgeAbortTest' + Math.random().toString(16).slice(2);
+  const boundary =
+    '----AirBridgeAbortTest' + Math.random().toString(16).slice(2);
   const parts = [];
   for (const [name, value] of Object.entries(fields)) {
     if (value === undefined || value === null) continue;
-    parts.push(Buffer.from(
-      `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
-      `${value}\r\n`
-    ));
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
+          `${value}\r\n`,
+      ),
+    );
   }
   const chunkBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-  parts.push(Buffer.from(
-    `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="chunk"; filename="${filename}"\r\n` +
-    `Content-Type: application/octet-stream\r\n\r\n`
-  ));
+  parts.push(
+    Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="chunk"; filename="${filename}"\r\n` +
+        `Content-Type: application/octet-stream\r\n\r\n`,
+    ),
+  );
   parts.push(chunkBuf);
   parts.push(Buffer.from(`\r\n--${boundary}--\r\n`));
   return {
@@ -46,7 +57,8 @@ function buildMultipartBody(fields, chunk, filename) {
 
 let loopbackAliasSupported = null;
 function supportsLoopbackAliases() {
-  if (loopbackAliasSupported !== null) return Promise.resolve(loopbackAliasSupported);
+  if (loopbackAliasSupported !== null)
+    return Promise.resolve(loopbackAliasSupported);
   return new Promise((resolve) => {
     const probe = net.createServer();
     probe.once('error', () => {
@@ -74,35 +86,57 @@ function createLoopbackAwareServer(handler) {
   });
 }
 
-function sendHttpRequest({ host = '127.0.0.1', port, method = 'GET', path: reqPath, localAddress, headers = {}, body = null }) {
-  return supportsLoopbackAliases().then((canBindAlias) => new Promise((resolve, reject) => {
-    const reqHeaders = { ...headers };
-    const useNativeLocal = !localAddress || localAddress === '127.0.0.1' || canBindAlias;
-    if (!useNativeLocal) {
-      reqHeaders['x-test-local-ip'] = localAddress;
-    }
-    const req = http.request({
-      host,
-      port,
-      method,
-      path: reqPath,
-      localAddress: useNativeLocal ? localAddress : undefined,
-      agent: useNativeLocal ? undefined : false,
-      headers: reqHeaders,
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try { json = JSON.parse(text); } catch (_) {}
-        resolve({ status: res.statusCode, headers: res.headers, text, json });
-      });
-    });
-    req.on('error', reject);
-    if (body) req.write(body);
-    req.end();
-  }));
+function sendHttpRequest({
+  host = '127.0.0.1',
+  port,
+  method = 'GET',
+  path: reqPath,
+  localAddress,
+  headers = {},
+  body = null,
+}) {
+  return supportsLoopbackAliases().then(
+    (canBindAlias) =>
+      new Promise((resolve, reject) => {
+        const reqHeaders = { ...headers };
+        const useNativeLocal =
+          !localAddress || localAddress === '127.0.0.1' || canBindAlias;
+        if (!useNativeLocal) {
+          reqHeaders['x-test-local-ip'] = localAddress;
+        }
+        const req = http.request(
+          {
+            host,
+            port,
+            method,
+            path: reqPath,
+            localAddress: useNativeLocal ? localAddress : undefined,
+            agent: useNativeLocal ? undefined : false,
+            headers: reqHeaders,
+          },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              const text = Buffer.concat(chunks).toString('utf8');
+              let json = null;
+              try {
+                json = JSON.parse(text);
+              } catch {}
+              resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                text,
+                json,
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        if (body) req.write(body);
+        req.end();
+      }),
+  );
 }
 
 function postParallelChunk({
@@ -118,15 +152,19 @@ function postParallelChunk({
   fileSize = 8,
   payload = 'AAAA',
 }) {
-  const { boundary, body } = buildMultipartBody({
-    fileId,
-    chunkIndex: String(chunkIndex),
-    totalChunks: String(totalChunks),
-    chunkSize: String(chunkSize),
+  const { boundary, body } = buildMultipartBody(
+    {
+      fileId,
+      chunkIndex: String(chunkIndex),
+      totalChunks: String(totalChunks),
+      chunkSize: String(chunkSize),
+      filename,
+      relativePath,
+      fileSize: String(fileSize),
+    },
+    payload,
     filename,
-    relativePath,
-    fileSize: String(fileSize),
-  }, payload, filename);
+  );
 
   return sendHttpRequest({
     port,
@@ -194,8 +232,15 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
       assert.equal(chunk0.status, 200);
       assert.equal(chunk0.json.completed, false);
 
-      const expectedPartPath = path.join(UPLOADS_DIR, `.cancel-me.bin.${fileId}.part`);
-      assert.equal(fs.existsSync(expectedPartPath), true, 'Expected active .part file before abort');
+      const expectedPartPath = path.join(
+        UPLOADS_DIR,
+        `.cancel-me.bin.${fileId}.part`,
+      );
+      assert.equal(
+        fs.existsSync(expectedPartPath),
+        true,
+        'Expected active .part file before abort',
+      );
 
       // Also create a staged temp chunk inside CHUNKS_TEMP_DIR associated with this fileId
       fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true });
@@ -213,8 +258,16 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
       assert.equal(abortRes.json.success, true);
       assert.equal(abortRes.json.aborted, true);
       assert.ok(abortRes.json.removedCount >= 2);
-      assert.equal(fs.existsSync(expectedPartPath), false, 'Expected .part file to be removed immediately');
-      assert.equal(fs.existsSync(stagedChunkPath), false, 'Expected temp chunk in CHUNKS_TEMP_DIR to be removed');
+      assert.equal(
+        fs.existsSync(expectedPartPath),
+        false,
+        'Expected .part file to be removed immediately',
+      );
+      assert.equal(
+        fs.existsSync(stagedChunkPath),
+        false,
+        'Expected temp chunk in CHUNKS_TEMP_DIR to be removed',
+      );
 
       // Late chunk for the aborted fileId must be rejected with 410 Gone
       const lateChunk = await postParallelChunk({
@@ -232,7 +285,10 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
       });
       assert.equal(lateChunk.status, 410);
       assert.equal(fs.existsSync(expectedPartPath), false);
-      assert.equal(fs.existsSync(path.join(UPLOADS_DIR, 'cancel-me.bin')), false);
+      assert.equal(
+        fs.existsSync(path.join(UPLOADS_DIR, 'cancel-me.bin')),
+        false,
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -298,14 +354,25 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
       const outsideFile = path.join(TEST_ROOT_DIR, 'do-not-delete.txt');
       fs.writeFileSync(outsideFile, 'precious');
 
-      for (const badId of ['', 'ab', '../do-not-delete.txt', '../../etc/passwd', 'chunk/../../x', 'bad id!']) {
+      for (const badId of [
+        '',
+        'ab',
+        '../do-not-delete.txt',
+        '../../etc/passwd',
+        'chunk/../../x',
+        'bad id!',
+      ]) {
         const res = await postAbort({
           port,
           localAddress: '127.0.0.1',
           headers: peerHeaders('dev_path_test'),
           fileId: badId,
         });
-        assert.equal(res.status, 400, `Expected 400 for invalid fileId "${badId}", got ${res.status}`);
+        assert.equal(
+          res.status,
+          400,
+          `Expected 400 for invalid fileId "${badId}", got ${res.status}`,
+        );
       }
 
       assert.equal(fs.existsSync(outsideFile), true);
@@ -367,13 +434,14 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
 
     try {
       // 1. Live out-of-order multipart upload from Client A while Client B aborts fileId="chunk"
-      const boundary = '----AirBridgeOutOfOrder' + Math.random().toString(16).slice(2);
+      const boundary =
+        '----AirBridgeOutOfOrder' + Math.random().toString(16).slice(2);
       const chunkPayload = Buffer.from('HELLO_FALLBACK_CHUNK');
       const chunkPart = Buffer.concat([
         Buffer.from(
           `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="chunk"; filename="out-of-order.bin"\r\n` +
-          `Content-Type: application/octet-stream\r\n\r\n`
+            `Content-Disposition: form-data; name="chunk"; filename="out-of-order.bin"\r\n` +
+            `Content-Type: application/octet-stream\r\n\r\n`,
         ),
         chunkPayload,
         Buffer.from('\r\n'),
@@ -389,11 +457,13 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
       };
       const trailingParts = [];
       for (const [name, value] of Object.entries(fields)) {
-        trailingParts.push(Buffer.from(
-          `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
-          `${value}\r\n`
-        ));
+        trailingParts.push(
+          Buffer.from(
+            `--${boundary}\r\n` +
+              `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
+              `${value}\r\n`,
+          ),
+        );
       }
       trailingParts.push(Buffer.from(`--${boundary}--\r\n`));
       const metadataPart = Buffer.concat(trailingParts);
@@ -402,26 +472,31 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
       fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true });
 
       const clientAResponsePromise = new Promise((resolve, reject) => {
-        const req = http.request({
-          host: '127.0.0.1',
-          port,
-          method: 'POST',
-          path: '/api/upload-parallel',
-          headers: {
-            ...peerHeaders('dev_victim_a'),
-            'Content-Type': `multipart/form-data; boundary=${boundary}`,
-            'Content-Length': String(totalLength),
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: '/api/upload-parallel',
+            headers: {
+              ...peerHeaders('dev_victim_a'),
+              'Content-Type': `multipart/form-data; boundary=${boundary}`,
+              'Content-Length': String(totalLength),
+            },
           },
-        }, (res) => {
-          const chunks = [];
-          res.on('data', (c) => chunks.push(c));
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8');
-            let json = null;
-            try { json = JSON.parse(text); } catch (_) {}
-            resolve({ status: res.statusCode, text, json });
-          });
-        });
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              const text = Buffer.concat(chunks).toString('utf8');
+              let json = null;
+              try {
+                json = JSON.parse(text);
+              } catch {}
+              resolve({ status: res.statusCode, text, json });
+            });
+          },
+        );
         req.on('error', reject);
         req.write(chunkPart);
 
@@ -430,36 +505,47 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
           const deadline = Date.now() + 3000;
           while (Date.now() < deadline) {
             const entries = fs.readdirSync(CHUNKS_TEMP_DIR);
-            if (entries.some((name) => /^chunk_\d+_[a-f0-9]+\.tmp$/i.test(name))) {
+            if (
+              entries.some((name) => /^chunk_\d+_[a-f0-9]+\.tmp$/i.test(name))
+            ) {
               break;
             }
             await new Promise((r) => setTimeout(r, 10));
           }
         };
 
-        waitForFallbackFile().then(async () => {
-          // Client B attempts to delete Client A's staged fallback chunk by aborting fileId="chunk"
-          const abortRes = await postAbort({
-            port,
-            localAddress: '127.0.0.2',
-            headers: peerHeaders('dev_attacker_b'),
-            fileId: 'chunk',
-          });
-          assert.equal(abortRes.status, 200);
-          assert.equal(abortRes.json.removedCount, 0);
+        waitForFallbackFile()
+          .then(async () => {
+            // Client B attempts to delete Client A's staged fallback chunk by aborting fileId="chunk"
+            const abortRes = await postAbort({
+              port,
+              localAddress: '127.0.0.2',
+              headers: peerHeaders('dev_attacker_b'),
+              fileId: 'chunk',
+            });
+            assert.equal(abortRes.status, 200);
+            assert.equal(abortRes.json.removedCount, 0);
 
-          // Finish Client A's multipart stream
-          req.end(metadataPart);
-        }).catch(reject);
+            // Finish Client A's multipart stream
+            req.end(metadataPart);
+          })
+          .catch(reject);
       });
 
       const clientARes = await clientAResponsePromise;
-      assert.equal(clientARes.status, 200, `Expected Client A upload to succeed, got ${clientARes.status}: ${clientARes.text}`);
+      assert.equal(
+        clientARes.status,
+        200,
+        `Expected Client A upload to succeed, got ${clientARes.status}: ${clientARes.text}`,
+      );
       assert.equal(clientARes.json.completed, true);
 
       // 2. Even if an attacker owns an active transfer with fileId="chunk" and aborts it,
       // another client's chunk_<ts>_<hex>.tmp fallback file must remain intact.
-      const fallbackPath = path.join(CHUNKS_TEMP_DIR, `chunk_${Date.now()}_0123456789abcdef0123456789abcdef.tmp`);
+      const fallbackPath = path.join(
+        CHUNKS_TEMP_DIR,
+        `chunk_${Date.now()}_0123456789abcdef0123456789abcdef.tmp`,
+      );
       fs.writeFileSync(fallbackPath, 'victim-fallback-data');
       try {
         const attackerStart = await postParallelChunk({
@@ -484,9 +570,15 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
           fileId: 'chunk',
         });
         assert.equal(attackerAbort.status, 200);
-        assert.equal(fs.existsSync(fallbackPath), true, 'Expected fallback chunk_*.tmp file to remain intact');
+        assert.equal(
+          fs.existsSync(fallbackPath),
+          true,
+          'Expected fallback chunk_*.tmp file to remain intact',
+        );
       } finally {
-        try { fs.unlinkSync(fallbackPath); } catch (_) {}
+        try {
+          fs.unlinkSync(fallbackPath);
+        } catch {}
       }
     } finally {
       await new Promise((resolve) => server.close(resolve));
@@ -637,7 +729,9 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
     const express = require('express');
     const { createFilesRouter } = require('../routes/files');
 
-    const boundedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-aborted-cap-'));
+    const boundedRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-aborted-cap-'),
+    );
     const boundedUploads = path.join(boundedRoot, 'uploads');
     const boundedChunks = path.join(boundedRoot, 'chunks');
     fs.mkdirSync(boundedUploads, { recursive: true });
@@ -645,17 +739,26 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
 
     const boundedApp = express();
     boundedApp.use(express.json());
-    boundedApp.use('/api', createFilesRouter({
-      UPLOADS_DIR: boundedUploads,
-      CHUNKS_TEMP_DIR: boundedChunks,
-      upload: { single: () => (_req, _res, next) => next(), array: () => (_req, _res, next) => next() },
-      broadcastFilesUploaded: () => {},
-      broadcast: () => {},
-      isMac: false,
-      isWindows: false,
-      stateStore: { getState: () => ({ roomSettings: { allowUploads: true } }), save: () => {} },
-      maxAbortedTransfers: 2,
-    }));
+    boundedApp.use(
+      '/api',
+      createFilesRouter({
+        UPLOADS_DIR: boundedUploads,
+        CHUNKS_TEMP_DIR: boundedChunks,
+        upload: {
+          single: () => (_req, _res, next) => next(),
+          array: () => (_req, _res, next) => next(),
+        },
+        broadcastFilesUploaded: () => {},
+        broadcast: () => {},
+        isMac: false,
+        isWindows: false,
+        stateStore: {
+          getState: () => ({ roomSettings: { allowUploads: true } }),
+          save: () => {},
+        },
+        maxAbortedTransfers: 2,
+      }),
+    );
 
     const server = createLoopbackAwareServer(boundedApp);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -705,7 +808,11 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
           fileSize: 8,
           payload: 'BBBB',
         });
-        assert.equal(late.status, 410, `Expected recent tombstone ${recentId} to return 410`);
+        assert.equal(
+          late.status,
+          410,
+          `Expected recent tombstone ${recentId} to return 410`,
+        );
       }
 
       // Oldest tombstone (cap_abort_id_01) was evicted due to maxAbortedTransfers: 2
@@ -722,11 +829,17 @@ describe('Parallel Chunk Upload Abort Endpoint', () => {
         fileSize: 4,
         payload: 'CCCC',
       });
-      assert.equal(reused.status, 200, 'Expected evicted tombstone fileId to be accepted again');
+      assert.equal(
+        reused.status,
+        200,
+        'Expected evicted tombstone fileId to be accepted again',
+      );
       assert.equal(reused.json.completed, true);
     } finally {
       await new Promise((resolve) => server.close(resolve));
-      try { fs.rmSync(boundedRoot, { recursive: true, force: true }); } catch (_) {}
+      try {
+        fs.rmSync(boundedRoot, { recursive: true, force: true });
+      } catch {}
     }
   });
 });

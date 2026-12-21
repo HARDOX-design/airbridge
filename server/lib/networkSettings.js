@@ -3,7 +3,11 @@ const MAX_PORT = 65535;
 const MAX_INTERFACE_PATTERNS = 64;
 const MAX_PATTERN_LENGTH = 64;
 
-const VALID_INTERFACE_FILTER_MODES = new Set(['none', 'allowlist', 'blocklist']);
+const VALID_INTERFACE_FILTER_MODES = new Set([
+  'none',
+  'allowlist',
+  'blocklist',
+]);
 const ALLOWED_PATTERN_REGEX = /^[a-zA-Z0-9.*:_\-\s]+$/;
 
 const DEFAULT_NETWORK_SETTINGS = Object.freeze({
@@ -15,7 +19,12 @@ const DEFAULT_NETWORK_SETTINGS = Object.freeze({
 });
 
 function isValidPort(value) {
-  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+  if (
+    typeof value === 'boolean' ||
+    value === null ||
+    value === undefined ||
+    value === ''
+  ) {
     return false;
   }
   const num = Number(value);
@@ -40,7 +49,9 @@ function isValidInterfacePattern(pattern) {
  */
 function matchWildcard(text, pattern) {
   const s = String(text || '').toLowerCase();
-  const p = String(pattern || '').trim().toLowerCase();
+  const p = String(pattern || '')
+    .trim()
+    .toLowerCase();
   if (!p) return false;
 
   let si = 0;
@@ -94,9 +105,10 @@ function normalizeNetworkSettings(raw) {
     ? Number(src.httpPort)
     : DEFAULT_NETWORK_SETTINGS.httpPort;
 
-  const httpsEnabled = typeof src.httpsEnabled === 'boolean'
-    ? src.httpsEnabled
-    : DEFAULT_NETWORK_SETTINGS.httpsEnabled;
+  const httpsEnabled =
+    typeof src.httpsEnabled === 'boolean'
+      ? src.httpsEnabled
+      : DEFAULT_NETWORK_SETTINGS.httpsEnabled;
 
   let httpsPort = isValidPort(src.httpsPort)
     ? Number(src.httpsPort)
@@ -106,9 +118,10 @@ function normalizeNetworkSettings(raw) {
     httpsPort = httpPort === 5443 ? 5444 : 5443;
   }
 
-  const rawMode = typeof src.interfaceFilterMode === 'string'
-    ? src.interfaceFilterMode.trim().toLowerCase()
-    : DEFAULT_NETWORK_SETTINGS.interfaceFilterMode;
+  const rawMode =
+    typeof src.interfaceFilterMode === 'string'
+      ? src.interfaceFilterMode.trim().toLowerCase()
+      : DEFAULT_NETWORK_SETTINGS.interfaceFilterMode;
   const interfaceFilterMode = VALID_INTERFACE_FILTER_MODES.has(rawMode)
     ? rawMode
     : DEFAULT_NETWORK_SETTINGS.interfaceFilterMode;
@@ -137,7 +150,10 @@ function normalizeNetworkSettings(raw) {
   };
 }
 
-function validateNetworkSettingsPayload(payload, currentSettings = DEFAULT_NETWORK_SETTINGS) {
+function validateNetworkSettingsPayload(
+  payload,
+  currentSettings = DEFAULT_NETWORK_SETTINGS,
+) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { ok: false, error: 'Invalid network settings payload' };
   }
@@ -153,7 +169,10 @@ function validateNetworkSettingsPayload(payload, currentSettings = DEFAULT_NETWO
 
   if (payload.httpPort !== undefined) {
     if (!isValidPort(payload.httpPort)) {
-      return { ok: false, error: `HTTP port must be an integer between ${MIN_PORT} and ${MAX_PORT}` };
+      return {
+        ok: false,
+        error: `HTTP port must be an integer between ${MIN_PORT} and ${MAX_PORT}`,
+      };
     }
     next.httpPort = Number(payload.httpPort);
   }
@@ -167,7 +186,10 @@ function validateNetworkSettingsPayload(payload, currentSettings = DEFAULT_NETWO
 
   if (payload.httpsPort !== undefined) {
     if (!isValidPort(payload.httpsPort)) {
-      return { ok: false, error: `HTTPS port must be an integer between ${MIN_PORT} and ${MAX_PORT}` };
+      return {
+        ok: false,
+        error: `HTTPS port must be an integer between ${MIN_PORT} and ${MAX_PORT}`,
+      };
     }
     next.httpsPort = Number(payload.httpsPort);
   }
@@ -178,21 +200,33 @@ function validateNetworkSettingsPayload(payload, currentSettings = DEFAULT_NETWO
 
   if (payload.interfaceFilterMode !== undefined) {
     if (typeof payload.interfaceFilterMode !== 'string') {
-      return { ok: false, error: 'interfaceFilterMode must be none, allowlist, or blocklist' };
+      return {
+        ok: false,
+        error: 'interfaceFilterMode must be none, allowlist, or blocklist',
+      };
     }
     const mode = payload.interfaceFilterMode.trim().toLowerCase();
     if (!VALID_INTERFACE_FILTER_MODES.has(mode)) {
-      return { ok: false, error: 'interfaceFilterMode must be none, allowlist, or blocklist' };
+      return {
+        ok: false,
+        error: 'interfaceFilterMode must be none, allowlist, or blocklist',
+      };
     }
     next.interfaceFilterMode = mode;
   }
 
   if (payload.interfacePatterns !== undefined) {
     if (!Array.isArray(payload.interfacePatterns)) {
-      return { ok: false, error: 'interfacePatterns must be an array of strings' };
+      return {
+        ok: false,
+        error: 'interfacePatterns must be an array of strings',
+      };
     }
     if (payload.interfacePatterns.length > MAX_INTERFACE_PATTERNS) {
-      return { ok: false, error: `At most ${MAX_INTERFACE_PATTERNS} interface patterns are allowed` };
+      return {
+        ok: false,
+        error: `At most ${MAX_INTERFACE_PATTERNS} interface patterns are allowed`,
+      };
     }
     const deduped = [];
     const seen = new Set();
@@ -216,33 +250,58 @@ function validateNetworkSettingsPayload(payload, currentSettings = DEFAULT_NETWO
   return { ok: true, settings: next };
 }
 
-function evaluateNetworkInterfaces(rawInterfaces, networkSettings = DEFAULT_NETWORK_SETTINGS, options = {}) {
-  const interfaces = rawInterfaces && typeof rawInterfaces === 'object' ? rawInterfaces : {};
+function evaluateNetworkInterfaces(
+  rawInterfaces,
+  networkSettings = DEFAULT_NETWORK_SETTINGS,
+  options = {},
+) {
+  const interfaces =
+    rawInterfaces && typeof rawInterfaces === 'object' ? rawInterfaces : {};
   const settings = normalizeNetworkSettings(networkSettings);
   const mode = settings.interfaceFilterMode;
   const patterns = settings.interfacePatterns;
-  const hasActiveFilter = (mode === 'allowlist' || mode === 'blocklist') && patterns.length > 0;
+  const hasActiveFilter =
+    (mode === 'allowlist' || mode === 'blocklist') && patterns.length > 0;
   const validIps = [];
 
   for (const name of Object.keys(interfaces)) {
     const entries = interfaces[name];
     if (!Array.isArray(entries)) continue;
     const lowerName = name.toLowerCase();
-    const isVpn = /(^utun\d*$|^tun\d*$|^tap\d*$|^wg\d*$|tailscale|zerotier|wireguard|openvpn|nordlynx|mullvad|cloudflare|anyconnect|cisco|vpn|^ppp\d*$)/i.test(lowerName);
-    const isVirtual = isVpn
-      || /vethernet|virtual|vmnet|wsl|docker|loopback|awdl|llw|anpi|^gif|^stf/i.test(lowerName)
-      || (lowerName.startsWith('bridge') && lowerName !== 'bridge100');
+    const isVpn =
+      /(^utun\d*$|^tun\d*$|^tap\d*$|^wg\d*$|tailscale|zerotier|wireguard|openvpn|nordlynx|mullvad|cloudflare|anyconnect|cisco|vpn|^ppp\d*$)/i.test(
+        lowerName,
+      );
+    const isVirtual =
+      isVpn ||
+      /vethernet|virtual|vmnet|wsl|docker|loopback|awdl|llw|anpi|^gif|^stf/i.test(
+        lowerName,
+      ) ||
+      (lowerName.startsWith('bridge') && lowerName !== 'bridge100');
 
     for (const iface of entries) {
       if (!iface || iface.family !== 'IPv4' || iface.internal) continue;
-      if (typeof iface.address !== 'string' || iface.address.startsWith('169.254.')) continue;
+      if (
+        typeof iface.address !== 'string' ||
+        iface.address.startsWith('169.254.')
+      )
+        continue;
 
       const isWifi = /^(en0|wl|wi-fi|wireless)/i.test(lowerName);
       const isBridgeHotspot = lowerName === 'bridge100';
-      const isHotspotSubnet = /^(172\.20\.10\.|192\.168\.43\.|192\.168\.42\.|192\.168\.137\.)/.test(iface.address);
+      const isHotspotSubnet =
+        /^(172\.20\.10\.|192\.168\.43\.|192\.168\.42\.|192\.168\.137\.)/.test(
+          iface.address,
+        );
       const isHotspot = isBridgeHotspot || isHotspotSubnet;
-      const isEthernet = !isWifi && !isBridgeHotspot && /^(en\d+|eth|ethernet|local area connection|usb|rndis)/i.test(lowerName);
-      const isPrivateLan = /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(iface.address);
+      const isEthernet =
+        !isWifi &&
+        !isBridgeHotspot &&
+        /^(en\d+|eth|ethernet|local area connection|usb|rndis)/i.test(
+          lowerName,
+        );
+      const isPrivateLan =
+        /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(iface.address);
 
       let score = 0;
       if (!isVirtual) {
@@ -281,10 +340,16 @@ function evaluateNetworkInterfaces(rawInterfaces, networkSettings = DEFAULT_NETW
 
   let preferredIp;
   if (activeIps.length > 0) {
-    preferredIp = activeIps.find((x) => !x.isVirtual)?.address || activeIps[0]?.address || 'localhost';
+    preferredIp =
+      activeIps.find((x) => !x.isVirtual)?.address ||
+      activeIps[0]?.address ||
+      'localhost';
   } else {
     // Guardrail: never leave primaryIp empty when filter excludes every detected adapter
-    preferredIp = validIps.find((x) => !x.isVirtual)?.address || validIps[0]?.address || 'localhost';
+    preferredIp =
+      validIps.find((x) => !x.isVirtual)?.address ||
+      validIps[0]?.address ||
+      'localhost';
   }
 
   if (options && options.demoIp) {
@@ -298,11 +363,19 @@ function evaluateNetworkInterfaces(rawInterfaces, networkSettings = DEFAULT_NETW
   };
 }
 
-function resolveStartupNetworkConfig(env = process.env, persistedSettings = DEFAULT_NETWORK_SETTINGS) {
+function resolveStartupNetworkConfig(
+  env = process.env,
+  persistedSettings = DEFAULT_NETWORK_SETTINGS,
+) {
   const persisted = normalizeNetworkSettings(persistedSettings);
-  const envHttpPortRaw = env && env.PORT !== undefined ? String(env.PORT).trim() : '';
-  const envHttpsPortRaw = env && env.HTTPS_PORT !== undefined ? String(env.HTTPS_PORT).trim() : '';
-  const envDisableHttpsRaw = env && env.DISABLE_HTTPS !== undefined ? String(env.DISABLE_HTTPS).trim() : '';
+  const envHttpPortRaw =
+    env && env.PORT !== undefined ? String(env.PORT).trim() : '';
+  const envHttpsPortRaw =
+    env && env.HTTPS_PORT !== undefined ? String(env.HTTPS_PORT).trim() : '';
+  const envDisableHttpsRaw =
+    env && env.DISABLE_HTTPS !== undefined
+      ? String(env.DISABLE_HTTPS).trim()
+      : '';
 
   const envHttpPortSet = envHttpPortRaw !== '';
   const envHttpsPortSet = envHttpsPortRaw !== '';
@@ -323,16 +396,22 @@ function resolveStartupNetworkConfig(env = process.env, persistedSettings = DEFA
   }
 
   return {
-    httpPort: Number.isFinite(httpPort) ? httpPort : DEFAULT_NETWORK_SETTINGS.httpPort,
+    httpPort: Number.isFinite(httpPort)
+      ? httpPort
+      : DEFAULT_NETWORK_SETTINGS.httpPort,
     httpsEnabled: Boolean(httpsEnabled),
-    httpsPort: Number.isFinite(httpsPort) ? httpsPort : DEFAULT_NETWORK_SETTINGS.httpsPort,
+    httpsPort: Number.isFinite(httpsPort)
+      ? httpsPort
+      : DEFAULT_NETWORK_SETTINGS.httpsPort,
   };
 }
 
 function isRestartRequired(savedSettings, activeRuntime) {
   const saved = normalizeNetworkSettings(savedSettings);
   const activeHttp = Number(activeRuntime?.httpPort);
-  const activeHttpsPort = activeRuntime?.httpsPort ? Number(activeRuntime.httpsPort) : null;
+  const activeHttpsPort = activeRuntime?.httpsPort
+    ? Number(activeRuntime.httpsPort)
+    : null;
   const activeHttpsEnabled = Boolean(activeHttpsPort);
 
   if (Number.isFinite(activeHttp) && saved.httpPort !== activeHttp) {

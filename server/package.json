@@ -8,6 +8,7 @@
   },
   "scripts": {
     "check": "node ../scripts/check-syntax.mjs .",
+    "lint": "npm --prefix .. exec --no -- oxlint --config ../.oxlintrc.json --deny-warnings .",
     "test": "node --test"
   },
   "keywords": [],

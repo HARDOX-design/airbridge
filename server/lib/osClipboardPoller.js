@@ -29,15 +29,20 @@ function createOsClipboardPoller({
 }) {
   let internalLastSynced = '';
   const readLastSynced = getLastSyncedOsClip || (() => internalLastSynced);
-  const writeLastSynced = setLastSyncedOsClip || ((val) => {
-    internalLastSynced = val;
-  });
+  const writeLastSynced =
+    setLastSyncedOsClip ||
+    ((val) => {
+      internalLastSynced = val;
+    });
 
   let internalLastImageHash = '';
-  const readLastImageHash = getLastSyncedOsClipImageHash || (() => internalLastImageHash);
-  const writeLastImageHash = setLastSyncedOsClipImageHash || ((val) => {
-    internalLastImageHash = val;
-  });
+  const readLastImageHash =
+    getLastSyncedOsClipImageHash || (() => internalLastImageHash);
+  const writeLastImageHash =
+    setLastSyncedOsClipImageHash ||
+    ((val) => {
+      internalLastImageHash = val;
+    });
 
   let lastSeenImageSignature = '';
   let timer = null;
@@ -67,7 +72,8 @@ function createOsClipboardPoller({
 
     writeLastSynced(text);
     const clipItem = {
-      id: 'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      id:
+        'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       kind: 'text',
       text,
       from: getHostName(),
@@ -132,7 +138,9 @@ function createOsClipboardPoller({
       isPhone: false,
     };
     await stateStore.recordClipboardItem(clipItem);
-    await clipboardImageStore.pruneToItems(stateStore.getState().clipboardHistory);
+    await clipboardImageStore.pruneToItems(
+      stateStore.getState().clipboardHistory,
+    );
     if (stopped || !isClipboardAllowed()) return true;
     broadcast({ type: 'clipboard_sync', payload: clipItem });
     return true;
@@ -148,7 +156,7 @@ function createOsClipboardPoller({
       if (!syncedText && readOsClipboardImage && clipboardImageStore) {
         await pollImageOnce();
       }
-    } catch (_) {
+    } catch {
       // Keep the polling loop resilient if clipboard read or state recording rejects
     } finally {
       if (!stopped) {
@@ -161,29 +169,35 @@ function createOsClipboardPoller({
     if (started || stopped) return Promise.resolve();
     started = true;
 
-    const seedPromise = seedOnStart && isClipboardAllowed()
-      ? Promise.resolve()
-        .then(() => readOsClipboard())
-        .then((t) => {
-          if (!stopped && isClipboardAllowed() && t) {
-            writeLastSynced(t);
-          }
-        })
-        .then(async () => {
-          if (stopped || !isClipboardAllowed() || !readOsClipboardImage || !getOsClipboardImageSignature) {
-            return;
-          }
-          const sig = await getOsClipboardImageSignature();
-          if (!stopped && isClipboardAllowed() && sig) {
-            lastSeenImageSignature = sig;
-            const img = await readOsClipboardImage();
-            if (!stopped && isClipboardAllowed() && img && img.sha256) {
-              writeLastImageHash(img.sha256);
-            }
-          }
-        })
-        .catch(() => {})
-      : Promise.resolve();
+    const seedPromise =
+      seedOnStart && isClipboardAllowed()
+        ? Promise.resolve()
+            .then(() => readOsClipboard())
+            .then((t) => {
+              if (!stopped && isClipboardAllowed() && t) {
+                writeLastSynced(t);
+              }
+            })
+            .then(async () => {
+              if (
+                stopped ||
+                !isClipboardAllowed() ||
+                !readOsClipboardImage ||
+                !getOsClipboardImageSignature
+              ) {
+                return;
+              }
+              const sig = await getOsClipboardImageSignature();
+              if (!stopped && isClipboardAllowed() && sig) {
+                lastSeenImageSignature = sig;
+                const img = await readOsClipboardImage();
+                if (!stopped && isClipboardAllowed() && img && img.sha256) {
+                  writeLastImageHash(img.sha256);
+                }
+              }
+            })
+            .catch(() => {})
+        : Promise.resolve();
 
     return seedPromise.finally(() => {
       if (!stopped) {

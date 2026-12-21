@@ -17,7 +17,10 @@ function normalizeCollisionPolicy(value) {
 }
 
 function isValidCollisionPolicy(value) {
-  return typeof value === 'string' && VALID_COLLISION_POLICIES.has(value.trim().toLowerCase());
+  return (
+    typeof value === 'string' &&
+    VALID_COLLISION_POLICIES.has(value.trim().toLowerCase())
+  );
 }
 
 function formatSuffixedFileName(fileName, counter) {
@@ -51,14 +54,19 @@ async function placeParallelFileWithPolicy({
     !resolvedFinal.startsWith(root + path.sep) ||
     (resolvedDir !== root && !resolvedDir.startsWith(root + path.sep))
   ) {
-    throw Object.assign(new Error('Access denied: Path traversal detected'), { httpStatus: 403 });
+    throw Object.assign(new Error('Access denied: Path traversal detected'), {
+      httpStatus: 403,
+    });
   }
 
   if (effectivePolicy === 'overwrite') {
     try {
       await fs.promises.rename(resolvedPart, resolvedFinal);
     } catch (renameErr) {
-      if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EEXIST')) {
+      if (
+        renameErr &&
+        (renameErr.code === 'EPERM' || renameErr.code === 'EEXIST')
+      ) {
         await fs.promises.unlink(resolvedFinal).catch(() => {});
         await fs.promises.rename(resolvedPart, resolvedFinal);
       } else {
@@ -78,7 +86,12 @@ async function placeParallelFileWithPolicy({
         await fs.promises.unlink(resolvedPart).catch(() => {});
         return { finalDest: resolvedFinal, skipped: true, suffixed: false };
       }
-      if (linkErr && (linkErr.code === 'EXDEV' || linkErr.code === 'EPERM' || linkErr.code === 'ENOTSUP')) {
+      if (
+        linkErr &&
+        (linkErr.code === 'EXDEV' ||
+          linkErr.code === 'EPERM' ||
+          linkErr.code === 'ENOTSUP')
+      ) {
         try {
           await fs.promises.lstat(resolvedFinal);
           await fs.promises.unlink(resolvedPart).catch(() => {});
@@ -86,7 +99,11 @@ async function placeParallelFileWithPolicy({
         } catch (statErr) {
           if (statErr && statErr.code === 'ENOENT') {
             await fs.promises.rename(resolvedPart, resolvedFinal);
-            return { finalDest: resolvedFinal, skipped: false, suffixed: false };
+            return {
+              finalDest: resolvedFinal,
+              skipped: false,
+              suffixed: false,
+            };
           }
           throw statErr;
         }
@@ -102,10 +119,23 @@ async function placeParallelFileWithPolicy({
     return { finalDest: resolvedFinal, skipped: false, suffixed: false };
   } catch (initialErr) {
     if (!initialErr || initialErr.code !== 'EEXIST') {
-      if (initialErr && (initialErr.code === 'EXDEV' || initialErr.code === 'EPERM' || initialErr.code === 'ENOTSUP')) {
-        const available = await findAvailableSuffixedNameAsync(root, resolvedDir, safeBaseName);
+      if (
+        initialErr &&
+        (initialErr.code === 'EXDEV' ||
+          initialErr.code === 'EPERM' ||
+          initialErr.code === 'ENOTSUP')
+      ) {
+        const available = await findAvailableSuffixedNameAsync(
+          root,
+          resolvedDir,
+          safeBaseName,
+        );
         await fs.promises.rename(resolvedPart, available.fullPath);
-        return { finalDest: available.fullPath, skipped: false, suffixed: available.suffixed };
+        return {
+          finalDest: available.fullPath,
+          skipped: false,
+          suffixed: available.suffixed,
+        };
       }
       throw initialErr;
     }
@@ -115,7 +145,9 @@ async function placeParallelFileWithPolicy({
     const candidateName = formatSuffixedFileName(safeBaseName, counter);
     const candidatePath = path.resolve(resolvedDir, candidateName);
     if (!candidatePath.startsWith(root + path.sep)) {
-      throw Object.assign(new Error('Access denied: Path traversal detected'), { httpStatus: 403 });
+      throw Object.assign(new Error('Access denied: Path traversal detected'), {
+        httpStatus: 403,
+      });
     }
     try {
       await fs.promises.link(resolvedPart, candidatePath);
@@ -131,9 +163,14 @@ async function placeParallelFileWithPolicy({
 
   const ext = path.extname(safeBaseName);
   const base = path.basename(safeBaseName, ext);
-  const fallbackPath = path.resolve(resolvedDir, `${base} (${crypto.randomBytes(4).toString('hex')})${ext}`);
+  const fallbackPath = path.resolve(
+    resolvedDir,
+    `${base} (${crypto.randomBytes(4).toString('hex')})${ext}`,
+  );
   if (!fallbackPath.startsWith(root + path.sep)) {
-    throw Object.assign(new Error('Access denied: Path traversal detected'), { httpStatus: 403 });
+    throw Object.assign(new Error('Access denied: Path traversal detected'), {
+      httpStatus: 403,
+    });
   }
   await fs.promises.rename(resolvedPart, fallbackPath);
   return { finalDest: fallbackPath, skipped: false, suffixed: true };
@@ -156,14 +193,20 @@ async function pathExistsAsync(targetPath) {
  * (`report (2).pdf`, `report (3).pdf`, ...) via non-blocking fs.promises.access.
  * Returns { fileName, fullPath, suffixed }.
  */
-async function findAvailableSuffixedNameAsync(uploadsRoot, targetDir, fileName) {
+async function findAvailableSuffixedNameAsync(
+  uploadsRoot,
+  targetDir,
+  fileName,
+) {
   const root = path.resolve(uploadsRoot);
   const resolvedDir = path.resolve(targetDir);
   const safeBaseName = path.basename(String(fileName || 'file'));
   const initialPath = path.resolve(resolvedDir, safeBaseName);
 
   if (!initialPath.startsWith(root + path.sep)) {
-    throw Object.assign(new Error('Access denied: Path traversal detected'), { status: 403 });
+    throw Object.assign(new Error('Access denied: Path traversal detected'), {
+      status: 403,
+    });
   }
 
   if (!(await pathExistsAsync(initialPath))) {
@@ -174,10 +217,16 @@ async function findAvailableSuffixedNameAsync(uploadsRoot, targetDir, fileName) 
     const candidateName = formatSuffixedFileName(safeBaseName, counter);
     const candidatePath = path.resolve(resolvedDir, candidateName);
     if (!candidatePath.startsWith(root + path.sep)) {
-      throw Object.assign(new Error('Access denied: Path traversal detected'), { status: 403 });
+      throw Object.assign(new Error('Access denied: Path traversal detected'), {
+        status: 403,
+      });
     }
     if (!(await pathExistsAsync(candidatePath))) {
-      return { fileName: candidateName, fullPath: candidatePath, suffixed: true };
+      return {
+        fileName: candidateName,
+        fullPath: candidatePath,
+        suffixed: true,
+      };
     }
   }
 
@@ -186,7 +235,9 @@ async function findAvailableSuffixedNameAsync(uploadsRoot, targetDir, fileName) 
   const fallbackName = `${base} (${crypto.randomBytes(4).toString('hex')})${ext}`;
   const fallbackPath = path.resolve(resolvedDir, fallbackName);
   if (!fallbackPath.startsWith(root + path.sep)) {
-    throw Object.assign(new Error('Access denied: Path traversal detected'), { status: 403 });
+    throw Object.assign(new Error('Access denied: Path traversal detected'), {
+      status: 403,
+    });
   }
   return { fileName: fallbackName, fullPath: fallbackPath, suffixed: true };
 }

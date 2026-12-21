@@ -17,12 +17,16 @@ const validateStrictFileId = (raw) => {
   return /^[a-zA-Z0-9_-]{4,128}$/.test(trimmed) ? trimmed : null;
 };
 
-const isTransferOwner = (record, req) => Boolean(record && req && record.owner === req.clientId);
+const isTransferOwner = (record, req) =>
+  Boolean(record && req && record.owner === req.clientId);
 
 describe('parallelUploadHelpers', () => {
   describe('TRANSFER_FORBIDDEN_ERROR', () => {
     it('exports the exact forbidden error message', () => {
-      assert.equal(TRANSFER_FORBIDDEN_ERROR, 'Forbidden: transfer belongs to another client');
+      assert.equal(
+        TRANSFER_FORBIDDEN_ERROR,
+        'Forbidden: transfer belongs to another client',
+      );
     });
   });
 
@@ -240,24 +244,35 @@ describe('parallelUploadHelpers', () => {
   });
 
   describe('assertTransferOwner', () => {
-    const createHttpError = (httpStatus, message) => Object.assign(new Error(message), { httpStatus });
+    const createHttpError = (httpStatus, message) =>
+      Object.assign(new Error(message), { httpStatus });
 
     it('does not throw when caller owns the transfer record', () => {
       assert.doesNotThrow(() => {
-        assertTransferOwner({ owner: 'alice' }, { clientId: 'alice' }, isTransferOwner, createHttpError);
+        assertTransferOwner(
+          { owner: 'alice' },
+          { clientId: 'alice' },
+          isTransferOwner,
+          createHttpError,
+        );
       });
     });
 
     it('throws 403 HTTP error with TRANSFER_FORBIDDEN_ERROR when caller does not own the record', () => {
       assert.throws(
         () => {
-          assertTransferOwner({ owner: 'bob' }, { clientId: 'alice' }, isTransferOwner, createHttpError);
+          assertTransferOwner(
+            { owner: 'bob' },
+            { clientId: 'alice' },
+            isTransferOwner,
+            createHttpError,
+          );
         },
         (err) => {
           assert.equal(err.httpStatus, 403);
           assert.equal(err.message, TRANSFER_FORBIDDEN_ERROR);
           return true;
-        }
+        },
       );
     });
   });
@@ -281,8 +296,15 @@ describe('parallelUploadHelpers', () => {
       const escapedUploadPath = path.join(siblingPrefixDir, 'escape.txt');
       const overrideUploadPath = path.join(altUploadsDir, 'custom.txt');
       const skippedInChunksPath = path.join(safeChunksDir, 'skip-temp.tmp');
-      const skippedInUploadsPath = path.join(activeUploadsDir, 'existing-keep.txt');
-      const skippedOutsideChunksPath = path.join(baseDir, 'chunks-evil', 'outside.tmp');
+      const skippedInUploadsPath = path.join(
+        activeUploadsDir,
+        'existing-keep.txt',
+      );
+      const skippedOutsideChunksPath = path.join(
+        baseDir,
+        'chunks-evil',
+        'outside.tmp',
+      );
 
       const metaMap = new Map([
         [path.resolve(overrideUploadPath), { uploadsRoot: altUploadsDir }],
@@ -300,25 +322,33 @@ describe('parallelUploadHelpers', () => {
           { filename: 'custom.txt', path: overrideUploadPath },
           { filename: 'skip-in-chunks.tmp', path: skippedInChunksPath },
           { filename: 'skip-in-uploads.txt', path: skippedInUploadsPath },
-          { filename: 'skip-outside-chunks.tmp', path: skippedOutsideChunksPath },
+          {
+            filename: 'skip-outside-chunks.tmp',
+            path: skippedOutsideChunksPath,
+          },
         ],
         {
           metaMap,
           activeUploadsDir,
           safeChunksDir,
           fsPromises,
-        }
+        },
       );
 
-      assert.deepEqual(unlinked.sort(), [
-        path.resolve(validUploadPath),
-        path.resolve(overrideUploadPath),
-        path.resolve(skippedInChunksPath),
-      ].sort());
+      assert.deepEqual(
+        unlinked.sort(),
+        [
+          path.resolve(validUploadPath),
+          path.resolve(overrideUploadPath),
+          path.resolve(skippedInChunksPath),
+        ].sort(),
+      );
     });
 
     it('unlinks real temporary files on disk and swallows unlink errors', async () => {
-      const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'airbridge-batch-cleanup-'));
+      const tmpRoot = await fs.promises.mkdtemp(
+        path.join(os.tmpdir(), 'airbridge-batch-cleanup-'),
+      );
       const uploadsDir = path.join(tmpRoot, 'uploads');
       const chunksDir = path.join(tmpRoot, 'chunks');
       const outsideDir = path.join(tmpRoot, 'outside');
@@ -359,7 +389,7 @@ describe('parallelUploadHelpers', () => {
             metaMap,
             activeUploadsDir: uploadsDir,
             safeChunksDir: chunksDir,
-          }
+          },
         );
 
         assert.equal(fs.existsSync(uploadedFile), false);

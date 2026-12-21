@@ -61,7 +61,9 @@ async function pushClipboardText(options) {
   }
 
   if (!response.ok) {
-    const reason = (payload && payload.error) || `Clipboard sync failed with HTTP ${response.status}`;
+    const reason =
+      (payload && payload.error) ||
+      `Clipboard sync failed with HTTP ${response.status}`;
     const err = new Error(reason);
     err.statusCode = response.status;
     throw err;

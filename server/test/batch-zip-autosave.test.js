@@ -5,7 +5,9 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-batch-zip-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-batch-zip-test-'),
+);
 const UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
@@ -24,15 +26,22 @@ function peerHeaders(deviceId, extra = {}) {
 }
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function connectSocket(port, deviceId) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`, {
-      headers: peerHeaders(deviceId),
-    });
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`,
+      {
+        headers: peerHeaders(deviceId),
+      },
+    );
     const onInit = (raw) => {
       try {
         const msg = JSON.parse(raw.toString());
@@ -40,11 +49,15 @@ function connectSocket(port, deviceId) {
           ws.off('message', onInit);
           resolve({ ws, initMsg: msg });
         }
-      } catch (_) {}
+      } catch {}
     };
     ws.on('message', onInit);
     ws.once('unexpected-response', (_req, res) => {
-      reject(Object.assign(new Error(`Unexpected HTTP ${res.statusCode}`), { statusCode: res.statusCode }));
+      reject(
+        Object.assign(new Error(`Unexpected HTTP ${res.statusCode}`), {
+          statusCode: res.statusCode,
+        }),
+      );
     });
     ws.once('error', reject);
   });
@@ -63,7 +76,11 @@ function collectMessages(ws, predicate, count, timeoutMs = 4000) {
     const matched = [];
     const timer = setTimeout(() => {
       ws.off('message', onMessage);
-      reject(new Error(`Timed out waiting for ${count} messages (received ${matched.length})`));
+      reject(
+        new Error(
+          `Timed out waiting for ${count} messages (received ${matched.length})`,
+        ),
+      );
     }, timeoutMs);
     const onMessage = (raw) => {
       try {
@@ -76,7 +93,7 @@ function collectMessages(ws, predicate, count, timeoutMs = 4000) {
             resolve(matched);
           }
         }
-      } catch (_) {}
+      } catch {}
     };
     ws.on('message', onMessage);
   });
@@ -122,12 +139,24 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       sockets.push(uploaderWs, peerWs);
 
       // 1. Standard /api/upload from dev_mac_uploader
-      const uploaderMsgP = collectMessages(uploaderWs, (m) => m.type === 'files_uploaded', 1);
-      const peerMsgP = collectMessages(peerWs, (m) => m.type === 'files_uploaded', 1);
+      const uploaderMsgP = collectMessages(
+        uploaderWs,
+        (m) => m.type === 'files_uploaded',
+        1,
+      );
+      const peerMsgP = collectMessages(
+        peerWs,
+        (m) => m.type === 'files_uploaded',
+        1,
+      );
 
       const form = new FormData();
       form.append('sender', 'MacBook');
-      form.append('files', new Blob(['hello world'], { type: 'text/plain' }), 'self-check.txt');
+      form.append(
+        'files',
+        new Blob(['hello world'], { type: 'text/plain' }),
+        'self-check.txt',
+      );
 
       const uploadRes = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
@@ -136,7 +165,10 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       });
       assert.equal(uploadRes.status, 200);
 
-      const [[uploaderEvent], [peerEvent]] = await Promise.all([uploaderMsgP, peerMsgP]);
+      const [[uploaderEvent], [peerEvent]] = await Promise.all([
+        uploaderMsgP,
+        peerMsgP,
+      ]);
       assert.equal(uploaderEvent.isSelfUpload, true);
       assert.equal(uploaderEvent.senderDeviceId, 'dev_mac_uploader');
       assert.equal(peerEvent.isSelfUpload, false);
@@ -144,16 +176,32 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       assert.equal(peerEvent.files.length, 1);
 
       // 2. Concurrent uploads from two different devices within the 150ms coalescing window
-      const uploaderConcurrentP = collectMessages(uploaderWs, (m) => m.type === 'files_uploaded', 2);
-      const peerConcurrentP = collectMessages(peerWs, (m) => m.type === 'files_uploaded', 2);
+      const uploaderConcurrentP = collectMessages(
+        uploaderWs,
+        (m) => m.type === 'files_uploaded',
+        2,
+      );
+      const peerConcurrentP = collectMessages(
+        peerWs,
+        (m) => m.type === 'files_uploaded',
+        2,
+      );
 
       const formA = new FormData();
       formA.append('sender', 'MacBook');
-      formA.append('files', new Blob(['from A'], { type: 'text/plain' }), 'concurrent-a.txt');
+      formA.append(
+        'files',
+        new Blob(['from A'], { type: 'text/plain' }),
+        'concurrent-a.txt',
+      );
 
       const formB = new FormData();
       formB.append('sender', 'MacBook');
-      formB.append('files', new Blob(['from B'], { type: 'text/plain' }), 'concurrent-b.txt');
+      formB.append(
+        'files',
+        new Blob(['from B'], { type: 'text/plain' }),
+        'concurrent-b.txt',
+      );
 
       const [resA, resB] = await Promise.all([
         fetch(`${baseUrl}/api/upload`, {
@@ -170,22 +218,44 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       assert.equal(resA.status, 200);
       assert.equal(resB.status, 200);
 
-      const [uploaderEvents, peerEvents] = await Promise.all([uploaderConcurrentP, peerConcurrentP]);
-      const uploaderSelf = uploaderEvents.find((e) => e.senderDeviceId === 'dev_mac_uploader');
-      const uploaderOther = uploaderEvents.find((e) => e.senderDeviceId === 'dev_mac_peer');
-      assert.ok(uploaderSelf && uploaderOther, 'Both sender groups should be broadcast separately');
+      const [uploaderEvents, peerEvents] = await Promise.all([
+        uploaderConcurrentP,
+        peerConcurrentP,
+      ]);
+      const uploaderSelf = uploaderEvents.find(
+        (e) => e.senderDeviceId === 'dev_mac_uploader',
+      );
+      const uploaderOther = uploaderEvents.find(
+        (e) => e.senderDeviceId === 'dev_mac_peer',
+      );
+      assert.ok(
+        uploaderSelf && uploaderOther,
+        'Both sender groups should be broadcast separately',
+      );
       assert.equal(uploaderSelf.isSelfUpload, true);
       assert.equal(uploaderOther.isSelfUpload, false);
 
-      const peerSelf = peerEvents.find((e) => e.senderDeviceId === 'dev_mac_peer');
-      const peerOther = peerEvents.find((e) => e.senderDeviceId === 'dev_mac_uploader');
+      const peerSelf = peerEvents.find(
+        (e) => e.senderDeviceId === 'dev_mac_peer',
+      );
+      const peerOther = peerEvents.find(
+        (e) => e.senderDeviceId === 'dev_mac_uploader',
+      );
       assert.ok(peerSelf && peerOther);
       assert.equal(peerSelf.isSelfUpload, true);
       assert.equal(peerOther.isSelfUpload, false);
 
       // 3. Parallel chunk upload (/api/upload-parallel) forwards senderDeviceId
-      const parallelUploaderP = collectMessages(uploaderWs, (m) => m.type === 'files_uploaded', 1);
-      const parallelPeerP = collectMessages(peerWs, (m) => m.type === 'files_uploaded', 1);
+      const parallelUploaderP = collectMessages(
+        uploaderWs,
+        (m) => m.type === 'files_uploaded',
+        1,
+      );
+      const parallelPeerP = collectMessages(
+        peerWs,
+        (m) => m.type === 'files_uploaded',
+        1,
+      );
 
       const chunkBuf = Buffer.from('parallel-chunk-payload');
       const parallelForm = new FormData();
@@ -197,7 +267,11 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       parallelForm.append('chunkSize', String(chunkBuf.length));
       parallelForm.append('fileSize', String(chunkBuf.length));
       parallelForm.append('sender', 'MacBook');
-      parallelForm.append('chunk', new Blob([chunkBuf], { type: 'application/octet-stream' }), 'chunk');
+      parallelForm.append(
+        'chunk',
+        new Blob([chunkBuf], { type: 'application/octet-stream' }),
+        'chunk',
+      );
 
       const parallelRes = await fetch(`${baseUrl}/api/upload-parallel`, {
         method: 'POST',
@@ -206,19 +280,34 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       });
       assert.equal(parallelRes.status, 200);
 
-      const [[pUploaderEvt], [pPeerEvt]] = await Promise.all([parallelUploaderP, parallelPeerP]);
+      const [[pUploaderEvt], [pPeerEvt]] = await Promise.all([
+        parallelUploaderP,
+        parallelPeerP,
+      ]);
       assert.equal(pUploaderEvt.isSelfUpload, true);
       assert.equal(pUploaderEvt.senderDeviceId, 'dev_mac_uploader');
       assert.equal(pPeerEvt.isSelfUpload, false);
       assert.equal(pPeerEvt.senderDeviceId, 'dev_mac_uploader');
 
       // 4. Camera snap upload (/api/upload-snap) forwards senderDeviceId
-      const snapUploaderP = collectMessages(uploaderWs, (m) => m.type === 'files_uploaded', 1);
-      const snapPeerP = collectMessages(peerWs, (m) => m.type === 'files_uploaded', 1);
+      const snapUploaderP = collectMessages(
+        uploaderWs,
+        (m) => m.type === 'files_uploaded',
+        1,
+      );
+      const snapPeerP = collectMessages(
+        peerWs,
+        (m) => m.type === 'files_uploaded',
+        1,
+      );
 
       const snapForm = new FormData();
       snapForm.append('sender', 'MacBook');
-      snapForm.append('file', new Blob(['fake-jpg-bytes'], { type: 'image/jpeg' }), 'snap-test.jpg');
+      snapForm.append(
+        'file',
+        new Blob(['fake-jpg-bytes'], { type: 'image/jpeg' }),
+        'snap-test.jpg',
+      );
 
       const snapRes = await fetch(`${baseUrl}/api/upload-snap`, {
         method: 'POST',
@@ -227,7 +316,10 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       });
       assert.equal(snapRes.status, 200);
 
-      const [[sUploaderEvt], [sPeerEvt]] = await Promise.all([snapUploaderP, snapPeerP]);
+      const [[sUploaderEvt], [sPeerEvt]] = await Promise.all([
+        snapUploaderP,
+        snapPeerP,
+      ]);
       assert.equal(sUploaderEvt.isSelfUpload, true);
       assert.equal(sUploaderEvt.senderDeviceId, 'dev_mac_uploader');
       assert.equal(sPeerEvt.isSelfUpload, false);
@@ -246,15 +338,26 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
     try {
       fs.mkdirSync(path.join(UPLOADS_DIR, 'album'), { recursive: true });
       fs.writeFileSync(path.join(UPLOADS_DIR, 'batch-a.txt'), 'alpha-content');
-      fs.writeFileSync(path.join(UPLOADS_DIR, 'album', 'batch-b.txt'), 'beta-content');
-      fs.writeFileSync(path.join(UPLOADS_DIR, 'unrelated.txt'), 'should-not-be-included');
-      fs.writeFileSync(path.join(UPLOADS_DIR, 'targeted-secret.txt'), 'bob-only-secret');
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'album', 'batch-b.txt'),
+        'beta-content',
+      );
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'unrelated.txt'),
+        'should-not-be-included',
+      );
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'targeted-secret.txt'),
+        'bob-only-secret',
+      );
 
       // Outside file + symlink inside vault
       const outsideFile = path.join(TEST_ROOT_DIR, 'outside-secret.txt');
       fs.writeFileSync(outsideFile, 'outside-vault-secret');
       const symlinkPath = path.join(UPLOADS_DIR, 'escape-link.txt');
-      try { fs.unlinkSync(symlinkPath); } catch (_) {}
+      try {
+        fs.unlinkSync(symlinkPath);
+      } catch {}
       fs.symlinkSync(outsideFile, symlinkPath);
 
       // Mark targeted-secret.txt as targeted only to dev_bob with maxDownloads = 1
@@ -268,7 +371,9 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       // 1. Valid filtered batch ZIP includes only requested files
       const validRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({
           paths: ['batch-a.txt', 'album/batch-b.txt'],
           filename: 'AirBridge_Drop_Test.zip',
@@ -281,10 +386,18 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       assert.deepEqual(entryNames, ['album/batch-b.txt', 'batch-a.txt']);
 
       // 2. Path traversal entries rejected with 403
-      for (const badPath of ['../outside-secret.txt', 'album/../../outside-secret.txt', '/etc/passwd', 'C:\\Windows\\win.ini', 'escape-link.txt']) {
+      for (const badPath of [
+        '../outside-secret.txt',
+        'album/../../outside-secret.txt',
+        '/etc/passwd',
+        'C:\\Windows\\win.ini',
+        'escape-link.txt',
+      ]) {
         const res = await fetch(`${baseUrl}/api/download-batch-zip`, {
           method: 'POST',
-          headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+          headers: peerHeaders('dev_alice', {
+            'Content-Type': 'application/json',
+          }),
           body: JSON.stringify({ paths: ['batch-a.txt', badPath] }),
         });
         assert.equal(res.status, 403, `Expected 403 for bad path: ${badPath}`);
@@ -293,7 +406,9 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       // 3. Unauthorized peer requesting targeted file rejected with 403
       const unauthRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ paths: ['batch-a.txt', 'targeted-secret.txt'] }),
       });
       assert.equal(unauthRes.status, 403);
@@ -305,7 +420,9 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
         body: JSON.stringify({ paths: ['batch-a.txt', 'targeted-secret.txt'] }),
       });
       assert.equal(bobFirst.status, 200);
-      const bobZipEntries = parseZipEntryNames(Buffer.from(await bobFirst.arrayBuffer())).sort();
+      const bobZipEntries = parseZipEntryNames(
+        Buffer.from(await bobFirst.arrayBuffer()),
+      ).sort();
       assert.deepEqual(bobZipEntries, ['batch-a.txt', 'targeted-secret.txt']);
 
       const bobSecond = await fetch(`${baseUrl}/api/download-batch-zip`, {
@@ -318,14 +435,18 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       // 5. Path count bound (AIRBRIDGE_MAX_BATCH_ZIP_PATHS=5) and invalid body -> 400
       const tooManyRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ paths: ['a', 'b', 'c', 'd', 'e', 'f'] }),
       });
       assert.equal(tooManyRes.status, 400);
 
       const emptyRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ paths: [] }),
       });
       assert.equal(emptyRes.status, 400);
@@ -334,7 +455,9 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       const t0 = performance.now();
       const redosRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({
           paths: ['batch-a.txt'],
           filename: `___a${'_'.repeat(80000)}b___.ZIP`,
@@ -342,22 +465,35 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       });
       const elapsedMs = performance.now() - t0;
       assert.equal(redosRes.status, 200);
-      assert.ok(elapsedMs < 2000, `Expected linear-time filename sanitization, took ${elapsedMs.toFixed(1)}ms`);
+      assert.ok(
+        elapsedMs < 2000,
+        `Expected linear-time filename sanitization, took ${elapsedMs.toFixed(1)}ms`,
+      );
       const disposition = redosRes.headers.get('content-disposition') || '';
-      assert.ok(disposition.includes(`filename="a${'_'.repeat(119)}.zip"`), `Unexpected Content-Disposition: ${disposition}`);
+      assert.ok(
+        disposition.includes(`filename="a${'_'.repeat(119)}.zip"`),
+        `Unexpected Content-Disposition: ${disposition}`,
+      );
 
       // 7. Reject dot-prefixed hidden files and .part staging paths inside vault -> 403
       fs.writeFileSync(path.join(UPLOADS_DIR, '.hidden-secret'), 'secret');
-      fs.writeFileSync(path.join(UPLOADS_DIR, 'album', '.partial.part'), 'chunk');
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'album', '.partial.part'),
+        'chunk',
+      );
       const hiddenRootRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ paths: ['.hidden-secret'] }),
       });
       assert.equal(hiddenRootRes.status, 403);
       const hiddenNestedRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ paths: ['album/.partial.part'] }),
       });
       assert.equal(hiddenNestedRes.status, 403);
@@ -365,14 +501,18 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       // 8. Deterministic first-error ordering (symlink 403 before invalid empty 400, and vice versa)
       const symlinkFirstRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ paths: ['escape-link.txt', ''] }),
       });
       assert.equal(symlinkFirstRes.status, 403);
 
       const emptyFirstRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_alice', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ paths: ['', 'escape-link.txt'] }),
       });
       assert.equal(emptyFirstRes.status, 400);
@@ -396,14 +536,23 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       try {
         const nestedRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
           method: 'POST',
-          headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ paths: [...nestedRelPaths, nestedRelPaths[0]] }),
+          headers: peerHeaders('dev_alice', {
+            'Content-Type': 'application/json',
+          }),
+          body: JSON.stringify({
+            paths: [...nestedRelPaths, nestedRelPaths[0]],
+          }),
         });
         assert.equal(nestedRes.status, 200);
-        const nestedEntries = parseZipEntryNames(Buffer.from(await nestedRes.arrayBuffer()));
+        const nestedEntries = parseZipEntryNames(
+          Buffer.from(await nestedRes.arrayBuffer()),
+        );
         assert.deepEqual(nestedEntries, nestedRelPaths);
         // 3 shared dirs + 5 leaf checks (4 unique + 1 dup input) = 8 lstat calls (previously 5 * 9 = 45)
-        assert.ok(lstatCount <= 10, `Expected <= 10 lstat calls with single-pass canonicalize, got ${lstatCount}`);
+        assert.ok(
+          lstatCount <= 10,
+          `Expected <= 10 lstat calls with single-pass canonicalize, got ${lstatCount}`,
+        );
       } finally {
         fs.promises.lstat = origLstat;
       }

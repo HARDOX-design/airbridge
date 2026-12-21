@@ -1,8 +1,9 @@
 function normalizeConcurrencyLimit(value, defaultLimit = 1) {
   const numericDefault = Number(defaultLimit);
-  const fallback = Number.isFinite(numericDefault) && numericDefault >= 1
-    ? Math.floor(numericDefault)
-    : 1;
+  const fallback =
+    Number.isFinite(numericDefault) && numericDefault >= 1
+      ? Math.floor(numericDefault)
+      : 1;
   const numericValue = Number(value);
   if (!Number.isFinite(numericValue) || numericValue <= 0) {
     return fallback;
@@ -11,7 +12,7 @@ function normalizeConcurrencyLimit(value, defaultLimit = 1) {
 }
 
 async function mapWithConcurrency(items, concurrency, worker, options = {}) {
-  const results = new Array(items.length);
+  const results = Array.from({ length: items.length });
   if (items.length === 0) return results;
   const { abortOnError = false } = options || {};
   const limit = normalizeConcurrencyLimit(concurrency, 1);
@@ -75,7 +76,7 @@ function createConcurrencyLimiter(maxConcurrency, options = {}) {
             active -= 1;
             next();
             reject(err);
-          }
+          },
         );
     }
   }

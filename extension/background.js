@@ -1,5 +1,7 @@
 async function openDashboard() {
-  const [dashboard] = await chrome.runtime.getContexts({ contextTypes: ['TAB'] });
+  const [dashboard] = await chrome.runtime.getContexts({
+    contextTypes: ['TAB'],
+  });
   if (dashboard) {
     try {
       await chrome.tabs.update(dashboard.tabId, { active: true });

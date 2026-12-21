@@ -5,15 +5,21 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-diag-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-diag-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { server, stateStore } = require('../index');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 describe('GET /api/diagnostics', () => {
@@ -23,7 +29,7 @@ describe('GET /api/diagnostics', () => {
     const baseUrl = `http://127.0.0.1:${port}`;
 
     const state = stateStore.getState();
-    const prevSec = { ...(state.officeSecurity || {}) };
+    const prevSec = { ...state.officeSecurity };
     let ws = null;
 
     try {
@@ -31,9 +37,12 @@ describe('GET /api/diagnostics', () => {
 
       // Connect one WebSocket client so activeClients >= 1
       ws = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_diag_1&name=DiagPeer`, {
-          headers: { 'x-airbridge-simulated-peer': 'true' },
-        });
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_diag_1&name=DiagPeer`,
+          {
+            headers: { 'x-airbridge-simulated-peer': 'true' },
+          },
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') resolve(sock);
@@ -61,14 +70,29 @@ describe('GET /api/diagnostics', () => {
       assert.ok(data.websocket.maxClients >= 1);
 
       assert.ok(['macos', 'windows', 'linux'].includes(data.firewall.hostOs));
-      assert.ok(Array.isArray(data.firewall.commands.macos) && data.firewall.commands.macos.length > 0);
-      assert.ok(Array.isArray(data.firewall.commands.windows) && data.firewall.commands.windows.length > 0);
-      assert.ok(Array.isArray(data.firewall.commands.linux) && data.firewall.commands.linux.length > 0);
+      assert.ok(
+        Array.isArray(data.firewall.commands.macos) &&
+          data.firewall.commands.macos.length > 0,
+      );
+      assert.ok(
+        Array.isArray(data.firewall.commands.windows) &&
+          data.firewall.commands.windows.length > 0,
+      );
+      assert.ok(
+        Array.isArray(data.firewall.commands.linux) &&
+          data.firewall.commands.linux.length > 0,
+      );
 
       // Verify commands reference the active HTTP port
-      assert.ok(data.firewall.commands.windows[0].command.includes(String(port)));
+      assert.ok(
+        data.firewall.commands.windows[0].command.includes(String(port)),
+      );
       assert.ok(data.firewall.commands.linux[0].command.includes(String(port)));
-      assert.ok(data.firewall.commands.macos.some((entry) => entry.command.includes(String(port))));
+      assert.ok(
+        data.firewall.commands.macos.some((entry) =>
+          entry.command.includes(String(port)),
+        ),
+      );
     } finally {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.close();
@@ -84,7 +108,7 @@ describe('GET /api/diagnostics', () => {
     const baseUrl = `http://127.0.0.1:${port}`;
 
     const state = stateStore.getState();
-    const prevSec = { ...(state.officeSecurity || {}) };
+    const prevSec = { ...state.officeSecurity };
 
     try {
       state.officeSecurity = {

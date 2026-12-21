@@ -6,7 +6,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-parallel-ownership-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-parallel-ownership-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -14,27 +16,36 @@ const { app, stateStore, UPLOADS_DIR } = require('../index');
 const { issueSession, issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function buildMultipartBody(fields, chunk, filename) {
-  const boundary = '----AirBridgeTestBoundary' + Math.random().toString(16).slice(2);
+  const boundary =
+    '----AirBridgeTestBoundary' + Math.random().toString(16).slice(2);
   const parts = [];
   for (const [name, value] of Object.entries(fields)) {
     if (value === undefined || value === null) continue;
-    parts.push(Buffer.from(
-      `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
-      `${value}\r\n`
-    ));
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
+          `${value}\r\n`,
+      ),
+    );
   }
   const chunkBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-  parts.push(Buffer.from(
-    `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="chunk"; filename="${filename}"\r\n` +
-    `Content-Type: application/octet-stream\r\n\r\n`
-  ));
+  parts.push(
+    Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="chunk"; filename="${filename}"\r\n` +
+        `Content-Type: application/octet-stream\r\n\r\n`,
+    ),
+  );
   parts.push(chunkBuf);
   parts.push(Buffer.from(`\r\n--${boundary}--\r\n`));
   return {
@@ -45,7 +56,8 @@ function buildMultipartBody(fields, chunk, filename) {
 
 let loopbackAliasSupported = null;
 function supportsLoopbackAliases() {
-  if (loopbackAliasSupported !== null) return Promise.resolve(loopbackAliasSupported);
+  if (loopbackAliasSupported !== null)
+    return Promise.resolve(loopbackAliasSupported);
   return new Promise((resolve) => {
     const probe = net.createServer();
     probe.once('error', () => {
@@ -73,35 +85,57 @@ function createLoopbackAwareServer(handler) {
   });
 }
 
-function sendHttpRequest({ host = '127.0.0.1', port, method = 'GET', path: reqPath, localAddress, headers = {}, body = null }) {
-  return supportsLoopbackAliases().then((canBindAlias) => new Promise((resolve, reject) => {
-    const reqHeaders = { ...headers };
-    const useNativeLocal = !localAddress || localAddress === '127.0.0.1' || canBindAlias;
-    if (!useNativeLocal) {
-      reqHeaders['x-test-local-ip'] = localAddress;
-    }
-    const req = http.request({
-      host,
-      port,
-      method,
-      path: reqPath,
-      localAddress: useNativeLocal ? localAddress : undefined,
-      agent: useNativeLocal ? undefined : false,
-      headers: reqHeaders,
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try { json = JSON.parse(text); } catch (_) {}
-        resolve({ status: res.statusCode, headers: res.headers, text, json });
-      });
-    });
-    req.on('error', reject);
-    if (body) req.write(body);
-    req.end();
-  }));
+function sendHttpRequest({
+  host = '127.0.0.1',
+  port,
+  method = 'GET',
+  path: reqPath,
+  localAddress,
+  headers = {},
+  body = null,
+}) {
+  return supportsLoopbackAliases().then(
+    (canBindAlias) =>
+      new Promise((resolve, reject) => {
+        const reqHeaders = { ...headers };
+        const useNativeLocal =
+          !localAddress || localAddress === '127.0.0.1' || canBindAlias;
+        if (!useNativeLocal) {
+          reqHeaders['x-test-local-ip'] = localAddress;
+        }
+        const req = http.request(
+          {
+            host,
+            port,
+            method,
+            path: reqPath,
+            localAddress: useNativeLocal ? localAddress : undefined,
+            agent: useNativeLocal ? undefined : false,
+            headers: reqHeaders,
+          },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              const text = Buffer.concat(chunks).toString('utf8');
+              let json = null;
+              try {
+                json = JSON.parse(text);
+              } catch {}
+              resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                text,
+                json,
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        if (body) req.write(body);
+        req.end();
+      }),
+  );
 }
 
 function postParallelChunk({
@@ -235,7 +269,10 @@ describe('Parallel Chunk Transfer Ownership', () => {
       assert.equal(peerAChunk1.json.completed, true);
 
       // Verify file content belongs to Peer A and Peer A is not locked out
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'note.txt'), 'utf8'), 'AAAACCCC');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'note.txt'), 'utf8'),
+        'AAAACCCC',
+      );
       const peerARead = await sendHttpRequest({
         port,
         localAddress: '127.0.0.1',
@@ -276,7 +313,10 @@ describe('Parallel Chunk Transfer Ownership', () => {
       });
       assert.equal(peerACompletedRetry.status, 200);
       assert.equal(peerACompletedRetry.json.completed, true);
-      assert.equal(peerACompletedRetry.json.file.name, peerAChunk1.json.file.name);
+      assert.equal(
+        peerACompletedRetry.json.file.name,
+        peerAChunk1.json.file.name,
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -367,7 +407,10 @@ describe('Parallel Chunk Transfer Ownership', () => {
       });
       assert.equal(finish.status, 200);
       assert.equal(finish.json.completed, true);
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'owner.txt'), 'utf8'), '11113333');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'owner.txt'), 'utf8'),
+        '11113333',
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -393,7 +436,9 @@ describe('Parallel Chunk Transfer Ownership', () => {
       const start = await postParallelChunk({
         port,
         localAddress: '127.0.0.1',
-        headers: peerHeaders('dev_office_shared', { Cookie: `airbridge_session=${sessionA}` }),
+        headers: peerHeaders('dev_office_shared', {
+          Cookie: `airbridge_session=${sessionA}`,
+        }),
         fileId: 'office_session_transfer',
         chunkIndex: 0,
         totalChunks: 2,
@@ -409,7 +454,9 @@ describe('Parallel Chunk Transfer Ownership', () => {
       const wrongSession = await postParallelChunk({
         port,
         localAddress: '127.0.0.1',
-        headers: peerHeaders('dev_office_shared', { Cookie: `airbridge_session=${sessionB}` }),
+        headers: peerHeaders('dev_office_shared', {
+          Cookie: `airbridge_session=${sessionB}`,
+        }),
         fileId: 'office_session_transfer',
         chunkIndex: 1,
         totalChunks: 2,
@@ -425,7 +472,9 @@ describe('Parallel Chunk Transfer Ownership', () => {
       const pinOnly = await postParallelChunk({
         port,
         localAddress: '127.0.0.1',
-        headers: peerHeaders('dev_office_shared', { 'X-AirBridge-Pin': '4242' }),
+        headers: peerHeaders('dev_office_shared', {
+          'X-AirBridge-Pin': '4242',
+        }),
         fileId: 'office_session_transfer',
         chunkIndex: 1,
         totalChunks: 2,
@@ -441,7 +490,9 @@ describe('Parallel Chunk Transfer Ownership', () => {
       const complete = await postParallelChunk({
         port,
         localAddress: '127.0.0.1',
-        headers: peerHeaders('dev_office_shared', { Cookie: `airbridge_session=${sessionA}` }),
+        headers: peerHeaders('dev_office_shared', {
+          Cookie: `airbridge_session=${sessionA}`,
+        }),
         fileId: 'office_session_transfer',
         chunkIndex: 1,
         totalChunks: 2,
@@ -458,7 +509,9 @@ describe('Parallel Chunk Transfer Ownership', () => {
       const wrongSessionCompleted = await postParallelChunk({
         port,
         localAddress: '127.0.0.1',
-        headers: peerHeaders('dev_office_shared', { Cookie: `airbridge_session=${sessionB}` }),
+        headers: peerHeaders('dev_office_shared', {
+          Cookie: `airbridge_session=${sessionB}`,
+        }),
         fileId: 'office_session_transfer',
         chunkIndex: 1,
         totalChunks: 2,
@@ -641,7 +694,10 @@ describe('Parallel Chunk Transfer Ownership', () => {
       });
       assert.equal(chunk1.status, 200);
       assert.equal(chunk1.json.completed, true);
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'dual.txt'), 'utf8'), 'DUA1DUA2');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'dual.txt'), 'utf8'),
+        'DUA1DUA2',
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

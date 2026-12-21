@@ -23,9 +23,15 @@ function createCorsMiddleware(getActiveOriginPorts) {
         ip: getNormalizedRemoteAddress(req),
         detail: `Blocked origin: ${String(req.headers?.origin || 'unknown').slice(0, 120)}`,
       });
-      return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
+      return callback(
+        Object.assign(new Error('Origin not allowed'), { status: 403 }),
+      );
     }
-    callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range', 'X-Content-SHA256'] });
+    callback(null, {
+      origin: true,
+      credentials: true,
+      exposedHeaders: ['Content-Range', 'X-Content-SHA256'],
+    });
   });
 }
 
@@ -34,9 +40,10 @@ function createCorsMiddleware(getActiveOriginPorts) {
  * still permitting requests from the authorized Chrome extension on loopback.
  */
 function enforceSameSiteFetch(req, res, next) {
-  const secFetchSite = typeof req.headers?.['sec-fetch-site'] === 'string'
-    ? req.headers['sec-fetch-site'].trim().toLowerCase()
-    : '';
+  const secFetchSite =
+    typeof req.headers?.['sec-fetch-site'] === 'string'
+      ? req.headers['sec-fetch-site'].trim().toLowerCase()
+      : '';
   if (secFetchSite === 'cross-site') {
     const origin = req.headers?.origin;
     const isExtensionLoopback =
@@ -47,7 +54,9 @@ function enforceSameSiteFetch(req, res, next) {
         ip: getNormalizedRemoteAddress(req),
         detail: `Blocked cross-site ${req.method || 'GET'} ${String(req.originalUrl || req.url || '').slice(0, 100)}`,
       });
-      return res.status(403).json({ error: 'Cross-site API requests are forbidden' });
+      return res
+        .status(403)
+        .json({ error: 'Cross-site API requests are forbidden' });
     }
   }
   return next();
@@ -57,7 +66,10 @@ function applySecurityHeaders(_req, res, next) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=(), usb=()');
+  res.setHeader(
+    'Permissions-Policy',
+    'camera=(self), microphone=(), geolocation=(), payment=(), usb=()',
+  );
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
   res.setHeader('Content-Security-Policy', APP_CSP);
@@ -65,7 +77,10 @@ function applySecurityHeaders(_req, res, next) {
 }
 
 function applyNoStoreHeaders(_req, res, next) {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader(
+    'Cache-Control',
+    'no-store, no-cache, must-revalidate, private',
+  );
   res.setHeader('Pragma', 'no-cache');
   next();
 }
@@ -73,7 +88,8 @@ function applyNoStoreHeaders(_req, res, next) {
 const SCOPED_SHARE_TRANSFER_RE = /^\/share\/[^/]+\/(?:download|upload)$/;
 
 function normalizeApiRateLimitPath(req) {
-  let rawPath = typeof req?.path === 'string' && req.path.length > 0 ? req.path : '';
+  let rawPath =
+    typeof req?.path === 'string' && req.path.length > 0 ? req.path : '';
   if (!rawPath && typeof req?.url === 'string') {
     const queryIndex = req.url.indexOf('?');
     rawPath = queryIndex === -1 ? req.url : req.url.slice(0, queryIndex);

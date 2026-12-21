@@ -25,7 +25,7 @@ function countOpenPartDescriptors() {
     try {
       const target = fs.readlinkSync(path.join(fdDir, entry));
       if (target.endsWith('.part')) openPartFds++;
-    } catch (_) {
+    } catch {
       // Descriptor closed between readdir and readlink
     }
   }
@@ -59,23 +59,35 @@ test('standard parallel upload streams directly to .part and keeps CHUNKS_TEMP_D
         form.append('filename', 'direct.bin');
         form.append('relativePath', 'direct.bin');
         form.append('fileSize', String(fileSize));
-        form.append('chunk', new Blob([Buffer.alloc(chunkSize, index + 10)]), 'direct.bin');
+        form.append(
+          'chunk',
+          new Blob([Buffer.alloc(chunkSize, index + 10)]),
+          'direct.bin',
+        );
 
         const res = await fetch(url, { method: 'POST', body: form });
         assert.equal(res.status, 200);
         return res.json();
-      })
+      }),
     );
 
     assert.equal(results.filter((r) => r.completed).length, 1);
-    assert.deepEqual(observedTempEvents, [], `Expected zero files created in CHUNKS_TEMP_DIR, saw: ${observedTempEvents.join(', ')}`);
+    assert.deepEqual(
+      observedTempEvents,
+      [],
+      `Expected zero files created in CHUNKS_TEMP_DIR, saw: ${observedTempEvents.join(', ')}`,
+    );
     assert.deepEqual(fs.readdirSync(CHUNKS_TEMP_DIR), []);
     assert.equal(countOpenPartDescriptors(), 0);
 
     const output = fs.readFileSync(path.join(root, 'uploads', 'direct.bin'));
     assert.equal(output.length, fileSize);
     for (let i = 0; i < totalChunks; i++) {
-      assert.ok(output.subarray(i * chunkSize, (i + 1) * chunkSize).equals(Buffer.alloc(chunkSize, i + 10)));
+      assert.ok(
+        output
+          .subarray(i * chunkSize, (i + 1) * chunkSize)
+          .equals(Buffer.alloc(chunkSize, i + 10)),
+      );
     }
   } finally {
     watcher.close();
@@ -119,7 +131,9 @@ test('out-of-order multipart fields (chunk before metadata) succeed via temp fal
     assert.deepEqual(fs.readdirSync(CHUNKS_TEMP_DIR), []);
     assert.equal(countOpenPartDescriptors(), 0);
 
-    const assembled = fs.readFileSync(path.join(root, 'uploads', 'out_of_order.bin'));
+    const assembled = fs.readFileSync(
+      path.join(root, 'uploads', 'out_of_order.bin'),
+    );
     assert.ok(assembled.equals(Buffer.concat([chunk0, chunk1])));
   } finally {
     await new Promise((resolve) => server.close(resolve));

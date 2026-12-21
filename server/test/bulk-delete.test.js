@@ -6,17 +6,27 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-bulk-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-bulk-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 const { app, server, stateStore, UPLOADS_DIR } = require('../index');
 const { MAX_BULK_DELETE_FILES } = require('../routes/files');
-const { clearShareLinks, createShareLink, getShareLinkById } = require('../security/shareLinks');
+const {
+  clearShareLinks,
+  createShareLink,
+  getShareLinkById,
+} = require('../security/shareLinks');
 
 describe('Bulk Delete Integration Tests', () => {
   it('validates request format, protects against traversal, and deletes files/folders in batch', async () => {
@@ -49,7 +59,9 @@ describe('Bulk Delete Integration Tests', () => {
       fs.writeFileSync(nestedFile, 'nested content');
 
       // Add to targetedFiles state
-      stateStore.setTargetedFile('bulk_test_a.txt', { recipientIds: ['device_1'] });
+      stateStore.setTargetedFile('bulk_test_a.txt', {
+        recipientIds: ['device_1'],
+      });
 
       // 3. Test path traversal safety alongside valid files
       const traversalRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
@@ -63,7 +75,11 @@ describe('Bulk Delete Integration Tests', () => {
       const traversalData = await traversalRes.json();
       assert.equal(traversalData.deletedCount, 1);
       assert.ok(traversalData.deleted.includes('bulk_test_a.txt'));
-      assert.ok(traversalData.errors.some((e) => e.filename.includes('outside_secret.txt')));
+      assert.ok(
+        traversalData.errors.some((e) =>
+          e.filename.includes('outside_secret.txt'),
+        ),
+      );
       assert.equal(fs.existsSync(file1), false);
       assert.equal(stateStore.getTargetedFile('bulk_test_a.txt'), null);
 
@@ -148,7 +164,11 @@ describe('Bulk Delete Integration Tests', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          filenames: ['linked_secret.txt', 'linked_dir', 'valid_alongside_symlink.txt'],
+          filenames: [
+            'linked_secret.txt',
+            'linked_dir',
+            'valid_alongside_symlink.txt',
+          ],
         }),
       });
       assert.equal(bulkRes.status, 200);
@@ -156,7 +176,9 @@ describe('Bulk Delete Integration Tests', () => {
       assert.equal(bulkData.deletedCount, 1);
       assert.deepEqual(bulkData.deleted, ['valid_alongside_symlink.txt']);
       assert.equal(bulkData.errors.length, 2);
-      assert.ok(bulkData.errors.some((e) => e.filename === 'linked_secret.txt'));
+      assert.ok(
+        bulkData.errors.some((e) => e.filename === 'linked_secret.txt'),
+      );
       assert.ok(bulkData.errors.some((e) => e.filename === 'linked_dir'));
       assert.equal(fs.existsSync(validFile), false);
       assert.equal(fs.existsSync(outsideSecret), true);
@@ -164,8 +186,12 @@ describe('Bulk Delete Integration Tests', () => {
       assert.equal(fs.lstatSync(linkedDir).isSymbolicLink(), true);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
-      try { fs.unlinkSync(linkedFile); } catch (_) {}
-      try { fs.unlinkSync(linkedDir); } catch (_) {}
+      try {
+        fs.unlinkSync(linkedFile);
+      } catch {}
+      try {
+        fs.unlinkSync(linkedDir);
+      } catch {}
     }
   });
 
@@ -183,7 +209,9 @@ describe('Bulk Delete Integration Tests', () => {
 
     try {
       ws = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_bulk_ws&name=BulkTestClient`);
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_bulk_ws&name=BulkTestClient`,
+        );
         sock.on('open', () => resolve(sock));
         sock.on('error', reject);
       });
@@ -194,7 +222,7 @@ describe('Bulk Delete Integration Tests', () => {
           if (msg.type === 'file_deleted' || msg.type === 'files_deleted') {
             received.push(msg);
           }
-        } catch (_) {}
+        } catch {}
       });
 
       const batchNames = ['ws_batch_1.txt', 'ws_batch_2.txt', 'ws_batch_3.txt'];
@@ -281,7 +309,10 @@ describe('Bulk Delete Integration Tests', () => {
 
       assert.equal(res.status, 200);
       assert.equal(fs.existsSync(largeDir), false);
-      assert.ok(timerTicks > 0, `Expected event loop timers to fire during async folder delete, got ${timerTicks} ticks`);
+      assert.ok(
+        timerTicks > 0,
+        `Expected event loop timers to fire during async folder delete, got ${timerTicks} ticks`,
+      );
 
       // Concurrent delete of the same file returns 200 and 404 cleanly (never 500)
       const [r1, r2] = await Promise.all([
@@ -298,10 +329,14 @@ describe('Bulk Delete Integration Tests', () => {
       ]);
       const statuses = [r1.status, r2.status].sort((a, b) => a - b);
       assert.ok(
-        (statuses[0] === 200 && statuses[1] === 404) || (statuses[0] === 200 && statuses[1] === 200),
-        `Expected clean concurrent delete statuses, got ${JSON.stringify(statuses)}`
+        (statuses[0] === 200 && statuses[1] === 404) ||
+          (statuses[0] === 200 && statuses[1] === 200),
+        `Expected clean concurrent delete statuses, got ${JSON.stringify(statuses)}`,
       );
-      assert.equal(fs.existsSync(path.join(UPLOADS_DIR, concurrentFile)), false);
+      assert.equal(
+        fs.existsSync(path.join(UPLOADS_DIR, concurrentFile)),
+        false,
+      );
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
     }
@@ -319,7 +354,10 @@ describe('Bulk Delete Integration Tests', () => {
     try {
       const overLimit = [
         protectedFile,
-        ...Array.from({ length: MAX_BULK_DELETE_FILES }, (_, i) => `nonexistent_${i}`),
+        ...Array.from(
+          { length: MAX_BULK_DELETE_FILES },
+          (_, i) => `nonexistent_${i}`,
+        ),
       ];
       assert.equal(overLimit.length, MAX_BULK_DELETE_FILES + 1);
 
@@ -340,7 +378,9 @@ describe('Bulk Delete Integration Tests', () => {
       // Padded arrays with empty strings / non-strings still count toward the cap
       const paddedOverLimit = [
         protectedFile,
-        ...Array.from({ length: MAX_BULK_DELETE_FILES }, (_, i) => (i % 2 === 0 ? '   ' : null)),
+        ...Array.from({ length: MAX_BULK_DELETE_FILES }, (_, i) =>
+          i % 2 === 0 ? '   ' : null,
+        ),
       ];
       const paddedRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
         method: 'POST',
@@ -356,7 +396,9 @@ describe('Bulk Delete Integration Tests', () => {
       assert.equal(fs.existsSync(protectedFilePath), true);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
-      try { fs.unlinkSync(protectedFilePath); } catch (_) {}
+      try {
+        fs.unlinkSync(protectedFilePath);
+      } catch {}
     }
   });
 
@@ -373,7 +415,7 @@ describe('Bulk Delete Integration Tests', () => {
       // Exact-limit batch of repeated/trimmed entries should succeed and only process once
       const exactLimitBatch = Array.from(
         { length: MAX_BULK_DELETE_FILES },
-        (_, i) => (i % 2 === 0 ? dupFile : `  ${dupFile}  `)
+        (_, i) => (i % 2 === 0 ? dupFile : `  ${dupFile}  `),
       );
       const res = await fetch(`${baseUrl}/api/files/bulk-delete`, {
         method: 'POST',
@@ -389,7 +431,9 @@ describe('Bulk Delete Integration Tests', () => {
       assert.equal(fs.existsSync(dupFilePath), false);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
-      try { fs.unlinkSync(dupFilePath); } catch (_) {}
+      try {
+        fs.unlinkSync(dupFilePath);
+      } catch {}
     }
   });
 
@@ -441,7 +485,8 @@ describe('Bulk Delete Integration Tests', () => {
       let lstatCount = 0;
       let pruneCalls = 0;
       const origLstat = fs.promises.lstat.bind(fs.promises);
-      const origPrune = stateStore._pruneUnreferencedRecipients.bind(stateStore);
+      const origPrune =
+        stateStore._pruneUnreferencedRecipients.bind(stateStore);
       fs.promises.lstat = async (...args) => {
         lstatCount += 1;
         return origLstat(...args);
@@ -462,8 +507,15 @@ describe('Bulk Delete Integration Tests', () => {
         assert.equal(data.deletedCount, 6);
         assert.deepEqual(data.errors, []);
         // 3 shared dirs + 6 leaf files = 9 lstat calls (previously 6 * 9 = 54)
-        assert.ok(lstatCount <= 12, `Expected <= 12 lstat calls for 6 nested files, got ${lstatCount}`);
-        assert.equal(pruneCalls, 1, `Expected 1 recipient prune pass per bulk delete, got ${pruneCalls}`);
+        assert.ok(
+          lstatCount <= 12,
+          `Expected <= 12 lstat calls for 6 nested files, got ${lstatCount}`,
+        );
+        assert.equal(
+          pruneCalls,
+          1,
+          `Expected 1 recipient prune pass per bulk delete, got ${pruneCalls}`,
+        );
         for (const rel of batchFiles) {
           assert.equal(stateStore.getTargetedFile(rel), null);
         }
@@ -473,7 +525,10 @@ describe('Bulk Delete Integration Tests', () => {
       }
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
-      fs.rmSync(path.join(UPLOADS_DIR, 'batch_perf'), { recursive: true, force: true });
+      fs.rmSync(path.join(UPLOADS_DIR, 'batch_perf'), {
+        recursive: true,
+        force: true,
+      });
     }
   });
 
@@ -493,7 +548,9 @@ describe('Bulk Delete Integration Tests', () => {
 
     try {
       ws = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_bulk_share&name=BulkShareClient`);
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_bulk_share&name=BulkShareClient`,
+        );
         sock.on('open', () => resolve(sock));
         sock.on('error', reject);
       });
@@ -501,31 +558,60 @@ describe('Bulk Delete Integration Tests', () => {
       ws.on('message', (raw) => {
         try {
           const msg = JSON.parse(raw.toString());
-          if (msg.type === 'share_links_updated' && msg.action === 'invalidated') {
+          if (
+            msg.type === 'share_links_updated' &&
+            msg.action === 'invalidated'
+          ) {
             received.push(msg);
           }
-        } catch (_) {}
+        } catch {}
       });
 
-      const deletedNames = ['share_bulk_1.txt', 'share_bulk_2.txt', 'share_bulk_3.txt'];
+      const deletedNames = [
+        'share_bulk_1.txt',
+        'share_bulk_2.txt',
+        'share_bulk_3.txt',
+      ];
       const untouchedName = 'share_bulk_untouched.txt';
       for (const name of [...deletedNames, untouchedName]) {
         fs.writeFileSync(path.join(UPLOADS_DIR, name), `content ${name}`);
       }
 
-      const link1 = createShareLink({ relPath: deletedNames[0], isDirectory: false, createdBy: { isHost: true } });
-      const link2 = createShareLink({ relPath: deletedNames[1], isDirectory: false, createdBy: { isHost: true } });
+      const link1 = createShareLink({
+        relPath: deletedNames[0],
+        isDirectory: false,
+        createdBy: { isHost: true },
+      });
+      const link2 = createShareLink({
+        relPath: deletedNames[1],
+        isDirectory: false,
+        createdBy: { isHost: true },
+      });
       const bundleLink = createShareLink({
         relPath: deletedNames[2],
         name: 'bulk-bundle',
         isDirectory: false,
         items: [
-          { relPath: deletedNames[2], name: deletedNames[2], isDirectory: false, size: 10 },
-          { relPath: untouchedName, name: untouchedName, isDirectory: false, size: 10 },
+          {
+            relPath: deletedNames[2],
+            name: deletedNames[2],
+            isDirectory: false,
+            size: 10,
+          },
+          {
+            relPath: untouchedName,
+            name: untouchedName,
+            isDirectory: false,
+            size: 10,
+          },
         ],
         createdBy: { isHost: true },
       });
-      const unrelatedLink = createShareLink({ relPath: untouchedName, isDirectory: false, createdBy: { isHost: true } });
+      const unrelatedLink = createShareLink({
+        relPath: untouchedName,
+        isDirectory: false,
+        createdBy: { isHost: true },
+      });
 
       // Bulk delete all 3 linked files -> all 3 matching links revoked, exactly 1 broadcast
       const bulkRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
@@ -543,13 +629,19 @@ describe('Bulk Delete Integration Tests', () => {
       assert.equal(getShareLinkById(link2.id).revoked, true);
       assert.equal(getShareLinkById(bundleLink.id).revoked, true);
       assert.equal(getShareLinkById(unrelatedLink.id).revoked, false);
-      assert.equal(received.length, 1, `Expected 1 batched share_links_updated event, got ${received.length}`);
+      assert.equal(
+        received.length,
+        1,
+        `Expected 1 batched share_links_updated event, got ${received.length}`,
+      );
 
       // Bulk delete where all targets fail -> 0 additional invalidation broadcasts
       const failRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filenames: ['missing_bulk_a.txt', 'missing_bulk_b.txt'] }),
+        body: JSON.stringify({
+          filenames: ['missing_bulk_a.txt', 'missing_bulk_b.txt'],
+        }),
       });
       assert.equal(failRes.status, 200);
       const failData = await failRes.json();
@@ -582,7 +674,9 @@ describe('Bulk Delete Integration Tests', () => {
       stateStore.caseInsensitive = prevCaseInsensitive;
       state.officeSecurity.enabled = prevSec;
       clearShareLinks();
-      try { fs.unlinkSync(path.join(UPLOADS_DIR, 'share_bulk_untouched.txt')); } catch (_) {}
+      try {
+        fs.unlinkSync(path.join(UPLOADS_DIR, 'share_bulk_untouched.txt'));
+      } catch {}
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.close();
       }

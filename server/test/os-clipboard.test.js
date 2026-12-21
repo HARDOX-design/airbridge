@@ -1,7 +1,11 @@
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { buildMacUtf8Env, readOsClipboard, writeOsClipboard } = require('../lib/osClipboard');
+const {
+  buildMacUtf8Env,
+  readOsClipboard,
+  writeOsClipboard,
+} = require('../lib/osClipboard');
 
 describe('osClipboard UTF-8 handling', () => {
   it('forces UTF-8 locale env vars on macOS even when caller env has none', () => {
@@ -47,27 +51,35 @@ describe('osClipboard UTF-8 handling', () => {
     assert.equal(capturedWrite.cmd, 'pbcopy');
     assert.equal(capturedWrite.opts.env.LANG, 'en_US.UTF-8');
     assert.equal(capturedWrite.opts.env.LC_CTYPE, 'UTF-8');
-    assert.deepEqual(capturedWrite.endArgs, ['You\u2019re welcome! Glad it helped \uD83D\uDE0A', 'utf8']);
+    assert.deepEqual(capturedWrite.endArgs, [
+      'You\u2019re welcome! Glad it helped \uD83D\uDE0A',
+      'utf8',
+    ]);
   });
 
-  it('round-trips smart quotes, emojis, and non-ASCII text on macOS find pasteboard when env lacks LANG', { skip: process.platform !== 'darwin' }, () => {
-    const existing = execFileSync('pbpaste', ['-pboard', 'find']);
-    if (existing.length > 0) return;
+  it(
+    'round-trips smart quotes, emojis, and non-ASCII text on macOS find pasteboard when env lacks LANG',
+    { skip: process.platform !== 'darwin' },
+    () => {
+      const existing = execFileSync('pbpaste', ['-pboard', 'find']);
+      if (existing.length > 0) return;
 
-    const sample = 'You\u2019re welcome! Glad it helped \uD83D\uDE0A \u0928\u092E\u0938\u094D\u0924\u0947';
-    const utf8Env = buildMacUtf8Env({ PATH: process.env.PATH });
-    try {
-      spawnSync('pbcopy', ['-pboard', 'find'], {
-        input: Buffer.from(sample, 'utf8'),
-        env: utf8Env,
-      });
-      const readBack = execFileSync('pbpaste', ['-pboard', 'find'], {
-        encoding: 'utf8',
-        env: utf8Env,
-      });
-      assert.equal(readBack, sample);
-    } finally {
-      spawnSync('pbcopy', ['-pboard', 'find'], { input: Buffer.alloc(0) });
-    }
-  });
+      const sample =
+        'You\u2019re welcome! Glad it helped \uD83D\uDE0A \u0928\u092E\u0938\u094D\u0924\u0947';
+      const utf8Env = buildMacUtf8Env({ PATH: process.env.PATH });
+      try {
+        spawnSync('pbcopy', ['-pboard', 'find'], {
+          input: Buffer.from(sample, 'utf8'),
+          env: utf8Env,
+        });
+        const readBack = execFileSync('pbpaste', ['-pboard', 'find'], {
+          encoding: 'utf8',
+          env: utf8Env,
+        });
+        assert.equal(readBack, sample);
+      } finally {
+        spawnSync('pbcopy', ['-pboard', 'find'], { input: Buffer.alloc(0) });
+      }
+    },
+  );
 });

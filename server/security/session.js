@@ -63,7 +63,10 @@ function revokeDeviceSessions(deviceId) {
     }
   }
   const prev = revokedDevices.get(cleanId);
-  revokedDevices.set(cleanId, typeof prev === 'number' ? Math.max(now, prev + 1) : now);
+  revokedDevices.set(
+    cleanId,
+    typeof prev === 'number' ? Math.max(now, prev + 1) : now,
+  );
   sessionStateVersion++;
 }
 
@@ -90,12 +93,19 @@ function verifyPinTimingSafe(candidatePin, expectedPin) {
   if (typeof candidatePin !== 'string') return false;
   const cleanCandidate = candidatePin.trim();
   const cleanExpected = expectedPin.trim();
-  if (!cleanCandidate || !cleanExpected || cleanCandidate.length !== cleanExpected.length) {
+  if (
+    !cleanCandidate ||
+    !cleanExpected ||
+    cleanCandidate.length !== cleanExpected.length
+  ) {
     return false;
   }
   const candidate = Buffer.from(cleanCandidate, 'utf8');
   const expected = Buffer.from(cleanExpected, 'utf8');
-  return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+  return (
+    candidate.length === expected.length &&
+    crypto.timingSafeEqual(candidate, expected)
+  );
 }
 
 /**
@@ -148,7 +158,10 @@ function getCookie(header, targetName) {
  */
 function signSessionToken(payload, secret = SESSION_SECRET) {
   const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', secret).update(raw).digest('base64url');
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(raw)
+    .digest('base64url');
   return `${raw}.${sig}`;
 }
 
@@ -163,11 +176,17 @@ function verifySessionToken(token, secret = SESSION_SECRET) {
     const [raw, sig] = parts;
     if (!raw || !sig) return null;
 
-    const expected = crypto.createHmac('sha256', secret).update(raw).digest('base64url');
+    const expected = crypto
+      .createHmac('sha256', secret)
+      .update(raw)
+      .digest('base64url');
     const sigBuf = Buffer.from(sig, 'utf8');
     const expectedBuf = Buffer.from(expected, 'utf8');
 
-    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    if (
+      sigBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(sigBuf, expectedBuf)
+    ) {
       return null;
     }
 
@@ -186,9 +205,10 @@ function verifySessionToken(token, secret = SESSION_SECRET) {
  * Issues a signed persistent device identity token bound to a server-assigned deviceId.
  */
 function issueDeviceToken(deviceId = null) {
-  const cleanId = (typeof deviceId === 'string' && deviceId.trim())
-    ? deviceId.trim().slice(0, 64)
-    : generateDeviceId();
+  const cleanId =
+    typeof deviceId === 'string' && deviceId.trim()
+      ? deviceId.trim().slice(0, 64)
+      : generateDeviceId();
   const payload = {
     sub: 'device_identity',
     deviceId: cleanId,
@@ -204,7 +224,8 @@ function issueDeviceToken(deviceId = null) {
 function verifyDeviceToken(token) {
   const payload = verifySessionToken(token, deviceIdentitySecret);
   if (!payload || payload.sub !== 'device_identity') return null;
-  if (typeof payload.deviceId !== 'string' || !payload.deviceId.trim()) return null;
+  if (typeof payload.deviceId !== 'string' || !payload.deviceId.trim())
+    return null;
   return {
     ...payload,
     deviceId: payload.deviceId.trim(),
@@ -237,9 +258,8 @@ function extractVerifiedDeviceToken(req) {
   if (cookieIdentity) {
     result = cookieIdentity;
   } else {
-    const headerToken = typeof deviceTokenHeader === 'string'
-      ? deviceTokenHeader.trim()
-      : '';
+    const headerToken =
+      typeof deviceTokenHeader === 'string' ? deviceTokenHeader.trim() : '';
     if (headerToken) {
       const headerIdentity = verifyDeviceToken(headerToken);
       if (headerIdentity) result = headerIdentity;
@@ -297,14 +317,22 @@ function issueSession(ip, deviceId = null) {
 
 function normalizeTokenIp(ip) {
   if (!ip) return '';
-  return String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+  return String(ip)
+    .trim()
+    .toLowerCase()
+    .replace(/^::ffff:/, '');
 }
 
 /**
  * Issues a short-lived IP-bound download/media grant token (default 2 minutes)
  * so Room PINs never appear in download or preview URLs.
  */
-function issueDownloadToken(ip, deviceId = null, approved = false, ttlMs = 2 * 60 * 1000) {
+function issueDownloadToken(
+  ip,
+  deviceId = null,
+  approved = false,
+  ttlMs = 2 * 60 * 1000,
+) {
   const iat = getIssuedAtForDevice(deviceId);
   const payload = {
     sub: 'download_grant',
@@ -326,9 +354,7 @@ const DOWNLOAD_TOKEN_ALLOWED_PREFIXES = [
   '/api/download-folder/',
 ];
 
-const DOWNLOAD_TOKEN_ALLOWED_EXACT_PATHS = new Set([
-  '/api/download-zip',
-]);
+const DOWNLOAD_TOKEN_ALLOWED_EXACT_PATHS = new Set(['/api/download-zip']);
 
 /**
  * Returns true only when the request is a GET or HEAD request targeting an
@@ -343,7 +369,12 @@ function isDownloadTokenAllowedRoute(req) {
   const baseUrl = typeof req.baseUrl === 'string' ? req.baseUrl : '';
   const reqPath = typeof req.path === 'string' ? req.path : '';
   const rawPath = `${baseUrl}${reqPath}`;
-  if (!rawPath || !rawPath.startsWith('/') || rawPath.includes('\0') || rawPath.includes('\\')) {
+  if (
+    !rawPath ||
+    !rawPath.startsWith('/') ||
+    rawPath.includes('\0') ||
+    rawPath.includes('\\')
+  ) {
     return false;
   }
 
@@ -353,7 +384,10 @@ function isDownloadTokenAllowedRoute(req) {
   }
 
   for (const prefix of DOWNLOAD_TOKEN_ALLOWED_PREFIXES) {
-    if (normalizedPath.startsWith(prefix) && normalizedPath.length > prefix.length) {
+    if (
+      normalizedPath.startsWith(prefix) &&
+      normalizedPath.length > prefix.length
+    ) {
       return true;
     }
   }
@@ -368,7 +402,11 @@ function verifyDownloadToken(token, clientIp = null) {
   const payload = verifySessionToken(token);
   if (!payload || payload.sub !== 'download_grant') return null;
   if (!isCurrentSession(payload)) return null;
-  if (payload.ip && clientIp && normalizeTokenIp(payload.ip) !== normalizeTokenIp(clientIp)) {
+  if (
+    payload.ip &&
+    clientIp &&
+    normalizeTokenIp(payload.ip) !== normalizeTokenIp(clientIp)
+  ) {
     return null;
   }
   return payload;
@@ -379,7 +417,10 @@ function verifyDownloadToken(token, clientIp = null) {
  * so scanning a QR code does not expose the reusable Room PIN in URL history.
  */
 function issueJoinTicket(ttlMs = 5 * 60 * 1000) {
-  const safeTtl = Math.max(1000, Math.min(30 * 60 * 1000, Number(ttlMs) || 5 * 60 * 1000));
+  const safeTtl = Math.max(
+    1000,
+    Math.min(30 * 60 * 1000, Number(ttlMs) || 5 * 60 * 1000),
+  );
   const payload = {
     sub: 'qr_join_ticket',
     jti: crypto.randomBytes(12).toString('hex'),
@@ -395,7 +436,11 @@ function issueJoinTicket(ttlMs = 5 * 60 * 1000) {
  */
 function consumeJoinTicket(ticket) {
   const payload = verifySessionToken(ticket);
-  if (!payload || payload.sub !== 'qr_join_ticket' || typeof payload.jti !== 'string') {
+  if (
+    !payload ||
+    payload.sub !== 'qr_join_ticket' ||
+    typeof payload.jti !== 'string'
+  ) {
     return null;
   }
   if (!isCurrentSession(payload)) return null;
@@ -426,7 +471,7 @@ function isSessionApproved(session, state) {
     session.sessionId &&
     approvedSessions.get(session.deviceId) === session.sessionId &&
     Array.isArray(state.approvedDevices) &&
-    state.approvedDevices.includes(session.deviceId)
+    state.approvedDevices.includes(session.deviceId),
   );
 }
 
@@ -435,7 +480,10 @@ function isCurrentSession(session) {
   const cleanDeviceId = normalizeDeviceId(session.deviceId);
   if (cleanDeviceId) {
     const revokedAt = revokedDevices.get(cleanDeviceId);
-    if (typeof revokedAt === 'number' && (typeof session.iat !== 'number' || session.iat <= revokedAt)) {
+    if (
+      typeof revokedAt === 'number' &&
+      (typeof session.iat !== 'number' || session.iat <= revokedAt)
+    ) {
       return false;
     }
   }
@@ -451,12 +499,18 @@ function extractVerifiedSession(req) {
   const cookieHeader = req.headers.cookie;
   const authHeader = req.headers.authorization;
   const cached = verifiedSessionCache.get(req);
-  if (cached && cached.cookieHeader === cookieHeader && cached.authHeader === authHeader) {
+  if (
+    cached &&
+    cached.cookieHeader === cookieHeader &&
+    cached.authHeader === authHeader
+  ) {
     return cached.result;
   }
 
   let result = null;
-  const cookieSession = verifySessionToken(getCookie(cookieHeader, 'airbridge_session'));
+  const cookieSession = verifySessionToken(
+    getCookie(cookieHeader, 'airbridge_session'),
+  );
   if (cookieSession && cookieSession.sub === 'office_user') {
     result = cookieSession;
   } else {

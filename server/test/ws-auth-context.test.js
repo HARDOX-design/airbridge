@@ -5,7 +5,9 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-ws-auth-ctx-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-ws-auth-ctx-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -54,8 +56,12 @@ const { server, stateStore, BOOT_HOST_SECRET } = serverModule;
 
 after(async () => {
   Object.assign(auth, originals);
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function closeSocket(ws) {
@@ -81,7 +87,11 @@ function connectAndWaitFirstMessage(url, options = {}) {
     ws.once('unexpected-response', (_req, res) => {
       clearTimeout(timer);
       res.resume();
-      reject(Object.assign(new Error(`Unexpected HTTP ${res.statusCode}`), { statusCode: res.statusCode }));
+      reject(
+        Object.assign(new Error(`Unexpected HTTP ${res.statusCode}`), {
+          statusCode: res.statusCode,
+        }),
+      );
     });
     ws.once('error', (err) => {
       clearTimeout(timer);
@@ -125,7 +135,7 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       resetCounts();
 
       const hostConn = await connectAndWaitFirstMessage(
-        `ws://127.0.0.1:${port}/ws?id=host_dev_1&name=MyHost&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`
+        `ws://127.0.0.1:${port}/ws?id=host_dev_1&name=MyHost&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`,
       );
       sockets.push(hostConn.ws);
 
@@ -135,9 +145,21 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(hostConn.msg.isHost, true);
       assert.equal(hostConn.msg.hostToken, BOOT_HOST_SECRET);
       assert.equal(hostConn.msg.officeSecurity.pin, '7391');
-      assert.equal(counts.verifySessionToken, 1, 'verifySessionToken should be called once during upgrade');
-      assert.equal(counts.verifyPinTimingSafe, 1, 'verifyPinTimingSafe should be called once for hostToken');
-      assert.equal(counts.isDeviceIdBoundToOtherIp, 0, 'host should bypass isDeviceIdBoundToOtherIp');
+      assert.equal(
+        counts.verifySessionToken,
+        1,
+        'verifySessionToken should be called once during upgrade',
+      );
+      assert.equal(
+        counts.verifyPinTimingSafe,
+        1,
+        'verifyPinTimingSafe should be called once for hostToken',
+      );
+      assert.equal(
+        counts.isDeviceIdBoundToOtherIp,
+        0,
+        'host should bypass isDeviceIdBoundToOtherIp',
+      );
 
       // 2. Peer connection via query PIN -> single verifySessionToken, single verifyPinTimingSafe, verified device token
       resetCounts();
@@ -148,7 +170,7 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
             'x-airbridge-simulated-peer': '1',
             'x-airbridge-device-token': auth.issueDeviceToken('peer_pin_1'),
           },
-        }
+        },
       );
       sockets.push(pinPeer.ws);
 
@@ -158,15 +180,31 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(pinPeer.msg.isHost, false);
       assert.equal(pinPeer.msg.hostToken, undefined);
       assert.equal(pinPeer.msg.officeSecurity.pin, '7391');
-      assert.equal(counts.verifySessionToken, 1, 'verifySessionToken should be called once');
-      assert.equal(counts.verifyPinTimingSafe, 1, 'verifyPinTimingSafe should be called once for query PIN');
-      assert.equal(counts.isHostRequest, 0, 'simulated peer should not call isHostRequest');
+      assert.equal(
+        counts.verifySessionToken,
+        1,
+        'verifySessionToken should be called once',
+      );
+      assert.equal(
+        counts.verifyPinTimingSafe,
+        1,
+        'verifyPinTimingSafe should be called once for query PIN',
+      );
+      assert.equal(
+        counts.isHostRequest,
+        0,
+        'simulated peer should not call isHostRequest',
+      );
 
       // 3. Peer connection via signed airbridge_session cookie with requireApproval=true
       state.officeSecurity.requireApproval = true;
       state.approvedDevices = ['peer_cookie_1'];
       const approvedToken = auth.issueSession('127.0.0.1', 'peer_cookie_1');
-      auth.setSessionApproval('peer_cookie_1', originals.verifySessionToken(approvedToken).sessionId, true);
+      auth.setSessionApproval(
+        'peer_cookie_1',
+        originals.verifySessionToken(approvedToken).sessionId,
+        true,
+      );
 
       resetCounts();
       const cookiePeer = await connectAndWaitFirstMessage(
@@ -176,7 +214,7 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
             'x-airbridge-simulated-peer': '1',
             Cookie: `airbridge_session=${approvedToken}`,
           },
-        }
+        },
       );
       sockets.push(cookiePeer.ws);
 
@@ -184,8 +222,16 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(cookiePeer.msg.clientId, 'peer_cookie_1');
       assert.equal(cookiePeer.msg.deviceInfo.name, 'CookiePeer');
       assert.equal(cookiePeer.msg.isHost, false);
-      assert.equal(counts.verifySessionToken, 1, 'verifySessionToken should be called once for cookie auth');
-      assert.equal(counts.verifyPinTimingSafe, 0, 'cookie-authenticated peer should not check query PIN');
+      assert.equal(
+        counts.verifySessionToken,
+        1,
+        'verifySessionToken should be called once for cookie auth',
+      );
+      assert.equal(
+        counts.verifyPinTimingSafe,
+        0,
+        'cookie-authenticated peer should not check query PIN',
+      );
 
       // 4. Pending-approval peer with valid PIN and verified device token -> receives auth_required without PIN leak
       resetCounts();
@@ -194,9 +240,10 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
         {
           headers: {
             'x-airbridge-simulated-peer': '1',
-            'x-airbridge-device-token': auth.issueDeviceToken('peer_pending_ctx'),
+            'x-airbridge-device-token':
+              auth.issueDeviceToken('peer_pending_ctx'),
           },
-        }
+        },
       );
       sockets.push(pendingPeer.ws);
 
@@ -208,22 +255,31 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(counts.verifyPinTimingSafe, 1);
 
       const pendingReply = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Timed out waiting for pending_approval')), 3000);
+        const timer = setTimeout(
+          () => reject(new Error('Timed out waiting for pending_approval')),
+          3000,
+        );
         pendingPeer.ws.once('message', (raw) => {
           clearTimeout(timer);
           resolve(JSON.parse(raw.toString()));
         });
-        pendingPeer.ws.send(JSON.stringify({ type: 'authenticate', pin: '7391' }));
+        pendingPeer.ws.send(
+          JSON.stringify({ type: 'authenticate', pin: '7391' }),
+        );
       });
       assert.equal(pendingReply.type, 'pending_approval');
       assert.equal(pendingReply.deviceId, 'peer_pending_ctx');
 
       // 5. Unauthenticated peer rejected with HTTP 401
       await assert.rejects(
-        () => connectAndWaitFirstMessage(`ws://127.0.0.1:${port}/ws?id=peer_unauthed`, {
-          headers: { 'x-airbridge-simulated-peer': '1' },
-        }),
-        (err) => err.statusCode === 401
+        () =>
+          connectAndWaitFirstMessage(
+            `ws://127.0.0.1:${port}/ws?id=peer_unauthed`,
+            {
+              headers: { 'x-airbridge-simulated-peer': '1' },
+            },
+          ),
+        (err) => err.statusCode === 401,
       );
     } finally {
       for (const s of sockets) {

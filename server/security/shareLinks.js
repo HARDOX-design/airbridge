@@ -52,7 +52,7 @@ function emitShareLinksChanged(event) {
   if (typeof shareLinksChangeListener === 'function') {
     try {
       shareLinksChangeListener(event);
-    } catch (_) {
+    } catch {
       // Never allow broadcast listener errors to break share link mutations
     }
   }
@@ -65,7 +65,9 @@ function prunePendingRequestsForLink(link, now = Date.now()) {
       reqRec.status = 'expired';
       reqRec.decidedAt = now;
     }
-    const staleAfter = (reqRec.decidedAt || reqRec.expiresAt || reqRec.createdAt) + PENDING_REQUEST_TTL_MS;
+    const staleAfter =
+      (reqRec.decidedAt || reqRec.expiresAt || reqRec.createdAt) +
+      PENDING_REQUEST_TTL_MS;
     if (reqRec.status !== 'pending' && staleAfter <= now) {
       link.pendingRequests.delete(reqId);
     }
@@ -80,7 +82,7 @@ function writeSseStatusEvent(res, payload) {
       res.flush();
     }
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -143,7 +145,7 @@ function closeSseSubscriber(sub) {
   if (res && !res.writableEnded && !res.destroyed) {
     try {
       res.end();
-    } catch (_) {}
+    } catch {}
   }
 }
 
@@ -153,8 +155,16 @@ function subscribeShareLinkSse(link, clientIp, res) {
   const tokenCount = existingForLink ? existingForLink.size : 0;
   const ipCount = sseConnectionCountByIp.get(ipKey) || 0;
 
-  if (totalSseConnections >= MAX_SSE_TOTAL || tokenCount >= MAX_SSE_PER_TOKEN || ipCount >= MAX_SSE_PER_IP) {
-    return { ok: false, status: 429, error: 'Too many active status connections' };
+  if (
+    totalSseConnections >= MAX_SSE_TOTAL ||
+    tokenCount >= MAX_SSE_PER_TOKEN ||
+    ipCount >= MAX_SSE_PER_IP
+  ) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Too many active status connections',
+    };
   }
 
   const sub = {
@@ -187,7 +197,7 @@ function subscribeShareLinkSse(link, clientIp, res) {
       if (typeof res.flush === 'function') {
         res.flush();
       }
-    } catch (_) {
+    } catch {
       removeSseSubscriber(sub);
     }
   }, SSE_HEARTBEAT_INTERVAL_MS);
@@ -199,7 +209,11 @@ function subscribeShareLinkSse(link, clientIp, res) {
   };
 }
 
-function notifyShareLinkSubscribers(linkId, payload, { close = false, nextExpiresAt = null } = {}) {
+function notifyShareLinkSubscribers(
+  linkId,
+  payload,
+  { close = false, nextExpiresAt = null } = {},
+) {
   const set = sseSubscribersByLinkId.get(linkId);
   if (!set || set.size === 0) return;
   for (const sub of Array.from(set)) {
@@ -256,8 +270,13 @@ function resolveExpiryDuration(expiresIn) {
     }
   }
   if (typeof expiresIn === 'number' && Number.isFinite(expiresIn)) {
-    const clamped = Math.max(MIN_EXPIRY_MS, Math.min(MAX_EXPIRY_MS, Math.floor(expiresIn)));
-    const matchedKey = Object.entries(EXPIRY_PRESETS_MS).find(([, ms]) => ms === clamped)?.[0] || 'custom';
+    const clamped = Math.max(
+      MIN_EXPIRY_MS,
+      Math.min(MAX_EXPIRY_MS, Math.floor(expiresIn)),
+    );
+    const matchedKey =
+      Object.entries(EXPIRY_PRESETS_MS).find(([, ms]) => ms === clamped)?.[0] ||
+      'custom';
     return { key: matchedKey, ms: clamped };
   }
   return { key: DEFAULT_EXPIRY_KEY, ms: EXPIRY_PRESETS_MS[DEFAULT_EXPIRY_KEY] };
@@ -276,11 +295,15 @@ function signLinkId(id) {
 }
 
 function verifyLinkSignature(id, sig) {
-  if (typeof id !== 'string' || typeof sig !== 'string' || !id || !sig) return false;
+  if (typeof id !== 'string' || typeof sig !== 'string' || !id || !sig)
+    return false;
   const expected = signLinkId(id);
   const sigBuf = Buffer.from(sig, 'utf8');
   const expectedBuf = Buffer.from(expected, 'utf8');
-  return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
+  return (
+    sigBuf.length === expectedBuf.length &&
+    crypto.timingSafeEqual(sigBuf, expectedBuf)
+  );
 }
 
 function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
@@ -305,7 +328,11 @@ function isLinkStaleForPruning(rec, now = Date.now()) {
   if (!rec) return true;
   if (rec.revoked) return true;
   if (rec.expiresAt <= now) return true;
-  if (rec.singleUse && rec.downloadCount >= 1 && !hasAnyActiveDownloadLeaseForLink(rec.id, now)) {
+  if (
+    rec.singleUse &&
+    rec.downloadCount >= 1 &&
+    !hasAnyActiveDownloadLeaseForLink(rec.id, now)
+  ) {
     return true;
   }
   return false;
@@ -313,7 +340,10 @@ function isLinkStaleForPruning(rec, now = Date.now()) {
 
 function getNonHostOwnerKey(createdBy) {
   if (createdBy && createdBy.isHost) return null;
-  const deviceId = createdBy && typeof createdBy.deviceId === 'string' ? createdBy.deviceId.trim() : '';
+  const deviceId =
+    createdBy && typeof createdBy.deviceId === 'string'
+      ? createdBy.deviceId.trim()
+      : '';
   if (deviceId) return `device:${deviceId}`;
   const normalizedIp = normalizeIpForGrant(createdBy && createdBy.ip);
   if (normalizedIp) return `ip:${normalizedIp}`;
@@ -366,10 +396,17 @@ function createShareLink({
         const itemIsDir = Boolean(rawItem.isDirectory);
         normalizedItems.push({
           relPath: canonical,
-          name: (rawItem.name && String(rawItem.name)) || canonical.split('/').pop() || canonical,
+          name:
+            (rawItem.name && String(rawItem.name)) ||
+            canonical.split('/').pop() ||
+            canonical,
           isDirectory: itemIsDir,
           size: Number(rawItem.size) || 0,
-          fileCount: itemIsDir ? (Number.isFinite(rawItem.fileCount) ? Number(rawItem.fileCount) : 0) : null,
+          fileCount: itemIsDir
+            ? Number.isFinite(rawItem.fileCount)
+              ? Number(rawItem.fileCount)
+              : 0
+            : null,
         });
       }
       if (normalizedItems.length === 0) {
@@ -386,7 +423,11 @@ function createShareLink({
           name: name || canonicalRelPath.split('/').pop() || canonicalRelPath,
           isDirectory: Boolean(isDirectory),
           size: Number(size) || 0,
-          fileCount: Boolean(isDirectory) ? (Number.isFinite(fileCount) ? Number(fileCount) : 0) : null,
+          fileCount: isDirectory
+            ? Number.isFinite(fileCount)
+              ? Number(fileCount)
+              : 0
+            : null,
         },
       ];
     }
@@ -397,9 +438,12 @@ function createShareLink({
 
   const normalizedCreatedBy = {
     isHost: Boolean(createdBy && createdBy.isHost),
-    deviceId: createdBy && typeof createdBy.deviceId === 'string' && createdBy.deviceId.trim()
-      ? createdBy.deviceId.trim()
-      : null,
+    deviceId:
+      createdBy &&
+      typeof createdBy.deviceId === 'string' &&
+      createdBy.deviceId.trim()
+        ? createdBy.deviceId.trim()
+        : null,
     ip: createdBy && createdBy.ip ? String(createdBy.ip) : null,
   };
 
@@ -415,7 +459,7 @@ function createShareLink({
             'SHARE_LINK_QUOTA_EXCEEDED',
             429,
             `Active share link limit reached (${MAX_ACTIVE_LINKS_PER_CLIENT} per client). Revoke an existing link to create a new one.`,
-            MAX_ACTIVE_LINKS_PER_CLIENT
+            MAX_ACTIVE_LINKS_PER_CLIENT,
           );
         }
       }
@@ -437,7 +481,7 @@ function createShareLink({
         'SHARE_LINK_CAPACITY_REACHED',
         503,
         'Share link store capacity reached. Please revoke unused links or try again later.',
-        MAX_ACTIVE_LINKS
+        MAX_ACTIVE_LINKS,
       );
     }
   }
@@ -459,18 +503,32 @@ function createShareLink({
 
   const isBundle = normalizedMode === 'send' && normalizedItems.length > 1;
   const primaryItem = normalizedItems[0] || null;
-  const totalSize = normalizedMode === 'send'
-    ? normalizedItems.reduce((sum, item) => sum + (Number(item.size) || 0), 0)
-    : 0;
-  const resolvedFileCount = normalizedMode === 'receive'
-    ? null
-    : isBundle
-      ? normalizedItems.reduce((sum, item) => sum + (item.isDirectory ? (Number(item.fileCount) || 0) : 1), 0)
-      : (primaryItem && primaryItem.isDirectory ? (Number.isFinite(primaryItem.fileCount) ? Number(primaryItem.fileCount) : 0) : null);
+  const totalSize =
+    normalizedMode === 'send'
+      ? normalizedItems.reduce((sum, item) => sum + (Number(item.size) || 0), 0)
+      : 0;
+  const resolvedFileCount =
+    normalizedMode === 'receive'
+      ? null
+      : isBundle
+        ? normalizedItems.reduce(
+            (sum, item) =>
+              sum + (item.isDirectory ? Number(item.fileCount) || 0 : 1),
+            0,
+          )
+        : primaryItem && primaryItem.isDirectory
+          ? Number.isFinite(primaryItem.fileCount)
+            ? Number(primaryItem.fileCount)
+            : 0
+          : null;
 
-  const resolvedName = normalizedMode === 'receive'
-    ? (name || 'Guest Dropbox')
-    : (name || (isBundle ? `${normalizedItems.length} selected files` : primaryItem.name));
+  const resolvedName =
+    normalizedMode === 'receive'
+      ? name || 'Guest Dropbox'
+      : name ||
+        (isBundle
+          ? `${normalizedItems.length} selected files`
+          : primaryItem.name);
 
   const record = {
     id,
@@ -481,7 +539,10 @@ function createShareLink({
     isBundle,
     dropFolder: normalizedMode === 'receive' ? `Guest_Drop_${id}` : null,
     name: resolvedName,
-    isDirectory: normalizedMode === 'send' && !isBundle && Boolean(primaryItem && primaryItem.isDirectory),
+    isDirectory:
+      normalizedMode === 'send' &&
+      !isBundle &&
+      Boolean(primaryItem && primaryItem.isDirectory),
     size: totalSize,
     fileCount: resolvedFileCount,
     createdAt: now,
@@ -507,8 +568,15 @@ function createShareLink({
 
 function updateShareLink(
   id,
-  { expiresIn, requirePin, pin, regeneratePin = false, singleUse, autoAccept } = {},
-  { isHost = false, deviceId = null } = {}
+  {
+    expiresIn,
+    requirePin,
+    pin,
+    regeneratePin = false,
+    singleUse,
+    autoAccept,
+  } = {},
+  { isHost = false, deviceId = null } = {},
 ) {
   const link = getShareLinkById(id);
   if (!link) {
@@ -516,15 +584,24 @@ function updateShareLink(
   }
   if (!isHost) {
     if (!deviceId || link.createdBy.deviceId !== deviceId) {
-      return { ok: false, status: 403, error: 'Only the host or link creator can update this share link' };
+      return {
+        ok: false,
+        status: 403,
+        error: 'Only the host or link creator can update this share link',
+      };
     }
   }
   const now = Date.now();
-  const isExhausted = link.mode === 'receive'
-    ? (link.singleUse && link.uploadCount >= 1)
-    : (link.singleUse && link.downloadCount >= 1);
+  const isExhausted =
+    link.mode === 'receive'
+      ? link.singleUse && link.uploadCount >= 1
+      : link.singleUse && link.downloadCount >= 1;
   if (link.revoked || now > link.expiresAt || isExhausted) {
-    return { ok: false, status: 410, error: 'This share link is no longer active' };
+    return {
+      ok: false,
+      status: 410,
+      error: 'This share link is no longer active',
+    };
   }
 
   let expiryChanged = false;
@@ -535,9 +612,14 @@ function updateShareLink(
   if (requirePin !== undefined) {
     const nextRequirePin = Boolean(requirePin);
     if (nextRequirePin) {
-      const customPin = typeof pin === 'string' && pin.trim() ? pin.trim() : null;
+      const customPin =
+        typeof pin === 'string' && pin.trim() ? pin.trim() : null;
       if (customPin && !/^\d{4}$/.test(customPin)) {
-        return { ok: false, status: 400, error: 'PIN must be exactly 4 digits' };
+        return {
+          ok: false,
+          status: 400,
+          error: 'PIN must be exactly 4 digits',
+        };
       }
       if (customPin) {
         if (link.pin !== customPin || !link.requirePin) {
@@ -610,7 +692,14 @@ function updateShareLink(
     }
   }
 
-  return { ok: true, link, expiryChanged, pinChanged, singleUseChanged, autoAcceptChanged };
+  return {
+    ok: true,
+    link,
+    expiryChanged,
+    pinChanged,
+    singleUseChanged,
+    autoAcceptChanged,
+  };
 }
 
 function getShareLinkById(id) {
@@ -622,22 +711,45 @@ function getShareLinkById(id) {
  * Cryptographically verifies a share link token and evaluates its status.
  * Returns { ok: true, link } or { ok: false, status: 'not_found'|'revoked'|'expired'|'exhausted', httpStatus, error }.
  */
-function resolveShareToken(token, { allowExhaustedWithLease = false, req = null } = {}) {
+function resolveShareToken(
+  token,
+  { allowExhaustedWithLease = false, req = null } = {},
+) {
   if (typeof token !== 'string' || !token) {
-    return { ok: false, status: 'not_found', httpStatus: 404, error: 'Share link not found' };
+    return {
+      ok: false,
+      status: 'not_found',
+      httpStatus: 404,
+      error: 'Share link not found',
+    };
   }
   const parts = token.split('.');
   if (parts.length !== 2) {
-    return { ok: false, status: 'not_found', httpStatus: 404, error: 'Share link not found' };
+    return {
+      ok: false,
+      status: 'not_found',
+      httpStatus: 404,
+      error: 'Share link not found',
+    };
   }
   const [id, sig] = parts;
   if (!verifyLinkSignature(id, sig)) {
-    return { ok: false, status: 'not_found', httpStatus: 404, error: 'Share link not found' };
+    return {
+      ok: false,
+      status: 'not_found',
+      httpStatus: 404,
+      error: 'Share link not found',
+    };
   }
 
   const link = shareLinksById.get(id);
   if (!link) {
-    return { ok: false, status: 'not_found', httpStatus: 404, error: 'Share link not found' };
+    return {
+      ok: false,
+      status: 'not_found',
+      httpStatus: 404,
+      error: 'Share link not found',
+    };
   }
 
   if (link.revoked) {
@@ -646,12 +758,19 @@ function resolveShareToken(token, { allowExhaustedWithLease = false, req = null 
       ok: false,
       status: isUnavailable ? 'unavailable' : 'revoked',
       httpStatus: 410,
-      error: isUnavailable ? 'The shared item is no longer available' : 'This share link has been revoked',
+      error: isUnavailable
+        ? 'The shared item is no longer available'
+        : 'This share link has been revoked',
     };
   }
 
   if (Date.now() > link.expiresAt) {
-    return { ok: false, status: 'expired', httpStatus: 410, error: 'This share link has expired' };
+    return {
+      ok: false,
+      status: 'expired',
+      httpStatus: 410,
+      error: 'This share link has expired',
+    };
   }
 
   if (link.mode === 'receive') {
@@ -664,7 +783,11 @@ function resolveShareToken(token, { allowExhaustedWithLease = false, req = null 
       };
     }
   } else if (link.singleUse && link.downloadCount >= 1) {
-    if (allowExhaustedWithLease && req && hasActiveShareDownloadLease(req, link.id)) {
+    if (
+      allowExhaustedWithLease &&
+      req &&
+      hasActiveShareDownloadLease(req, link.id)
+    ) {
       return { ok: true, link };
     }
     return {
@@ -685,7 +808,10 @@ function verifyShareLinkPin(link, candidatePin) {
 
 function normalizeIpForGrant(ip) {
   if (!ip) return '';
-  return String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+  return String(ip)
+    .trim()
+    .toLowerCase()
+    .replace(/^::ffff:/, '');
 }
 
 /**
@@ -710,8 +836,14 @@ function issueSharePinAccessToken(link, clientIp) {
   return `${raw}.${sig}`;
 }
 
-function verifySharePinAccessToken(accessToken, expectedLinkId, clientIp, expectedPinVersion = null) {
-  if (typeof accessToken !== 'string' || !accessToken || !expectedLinkId) return false;
+function verifySharePinAccessToken(
+  accessToken,
+  expectedLinkId,
+  clientIp,
+  expectedPinVersion = null,
+) {
+  if (typeof accessToken !== 'string' || !accessToken || !expectedLinkId)
+    return false;
   try {
     const parts = accessToken.split('.');
     if (parts.length !== 2) return false;
@@ -724,16 +856,28 @@ function verifySharePinAccessToken(accessToken, expectedLinkId, clientIp, expect
       .digest('base64url');
     const sigBuf = Buffer.from(sig, 'utf8');
     const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    if (
+      sigBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(sigBuf, expectedBuf)
+    ) {
       return false;
     }
 
     const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
     if (!payload || payload.sub !== 'share_pin_grant') return false;
     if (payload.linkId !== expectedLinkId) return false;
-    if (typeof expectedPinVersion === 'number' && payload.pv !== expectedPinVersion) return false;
-    if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return false;
-    if (payload.ip && clientIp && normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)) {
+    if (
+      typeof expectedPinVersion === 'number' &&
+      payload.pv !== expectedPinVersion
+    )
+      return false;
+    if (typeof payload.exp !== 'number' || Date.now() > payload.exp)
+      return false;
+    if (
+      payload.ip &&
+      clientIp &&
+      normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)
+    ) {
       return false;
     }
     return true;
@@ -772,7 +916,9 @@ function consumeShareDownload(req, link, range = null) {
     range &&
     grant &&
     grant.expiresAt > Date.now() &&
-    !grant.ranges.some(([start, end]) => range.start <= end && range.end >= start)
+    !grant.ranges.some(
+      ([start, end]) => range.start <= end && range.end >= start,
+    )
   ) {
     grant.ranges.push([range.start, range.end]);
     grant.expiresAt = Date.now() + SHARE_DOWNLOAD_LEASE_TTL_MS;
@@ -834,9 +980,10 @@ function verifyShareApprovalToken(
   clientIp,
   expectedAction,
   expectedItemIndex = null,
-  { requireHostApproval = false } = {}
+  { requireHostApproval = false } = {},
 ) {
-  if (typeof approvalToken !== 'string' || !approvalToken || !expectedLinkId) return false;
+  if (typeof approvalToken !== 'string' || !approvalToken || !expectedLinkId)
+    return false;
   try {
     const parts = approvalToken.split('.');
     if (parts.length !== 2) return false;
@@ -849,21 +996,33 @@ function verifyShareApprovalToken(
       .digest('base64url');
     const sigBuf = Buffer.from(sig, 'utf8');
     const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    if (
+      sigBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(sigBuf, expectedBuf)
+    ) {
       return false;
     }
 
     const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
     if (!payload || payload.sub !== 'share_approval_grant') return false;
     if (payload.linkId !== expectedLinkId) return false;
-    if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return false;
-    if (payload.ip && clientIp && normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)) {
+    if (typeof payload.exp !== 'number' || Date.now() > payload.exp)
+      return false;
+    if (
+      payload.ip &&
+      clientIp &&
+      normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)
+    ) {
       return false;
     }
     if (expectedAction && payload.action !== expectedAction) return false;
     if (requireHostApproval && !payload.hostApproved) return false;
-    const normExpectedIdx = Number.isInteger(expectedItemIndex) ? expectedItemIndex : null;
-    const normPayloadIdx = Number.isInteger(payload.itemIndex) ? payload.itemIndex : null;
+    const normExpectedIdx = Number.isInteger(expectedItemIndex)
+      ? expectedItemIndex
+      : null;
+    const normPayloadIdx = Number.isInteger(payload.itemIndex)
+      ? payload.itemIndex
+      : null;
     if (normPayloadIdx !== normExpectedIdx) return false;
     return true;
   } catch {
@@ -893,7 +1052,7 @@ function createShareAccessRequest(
     itemIndex = null,
     summary = '',
     forceRequireApproval = false,
-  } = {}
+  } = {},
 ) {
   const now = Date.now();
   prunePendingRequestsForLink(link, now);
@@ -906,10 +1065,15 @@ function createShareAccessRequest(
     id: reqId,
     linkId: link.id,
     clientIp: normalizeIpForGrant(clientIp),
-    deviceLabel: String(deviceLabel || 'Guest Device').trim().slice(0, 80) || 'Guest Device',
+    deviceLabel:
+      String(deviceLabel || 'Guest Device')
+        .trim()
+        .slice(0, 80) || 'Guest Device',
     action: normalizedAction,
     itemIndex: normalizedItemIndex,
-    summary: String(summary || '').trim().slice(0, 140),
+    summary: String(summary || '')
+      .trim()
+      .slice(0, 140),
     status: effectiveAutoAccept ? 'approved' : 'pending',
     createdAt: now,
     expiresAt: now + PENDING_REQUEST_TTL_MS,
@@ -995,16 +1159,30 @@ function getShareAccessRequestStatus(link, requestId, clientIp = '') {
   return { ok: true, request: response };
 }
 
-function decideShareAccessRequest(linkId, requestId, decision, { isHost = false, deviceId = null } = {}) {
+function decideShareAccessRequest(
+  linkId,
+  requestId,
+  decision,
+  { isHost = false, deviceId = null } = {},
+) {
   const link = getShareLinkById(linkId);
   if (!link) {
     return { ok: false, status: 404, error: 'Share link not found' };
   }
   if (!isHost && (!deviceId || link.createdBy.deviceId !== deviceId)) {
-    return { ok: false, status: 403, error: 'Only the host or link creator can manage requests for this share link' };
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'Only the host or link creator can manage requests for this share link',
+    };
   }
   if (link.revoked || Date.now() > link.expiresAt) {
-    return { ok: false, status: 410, error: 'This share link is no longer active' };
+    return {
+      ok: false,
+      status: 410,
+      error: 'This share link is no longer active',
+    };
   }
 
   const now = Date.now();
@@ -1014,25 +1192,37 @@ function decideShareAccessRequest(linkId, requestId, decision, { isHost = false,
   if (!reqRec) {
     return { ok: false, status: 404, error: 'Access request not found' };
   }
-  if (reqRec.status === 'expired' || (reqRec.status === 'pending' && reqRec.expiresAt <= now)) {
+  if (
+    reqRec.status === 'expired' ||
+    (reqRec.status === 'pending' && reqRec.expiresAt <= now)
+  ) {
     reqRec.status = 'expired';
     reqRec.decidedAt = now;
     return { ok: false, status: 410, error: 'Access request has expired' };
   }
 
-  const normalizedDecision = String(decision || '').trim().toLowerCase();
+  const normalizedDecision = String(decision || '')
+    .trim()
+    .toLowerCase();
   if (normalizedDecision === 'accept' || normalizedDecision === 'approve') {
     reqRec.status = 'approved';
     reqRec.decidedAt = now;
     reqRec.approvedByHost = Boolean(isHost);
     reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
-  } else if (normalizedDecision === 'decline' || normalizedDecision === 'reject') {
+  } else if (
+    normalizedDecision === 'decline' ||
+    normalizedDecision === 'reject'
+  ) {
     reqRec.status = 'declined';
     reqRec.decidedAt = now;
     reqRec.approvedByHost = false;
     reqRec.approvalToken = null;
   } else {
-    return { ok: false, status: 400, error: 'Decision must be accept or decline' };
+    return {
+      ok: false,
+      status: 400,
+      error: 'Decision must be accept or decline',
+    };
   }
 
   return {
@@ -1051,14 +1241,21 @@ function clearLeasesForLink(linkId) {
   }
 }
 
-function revokeShareLink(id, { isHost = false, deviceId = null, reason = 'revoked' } = {}) {
+function revokeShareLink(
+  id,
+  { isHost = false, deviceId = null, reason = 'revoked' } = {},
+) {
   const link = getShareLinkById(id);
   if (!link) {
     return { ok: false, status: 404, error: 'Share link not found' };
   }
   if (!isHost) {
     if (!deviceId || link.createdBy.deviceId !== deviceId) {
-      return { ok: false, status: 403, error: 'Only the host or link creator can revoke this share link' };
+      return {
+        ok: false,
+        status: 403,
+        error: 'Only the host or link creator can revoke this share link',
+      };
     }
   }
   link.revoked = true;
@@ -1088,9 +1285,10 @@ function matchesAnyTarget(itemPath, targetSet) {
 
 function invalidateShareLinksForPaths(relPaths, options = {}) {
   if (!relPaths || typeof relPaths[Symbol.iterator] !== 'function') return 0;
-  const caseInsensitive = typeof options === 'boolean'
-    ? options
-    : Boolean(options && options.caseInsensitive);
+  const caseInsensitive =
+    typeof options === 'boolean'
+      ? options
+      : Boolean(options && options.caseInsensitive);
   const targetSet = new Set();
   let firstTarget = '';
   for (const relPath of relPaths) {
@@ -1104,14 +1302,27 @@ function invalidateShareLinksForPaths(relPaths, options = {}) {
   let invalidated = 0;
   for (const link of shareLinksById.values()) {
     if (link.revoked || link.mode === 'receive') continue;
-    const matchesItem = Array.isArray(link.items) && link.items.length > 0
-      ? link.items.some((item) => matchesAnyTarget(normalizeMatchPath(item.relPath, caseInsensitive), targetSet))
-      : matchesAnyTarget(normalizeMatchPath(link.relPath, caseInsensitive), targetSet);
+    const matchesItem =
+      Array.isArray(link.items) && link.items.length > 0
+        ? link.items.some((item) =>
+            matchesAnyTarget(
+              normalizeMatchPath(item.relPath, caseInsensitive),
+              targetSet,
+            ),
+          )
+        : matchesAnyTarget(
+            normalizeMatchPath(link.relPath, caseInsensitive),
+            targetSet,
+          );
     if (matchesItem) {
       link.revoked = true;
       link.revokedReason = 'target_removed';
       clearLeasesForLink(link.id);
-      notifyShareLinkSubscribers(link.id, { status: 'unavailable' }, { close: true });
+      notifyShareLinkSubscribers(
+        link.id,
+        { status: 'unavailable' },
+        { close: true },
+      );
       invalidated++;
     }
   }
@@ -1129,7 +1340,12 @@ function invalidateShareLinksForPath(relPath, options = {}) {
   return invalidateShareLinksForPaths([relPath], options);
 }
 
-function listShareLinks({ relPath = null, mode = null, isHost = false, deviceId = null } = {}) {
+function listShareLinks({
+  relPath = null,
+  mode = null,
+  isHost = false,
+  deviceId = null,
+} = {}) {
   const now = Date.now();
   const filterPath = relPath ? normalizeCanonicalRelPath(relPath) : null;
   const filterMode = mode === 'send' || mode === 'receive' ? mode : null;
@@ -1144,8 +1360,13 @@ function listShareLinks({ relPath = null, mode = null, isHost = false, deviceId 
       continue;
     }
     if (filterMode && link.mode !== filterMode) continue;
-    if (filterPath && (link.isBundle || link.mode === 'receive' || link.relPath !== filterPath)) continue;
-    if (!isHost && (!deviceId || link.createdBy.deviceId !== deviceId)) continue;
+    if (
+      filterPath &&
+      (link.isBundle || link.mode === 'receive' || link.relPath !== filterPath)
+    )
+      continue;
+    if (!isHost && (!deviceId || link.createdBy.deviceId !== deviceId))
+      continue;
     results.push(serializeShareLinkForOwner(link));
   }
 
@@ -1172,14 +1393,16 @@ function serializeShareLinkForOwner(link) {
     sharePath: `/s/${link.token}`,
     mode: link.mode || 'send',
     path: link.relPath,
-    items: Array.isArray(link.items) ? link.items.map((item, index) => ({
-      index,
-      relPath: item.relPath,
-      name: item.name,
-      isDirectory: item.isDirectory,
-      size: item.size,
-      fileCount: item.fileCount,
-    })) : [],
+    items: Array.isArray(link.items)
+      ? link.items.map((item, index) => ({
+          index,
+          relPath: item.relPath,
+          name: item.name,
+          isDirectory: item.isDirectory,
+          size: item.size,
+          fileCount: item.fileCount,
+        }))
+      : [],
     isBundle: Boolean(link.isBundle),
     dropFolder: link.dropFolder || null,
     name: link.name,

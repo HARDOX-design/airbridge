@@ -5,7 +5,9 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-peer-chat-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-peer-chat-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -13,8 +15,12 @@ const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function closeSocket(ws) {
@@ -108,68 +114,108 @@ describe('Peer chat 1:1 direct messages and room broadcast channels', () => {
       const peerBToken = issueDeviceToken(peerBId, '127.0.0.1');
       const peerCToken = issueDeviceToken(peerCId, '127.0.0.1');
 
-      const host = await connectClient(`${wsBase}/?deviceId=${hostId}&name=HostMac`, {
-        headers: { origin: baseUrl },
-      });
+      const host = await connectClient(
+        `${wsBase}/?deviceId=${hostId}&name=HostMac`,
+        {
+          headers: { origin: baseUrl },
+        },
+      );
       sockets.push(host.ws);
 
-      const peerA = await connectClient(`${wsBase}/?deviceId=${peerAId}&name=AlicePhone`, {
-        headers: {
-          origin: baseUrl,
-          'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-token': peerAToken,
+      const peerA = await connectClient(
+        `${wsBase}/?deviceId=${peerAId}&name=AlicePhone`,
+        {
+          headers: {
+            origin: baseUrl,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerAToken,
+          },
         },
-      });
+      );
       sockets.push(peerA.ws);
 
-      const peerB = await connectClient(`${wsBase}/?deviceId=${peerBId}&name=BobLaptop`, {
-        headers: {
-          origin: baseUrl,
-          'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-token': peerBToken,
+      const peerB = await connectClient(
+        `${wsBase}/?deviceId=${peerBId}&name=BobLaptop`,
+        {
+          headers: {
+            origin: baseUrl,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerBToken,
+          },
         },
-      });
+      );
       sockets.push(peerB.ws);
 
-      const peerC = await connectClient(`${wsBase}/?deviceId=${peerCId}&name=CarolTablet`, {
-        headers: {
-          origin: baseUrl,
-          'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-token': peerCToken,
+      const peerC = await connectClient(
+        `${wsBase}/?deviceId=${peerCId}&name=CarolTablet`,
+        {
+          headers: {
+            origin: baseUrl,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerCToken,
+          },
         },
-      });
+      );
       sockets.push(peerC.ws);
 
       // 1. Room broadcast reaches everyone
       const broadcastId = 'msg_broadcast_1';
-      peerA.ws.send(JSON.stringify({
-        type: 'send_message',
-        payload: { id: broadcastId, text: 'Hello room!', from: 'AlicePhone' },
-      }));
+      peerA.ws.send(
+        JSON.stringify({
+          type: 'send_message',
+          payload: { id: broadcastId, text: 'Hello room!', from: 'AlicePhone' },
+        }),
+      );
 
       await Promise.all([
-        waitForMessage(host.messages, host.ws, (m) => m.type === 'chat_message' && m.payload?.id === broadcastId),
-        waitForMessage(peerA.messages, peerA.ws, (m) => m.type === 'chat_message' && m.payload?.id === broadcastId),
-        waitForMessage(peerB.messages, peerB.ws, (m) => m.type === 'chat_message' && m.payload?.id === broadcastId),
-        waitForMessage(peerC.messages, peerC.ws, (m) => m.type === 'chat_message' && m.payload?.id === broadcastId),
+        waitForMessage(
+          host.messages,
+          host.ws,
+          (m) => m.type === 'chat_message' && m.payload?.id === broadcastId,
+        ),
+        waitForMessage(
+          peerA.messages,
+          peerA.ws,
+          (m) => m.type === 'chat_message' && m.payload?.id === broadcastId,
+        ),
+        waitForMessage(
+          peerB.messages,
+          peerB.ws,
+          (m) => m.type === 'chat_message' && m.payload?.id === broadcastId,
+        ),
+        waitForMessage(
+          peerC.messages,
+          peerC.ws,
+          (m) => m.type === 'chat_message' && m.payload?.id === broadcastId,
+        ),
       ]);
 
       // 2. Private 1:1 DM from Alice to Bob reaches ONLY Alice and Bob (NOT Carol or Host)
       const dmId = 'msg_dm_alice_bob_1';
-      peerA.ws.send(JSON.stringify({
-        type: 'send_message',
-        payload: {
-          id: dmId,
-          text: 'Wi-Fi password is Summit2026!',
-          from: 'AlicePhone',
-          targetId: peerBId,
-          targetName: 'BobLaptop',
-        },
-      }));
+      peerA.ws.send(
+        JSON.stringify({
+          type: 'send_message',
+          payload: {
+            id: dmId,
+            text: 'Wi-Fi password is Summit2026!',
+            from: 'AlicePhone',
+            targetId: peerBId,
+            targetName: 'BobLaptop',
+          },
+        }),
+      );
 
       const [aliceDm, bobDm] = await Promise.all([
-        waitForMessage(peerA.messages, peerA.ws, (m) => m.type === 'chat_message' && m.payload?.id === dmId),
-        waitForMessage(peerB.messages, peerB.ws, (m) => m.type === 'chat_message' && m.payload?.id === dmId),
+        waitForMessage(
+          peerA.messages,
+          peerA.ws,
+          (m) => m.type === 'chat_message' && m.payload?.id === dmId,
+        ),
+        waitForMessage(
+          peerB.messages,
+          peerB.ws,
+          (m) => m.type === 'chat_message' && m.payload?.id === dmId,
+        ),
       ]);
       assert.equal(aliceDm.payload.targetId, peerBId);
       assert.equal(bobDm.payload.targetId, peerBId);
@@ -177,49 +223,59 @@ describe('Peer chat 1:1 direct messages and room broadcast channels', () => {
 
       await delay(150);
       assert.equal(
-        peerC.messages.some((m) => m.type === 'chat_message' && m.payload?.id === dmId),
+        peerC.messages.some(
+          (m) => m.type === 'chat_message' && m.payload?.id === dmId,
+        ),
         false,
-        'Third-party peer Carol must not receive Alice->Bob DM'
+        'Third-party peer Carol must not receive Alice->Bob DM',
       );
       assert.equal(
-        host.messages.some((m) => m.type === 'chat_message' && m.payload?.id === dmId),
+        host.messages.some(
+          (m) => m.type === 'chat_message' && m.payload?.id === dmId,
+        ),
         false,
-        'Third-party host must not receive Alice->Bob DM'
+        'Third-party host must not receive Alice->Bob DM',
       );
 
       // 3. Reconnect as Carol (init hydration) must exclude Alice->Bob DM
-      const peerCReload = await connectClient(`${wsBase}/?deviceId=${peerCId}&name=CarolTablet`, {
-        headers: {
-          origin: baseUrl,
-          'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-token': peerCToken,
+      const peerCReload = await connectClient(
+        `${wsBase}/?deviceId=${peerCId}&name=CarolTablet`,
+        {
+          headers: {
+            origin: baseUrl,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerCToken,
+          },
         },
-      });
+      );
       sockets.push(peerCReload.ws);
       assert.equal(
         peerCReload.init.chatHistory.some((m) => m.id === broadcastId),
         true,
-        'Carol init should contain room broadcast'
+        'Carol init should contain room broadcast',
       );
       assert.equal(
         peerCReload.init.chatHistory.some((m) => m.id === dmId),
         false,
-        'Carol init must NOT contain Alice->Bob private DM'
+        'Carol init must NOT contain Alice->Bob private DM',
       );
 
       // Reconnect as Bob (init hydration) SHOULD include Alice->Bob DM
-      const peerBReload = await connectClient(`${wsBase}/?deviceId=${peerBId}&name=BobLaptop`, {
-        headers: {
-          origin: baseUrl,
-          'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-token': peerBToken,
+      const peerBReload = await connectClient(
+        `${wsBase}/?deviceId=${peerBId}&name=BobLaptop`,
+        {
+          headers: {
+            origin: baseUrl,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerBToken,
+          },
         },
-      });
+      );
       sockets.push(peerBReload.ws);
       assert.equal(
         peerBReload.init.chatHistory.some((m) => m.id === dmId),
         true,
-        'Bob init should contain Alice->Bob private DM'
+        'Bob init should contain Alice->Bob private DM',
       );
 
       // 4. GET /api/chat filters private DMs per requesting clientId
@@ -231,8 +287,14 @@ describe('Peer chat 1:1 direct messages and room broadcast channels', () => {
       });
       assert.equal(carolApiRes.status, 200);
       const carolApiData = await carolApiRes.json();
-      assert.equal(carolApiData.messages.some((m) => m.id === broadcastId), true);
-      assert.equal(carolApiData.messages.some((m) => m.id === dmId), false);
+      assert.equal(
+        carolApiData.messages.some((m) => m.id === broadcastId),
+        true,
+      );
+      assert.equal(
+        carolApiData.messages.some((m) => m.id === dmId),
+        false,
+      );
 
       const aliceApiRes = await fetch(`${baseUrl}/api/chat`, {
         headers: {
@@ -242,38 +304,51 @@ describe('Peer chat 1:1 direct messages and room broadcast channels', () => {
       });
       assert.equal(aliceApiRes.status, 200);
       const aliceApiData = await aliceApiRes.json();
-      assert.equal(aliceApiData.messages.some((m) => m.id === broadcastId), true);
-      assert.equal(aliceApiData.messages.some((m) => m.id === dmId), true);
+      assert.equal(
+        aliceApiData.messages.some((m) => m.id === broadcastId),
+        true,
+      );
+      assert.equal(
+        aliceApiData.messages.some((m) => m.id === dmId),
+        true,
+      );
 
       // 5. Sending to an offline target rejects with warning toast and does NOT broadcast
       const offlineMsgId = 'msg_dm_offline_1';
-      peerA.ws.send(JSON.stringify({
-        type: 'send_message',
-        payload: {
-          id: offlineMsgId,
-          text: 'Secret for offline peer',
-          from: 'AlicePhone',
-          targetId: 'peer-offline-999',
-          targetName: 'GhostDevice',
-        },
-      }));
+      peerA.ws.send(
+        JSON.stringify({
+          type: 'send_message',
+          payload: {
+            id: offlineMsgId,
+            text: 'Secret for offline peer',
+            from: 'AlicePhone',
+            targetId: 'peer-offline-999',
+            targetName: 'GhostDevice',
+          },
+        }),
+      );
 
       const offlineToast = await waitForMessage(
         peerA.messages,
         peerA.ws,
-        (m) => m.type === 'toast' && typeof m.message === 'string' && m.message.includes('offline')
+        (m) =>
+          m.type === 'toast' &&
+          typeof m.message === 'string' &&
+          m.message.includes('offline'),
       );
       assert.equal(offlineToast.toastType, 'error');
       await delay(150);
       assert.equal(
-        peerB.messages.some((m) => m.type === 'chat_message' && m.payload?.id === offlineMsgId),
+        peerB.messages.some(
+          (m) => m.type === 'chat_message' && m.payload?.id === offlineMsgId,
+        ),
         false,
-        'Offline DM must never fall back to room broadcast'
+        'Offline DM must never fall back to room broadcast',
       );
       assert.equal(
         stateStore.getState().chatHistory.some((m) => m.id === offlineMsgId),
         false,
-        'Offline DM must not be persisted'
+        'Offline DM must not be persisted',
       );
 
       // 6. Host POST /api/chat/clear clears room broadcast messages without leaking private DMs
@@ -288,25 +363,35 @@ describe('Peer chat 1:1 direct messages and room broadcast channels', () => {
       await waitForMessage(
         peerC.messages,
         peerC.ws,
-        (m) => m.type === 'chat_cleared' && m.scope === 'broadcast'
+        (m) => m.type === 'chat_cleared' && m.scope === 'broadcast',
       );
 
-      const carolAfterClear = await (await fetch(`${baseUrl}/api/chat`, {
-        headers: {
-          'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-token': peerCToken,
-        },
-      })).json();
+      const carolAfterClear = await (
+        await fetch(`${baseUrl}/api/chat`, {
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerCToken,
+          },
+        })
+      ).json();
       assert.equal(carolAfterClear.messages.length, 0);
 
-      const aliceAfterClear = await (await fetch(`${baseUrl}/api/chat`, {
-        headers: {
-          'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-token': peerAToken,
-        },
-      })).json();
-      assert.equal(aliceAfterClear.messages.some((m) => m.id === broadcastId), false);
-      assert.equal(aliceAfterClear.messages.some((m) => m.id === dmId), true);
+      const aliceAfterClear = await (
+        await fetch(`${baseUrl}/api/chat`, {
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerAToken,
+          },
+        })
+      ).json();
+      assert.equal(
+        aliceAfterClear.messages.some((m) => m.id === broadcastId),
+        false,
+      );
+      assert.equal(
+        aliceAfterClear.messages.some((m) => m.id === dmId),
+        true,
+      );
     } finally {
       await Promise.all(sockets.map(closeSocket));
       state.officeSecurity.enabled = prevEnabled;

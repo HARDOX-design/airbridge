@@ -1,0 +1,8 @@
+frontend/
+extension/assets/
+frontend/dist/
+server/public/
+dist/
+node_modules/
+package-lock.json
+server/package-lock.json

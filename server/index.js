@@ -1,6 +1,8 @@
 const os = require('os');
 if (!process.env.UV_THREADPOOL_SIZE) {
-  process.env.UV_THREADPOOL_SIZE = String(Math.min(16, Math.max(8, os.cpus().length)));
+  process.env.UV_THREADPOOL_SIZE = String(
+    Math.min(16, Math.max(8, os.cpus().length)),
+  );
 }
 const express = require('express');
 const http = require('http');
@@ -15,7 +17,7 @@ const multer = require('multer');
 let compression = null;
 try {
   compression = require('compression');
-} catch (e) {}
+} catch {}
 const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore } = require('./lib/stateStore');
@@ -28,9 +30,18 @@ const {
   createUploadPreflightManager,
   verifyUploadPreflightRequest,
 } = require('./lib/uploadPreflight');
-const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./lib/collisionPolicy');
+const {
+  normalizeCollisionPolicy,
+  findAvailableSuffixedNameAsync,
+} = require('./lib/collisionPolicy');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
-const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
+const {
+  resolveUploadTarget,
+  isSafeVaultPathAsync,
+  canonicalizeVaultPathAsync,
+  getCachedUploadPaths,
+  hasHiddenPathSegment,
+} = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   readOsClipboard,
@@ -86,7 +97,10 @@ const {
 const { createInfoRouter } = require('./routes/info');
 const { createNetworkSettingsRouter } = require('./routes/networkSettings');
 const { createOfficeRouter } = require('./routes/office');
-const { createChatRouter, filterChatHistoryForClient } = require('./routes/chat');
+const {
+  createChatRouter,
+  filterChatHistoryForClient,
+} = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
 const { createHostStageRouter } = require('./routes/hostStage');
@@ -121,7 +135,10 @@ const clipboardImageStore = createClipboardImageStore({
 });
 
 // Resolve startup ports & HTTPS state (env vars override persisted networkSettings)
-const startupNetworkConfig = resolveStartupNetworkConfig(process.env, stateStore.getState().networkSettings);
+const startupNetworkConfig = resolveStartupNetworkConfig(
+  process.env,
+  stateStore.getState().networkSettings,
+);
 const PORT = startupNetworkConfig.httpPort;
 const HTTPS_ENABLED = startupNetworkConfig.httpsEnabled;
 const REQUESTED_HTTPS_PORT = startupNetworkConfig.httpsPort;
@@ -136,8 +153,8 @@ function getActiveOriginPorts(req, socket) {
   const localPort = sock && sock.localPort ? sock.localPort : null;
   const isEncrypted = Boolean(sock && sock.encrypted);
   return {
-    httpPort: (!isEncrypted && localPort) ? localPort : activeHttpPort,
-    httpsPort: (isEncrypted && localPort) ? localPort : activeHttpsPort,
+    httpPort: !isEncrypted && localPort ? localPort : activeHttpPort,
+    httpsPort: isEncrypted && localPort ? localPort : activeHttpsPort,
   };
 }
 
@@ -152,24 +169,28 @@ const uploadPreflightManager = createUploadPreflightManager();
 setDeviceIdentitySecret(stateStore.getDeviceIdentitySecret());
 bindDeviceRegistryStateStore(stateStore);
 
-setInterval(() => {
-  if (typeof stateStore.pruneExpiredTargetedFiles === 'function') {
-    const pruned = stateStore.pruneExpiredTargetedFiles();
-    if (pruned > 0) {
-      stateStore.save();
+setInterval(
+  () => {
+    if (typeof stateStore.pruneExpiredTargetedFiles === 'function') {
+      const pruned = stateStore.pruneExpiredTargetedFiles();
+      if (pruned > 0) {
+        stateStore.save();
+      }
     }
-  }
-}, 5 * 60 * 1000).unref?.();
+  },
+  5 * 60 * 1000,
+).unref?.();
 
 // Start startup + periodic 15-min chunk reaper (cleans abandoned chunks older than 2 hours)
 startChunkReaper(CHUNKS_TEMP_DIR);
 
 function getSanitizedHostname() {
   const raw = os.hostname() || 'AirBridge-Host';
-  return raw.replace(/^[a-zA-Z0-9]+['’s_-]+MacBook/i, 'MacBook')
-            .replace(/^[a-zA-Z0-9]+['’s_-]+PC/i, 'Windows-PC')
-            .replace(/^[a-zA-Z0-9]+['’s_-]+Laptop/i, 'Laptop')
-            .replace(/Ishants?[-_]?/gi, '');
+  return raw
+    .replace(/^[a-zA-Z0-9]+['’s_-]+MacBook/i, 'MacBook')
+    .replace(/^[a-zA-Z0-9]+['’s_-]+PC/i, 'Windows-PC')
+    .replace(/^[a-zA-Z0-9]+['’s_-]+Laptop/i, 'Laptop')
+    .replace(/Ishants?[-_]?/gi, '');
 }
 
 function getSanitizedDownloadsDir() {
@@ -181,7 +202,7 @@ function getNetworkIps() {
   return evaluateNetworkInterfaces(
     os.networkInterfaces(),
     stateStore.getState().networkSettings,
-    { demoIp: process.env.AIRBRIDGE_DEMO_IP }
+    { demoIp: process.env.AIRBRIDGE_DEMO_IP },
   );
 }
 
@@ -204,7 +225,11 @@ function playHostAlertSound() {
   if (isMac) {
     execFile('afplay', ['/System/Library/Sounds/Glass.aiff'], () => {});
   } else if (isWindows) {
-    execFile('powershell', ['-NoProfile', '-Command', '[System.Console]::Beep(880, 250)'], () => {});
+    execFile(
+      'powershell',
+      ['-NoProfile', '-Command', '[System.Console]::Beep(880, 250)'],
+      () => {},
+    );
   }
 }
 
@@ -223,15 +248,22 @@ app.use(applySecurityHeaders);
 
 // Performance: Selective compression skipping binary transfer, files, and SSE endpoints
 if (compression) {
-  app.use(compression({
-    filter: (req, res) => {
-      const url = req.originalUrl || req.url || '';
-      if (url.includes('/api/files') || url.includes('/api/download') || url.includes('/api/upload') || url.includes('/events')) {
-        return false;
-      }
-      return compression.filter(req, res);
-    }
-  }));
+  app.use(
+    compression({
+      filter: (req, res) => {
+        const url = req.originalUrl || req.url || '';
+        if (
+          url.includes('/api/files') ||
+          url.includes('/api/download') ||
+          url.includes('/api/upload') ||
+          url.includes('/events')
+        ) {
+          return false;
+        }
+        return compression.filter(req, res);
+      },
+    }),
+  );
 }
 
 // Strict no-store cache headers on API endpoints so PINs, tokens, and clipboard items are never disk-cached
@@ -291,13 +323,21 @@ const storage = multer.diskStorage({
       const policy = preflight.policy;
 
       const normalizedRaw = rawRel
-        ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
+        ? path.posix
+            .normalize(String(rawRel).replace(/\\/g, '/'))
+            .replace(/^(\.\.\/)+/, '')
+            .replace(/^\/+/, '')
         : '';
       const target = resolveUploadTarget(uploadsRoot, rawRel);
       file._cleanRelPath = target.cleanRel;
 
-      if (hasHiddenPathSegment(normalizedRaw) || hasHiddenPathSegment(target.cleanRel)) {
-        const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
+      if (
+        hasHiddenPathSegment(normalizedRaw) ||
+        hasHiddenPathSegment(target.cleanRel)
+      ) {
+        const err = new Error(
+          'Access denied: hidden dot-prefixed paths are not allowed',
+        );
         err.status = 403;
         return cb(err);
       }
@@ -368,10 +408,14 @@ const storage = multer.diskStorage({
 
       const target = resolveUploadTarget(
         uploadsRoot,
-        entry?.cleanRel || file._cleanRelPath || file.originalname || 'file'
+        entry?.cleanRel || file._cleanRelPath || file.originalname || 'file',
       );
       const targetDir = target.targetDir;
-      const policy = entry?.policy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+      const policy =
+        entry?.policy ||
+        normalizeCollisionPolicy(
+          stateStore.getState()?.roomSettings?.collisionPolicy,
+        );
 
       let finalName = target.fileName;
       const destPath = path.resolve(targetDir, finalName);
@@ -392,23 +436,41 @@ const storage = multer.diskStorage({
       }
 
       if (destExists && (target.isNested || policy === 'overwrite')) {
-        const canonical = await canonicalizeVaultPathAsync(uploadsRoot, destPath);
+        const canonical = await canonicalizeVaultPathAsync(
+          uploadsRoot,
+          destPath,
+        );
         if (!canonical.ok) {
-          const err = new Error('Access denied: symbolic links are not allowed');
+          const err = new Error(
+            'Access denied: symbolic links are not allowed',
+          );
           err.status = 403;
           return cb(err);
         }
-        const relFromUploads = canonical.relFromUploads || path.relative(uploadsRoot, destPath).replace(/\\/g, '/');
-        const access = isClientPermittedForFile(req, stateStore, relFromUploads);
+        const relFromUploads =
+          canonical.relFromUploads ||
+          path.relative(uploadsRoot, destPath).replace(/\\/g, '/');
+        const access = isClientPermittedForFile(
+          req,
+          stateStore,
+          relFromUploads,
+        );
         if (!access.permitted) {
-          const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
+          const err = new Error(
+            access.reason ||
+              "Forbidden: cannot overwrite another recipient's targeted file",
+          );
           err.status = 403;
           return cb(err);
         }
       }
 
       if (policy === 'auto_suffix') {
-        const available = await findAvailableSuffixedNameAsync(uploadsRoot, targetDir, finalName);
+        const available = await findAvailableSuffixedNameAsync(
+          uploadsRoot,
+          targetDir,
+          finalName,
+        );
         finalName = available.fileName;
         if (entry) {
           entry.suffixed = available.suffixed;
@@ -542,12 +604,15 @@ const upload = multer({
 });
 
 // Create HTTP server with high-throughput socket buffers and disabled timeouts for LAN transfers
-const server = http.createServer({
-  highWaterMark: 2 * 1024 * 1024,
-  noDelay: true,
-  keepAlive: true,
-  keepAliveInitialDelay: 60000,
-}, app);
+const server = http.createServer(
+  {
+    highWaterMark: 2 * 1024 * 1024,
+    noDelay: true,
+    keepAlive: true,
+    keepAliveInitialDelay: 60000,
+  },
+  app,
+);
 server.requestTimeout = 0;
 server.headersTimeout = 0;
 server.keepAliveTimeout = 300000;
@@ -556,11 +621,14 @@ server.timeout = 0;
 
 // WebSocket Server (noServer: true so upgrade requests can be authenticated strictly; 512KB frame cap)
 const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
-const allowSocketMessage = createSocketRateLimiter({ maxMessages: 60, windowMs: 10000 });
+const allowSocketMessage = createSocketRateLimiter({
+  maxMessages: 60,
+  windowMs: 10000,
+});
 wss.on('headers', (headers, req) => {
   if (req && req._issuedDeviceToken) {
     headers.push(
-      `Set-Cookie: ${DEVICE_TOKEN_COOKIE}=${encodeURIComponent(req._issuedDeviceToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`
+      `Set-Cookie: ${DEVICE_TOKEN_COOKIE}=${encodeURIComponent(req._issuedDeviceToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`,
     );
   }
 });
@@ -584,10 +652,18 @@ function broadcast(message, excludeWs = null) {
   if (message.type === 'device_approval_resolved') {
     for (const [clientWs, info] of connectedClients.entries()) {
       if (info && info.id === message.deviceId) {
-        clientWs.isAuthenticated = Boolean(message.approved && isCurrentSession(clientWs.session) && isSessionApproved(clientWs.session, state));
+        clientWs.isAuthenticated = Boolean(
+          message.approved &&
+          isCurrentSession(clientWs.session) &&
+          isSessionApproved(clientWs.session, state),
+        );
         if (message.approved && !clientWs.isAuthenticated) continue;
         if (clientWs.isAuthenticated && !clientWs.deviceIpRegistered) {
-          const registered = registerActiveDeviceIp(info.id, clientWs.remoteIp || info.ip, { allowHostOverride: clientWs.isHost });
+          const registered = registerActiveDeviceIp(
+            info.id,
+            clientWs.remoteIp || info.ip,
+            { allowHostOverride: clientWs.isHost },
+          );
           if (!registered) {
             clientWs.isAuthenticated = false;
             continue;
@@ -596,8 +672,13 @@ function broadcast(message, excludeWs = null) {
         }
         if (clientWs.readyState === WebSocket.OPEN) {
           clientWs.send(JSON.stringify(message));
-          if (clientWs.isAuthenticated && typeof clientWs.sendClientInit === 'function') {
-            try { clientWs.sendClientInit(); } catch (_) {}
+          if (
+            clientWs.isAuthenticated &&
+            typeof clientWs.sendClientInit === 'function'
+          ) {
+            try {
+              clientWs.sendClientInit();
+            } catch {}
           }
         }
       }
@@ -619,16 +700,20 @@ function broadcast(message, excludeWs = null) {
   }
 
   if (message.type === 'office_security_updated') {
-    const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
+    const approvedList = Array.isArray(state.approvedDevices)
+      ? state.approvedDevices
+      : [];
     const requireApproval = Boolean(state.officeSecurity?.requireApproval);
 
     for (const clientWs of wss.clients) {
-      if (clientWs === excludeWs || clientWs.readyState !== WebSocket.OPEN) continue;
+      if (clientWs === excludeWs || clientWs.readyState !== WebSocket.OPEN)
+        continue;
       const info = connectedClients.get(clientWs);
 
       if (isSecEnabled && !clientWs.isHost) {
         if (message.reauthenticate) clientWs.hasPinAuth = false;
-        const stillApproved = !requireApproval || (info && approvedList.includes(info.id));
+        const stillApproved =
+          !requireApproval || (info && approvedList.includes(info.id));
         if (!clientWs.hasPinAuth || !stillApproved) {
           clientWs.isAuthenticated = false;
         }
@@ -640,20 +725,24 @@ function broadcast(message, excludeWs = null) {
         clientWs.send(JSON.stringify(message));
       } else {
         // Never leak the plaintext Room PIN to unauthenticated or pending clients
-        clientWs.send(JSON.stringify({
-          type: 'office_security_updated',
-          officeSecurity: {
-            enabled: Boolean(message.officeSecurity?.enabled),
-            requireApproval: Boolean(message.officeSecurity?.requireApproval),
-          },
-        }));
+        clientWs.send(
+          JSON.stringify({
+            type: 'office_security_updated',
+            officeSecurity: {
+              enabled: Boolean(message.officeSecurity?.enabled),
+              requireApproval: Boolean(message.officeSecurity?.requireApproval),
+            },
+          }),
+        );
         if (isSecEnabled) {
-          clientWs.send(JSON.stringify({
-            type: 'auth_required',
-            officeSecurity: true,
-            requiresApproval: Boolean(state.officeSecurity?.requireApproval),
-            clientId: info?.id,
-          }));
+          clientWs.send(
+            JSON.stringify({
+              type: 'auth_required',
+              officeSecurity: true,
+              requiresApproval: Boolean(state.officeSecurity?.requireApproval),
+              clientId: info?.id,
+            }),
+          );
         }
       }
     }
@@ -667,7 +756,11 @@ function broadcast(message, excludeWs = null) {
   ) {
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
-      if (clientWs !== excludeWs && clientWs.readyState === WebSocket.OPEN && clientWs.isHost) {
+      if (
+        clientWs !== excludeWs &&
+        clientWs.readyState === WebSocket.OPEN &&
+        clientWs.isHost
+      ) {
         clientWs.send(data);
       }
     }
@@ -721,10 +814,18 @@ function flushUploadBatches(batches, deps = {}) {
   const isUntargetedFastPath =
     !hasGetTargetedFile ||
     (store.targetedFiles instanceof Map && store.targetedFiles.size === 0);
-  const now = isUntargetedFastPath ? 0 : (typeof deps.now === 'number' ? deps.now : Date.now());
+  const now = isUntargetedFastPath
+    ? 0
+    : typeof deps.now === 'number'
+      ? deps.now
+      : Date.now();
 
   for (const batchEntry of batches) {
-    if (!batchEntry || !Array.isArray(batchEntry.files) || batchEntry.files.length === 0) {
+    if (
+      !batchEntry ||
+      !Array.isArray(batchEntry.files) ||
+      batchEntry.files.length === 0
+    ) {
       continue;
     }
 
@@ -737,16 +838,24 @@ function flushUploadBatches(batches, deps = {}) {
         const isSelfUpload = Boolean(
           batchEntry.senderDeviceId &&
           info?.id &&
-          info.id === batchEntry.senderDeviceId
+          info.id === batchEntry.senderDeviceId,
         );
         if (isSelfUpload) {
           if (selfFrame === null) {
-            selfFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, true);
+            selfFrame = serializeUploadBroadcastFrame(
+              batchEntry,
+              batchEntry.files,
+              true,
+            );
           }
           clientWs.send(selfFrame);
         } else {
           if (sharedFrame === null) {
-            sharedFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, false);
+            sharedFrame = serializeUploadBroadcastFrame(
+              batchEntry,
+              batchEntry.files,
+              false,
+            );
           }
           clientWs.send(sharedFrame);
         }
@@ -759,9 +868,12 @@ function flushUploadBatches(batches, deps = {}) {
     const targetedRecipientIds = new Set();
 
     for (const file of batchEntry.files) {
-      const fileKey = (file && typeof file.relativePath === 'string' && file.relativePath.length > 0)
-        ? file.relativePath
-        : file?.name;
+      const fileKey =
+        file &&
+        typeof file.relativePath === 'string' &&
+        file.relativePath.length > 0
+          ? file.relativePath
+          : file?.name;
       const targetInfo = fileKey ? store.getTargetedFile(fileKey) : null;
 
       if (!targetInfo) {
@@ -771,9 +883,16 @@ function flushUploadBatches(batches, deps = {}) {
       }
 
       if (targetInfo.expiresAt && now > targetInfo.expiresAt) continue;
-      if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) continue;
+      if (
+        targetInfo.maxDownloads &&
+        targetInfo.downloadCount >= targetInfo.maxDownloads
+      )
+        continue;
 
-      if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+      if (
+        Array.isArray(targetInfo.recipientIds) &&
+        targetInfo.recipientIds.length > 0
+      ) {
         const recipientSet = new Set(targetInfo.recipientIds);
         for (const recipientId of recipientSet) {
           targetedRecipientIds.add(recipientId);
@@ -786,7 +905,8 @@ function flushUploadBatches(batches, deps = {}) {
     }
 
     const allFilesGloballyVisible =
-      untargetedFiles.length === batchEntry.files.length && targetedRecipientIds.size === 0;
+      untargetedFiles.length === batchEntry.files.length &&
+      targetedRecipientIds.size === 0;
 
     let hostFrame = null;
     let hostSelfFrame = null;
@@ -798,18 +918,26 @@ function flushUploadBatches(batches, deps = {}) {
       const isSelfUpload = Boolean(
         batchEntry.senderDeviceId &&
         info?.id &&
-        info.id === batchEntry.senderDeviceId
+        info.id === batchEntry.senderDeviceId,
       );
 
       if (clientWs.isHost || allFilesGloballyVisible) {
         if (isSelfUpload) {
           if (hostSelfFrame === null) {
-            hostSelfFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, true);
+            hostSelfFrame = serializeUploadBroadcastFrame(
+              batchEntry,
+              batchEntry.files,
+              true,
+            );
           }
           clientWs.send(hostSelfFrame);
         } else {
           if (hostFrame === null) {
-            hostFrame = serializeUploadBroadcastFrame(batchEntry, batchEntry.files, false);
+            hostFrame = serializeUploadBroadcastFrame(
+              batchEntry,
+              batchEntry.files,
+              false,
+            );
           }
           clientWs.send(hostFrame);
         }
@@ -825,7 +953,13 @@ function flushUploadBatches(batches, deps = {}) {
           }
         }
         if (visibleFiles.length > 0) {
-          clientWs.send(serializeUploadBroadcastFrame(batchEntry, visibleFiles, isSelfUpload));
+          clientWs.send(
+            serializeUploadBroadcastFrame(
+              batchEntry,
+              visibleFiles,
+              isSelfUpload,
+            ),
+          );
         }
         continue;
       }
@@ -833,12 +967,20 @@ function flushUploadBatches(batches, deps = {}) {
       if (untargetedFiles.length > 0) {
         if (isSelfUpload) {
           if (untargetedSelfFrame === null) {
-            untargetedSelfFrame = serializeUploadBroadcastFrame(batchEntry, untargetedFiles, true);
+            untargetedSelfFrame = serializeUploadBroadcastFrame(
+              batchEntry,
+              untargetedFiles,
+              true,
+            );
           }
           clientWs.send(untargetedSelfFrame);
         } else {
           if (untargetedFrame === null) {
-            untargetedFrame = serializeUploadBroadcastFrame(batchEntry, untargetedFiles, false);
+            untargetedFrame = serializeUploadBroadcastFrame(
+              batchEntry,
+              untargetedFiles,
+              false,
+            );
           }
           clientWs.send(untargetedFrame);
         }
@@ -856,12 +998,14 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
     return safeFile;
   });
 
-  const normalizedDeviceId = (typeof senderDeviceId === 'string' && senderDeviceId.trim().length > 0)
-    ? senderDeviceId.trim()
-    : null;
-  const senderLabel = (typeof sender === 'string' && sender.trim().length > 0)
-    ? sender.trim()
-    : 'Unknown Device';
+  const normalizedDeviceId =
+    typeof senderDeviceId === 'string' && senderDeviceId.trim().length > 0
+      ? senderDeviceId.trim()
+      : null;
+  const senderLabel =
+    typeof sender === 'string' && sender.trim().length > 0
+      ? sender.trim()
+      : 'Unknown Device';
   const groupKey = normalizedDeviceId
     ? `id:${normalizedDeviceId}`
     : `name:${senderLabel.toLowerCase()}`;
@@ -956,10 +1100,16 @@ function kickDeviceById(deviceId) {
       connectedClients.delete(clientWs);
       try {
         if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(JSON.stringify({ type: 'device_kicked', deviceId, message: 'Removed from room by host' }));
+          clientWs.send(
+            JSON.stringify({
+              type: 'device_kicked',
+              deviceId,
+              message: 'Removed from room by host',
+            }),
+          );
         }
         clientWs.close(4004, 'Removed by host');
-      } catch (_) {}
+      } catch {}
     }
   }
   broadcastDevicesList();
@@ -977,7 +1127,9 @@ function handleUpgradeRequest(req, socket, head) {
 
   // Connection exhaustion guard
   if (wss.clients.size >= MAX_WS_CLIENTS) {
-    socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    socket.write(
+      'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n',
+    );
     socket.destroy();
     return;
   }
@@ -1003,13 +1155,16 @@ function handleUpgradeRequest(req, socket, head) {
   if (state.officeSecurity?.enabled && !authInfo.isHost) {
     const lockout = getPinLockoutInfo(authInfo.remoteIp, 'office');
     if (lockout.locked) {
-      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      socket.write(
+        'HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n',
+      );
       socket.destroy();
       return;
     }
   }
 
-  let hasPinAuth = authInfo.isHost || !state.officeSecurity?.enabled || authInfo.hasCookieAuth;
+  let hasPinAuth =
+    authInfo.isHost || !state.officeSecurity?.enabled || authInfo.hasCookieAuth;
   if (state.officeSecurity?.enabled && !hasPinAuth) {
     if (authInfo.hasValidQueryPin) {
       resetPinAttempts(authInfo.remoteIp, 'office');
@@ -1032,14 +1187,21 @@ function handleUpgradeRequest(req, socket, head) {
   }
 
   if (!authInfo.isHost) {
-    const regRate = checkAndRecordDeviceRegistrationRate(authInfo.remoteIp, authInfo.verifiedDeviceId);
+    const regRate = checkAndRecordDeviceRegistrationRate(
+      authInfo.remoteIp,
+      authInfo.verifiedDeviceId,
+    );
     if (!regRate.allowed) {
       recordSecurityEvent('ws_device_reg_rate_limited', {
         ip: authInfo.remoteIp,
         detail: `Rate-limited new WebSocket deviceId registrations from ${authInfo.remoteIp}`,
       });
-      const retryAfter = Number.isInteger(regRate.retryAfterSeconds) ? regRate.retryAfterSeconds : 60;
-      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${retryAfter}\r\nConnection: close\r\n\r\n`);
+      const retryAfter = Number.isInteger(regRate.retryAfterSeconds)
+        ? regRate.retryAfterSeconds
+        : 60;
+      socket.write(
+        `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${retryAfter}\r\nConnection: close\r\n\r\n`,
+      );
       socket.destroy();
       return;
     }
@@ -1067,14 +1229,15 @@ server.on('upgrade', handleUpgradeRequest);
 // WebSocket connection handling
 wss.on('connection', (ws, req, wsAuthContext) => {
   const state = stateStore.getState();
-  const authInfo = (wsAuthContext && typeof wsAuthContext === 'object')
-    ? wsAuthContext
-    : resolveWsRequestAuth(req, state, {
-        isHostRequest,
-        verifySessionToken,
-        verifyPinTimingSafe,
-        isDeviceIdBoundToOtherIp,
-      });
+  const authInfo =
+    wsAuthContext && typeof wsAuthContext === 'object'
+      ? wsAuthContext
+      : resolveWsRequestAuth(req, state, {
+          isHostRequest,
+          verifySessionToken,
+          verifyPinTimingSafe,
+          isDeviceIdBoundToOtherIp,
+        });
 
   ws.isAlive = true;
   ws.on('pong', () => {
@@ -1093,9 +1256,13 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     verifiedDeviceId,
     issuedDeviceId,
   } = authInfo;
-  const hasPinAuth = typeof authInfo.hasPinAuth === 'boolean'
-    ? authInfo.hasPinAuth
-    : (isHostClient || !state.officeSecurity?.enabled || hasCookieAuth || hasValidQueryPin);
+  const hasPinAuth =
+    typeof authInfo.hasPinAuth === 'boolean'
+      ? authInfo.hasPinAuth
+      : isHostClient ||
+        !state.officeSecurity?.enabled ||
+        hasCookieAuth ||
+        hasValidQueryPin;
 
   const userAgent = req.headers['user-agent'] || '';
   const isAndroid = /android/i.test(userAgent);
@@ -1115,23 +1282,26 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   if (isWindowsClient) defaultClientName = 'Windows PC';
   else if (isMacClient) defaultClientName = 'MacBook';
   else if (isAndroid) defaultClientName = 'Android Device';
-  else if (isIos) defaultClientName = /ipad/i.test(userAgent) ? 'iPad' : 'iPhone';
+  else if (isIos)
+    defaultClientName = /ipad/i.test(userAgent) ? 'iPad' : 'iPhone';
   else if (isLinuxClient) defaultClientName = 'Linux PC';
 
   const clientId = isHostClient
-    ? (verifiedDeviceId || cleanQueryId || generateDeviceId())
-    : (verifiedDeviceId || issuedDeviceId || generateDeviceId());
+    ? verifiedDeviceId || cleanQueryId || generateDeviceId()
+    : verifiedDeviceId || issuedDeviceId || generateDeviceId();
   const clientName = queryName || defaultClientName;
   ws.remoteIp = ip;
   ws.session = wsSession;
 
   if (isDeviceBoundToOtherIp) {
     try {
-      ws.send(JSON.stringify({
-        type: 'device_id_conflict',
-        error: 'Device ID is bound to another IP address',
-      }));
-    } catch (_) {}
+      ws.send(
+        JSON.stringify({
+          type: 'device_id_conflict',
+          error: 'Device ID is bound to another IP address',
+        }),
+      );
+    } catch {}
     ws.close(4008, 'Device ID conflict');
     return;
   }
@@ -1140,13 +1310,15 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   const capacityCheck = isRoomFullForDevice(clientId, isHostClient);
   if (capacityCheck.full) {
     try {
-      ws.send(JSON.stringify({
-        type: 'room_full',
-        maxParticipants: capacityCheck.maxParticipants,
-        currentCount: capacityCheck.currentCount,
-        message: `Room is full (${capacityCheck.currentCount}/${capacityCheck.maxParticipants} people joined)`,
-      }));
-    } catch (_) {}
+      ws.send(
+        JSON.stringify({
+          type: 'room_full',
+          maxParticipants: capacityCheck.maxParticipants,
+          currentCount: capacityCheck.currentCount,
+          message: `Room is full (${capacityCheck.currentCount}/${capacityCheck.maxParticipants} people joined)`,
+        }),
+      );
+    } catch {}
     ws.close(4003, 'Room is full');
     return;
   }
@@ -1154,9 +1326,20 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   let isAuthenticated = hasPinAuth;
 
   // If host requires explicit device approval:
-  if (state.officeSecurity?.enabled && isAuthenticated && !isHostClient && state.officeSecurity?.requireApproval) {
-    const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
-    if (!approvedList.includes(clientId) || ws.session?.deviceId !== clientId || !isSessionApproved(ws.session, state)) {
+  if (
+    state.officeSecurity?.enabled &&
+    isAuthenticated &&
+    !isHostClient &&
+    state.officeSecurity?.requireApproval
+  ) {
+    const approvedList = Array.isArray(state.approvedDevices)
+      ? state.approvedDevices
+      : [];
+    if (
+      !approvedList.includes(clientId) ||
+      ws.session?.deviceId !== clientId ||
+      !isSessionApproved(ws.session, state)
+    ) {
       isAuthenticated = false;
       // The PIN verification endpoint creates the pending signed session.
     }
@@ -1166,14 +1349,18 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   ws.isHost = isHostClient;
 
   if (isAuthenticated) {
-    const registered = registerActiveDeviceIp(clientId, ip, { allowHostOverride: isHostClient });
+    const registered = registerActiveDeviceIp(clientId, ip, {
+      allowHostOverride: isHostClient,
+    });
     if (!registered) {
       try {
-        ws.send(JSON.stringify({
-          type: 'device_id_conflict',
-          error: 'Device ID is bound to another IP address',
-        }));
-      } catch (_) {}
+        ws.send(
+          JSON.stringify({
+            type: 'device_id_conflict',
+            error: 'Device ID is bound to another IP address',
+          }),
+        );
+      } catch {}
       ws.close(4008, 'Device ID conflict');
       return;
     }
@@ -1193,35 +1380,40 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
   function sendClientInit(targetWs) {
     const s = stateStore.getState();
-    targetWs.send(JSON.stringify({
-      type: 'init',
-      clientId,
-      deviceInfo: initialDeviceInfo,
-      devices: getUniqueDevices(),
-      chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(-200),
-      clipboardHistory: s.clipboardHistory.slice(-50),
-      serverInfo: {
-        downloadsDir: getSanitizedDownloadsDir(),
-        hostname: getSanitizedHostname(),
-        platform: process.platform,
-        isWindows,
-        isMac,
-        isLinux,
-      },
-      isHost: ws.isHost,
-      hostToken: ws.isHost ? BOOT_HOST_SECRET : undefined,
-      roomSettings: s.roomSettings || {
-        roomName: 'AirBridge Room',
-        maxParticipants: 0,
-        allowUploads: true,
-        allowChat: true,
-        allowClipboard: true,
-      },
-      officeSecurity: {
-        enabled: Boolean(s.officeSecurity?.enabled),
-        pin: (ws.isHost || ws.isAuthenticated) ? s.officeSecurity?.pin : undefined,
-      },
-    }));
+    targetWs.send(
+      JSON.stringify({
+        type: 'init',
+        clientId,
+        deviceInfo: initialDeviceInfo,
+        devices: getUniqueDevices(),
+        chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(
+          -200,
+        ),
+        clipboardHistory: s.clipboardHistory.slice(-50),
+        serverInfo: {
+          downloadsDir: getSanitizedDownloadsDir(),
+          hostname: getSanitizedHostname(),
+          platform: process.platform,
+          isWindows,
+          isMac,
+          isLinux,
+        },
+        isHost: ws.isHost,
+        hostToken: ws.isHost ? BOOT_HOST_SECRET : undefined,
+        roomSettings: s.roomSettings || {
+          roomName: 'AirBridge Room',
+          maxParticipants: 0,
+          allowUploads: true,
+          allowChat: true,
+          allowClipboard: true,
+        },
+        officeSecurity: {
+          enabled: Boolean(s.officeSecurity?.enabled),
+          pin:
+            ws.isHost || ws.isAuthenticated ? s.officeSecurity?.pin : undefined,
+        },
+      }),
+    );
   }
 
   ws.sendClientInit = () => sendClientInit(ws);
@@ -1230,12 +1422,14 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     sendClientInit(ws);
     broadcastDevicesList();
   } else {
-    ws.send(JSON.stringify({
-      type: 'auth_required',
-      officeSecurity: true,
-      requiresApproval: Boolean(state.officeSecurity?.requireApproval),
-      clientId,
-    }));
+    ws.send(
+      JSON.stringify({
+        type: 'auth_required',
+        officeSecurity: true,
+        requiresApproval: Boolean(state.officeSecurity?.requireApproval),
+        clientId,
+      }),
+    );
   }
 
   ws.on('message', async (raw, isBinary) => {
@@ -1249,63 +1443,102 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         if (!ws.isHost) {
           const lockout = getPinLockoutInfo(ip, 'office');
           if (lockout.locked) {
-            ws.send(JSON.stringify({
-              type: 'auth_failed',
-              locked: true,
-              error: `Too many PIN attempts. Please wait ${lockout.waitSeconds}s.`,
-            }));
+            ws.send(
+              JSON.stringify({
+                type: 'auth_failed',
+                locked: true,
+                error: `Too many PIN attempts. Please wait ${lockout.waitSeconds}s.`,
+              }),
+            );
             return;
           }
         }
 
         const clientPin = (msg.pin || '').toString().trim();
-        const msgDeviceId = ws.isHost ? (msg.deviceId || cleanQueryId || clientId) : clientId;
-        const msgTokenSession = typeof msg.token === 'string' ? verifySessionToken(msg.token.trim()) : null;
+        const msgDeviceId = ws.isHost
+          ? msg.deviceId || cleanQueryId || clientId
+          : clientId;
+        const msgTokenSession =
+          typeof msg.token === 'string'
+            ? verifySessionToken(msg.token.trim())
+            : null;
         const activeSession =
-          (ws.session && ws.session.sub === 'office_user' && isCurrentSession(ws.session))
+          ws.session &&
+          ws.session.sub === 'office_user' &&
+          isCurrentSession(ws.session)
             ? ws.session
-            : (msgTokenSession && msgTokenSession.sub === 'office_user' && isCurrentSession(msgTokenSession))
+            : msgTokenSession &&
+                msgTokenSession.sub === 'office_user' &&
+                isCurrentSession(msgTokenSession)
               ? msgTokenSession
               : null;
         const hasValidSessionToken = Boolean(
-          activeSession && (!activeSession.deviceId || !msgDeviceId || activeSession.deviceId === msgDeviceId)
+          activeSession &&
+          (!activeSession.deviceId ||
+            !msgDeviceId ||
+            activeSession.deviceId === msgDeviceId),
         );
         if (activeSession && !ws.session) {
           ws.session = activeSession;
         }
-        if (!s.officeSecurity?.enabled || ws.isHost || hasValidSessionToken || verifyPinTimingSafe(clientPin, s.officeSecurity?.pin)) {
+        if (
+          !s.officeSecurity?.enabled ||
+          ws.isHost ||
+          hasValidSessionToken ||
+          verifyPinTimingSafe(clientPin, s.officeSecurity?.pin)
+        ) {
           if (!ws.isHost) resetPinAttempts(ip, 'office');
           ws.hasPinAuth = true;
 
-          if (s.officeSecurity?.enabled && s.officeSecurity?.requireApproval && !ws.isHost) {
-            const approvedList = Array.isArray(s.approvedDevices) ? s.approvedDevices : [];
-            if (msgDeviceId !== clientId || !approvedList.includes(clientId) || ws.session?.deviceId !== clientId || !isCurrentSession(ws.session) || !isSessionApproved(ws.session, s)) {
+          if (
+            s.officeSecurity?.enabled &&
+            s.officeSecurity?.requireApproval &&
+            !ws.isHost
+          ) {
+            const approvedList = Array.isArray(s.approvedDevices)
+              ? s.approvedDevices
+              : [];
+            if (
+              msgDeviceId !== clientId ||
+              !approvedList.includes(clientId) ||
+              ws.session?.deviceId !== clientId ||
+              !isCurrentSession(ws.session) ||
+              !isSessionApproved(ws.session, s)
+            ) {
               ws.isAuthenticated = false;
-              ws.send(JSON.stringify({
-                type: 'pending_approval',
-                deviceId: msgDeviceId,
-                message: 'Waiting for host approval',
-              }));
+              ws.send(
+                JSON.stringify({
+                  type: 'pending_approval',
+                  deviceId: msgDeviceId,
+                  message: 'Waiting for host approval',
+                }),
+              );
               return;
             }
           }
           if (!ws.isHost && isDeviceIdBoundToOtherIp(clientId, ip)) {
             ws.isAuthenticated = false;
-            ws.send(JSON.stringify({
-              type: 'auth_failed',
-              error: 'Device ID is bound to another IP address',
-            }));
+            ws.send(
+              JSON.stringify({
+                type: 'auth_failed',
+                error: 'Device ID is bound to another IP address',
+              }),
+            );
             ws.close(4008, 'Device ID conflict');
             return;
           }
           if (!ws.deviceIpRegistered) {
-            const registered = registerActiveDeviceIp(clientId, ip, { allowHostOverride: ws.isHost });
+            const registered = registerActiveDeviceIp(clientId, ip, {
+              allowHostOverride: ws.isHost,
+            });
             if (!registered) {
               ws.isAuthenticated = false;
-              ws.send(JSON.stringify({
-                type: 'auth_failed',
-                error: 'Device ID is bound to another IP address',
-              }));
+              ws.send(
+                JSON.stringify({
+                  type: 'auth_failed',
+                  error: 'Device ID is bound to another IP address',
+                }),
+              );
               ws.close(4008, 'Device ID conflict');
               return;
             }
@@ -1316,7 +1549,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           broadcastDevicesList();
         } else {
           if (!ws.isHost) recordFailedPinAttempt(ip, 'office');
-          ws.send(JSON.stringify({ type: 'auth_failed', error: 'Invalid PIN' }));
+          ws.send(
+            JSON.stringify({ type: 'auth_failed', error: 'Invalid PIN' }),
+          );
         }
         return;
       }
@@ -1329,10 +1564,14 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       switch (msg.type) {
         case 'identify': {
           const current = connectedClients.get(ws) || {};
-          const payload = (msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload))
-            ? msg.payload
-            : {};
-          const requestedId = payload.id != null ? String(payload.id).trim() : null;
+          const payload =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : {};
+          const requestedId =
+            payload.id != null ? String(payload.id).trim() : null;
           const persistentId = current.id || clientId;
           if (requestedId && requestedId !== persistentId) break;
 
@@ -1340,9 +1579,18 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           if (!clientBattery && ws.isHost) {
             clientBattery = sanitizeBattery(await getHostBattery());
           }
-          const safeName = typeof payload.name === 'string' ? payload.name.trim().slice(0, 80) : '';
-          const safeOs = typeof payload.os === 'string' ? payload.os.trim().slice(0, 40) : '';
-          const safeDeviceType = typeof payload.deviceType === 'string' ? payload.deviceType.trim().slice(0, 40) : '';
+          const safeName =
+            typeof payload.name === 'string'
+              ? payload.name.trim().slice(0, 80)
+              : '';
+          const safeOs =
+            typeof payload.os === 'string'
+              ? payload.os.trim().slice(0, 40)
+              : '';
+          const safeDeviceType =
+            typeof payload.deviceType === 'string'
+              ? payload.deviceType.trim().slice(0, 40)
+              : '';
           const resolvedDeviceType = safeDeviceType || current.deviceType;
 
           const updatedDevice = {
@@ -1363,19 +1611,45 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         }
 
         case 'clipboard_sync': {
-          if (!ws.isHost && s.roomSettings && s.roomSettings.allowClipboard === false) {
-            ws.send(JSON.stringify({ type: 'toast', message: 'Clipboard sync is disabled by the room host' }));
+          if (
+            !ws.isHost &&
+            s.roomSettings &&
+            s.roomSettings.allowClipboard === false
+          ) {
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                message: 'Clipboard sync is disabled by the room host',
+              }),
+            );
             break;
           }
-          if (!msg.payload || typeof msg.payload !== 'object' || typeof msg.payload.text !== 'string') {
+          if (
+            !msg.payload ||
+            typeof msg.payload !== 'object' ||
+            typeof msg.payload.text !== 'string'
+          ) {
             break;
           }
           const text = msg.payload.text.slice(0, 256 * 1024);
           const clipItem = {
-            id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
+            id:
+              (typeof msg.payload.id === 'string' &&
+                msg.payload.id.trim().slice(0, 80)) ||
+              'clip_' +
+                Date.now() +
+                '_' +
+                Math.random().toString(36).substring(2, 6),
             text,
-            from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
-            timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
+            from:
+              (typeof msg.payload.from === 'string' &&
+                msg.payload.from.trim().slice(0, 80)) ||
+              initialDeviceInfo.name,
+            timestamp:
+              typeof msg.payload.timestamp === 'number' &&
+              Number.isFinite(msg.payload.timestamp)
+                ? msg.payload.timestamp
+                : Date.now(),
             isUrl: /^https?:\/\//i.test(text.trim()),
             isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
           };
@@ -1415,18 +1689,37 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         }
 
         case 'send_message': {
-          if (!ws.isHost && s.roomSettings && s.roomSettings.allowChat === false) {
-            ws.send(JSON.stringify({ type: 'toast', message: 'Peer chat is disabled by the room host' }));
+          if (
+            !ws.isHost &&
+            s.roomSettings &&
+            s.roomSettings.allowChat === false
+          ) {
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                message: 'Peer chat is disabled by the room host',
+              }),
+            );
             break;
           }
-          if (!msg.payload || typeof msg.payload !== 'object' || typeof msg.payload.text !== 'string') {
+          if (
+            !msg.payload ||
+            typeof msg.payload !== 'object' ||
+            typeof msg.payload.text !== 'string'
+          ) {
             break;
           }
           const trimmedText = msg.payload.text.trim().slice(0, 16384);
           if (!trimmedText) break;
 
-          const rawTargetId = typeof msg.payload.targetId === 'string' ? msg.payload.targetId.trim().slice(0, 80) : '';
-          const rawTargetName = typeof msg.payload.targetName === 'string' ? msg.payload.targetName.trim().slice(0, 80) : '';
+          const rawTargetId =
+            typeof msg.payload.targetId === 'string'
+              ? msg.payload.targetId.trim().slice(0, 80)
+              : '';
+          const rawTargetName =
+            typeof msg.payload.targetName === 'string'
+              ? msg.payload.targetName.trim().slice(0, 80)
+              : '';
 
           if (rawTargetId) {
             const isSecEnabled = Boolean(s.officeSecurity?.enabled);
@@ -1435,7 +1728,8 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
             for (const clientWs of wss.clients) {
               if (clientWs.readyState !== WebSocket.OPEN) continue;
-              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost)
+                continue;
               const info = connectedClients.get(clientWs);
               if (info && info.id === rawTargetId) {
                 targetSockets.push(clientWs);
@@ -1447,22 +1741,37 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
             if (targetSockets.length === 0 && rawTargetId !== clientId) {
               const offlineLabel = resolvedTargetName || 'Recipient';
-              ws.send(JSON.stringify({
-                type: 'toast',
-                toastType: 'error',
-                message: `${offlineLabel} is offline: private message not sent`,
-              }));
+              ws.send(
+                JSON.stringify({
+                  type: 'toast',
+                  toastType: 'error',
+                  message: `${offlineLabel} is offline: private message not sent`,
+                }),
+              );
               break;
             }
 
             const chatMsg = {
-              id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
+              id:
+                (typeof msg.payload.id === 'string' &&
+                  msg.payload.id.trim().slice(0, 80)) ||
+                'msg_' +
+                  Date.now() +
+                  '_' +
+                  Math.random().toString(36).substring(2, 6),
               text: trimmedText,
-              from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
+              from:
+                (typeof msg.payload.from === 'string' &&
+                  msg.payload.from.trim().slice(0, 80)) ||
+                initialDeviceInfo.name,
               fromId: clientId,
               targetId: rawTargetId,
               ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
-              timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
+              timestamp:
+                typeof msg.payload.timestamp === 'number' &&
+                Number.isFinite(msg.payload.timestamp)
+                  ? msg.payload.timestamp
+                  : Date.now(),
             };
 
             await stateStore.recordChatMessage(chatMsg);
@@ -1473,7 +1782,8 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             });
             for (const clientWs of wss.clients) {
               if (clientWs.readyState !== WebSocket.OPEN) continue;
-              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost)
+                continue;
               const info = connectedClients.get(clientWs);
               if (info && (info.id === clientId || info.id === rawTargetId)) {
                 clientWs.send(serialized);
@@ -1483,11 +1793,24 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           }
 
           const chatMsg = {
-            id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
+            id:
+              (typeof msg.payload.id === 'string' &&
+                msg.payload.id.trim().slice(0, 80)) ||
+              'msg_' +
+                Date.now() +
+                '_' +
+                Math.random().toString(36).substring(2, 6),
             text: trimmedText,
-            from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
+            from:
+              (typeof msg.payload.from === 'string' &&
+                msg.payload.from.trim().slice(0, 80)) ||
+              initialDeviceInfo.name,
             fromId: clientId,
-            timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
+            timestamp:
+              typeof msg.payload.timestamp === 'number' &&
+              Number.isFinite(msg.payload.timestamp)
+                ? msg.payload.timestamp
+                : Date.now(),
           };
 
           await stateStore.recordChatMessage(chatMsg);
@@ -1501,7 +1824,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
         case 'clear_chat': {
           if (!ws.isHost) {
-            ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear chat history' }));
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                message: 'Only the host machine can clear chat history',
+              }),
+            );
             break;
           }
           await stateStore.recordChatClear({ scope: 'broadcast' });
@@ -1511,7 +1839,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
         case 'clear_clipboard': {
           if (!ws.isHost) {
-            ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear clipboard history' }));
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                message: 'Only the host machine can clear clipboard history',
+              }),
+            );
             break;
           }
           await stateStore.recordClipboardClear();
@@ -1537,7 +1870,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       let stillConnectedFromSameIp = false;
       for (const [otherWs, otherInfo] of connectedClients.entries()) {
         const otherIp = otherWs.remoteIp || otherInfo?.ip;
-        if (otherWs.readyState === WebSocket.OPEN && otherInfo && otherInfo.id === info.id && otherIp === targetIp) {
+        if (
+          otherWs.readyState === WebSocket.OPEN &&
+          otherInfo &&
+          otherInfo.id === info.id &&
+          otherIp === targetIp
+        ) {
           stillConnectedFromSameIp = true;
           break;
         }
@@ -1583,11 +1921,15 @@ const heartbeatInterval = setInterval(() => {
         unregisterActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
       }
       connectedClients.delete(clientWs);
-      try { clientWs.terminate(); } catch (e) {}
+      try {
+        clientWs.terminate();
+      } catch {}
       continue;
     }
     clientWs.isAlive = false;
-    try { clientWs.ping(); } catch (e) {}
+    try {
+      clientWs.ping();
+    } catch {}
   }
   broadcastDevicesList();
 }, 20000);
@@ -1604,9 +1946,12 @@ wss.on('close', () => {
 
 // Middleware for routes requiring Office PIN authorization
 const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
-const requireOfficeAuthForFiles = createRequireOfficeAuth(() => stateStore.getState(), {
-  allowDownloadToken: isDownloadTokenAllowedRoute,
-});
+const requireOfficeAuthForFiles = createRequireOfficeAuth(
+  () => stateStore.getState(),
+  {
+    allowDownloadToken: isDownloadTokenAllowedRoute,
+  },
+);
 
 const mdnsResponder = createMdnsResponder({
   getNetworkIps,
@@ -1616,61 +1961,78 @@ const mdnsResponder = createMdnsResponder({
 });
 
 // Wire modular routes
-app.use('/api', createInfoRouter({
-  getNetworkIps,
-  PORT,
-  getHttpPort: () => activeHttpPort,
-  getHttpsPort: () => activeHttpsPort,
-  getCertInfo: getLocalCertInfo,
-  getMdnsInfo: () => mdnsResponder.getStatus(),
-  getSanitizedHostname,
-  isWindows,
-  isMac,
-  isLinux,
-  getSanitizedDownloadsDir,
-  getUniqueDevices,
-  getWsClientCount: () => wss.clients.size,
-  maxWsClients: MAX_WS_CLIENTS,
-  stateStore,
-  getHostBattery,
-  getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
-}));
+app.use(
+  '/api',
+  createInfoRouter({
+    getNetworkIps,
+    PORT,
+    getHttpPort: () => activeHttpPort,
+    getHttpsPort: () => activeHttpsPort,
+    getCertInfo: getLocalCertInfo,
+    getMdnsInfo: () => mdnsResponder.getStatus(),
+    getSanitizedHostname,
+    isWindows,
+    isMac,
+    isLinux,
+    getSanitizedDownloadsDir,
+    getUniqueDevices,
+    getWsClientCount: () => wss.clients.size,
+    maxWsClients: MAX_WS_CLIENTS,
+    stateStore,
+    getHostBattery,
+    getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
+  }),
+);
 
-app.use('/api', createNetworkSettingsRouter({
-  stateStore,
-  getNetworkIps,
-  getHttpPort: () => activeHttpPort,
-  getHttpsPort: () => activeHttpsPort,
-  broadcast,
-}));
+app.use(
+  '/api',
+  createNetworkSettingsRouter({
+    stateStore,
+    getNetworkIps,
+    getHttpPort: () => activeHttpPort,
+    getHttpsPort: () => activeHttpsPort,
+    broadcast,
+  }),
+);
 
-app.use('/api/office', createOfficeRouter({
-  stateStore,
-  broadcast,
-  isRoomFullForDevice,
-  kickDeviceById,
-  getCertInfo: getLocalCertInfo,
-}));
+app.use(
+  '/api/office',
+  createOfficeRouter({
+    stateStore,
+    broadcast,
+    isRoomFullForDevice,
+    kickDeviceById,
+    getCertInfo: getLocalCertInfo,
+  }),
+);
 
-app.use('/api/chat', requireOfficeAuth, createChatRouter({
-  stateStore,
-  broadcast,
-}));
+app.use(
+  '/api/chat',
+  requireOfficeAuth,
+  createChatRouter({
+    stateStore,
+    broadcast,
+  }),
+);
 
-app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
-  stateStore,
-  broadcast,
-  getDefaultSenderName: () => getSanitizedHostname(),
-  writeOsClipboard,
-  writeOsClipboardImage,
-  clipboardImageStore,
-  setLastSyncedOsClip: (text) => {
-    lastSyncedOsClip = text;
-  },
-  setLastSyncedOsClipImageHash: (hash) => {
-    lastSyncedOsClipImageHash = hash;
-  },
-}));
+app.use(
+  '/api/clipboard',
+  requireOfficeAuth,
+  createClipboardRouter({
+    stateStore,
+    broadcast,
+    getDefaultSenderName: () => getSanitizedHostname(),
+    writeOsClipboard,
+    writeOsClipboardImage,
+    clipboardImageStore,
+    setLastSyncedOsClip: (text) => {
+      lastSyncedOsClip = text;
+    },
+    setLastSyncedOsClipImageHash: (hash) => {
+      lastSyncedOsClipImageHash = hash;
+    },
+  }),
+);
 
 const filesRouter = createFilesRouter({
   getUploadsDir,
@@ -1693,36 +2055,46 @@ setShareLinksChangeListener((event) => {
 });
 
 // Public scoped share-via-link routes (strictly outside requireOfficeAuth; never mint office_user sessions)
-app.use('/api/share', createShareLinksPublicRouter({
-  getUploadsDir,
-  stateStore,
-  serveScopedFile: filesRouter.serveScopedFile,
-  streamScopedFolderZip: filesRouter.streamScopedFolderZip,
-  getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
-  getHttpsPort: (req) => getActiveOriginPorts(req).httpsPort,
-  streamScopedBundleZip: filesRouter.streamScopedBundleZip,
-  hasSufficientDiskSpace: filesRouter.hasSufficientDiskSpace,
-  invalidateCache: filesRouter.invalidateCache,
-  broadcastFilesUploaded,
-}));
+app.use(
+  '/api/share',
+  createShareLinksPublicRouter({
+    getUploadsDir,
+    stateStore,
+    serveScopedFile: filesRouter.serveScopedFile,
+    streamScopedFolderZip: filesRouter.streamScopedFolderZip,
+    getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
+    getHttpsPort: (req) => getActiveOriginPorts(req).httpsPort,
+    streamScopedBundleZip: filesRouter.streamScopedBundleZip,
+    hasSufficientDiskSpace: filesRouter.hasSufficientDiskSpace,
+    invalidateCache: filesRouter.invalidateCache,
+    broadcastFilesUploaded,
+  }),
+);
 
 // Authenticated share-via-link management routes
-app.use('/api/share-links', requireOfficeAuth, createShareLinksManagementRouter({
-  getUploadsDir,
-  stateStore,
-  getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
-}));
+app.use(
+  '/api/share-links',
+  requireOfficeAuth,
+  createShareLinksManagementRouter({
+    getUploadsDir,
+    stateStore,
+    getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
+  }),
+);
 
 // Host-only local staging routes (strictly gated by BOOT_HOST_SECRET via isHostRequest(req, true))
-app.use('/api/host', createHostStageRouter({
-  getUploadsDir,
-  stateStore,
-  hasSufficientDiskSpace: filesRouter.hasSufficientDiskSpace,
-  invalidateCache: filesRouter.invalidateCache,
-  broadcastFilesUploaded,
-  parseTargetedOptions: filesRouter.parseTargetedOptions,
-  getDefaultSenderName: () => getSanitizedHostname(),
-}));
+app.use(
+  '/api/host',
+  createHostStageRouter({
+    getUploadsDir,
+    stateStore,
+    hasSufficientDiskSpace: filesRouter.hasSufficientDiskSpace,
+    invalidateCache: filesRouter.invalidateCache,
+    broadcastFilesUploaded,
+    parseTargetedOptions: filesRouter.parseTargetedOptions,
+    getDefaultSenderName: () => getSanitizedHostname(),
+  }),
+);
 
 app.use('/api', requireOfficeAuthForFiles, filesRouter);
 
@@ -1730,7 +2102,11 @@ app.use('/api', requireOfficeAuthForFiles, filesRouter);
 const publicDir = path.join(__dirname, 'public');
 if (fs.existsSync(publicDir)) {
   app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api') && !extractVerifiedDeviceToken(req)) {
+    if (
+      req.method === 'GET' &&
+      !req.path.startsWith('/api') &&
+      !extractVerifiedDeviceToken(req)
+    ) {
       const assignedId = generateDeviceId();
       setDeviceIdentityCookie(res, issueDeviceToken(assignedId));
     }
@@ -1740,7 +2116,10 @@ if (fs.existsSync(publicDir)) {
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {
       if (req.path.startsWith('/sw-download/')) {
-        return res.status(404).type('text/plain').send('Service worker download stream unavailable');
+        return res
+          .status(404)
+          .type('text/plain')
+          .send('Service worker download stream unavailable');
       }
       return res.sendFile(path.join(publicDir, 'index.html'));
     }
@@ -1749,11 +2128,16 @@ if (fs.existsSync(publicDir)) {
 }
 
 // Global Express error handler
-app.use((err, req, res, next) => {
+app.use((err, req, res, _next) => {
   if (err && (err.status === 403 || err.status === 410 || err.status === 400)) {
     return res.status(err.status).json({ error: err.message });
   }
-  if (err && (err.message === 'Request aborted' || err.code === 'ECONNRESET' || err.type === 'request.aborted')) {
+  if (
+    err &&
+    (err.message === 'Request aborted' ||
+      err.code === 'ECONNRESET' ||
+      err.type === 'request.aborted')
+  ) {
     return res.status(499).end();
   }
   console.error('[Express Error]', err);
@@ -1775,12 +2159,19 @@ function gracefulShutdown(exitCode = 1) {
 
   const flushAndExit = () => {
     try {
-      removeHostRuntimeToken({ appDataDir: stateStore.appDataDir, port: activeHttpPort, pid: process.pid });
-    } catch (_) {}
+      removeHostRuntimeToken({
+        appDataDir: stateStore.appDataDir,
+        port: activeHttpPort,
+        pid: process.pid,
+      });
+    } catch {}
     Promise.resolve()
       .then(() => stateStore.flush())
       .catch((err) => {
-        console.error('[AirBridge Server] Error flushing state store during shutdown:', err && err.message ? err.message : err);
+        console.error(
+          '[AirBridge Server] Error flushing state store during shutdown:',
+          err && err.message ? err.message : err,
+        );
       })
       .finally(() => {
         process.exit(exitCode);
@@ -1796,7 +2187,7 @@ function gracefulShutdown(exitCode = 1) {
     } else {
       flushAndExit();
     }
-  } catch (_) {
+  } catch {
     flushAndExit();
   }
 }
@@ -1816,43 +2207,68 @@ function failToStart(err) {
   if (err && err.code === 'EADDRINUSE') {
     const req = http.get(`http://localhost:${PORT}/api/info`, (res) => {
       let raw = '';
-      res.on('data', (chunk) => { raw += chunk; });
+      res.on('data', (chunk) => {
+        raw += chunk;
+      });
       res.on('end', () => {
         try {
           const info = JSON.parse(raw);
           const localUrl = `http://localhost:${PORT}`;
           const mobileUrl = info.url || `http://${info.primaryIp}:${PORT}`;
-          console.log('\n============================================================');
-          console.log('   AirBridge is ALREADY running in the background!          ');
-          console.log('============================================================');
-          console.log(`\n  Host (${isMac ? 'macOS' : isWindows ? 'Windows' : 'Linux'}):     ${localUrl}`);
+          console.log(
+            '\n============================================================',
+          );
+          console.log(
+            '   AirBridge is ALREADY running in the background!          ',
+          );
+          console.log(
+            '============================================================',
+          );
+          console.log(
+            `\n  Host (${isMac ? 'macOS' : isWindows ? 'Windows' : 'Linux'}):     ${localUrl}`,
+          );
           console.log(`  Office / Mobile Devices: ${mobileUrl}`);
-          console.log(`  Save Directory:          ${info.downloadsDir || '~/Downloads/AirBridge'}\n`);
+          console.log(
+            `  Save Directory:          ${info.downloadsDir || '~/Downloads/AirBridge'}\n`,
+          );
           console.log('  Opening AirBridge in your browser now...\n');
-          console.log('============================================================\n');
+          console.log(
+            '============================================================\n',
+          );
 
           if (isMac) {
             execFile('open', ['--', localUrl], () => {});
           } else if (isWindows) {
-            execFile('rundll32.exe', ['url.dll,FileProtocolHandler', localUrl], () => {});
+            execFile(
+              'rundll32.exe',
+              ['url.dll,FileProtocolHandler', localUrl],
+              () => {},
+            );
           } else if (isLinux) {
             execFile('xdg-open', [localUrl], () => {});
           }
           process.exit(0);
-        } catch (e) {
-          console.error(`\n[AirBridge Error] Port ${PORT} is already in use by another application.\n`);
+        } catch {
+          console.error(
+            `\n[AirBridge Error] Port ${PORT} is already in use by another application.\n`,
+          );
           process.exit(1);
         }
       });
     });
     req.on('error', () => {
-      console.error(`\n[AirBridge Error] Port ${PORT} is already in use by another application.`);
+      console.error(
+        `\n[AirBridge Error] Port ${PORT} is already in use by another application.`,
+      );
       console.error(`To use another port, run: PORT=5051 npm start\n`);
       process.exit(1);
     });
     return;
   }
-  console.error(`[AirBridge Server] Failed to start on port ${PORT}:`, err && err.message ? err.message : err);
+  console.error(
+    `[AirBridge Server] Failed to start on port ${PORT}:`,
+    err && err.message ? err.message : err,
+  );
   process.exit(1);
 }
 
@@ -1862,7 +2278,10 @@ server.on('listening', () => {
   const addr = server.address();
   if (addr && typeof addr === 'object' && addr.port) {
     activeHttpPort = addr.port;
-    setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+    setAllowedOriginPorts({
+      httpPort: activeHttpPort,
+      httpsPort: activeHttpsPort,
+    });
     try {
       writeHostRuntimeToken({
         appDataDir: stateStore.appDataDir,
@@ -1871,7 +2290,7 @@ server.on('listening', () => {
         pid: process.pid,
       });
       writtenRuntimeTokenPort = activeHttpPort;
-    } catch (_) {}
+    } catch {}
   }
 });
 
@@ -1884,7 +2303,7 @@ server.on('close', () => {
         port: writtenRuntimeTokenPort,
         pid: process.pid,
       });
-    } catch (_) {}
+    } catch {}
     writtenRuntimeTokenPort = null;
   }
 });
@@ -1902,10 +2321,12 @@ if (require.main === module) {
     Promise.resolve(mdnsResponder.stop())
       .catch(() => {})
       .finally(() => {
-        try { httpsServer?.close(); } catch (_) {}
+        try {
+          httpsServer?.close();
+        } catch {}
         try {
           server.close(() => process.exit(0));
-        } catch (_) {
+        } catch {
           process.exit(0);
         }
       });
@@ -1918,17 +2339,23 @@ if (require.main === module) {
       const net = getNetworkIps();
       mdnsResponder.start();
       const localHostname = mdnsResponder.localHostname;
-      const allIpAddrs = [net.primaryIp, ...(net.allIps || []).map((a) => a.address)].filter(Boolean);
+      const allIpAddrs = [
+        net.primaryIp,
+        ...(net.allIps || []).map((a) => a.address),
+      ].filter(Boolean);
       const creds = !HTTPS_ENABLED ? null : ensureSelfSignedCert(allIpAddrs);
       if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
         try {
-          httpsServer = https.createServer({
-            ...creds,
-            highWaterMark: 2 * 1024 * 1024,
-            noDelay: true,
-            keepAlive: true,
-            keepAliveInitialDelay: 60000,
-          }, app);
+          httpsServer = https.createServer(
+            {
+              ...creds,
+              highWaterMark: 2 * 1024 * 1024,
+              noDelay: true,
+              keepAlive: true,
+              keepAliveInitialDelay: 60000,
+            },
+            app,
+          );
           httpsServer.requestTimeout = 0;
           httpsServer.headersTimeout = 0;
           httpsServer.keepAliveTimeout = 300000;
@@ -1937,21 +2364,32 @@ if (require.main === module) {
           httpsServer.on('upgrade', handleUpgradeRequest);
           httpsServer.on('error', () => {
             activeHttpsPort = null;
-            setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
+            setAllowedOriginPorts({
+              httpPort: activeHttpPort,
+              httpsPort: null,
+            });
           });
           httpsServer.listen(REQUESTED_HTTPS_PORT, '0.0.0.0', () => {
             const httpsAddr = httpsServer.address();
-            activeHttpsPort = (httpsAddr && typeof httpsAddr === 'object' && httpsAddr.port)
-              ? httpsAddr.port
-              : REQUESTED_HTTPS_PORT;
-            setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: activeHttpsPort });
+            activeHttpsPort =
+              httpsAddr && typeof httpsAddr === 'object' && httpsAddr.port
+                ? httpsAddr.port
+                : REQUESTED_HTTPS_PORT;
+            setAllowedOriginPorts({
+              httpPort: activeHttpPort,
+              httpsPort: activeHttpsPort,
+            });
             mdnsResponder.refresh();
-            console.log(`  Secure HTTPS URL:        https://${net.primaryIp}:${activeHttpsPort}`);
+            console.log(
+              `  Secure HTTPS URL:        https://${net.primaryIp}:${activeHttpsPort}`,
+            );
             if (localHostname) {
-              console.log(`  Secure mDNS URL:         https://${localHostname}:${activeHttpsPort}`);
+              console.log(
+                `  Secure mDNS URL:         https://${localHostname}:${activeHttpsPort}`,
+              );
             }
           });
-        } catch (_) {
+        } catch {
           activeHttpsPort = null;
           setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
         }
@@ -1962,9 +2400,15 @@ if (require.main === module) {
       const localUrl = `http://localhost:${PORT}`;
       const hostPlatform = isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux';
 
-      console.log('\n============================================================');
-      console.log('   AirBridge: Multi-Device LAN & Office Connection Running  ');
-      console.log('============================================================');
+      console.log(
+        '\n============================================================',
+      );
+      console.log(
+        '   AirBridge: Multi-Device LAN & Office Connection Running  ',
+      );
+      console.log(
+        '============================================================',
+      );
       console.log(`\n  Host (${hostPlatform}):     ${localUrl}`);
       console.log(`  Office / Mobile Devices: ${primaryUrl}`);
       if (mdnsUrl) {
@@ -1975,11 +2419,17 @@ if (require.main === module) {
 
       qrcodeTerminal.generate(primaryUrl, { small: true });
 
-      console.log('\n============================================================\n');
+      console.log(
+        '\n============================================================\n',
+      );
 
       if (process.env.AUTO_OPEN !== 'false') {
         if (isWindows) {
-          execFile('rundll32.exe', ['url.dll,FileProtocolHandler', localUrl], () => {});
+          execFile(
+            'rundll32.exe',
+            ['url.dll,FileProtocolHandler', localUrl],
+            () => {},
+          );
         } else if (isMac) {
           execFile('open', ['--', localUrl], () => {});
         } else if (isLinux) {

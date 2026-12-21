@@ -6,7 +6,9 @@ const os = require('os');
 const path = require('path');
 const { monitorEventLoopDelay } = require('perf_hooks');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-multer-async-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-multer-async-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -14,8 +16,12 @@ const { app, stateStore, UPLOADS_DIR } = require('../index');
 const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function createServer() {
@@ -55,28 +61,37 @@ function spySyncFsOnUploads() {
   };
 
   fs.existsSync = function spyExistsSync(target, ...args) {
-    if (isUploadTarget(target)) calls.push({ fn: 'existsSync', target: String(target) });
+    if (isUploadTarget(target))
+      calls.push({ fn: 'existsSync', target: String(target) });
     return orig.existsSync.call(this, target, ...args);
   };
   fs.mkdirSync = function spyMkdirSync(target, ...args) {
-    if (isUploadTarget(target)) calls.push({ fn: 'mkdirSync', target: String(target) });
+    if (isUploadTarget(target))
+      calls.push({ fn: 'mkdirSync', target: String(target) });
     return orig.mkdirSync.call(this, target, ...args);
   };
   fs.lstatSync = function spyLstatSync(target, ...args) {
-    if (isUploadTarget(target)) calls.push({ fn: 'lstatSync', target: String(target) });
+    if (isUploadTarget(target))
+      calls.push({ fn: 'lstatSync', target: String(target) });
     return orig.lstatSync.call(this, target, ...args);
   };
   fs.statSync = function spyStatSync(target, ...args) {
-    if (isUploadTarget(target)) calls.push({ fn: 'statSync', target: String(target) });
+    if (isUploadTarget(target))
+      calls.push({ fn: 'statSync', target: String(target) });
     return orig.statSync.call(this, target, ...args);
   };
   const wrappedRealpathSync = function spyRealpathSync(target, ...args) {
-    if (isUploadTarget(target)) calls.push({ fn: 'realpathSync', target: String(target) });
+    if (isUploadTarget(target))
+      calls.push({ fn: 'realpathSync', target: String(target) });
     return orig.realpathSync.call(this, target, ...args);
   };
   if (typeof orig.realpathSyncNative === 'function') {
-    wrappedRealpathSync.native = function spyRealpathSyncNative(target, ...args) {
-      if (isUploadTarget(target)) calls.push({ fn: 'realpathSync.native', target: String(target) });
+    wrappedRealpathSync.native = function spyRealpathSyncNative(
+      target,
+      ...args
+    ) {
+      if (isUploadTarget(target))
+        calls.push({ fn: 'realpathSync.native', target: String(target) });
       return orig.realpathSyncNative.call(this, target, ...args);
     };
   }
@@ -112,7 +127,11 @@ describe('Async Multer diskStorage', () => {
       }
       form.append('paths', JSON.stringify(paths));
       for (let i = 0; i < FILE_COUNT; i++) {
-        form.append('files', new Blob([`${tag}:payload:${i}`], { type: 'text/plain' }), `item_${String(i).padStart(3, '0')}.txt`);
+        form.append(
+          'files',
+          new Blob([`${tag}:payload:${i}`], { type: 'text/plain' }),
+          `item_${String(i).padStart(3, '0')}.txt`,
+        );
       }
       return { form, paths };
     };
@@ -149,7 +168,11 @@ describe('Async Multer diskStorage', () => {
 
       // Also verify POST /api/upload-snap triggers zero sync fs calls
       const snapForm = new FormData();
-      snapForm.append('file', new Blob(['snap-bytes'], { type: 'image/jpeg' }), 'snap.jpg');
+      snapForm.append(
+        'file',
+        new Blob(['snap-bytes'], { type: 'image/jpeg' }),
+        'snap.jpg',
+      );
       const snapRes = await fetch(`${baseUrl}/api/upload-snap`, {
         method: 'POST',
         body: snapForm,
@@ -160,19 +183,26 @@ describe('Async Multer diskStorage', () => {
       assert.equal(
         spy.calls.length,
         0,
-        `Expected 0 sync fs calls on uploads dir, got ${spy.calls.length}: ${JSON.stringify(spy.calls.slice(0, 5))}`
+        `Expected 0 sync fs calls on uploads dir, got ${spy.calls.length}: ${JSON.stringify(spy.calls.slice(0, 5))}`,
       );
 
       // Verify exact manifest ordering: every file's content matches its manifest index
       for (let i = 0; i < FILE_COUNT; i++) {
         const fullPath = path.join(UPLOADS_DIR, manifestPaths[i]);
         const content = await fs.promises.readFile(fullPath, 'utf8');
-        assert.equal(content, `v2:payload:${i}`, `Mismatch at index ${i} (${manifestPaths[i]})`);
+        assert.equal(
+          content,
+          `v2:payload:${i}`,
+          `Mismatch at index ${i} (${manifestPaths[i]})`,
+        );
       }
 
       // Event loop delay should remain bounded during the 200-file async upload
       const p99Ms = histogram.percentile(99) / 1e6;
-      assert.ok(p99Ms < 250, `Expected p99 event-loop delay < 250ms, got ${p99Ms.toFixed(2)}ms`);
+      assert.ok(
+        p99Ms < 250,
+        `Expected p99 event-loop delay < 250ms, got ${p99Ms.toFixed(2)}ms`,
+      );
     } finally {
       stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
       histogram.disable();
@@ -183,7 +213,9 @@ describe('Async Multer diskStorage', () => {
 
   it('preserves hidden-dotfile rejection, symlink rejection, root timestamp suffixing, and nested overwrite authorization', async () => {
     const { server, baseUrl } = await createServer();
-    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-outside-'));
+    const outsideDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-outside-'),
+    );
     const outsideFile = path.join(outsideDir, 'target.txt');
     fs.writeFileSync(outsideFile, 'outside');
 
@@ -256,7 +288,13 @@ describe('Async Multer diskStorage', () => {
           body: peerBForm,
         });
         assert.equal(peerBRes.status, 403);
-        assert.equal(await fs.promises.readFile(path.join(UPLOADS_DIR, 'priv/secret.txt'), 'utf8'), 'from-a');
+        assert.equal(
+          await fs.promises.readFile(
+            path.join(UPLOADS_DIR, 'priv/secret.txt'),
+            'utf8',
+          ),
+          'from-a',
+        );
 
         const peerAOverwrite = new FormData();
         peerAOverwrite.append('paths', JSON.stringify(['priv/secret.txt']));
@@ -268,12 +306,20 @@ describe('Async Multer diskStorage', () => {
           body: peerAOverwrite,
         });
         assert.equal(peerAOverwriteRes.status, 200);
-        assert.equal(await fs.promises.readFile(path.join(UPLOADS_DIR, 'priv/secret.txt'), 'utf8'), 'from-a-v2');
+        assert.equal(
+          await fs.promises.readFile(
+            path.join(UPLOADS_DIR, 'priv/secret.txt'),
+            'utf8',
+          ),
+          'from-a-v2',
+        );
       } finally {
         stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
       }
     } finally {
-      try { fs.rmSync(outsideDir, { recursive: true, force: true }); } catch (_) {}
+      try {
+        fs.rmSync(outsideDir, { recursive: true, force: true });
+      } catch {}
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -302,7 +348,11 @@ describe('Async Multer diskStorage', () => {
         body: form,
       });
       assert.equal(res.status, 500);
-      assert.equal(unhandled.length, 0, 'Expected no unhandled promise rejections');
+      assert.equal(
+        unhandled.length,
+        0,
+        'Expected no unhandled promise rejections',
+      );
     } finally {
       fs.promises.access = origAccess;
       process.off('unhandledRejection', onUnhandled);

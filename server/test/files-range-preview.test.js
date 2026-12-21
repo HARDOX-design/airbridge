@@ -6,7 +6,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-range-preview-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-range-preview-test-'),
+);
 const UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
@@ -14,8 +16,12 @@ process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 const { app, stateStore } = require('../index');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 async function withServer(fn) {
@@ -47,7 +53,7 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
         assert.equal(res.status, 206, `${prefix} should return 206`);
         assert.equal(
           res.headers.get('content-range'),
-          `bytes 0-${PREVIEW_MAX_BYTES - 1}/${largeSize}`
+          `bytes 0-${PREVIEW_MAX_BYTES - 1}/${largeSize}`,
         );
         const body = Buffer.from(await res.arrayBuffer());
         assert.equal(body.byteLength, PREVIEW_MAX_BYTES);
@@ -66,10 +72,14 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
         const res = await fetch(`${baseUrl}${prefix}/small-preview.txt`, {
           headers: { Range: PREVIEW_RANGE },
         });
-        assert.equal(res.status, 206, `${prefix} should clamp rangeEnd and return 206`);
+        assert.equal(
+          res.status,
+          206,
+          `${prefix} should clamp rangeEnd and return 206`,
+        );
         assert.equal(
           res.headers.get('content-range'),
-          `bytes 0-${smallBuf.byteLength - 1}/${smallBuf.byteLength}`
+          `bytes 0-${smallBuf.byteLength - 1}/${smallBuf.byteLength}`,
         );
         const body = await res.text();
         assert.equal(body, smallText);
@@ -78,18 +88,29 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
   });
 
   it('returns 416 with Content-Range: bytes */0 for ranged requests on 0-byte files, and 200 without Range', async () => {
-    fs.writeFileSync(path.join(UPLOADS_DIR, 'empty-preview.txt'), Buffer.alloc(0));
+    fs.writeFileSync(
+      path.join(UPLOADS_DIR, 'empty-preview.txt'),
+      Buffer.alloc(0),
+    );
 
     await withServer(async (baseUrl) => {
       for (const prefix of ['/api/files-raw', '/api/files']) {
         const rangedRes = await fetch(`${baseUrl}${prefix}/empty-preview.txt`, {
           headers: { Range: PREVIEW_RANGE },
         });
-        assert.equal(rangedRes.status, 416, `${prefix} should return 416 on 0-byte ranged request`);
+        assert.equal(
+          rangedRes.status,
+          416,
+          `${prefix} should return 416 on 0-byte ranged request`,
+        );
         assert.equal(rangedRes.headers.get('content-range'), 'bytes */0');
 
         const fullRes = await fetch(`${baseUrl}${prefix}/empty-preview.txt`);
-        assert.equal(fullRes.status, 200, `${prefix} should return 200 on 0-byte non-ranged request`);
+        assert.equal(
+          fullRes.status,
+          200,
+          `${prefix} should return 200 on 0-byte non-ranged request`,
+        );
         assert.equal(await fullRes.text(), '');
       }
     });
@@ -140,7 +161,7 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
       assert.equal(res.status, 206);
       assert.equal(
         res.headers.get('content-range'),
-        `bytes 0-${PREVIEW_MAX_BYTES - 1}/${fullBuf.byteLength}`
+        `bytes 0-${PREVIEW_MAX_BYTES - 1}/${fullBuf.byteLength}`,
       );
       const bytes = new Uint8Array(await res.arrayBuffer());
       assert.equal(bytes.byteLength, PREVIEW_MAX_BYTES);
@@ -157,7 +178,10 @@ describe('X-Content-SHA256 download header, caching, and CORS exposure', () => {
   const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
   it('sets X-Content-SHA256 on GET, HEAD, and ranged 206 responses for /api/files/ and /api/files-ranged/', async () => {
-    const content = Buffer.from('AirBridge SHA-256 download integrity verification payload\n'.repeat(100), 'utf8');
+    const content = Buffer.from(
+      'AirBridge SHA-256 download integrity verification payload\n'.repeat(100),
+      'utf8',
+    );
     const expectedHash = sha256(content);
     fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-sample.bin'), content);
 
@@ -171,10 +195,15 @@ describe('X-Content-SHA256 download header, caching, and CORS exposure', () => {
         assert.equal(body.compare(content), 0);
 
         // Full HEAD
-        const headRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, { method: 'HEAD' });
+        const headRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, {
+          method: 'HEAD',
+        });
         assert.equal(headRes.status, 200);
         assert.equal(headRes.headers.get('x-content-sha256'), expectedHash);
-        assert.equal(headRes.headers.get('content-length'), String(content.byteLength));
+        assert.equal(
+          headRes.headers.get('content-length'),
+          String(content.byteLength),
+        );
 
         // Ranged GET (206) still reports full-file SHA-256
         const rangeRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, {
@@ -192,7 +221,10 @@ describe('X-Content-SHA256 download header, caching, and CORS exposure', () => {
           headers: { Range: 'bytes=0-127' },
         });
         assert.equal(rangeHeadRes.status, 206);
-        assert.equal(rangeHeadRes.headers.get('x-content-sha256'), expectedHash);
+        assert.equal(
+          rangeHeadRes.headers.get('x-content-sha256'),
+          expectedHash,
+        );
       }
     });
   });
@@ -207,7 +239,9 @@ describe('X-Content-SHA256 download header, caching, and CORS exposure', () => {
       assert.equal(getRes.headers.get('x-content-sha256'), emptyHash);
       assert.equal((await getRes.arrayBuffer()).byteLength, 0);
 
-      const headRes = await fetch(`${baseUrl}/api/files/sha-empty.bin`, { method: 'HEAD' });
+      const headRes = await fetch(`${baseUrl}/api/files/sha-empty.bin`, {
+        method: 'HEAD',
+      });
       assert.equal(headRes.status, 200);
       assert.equal(headRes.headers.get('x-content-sha256'), emptyHash);
     });
@@ -252,7 +286,9 @@ describe('X-Content-SHA256 download header, caching, and CORS exposure', () => {
       assert.equal(getRes.status, 200);
       assert.equal(getRes.headers.get('x-content-sha256'), null);
 
-      const headRes = await fetch(`${baseUrl}/api/files-raw/sha-preview.txt`, { method: 'HEAD' });
+      const headRes = await fetch(`${baseUrl}/api/files-raw/sha-preview.txt`, {
+        method: 'HEAD',
+      });
       assert.equal(headRes.status, 200);
       assert.equal(headRes.headers.get('x-content-sha256'), null);
     });
@@ -270,8 +306,14 @@ describe('X-Content-SHA256 download header, caching, and CORS exposure', () => {
       const exposed = (res.headers.get('access-control-expose-headers') || '')
         .split(',')
         .map((h) => h.trim().toLowerCase());
-      assert.ok(exposed.includes('content-range'), `Expected Content-Range in ${exposed}`);
-      assert.ok(exposed.includes('x-content-sha256'), `Expected X-Content-SHA256 in ${exposed}`);
+      assert.ok(
+        exposed.includes('content-range'),
+        `Expected Content-Range in ${exposed}`,
+      );
+      assert.ok(
+        exposed.includes('x-content-sha256'),
+        `Expected X-Content-SHA256 in ${exposed}`,
+      );
     });
   });
 });

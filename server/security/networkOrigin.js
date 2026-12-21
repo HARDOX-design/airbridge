@@ -5,7 +5,10 @@ const { sanitizeMdnsLabel } = require('../lib/mdnsResponder');
 
 function normalizeIpAddress(ip) {
   if (!ip) return '';
-  return String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+  return String(ip)
+    .trim()
+    .toLowerCase()
+    .replace(/^::ffff:/, '');
 }
 
 /**
@@ -37,7 +40,7 @@ const HOST_IPS_CACHE_TTL_MS = 3000;
  */
 function getHostAddresses() {
   const now = Date.now();
-  if (cachedHostIps && (now - cachedHostIpsAt) < HOST_IPS_CACHE_TTL_MS) {
+  if (cachedHostIps && now - cachedHostIpsAt < HOST_IPS_CACHE_TTL_MS) {
     return cachedHostIps;
   }
   const ips = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
@@ -85,7 +88,10 @@ function isHostRequest(req, requireToken = false) {
   if (typeof token === 'string') {
     const tokenBuf = Buffer.from(token, 'utf8');
     const secretBuf = Buffer.from(BOOT_HOST_SECRET, 'utf8');
-    if (tokenBuf.length === secretBuf.length && crypto.timingSafeEqual(tokenBuf, secretBuf)) {
+    if (
+      tokenBuf.length === secretBuf.length &&
+      crypto.timingSafeEqual(tokenBuf, secretBuf)
+    ) {
       return true;
     }
   }
@@ -114,9 +120,10 @@ function normalizePort(port) {
 }
 
 const DEFAULT_HTTP_PORT = normalizePort(process.env.PORT || 5050) || '5050';
-const DEFAULT_HTTPS_PORT = process.env.DISABLE_HTTPS === '1'
-  ? null
-  : normalizePort(process.env.HTTPS_PORT || (Number(DEFAULT_HTTP_PORT) + 393));
+const DEFAULT_HTTPS_PORT =
+  process.env.DISABLE_HTTPS === '1'
+    ? null
+    : normalizePort(process.env.HTTPS_PORT || Number(DEFAULT_HTTP_PORT) + 393);
 
 const allowedOriginPorts = {
   httpPort: DEFAULT_HTTP_PORT,
@@ -145,14 +152,20 @@ function isAllowedBrowserOrigin(req, ports = null) {
 
   try {
     const parsed = new URL(origin);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      return false;
 
-    const effectivePort = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    const effectivePort =
+      parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
     const httpPort = normalizePort(
-      ports && ports.httpPort !== undefined ? ports.httpPort : allowedOriginPorts.httpPort
+      ports && ports.httpPort !== undefined
+        ? ports.httpPort
+        : allowedOriginPorts.httpPort,
     );
     const httpsPort = normalizePort(
-      ports && ports.httpsPort !== undefined ? ports.httpsPort : allowedOriginPorts.httpsPort
+      ports && ports.httpsPort !== undefined
+        ? ports.httpsPort
+        : allowedOriginPorts.httpsPort,
     );
     const expectedPort = parsed.protocol === 'https:' ? httpsPort : httpPort;
     if (!expectedPort || effectivePort !== expectedPort) {

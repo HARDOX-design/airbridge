@@ -13,7 +13,7 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
   [ -z "$file" ] && continue
 
   case "$file" in
-    extension/assets/*|frontend/*|server/public/*|*/node_modules/*|node_modules/*)
+    extension/assets/*|frontend/*|server/public/*|dist/*|*/node_modules/*|node_modules/*)
       continue
       ;;
   esac
@@ -22,6 +22,22 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
     *.js|*.cjs|*.mjs)
       echo "[pre-commit] Checking syntax: $file"
       node --check "$file"
+      case "$file" in
+        bin/*|server/*|extension/*|native-host/*|scripts/*)
+          if [ -x ./node_modules/.bin/oxlint ]; then
+            echo "[pre-commit] Linting: $file"
+            ./node_modules/.bin/oxlint --deny-warnings "$file"
+          else
+            echo "[pre-commit] Notice: root node_modules not found; skipping oxlint for $file (run: npm ci --ignore-scripts)"
+          fi
+          if [ -x ./node_modules/.bin/prettier ]; then
+            echo "[pre-commit] Checking format: $file"
+            ./node_modules/.bin/prettier --check "$file"
+          else
+            echo "[pre-commit] Notice: root node_modules not found; skipping prettier for $file (run: npm ci --ignore-scripts)"
+          fi
+          ;;
+      esac
       ;;
     extension/manifest.json)
       echo "[pre-commit] Validating JSON: $file"

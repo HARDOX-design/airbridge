@@ -5,7 +5,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-thumbnails-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-thumbnails-test-'),
+);
 const UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 const OUTSIDE_DIR = path.join(TEST_ROOT_DIR, 'outside');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -24,8 +26,12 @@ const {
 } = require('../lib/thumbnails');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function peerHeaders(deviceId) {
@@ -51,8 +57,13 @@ async function withServer(fn) {
  * Builds a minimal valid JPEG payload (SOI + APP0 + body + EOI) of the requested size.
  */
 function buildMinimalJpeg(bodyBytes = 256, fillByte = 0x42) {
-  const header = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
-  const sos = Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]);
+  const header = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+  ]);
+  const sos = Buffer.from([
+    0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+  ]);
   const body = Buffer.alloc(bodyBytes, fillByte);
   const eoi = Buffer.from([0xff, 0xd9]);
   return Buffer.concat([header, sos, body, eoi]);
@@ -67,8 +78,14 @@ function buildJpegWithExifThumbnail({
   includeApp0BeforeApp1 = true,
   extraPrimaryBodyBytes = 4096,
 } = {}) {
-  const writeU16 = (buf, offset, val) => (littleEndian ? buf.writeUInt16LE(val, offset) : buf.writeUInt16BE(val, offset));
-  const writeU32 = (buf, offset, val) => (littleEndian ? buf.writeUInt32LE(val, offset) : buf.writeUInt32BE(val, offset));
+  const writeU16 = (buf, offset, val) =>
+    littleEndian
+      ? buf.writeUInt16LE(val, offset)
+      : buf.writeUInt16BE(val, offset);
+  const writeU32 = (buf, offset, val) =>
+    littleEndian
+      ? buf.writeUInt32LE(val, offset)
+      : buf.writeUInt32BE(val, offset);
 
   // TIFF layout:
   // 0..7:   TIFF header ('II'/'MM', 42, ifd0Offset = 8)
@@ -119,10 +136,17 @@ function buildJpegWithExifThumbnail({
 
   const parts = [Buffer.from([0xff, 0xd8])];
   if (includeApp0BeforeApp1) {
-    parts.push(Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]));
+    parts.push(
+      Buffer.from([
+        0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00,
+        0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+      ]),
+    );
   }
   parts.push(app1Header, app1Payload);
-  parts.push(Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]));
+  parts.push(
+    Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]),
+  );
   parts.push(Buffer.alloc(extraPrimaryBodyBytes, 0x7f));
   parts.push(Buffer.from([0xff, 0xd9]));
 
@@ -132,13 +156,20 @@ function buildJpegWithExifThumbnail({
 describe('EXIF APP1 thumbnail extractor (pure JS)', () => {
   it('extracts valid embedded JPEG thumbnails from little-endian (II) and big-endian (MM) EXIF headers', () => {
     const expectedThumbLE = buildMinimalJpeg(320, 0x55);
-    const jpegLE = buildJpegWithExifThumbnail({ littleEndian: true, thumbBuffer: expectedThumbLE });
+    const jpegLE = buildJpegWithExifThumbnail({
+      littleEndian: true,
+      thumbBuffer: expectedThumbLE,
+    });
     const extractedLE = extractExifThumbnailFromBuffer(jpegLE);
     assert.ok(Buffer.isBuffer(extractedLE));
     assert.equal(extractedLE.compare(expectedThumbLE), 0);
 
     const expectedThumbBE = buildMinimalJpeg(410, 0x66);
-    const jpegBE = buildJpegWithExifThumbnail({ littleEndian: false, thumbBuffer: expectedThumbBE, includeApp0BeforeApp1: false });
+    const jpegBE = buildJpegWithExifThumbnail({
+      littleEndian: false,
+      thumbBuffer: expectedThumbBE,
+      includeApp0BeforeApp1: false,
+    });
     const extractedBE = extractExifThumbnailFromBuffer(jpegBE);
     assert.ok(Buffer.isBuffer(extractedBE));
     assert.equal(extractedBE.compare(expectedThumbBE), 0);
@@ -147,12 +178,22 @@ describe('EXIF APP1 thumbnail extractor (pure JS)', () => {
   it('safely returns null on malformed EXIF headers, circular IFDs, and oversized offsets/lengths', () => {
     // Non-JPEG / empty
     assert.equal(extractExifThumbnailFromBuffer(Buffer.alloc(0)), null);
-    assert.equal(extractExifThumbnailFromBuffer(Buffer.from('\x89PNG\r\n\x1a\n' + '0'.repeat(64))), null);
+    assert.equal(
+      extractExifThumbnailFromBuffer(
+        Buffer.from('\x89PNG\r\n\x1a\n' + '0'.repeat(64)),
+      ),
+      null,
+    );
 
     // Truncated APP1 segment
     assert.equal(
-      extractExifThumbnailFromBuffer(Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x40, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49])),
-      null
+      extractExifThumbnailFromBuffer(
+        Buffer.from([
+          0xff, 0xd8, 0xff, 0xe1, 0x00, 0x40, 0x45, 0x78, 0x69, 0x66, 0x00,
+          0x00, 0x49, 0x49,
+        ]),
+      ),
+      null,
     );
 
     // Bad TIFF magic (not 42)
@@ -182,8 +223,14 @@ describe('EXIF APP1 thumbnail extractor (pure JS)', () => {
 
     // Segment length < 2 (invalid JPEG segment)
     assert.equal(
-      extractExifThumbnailFromBuffer(Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])),
-      null
+      extractExifThumbnailFromBuffer(
+        Buffer.from([
+          0xff, 0xd8, 0xff, 0xe1, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+          0x00, 0x00,
+        ]),
+      ),
+      null,
     );
   });
 
@@ -196,7 +243,9 @@ describe('EXIF APP1 thumbnail extractor (pure JS)', () => {
     const filePath = path.join(UPLOADS_DIR, 'camera-large-header-test.jpg');
     await fs.promises.writeFile(filePath, largeJpeg);
 
-    const extracted = await extractExifThumbnailFromFile(filePath, { vaultRoot: UPLOADS_DIR });
+    const extracted = await extractExifThumbnailFromFile(filePath, {
+      vaultRoot: UPLOADS_DIR,
+    });
     assert.ok(Buffer.isBuffer(extracted));
     assert.equal(extracted.compare(thumb), 0);
   });
@@ -210,16 +259,26 @@ describe('Thumbnail service: OS fallback, bounded concurrency, LRU cache & inval
       isWindows: false,
       execFileImpl: () => {
         execCalls++;
-        throw new Error('Should not spawn subprocess when EXIF thumbnail exists');
+        throw new Error(
+          'Should not spawn subprocess when EXIF thumbnail exists',
+        );
       },
     });
 
     const thumb = buildMinimalJpeg(300, 0x77);
     const filePath = path.join(UPLOADS_DIR, 'exif-no-spawn.jpg');
-    await fs.promises.writeFile(filePath, buildJpegWithExifThumbnail({ thumbBuffer: thumb }));
+    await fs.promises.writeFile(
+      filePath,
+      buildJpegWithExifThumbnail({ thumbBuffer: thumb }),
+    );
     const stat = await fs.promises.stat(filePath);
 
-    const res = await service.getThumbnail({ filePath, vaultRoot: UPLOADS_DIR, stat, width: 300 });
+    const res = await service.getThumbnail({
+      filePath,
+      vaultRoot: UPLOADS_DIR,
+      stat,
+      width: 300,
+    });
     assert.ok(res && res.buffer);
     assert.equal(res.source, 'exif');
     assert.equal(res.buffer.compare(thumb), 0);
@@ -257,15 +316,23 @@ describe('Thumbnail service: OS fallback, bounded concurrency, LRU cache & inval
     const pngPaths = [];
     for (let i = 0; i < 4; i++) {
       const p = path.join(UPLOADS_DIR, `os-mac-test-${i}.png`);
-      await fs.promises.writeFile(p, Buffer.from('\x89PNG\r\n\x1a\n' + 'x'.repeat(128)));
+      await fs.promises.writeFile(
+        p,
+        Buffer.from('\x89PNG\r\n\x1a\n' + 'x'.repeat(128)),
+      );
       pngPaths.push(p);
     }
 
     const results = await Promise.all(
       pngPaths.map(async (p) => {
         const stat = await fs.promises.stat(p);
-        return service.getThumbnail({ filePath: p, vaultRoot: UPLOADS_DIR, stat, width: 300 });
-      })
+        return service.getThumbnail({
+          filePath: p,
+          vaultRoot: UPLOADS_DIR,
+          stat,
+          width: 300,
+        });
+      }),
     );
 
     assert.equal(results.length, 4);
@@ -275,10 +342,16 @@ describe('Thumbnail service: OS fallback, bounded concurrency, LRU cache & inval
       assert.equal(r.buffer.compare(fakeOsThumb), 0);
     }
     assert.equal(seenInvocations.length, 4);
-    assert.ok(peakConcurrency <= 2, `Expected peakConcurrency <= 2, got ${peakConcurrency}`);
+    assert.ok(
+      peakConcurrency <= 2,
+      `Expected peakConcurrency <= 2, got ${peakConcurrency}`,
+    );
     for (const inv of seenInvocations) {
       assert.equal(inv.cmd, 'sips');
-      assert.ok(inv.args.includes('--'), 'sips invocation must include -- separator');
+      assert.ok(
+        inv.args.includes('--'),
+        'sips invocation must include -- separator',
+      );
     }
     // Verify temp output files were cleaned up
     for (const tmpPath of createdTmpFiles) {
@@ -314,22 +387,47 @@ describe('Thumbnail service: OS fallback, bounded concurrency, LRU cache & inval
     const statC = { mtimeMs: 1000, size: 10 };
 
     // First call populates cache
-    const r1 = await service.getThumbnail({ filePath: fileA, vaultRoot: UPLOADS_DIR, stat: statA1, width: 300 });
+    const r1 = await service.getThumbnail({
+      filePath: fileA,
+      vaultRoot: UPLOADS_DIR,
+      stat: statA1,
+      width: 300,
+    });
     assert.equal(execCalls, 1);
 
     // Repeat call with same mtimeMs & size hits cache
-    const r2 = await service.getThumbnail({ filePath: fileA, vaultRoot: UPLOADS_DIR, stat: statA1, width: 300 });
+    const r2 = await service.getThumbnail({
+      filePath: fileA,
+      vaultRoot: UPLOADS_DIR,
+      stat: statA1,
+      width: 300,
+    });
     assert.equal(execCalls, 1);
     assert.equal(r1.buffer.compare(r2.buffer), 0);
 
     // Modified mtimeMs invalidates cache
-    const r3 = await service.getThumbnail({ filePath: fileA, vaultRoot: UPLOADS_DIR, stat: { mtimeMs: 2000, size: 10 }, width: 300 });
+    const r3 = await service.getThumbnail({
+      filePath: fileA,
+      vaultRoot: UPLOADS_DIR,
+      stat: { mtimeMs: 2000, size: 10 },
+      width: 300,
+    });
     assert.equal(execCalls, 2);
     assert.notEqual(r1.buffer.compare(r3.buffer), 0);
 
     // Fill cache to maxEntries=2 (fileA@2000, fileB), then adding fileC evicts oldest (fileA@1000 already evicted; fileA@2000 or fileB evicted)
-    await service.getThumbnail({ filePath: fileB, vaultRoot: UPLOADS_DIR, stat: statB, width: 300 });
-    await service.getThumbnail({ filePath: fileC, vaultRoot: UPLOADS_DIR, stat: statC, width: 300 });
+    await service.getThumbnail({
+      filePath: fileB,
+      vaultRoot: UPLOADS_DIR,
+      stat: statB,
+      width: 300,
+    });
+    await service.getThumbnail({
+      filePath: fileC,
+      vaultRoot: UPLOADS_DIR,
+      stat: statC,
+      width: 300,
+    });
     assert.equal(service.getCacheStats().entries, 2);
   });
 
@@ -350,17 +448,25 @@ describe('HTTP GET /api/thumbnails/* route integration', () => {
       thumbBuffer: thumb,
       extraPrimaryBodyBytes: 1500 * 1024, // 1.5 MB original
     });
-    await fs.promises.writeFile(path.join(UPLOADS_DIR, 'vacation-photo.jpg'), largeCameraJpeg);
+    await fs.promises.writeFile(
+      path.join(UPLOADS_DIR, 'vacation-photo.jpg'),
+      largeCameraJpeg,
+    );
 
     await withServer(async (baseUrl) => {
-      const res = await fetch(`${baseUrl}/api/thumbnails/vacation-photo.jpg?w=300&v=123`);
+      const res = await fetch(
+        `${baseUrl}/api/thumbnails/vacation-photo.jpg?w=300&v=123`,
+      );
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('content-type'), 'image/jpeg');
       assert.equal(res.headers.get('cache-control'), 'private, max-age=86400');
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
 
       const body = Buffer.from(await res.arrayBuffer());
-      assert.ok(body.byteLength < 30 * 1024, `Expected thumbnail < 30 KB, got ${body.byteLength}`);
+      assert.ok(
+        body.byteLength < 30 * 1024,
+        `Expected thumbnail < 30 KB, got ${body.byteLength}`,
+      );
       assert.equal(body.compare(thumb), 0);
     });
   });
@@ -371,10 +477,13 @@ describe('HTTP GET /api/thumbnails/* route integration', () => {
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       Buffer.alloc(1200 * 1024, 0x11),
     ]);
-    await fs.promises.writeFile(path.join(UPLOADS_DIR, 'huge-screenshot.png'), largePng);
+    await fs.promises.writeFile(
+      path.join(UPLOADS_DIR, 'huge-screenshot.png'),
+      largePng,
+    );
     await fs.promises.writeFile(
       path.join(UPLOADS_DIR, 'vector.svg'),
-      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
     );
 
     await withServer(async (baseUrl) => {
@@ -383,7 +492,9 @@ describe('HTTP GET /api/thumbnails/* route integration', () => {
       assert.equal(svgRes.headers.get('x-content-type-options'), 'nosniff');
 
       if (process.platform === 'linux') {
-        const pngRes = await fetch(`${baseUrl}/api/thumbnails/huge-screenshot.png?w=300`);
+        const pngRes = await fetch(
+          `${baseUrl}/api/thumbnails/huge-screenshot.png?w=300`,
+        );
         assert.equal(pngRes.status, 404);
         const body = Buffer.from(await pngRes.arrayBuffer());
         assert.equal(body.byteLength, 0);
@@ -393,7 +504,10 @@ describe('HTTP GET /api/thumbnails/* route integration', () => {
 
   it('returns 403 for symlink escapes, hidden segments, and unauthorized peer requests, and does not consume targeted download credits', async () => {
     // Hidden file
-    await fs.promises.writeFile(path.join(UPLOADS_DIR, '.hidden-photo.jpg'), buildJpegWithExifThumbnail());
+    await fs.promises.writeFile(
+      path.join(UPLOADS_DIR, '.hidden-photo.jpg'),
+      buildJpegWithExifThumbnail(),
+    );
 
     // Symlink pointing outside vault
     const outsideSecret = path.join(OUTSIDE_DIR, 'outside-secret.jpg');
@@ -403,8 +517,13 @@ describe('HTTP GET /api/thumbnails/* route integration', () => {
 
     // Targeted photo with maxDownloads: 1 for dev_alice only
     const targetedThumb = buildMinimalJpeg(512, 0x99);
-    const targetedJpeg = buildJpegWithExifThumbnail({ thumbBuffer: targetedThumb });
-    await fs.promises.writeFile(path.join(UPLOADS_DIR, 'private-photo.jpg'), targetedJpeg);
+    const targetedJpeg = buildJpegWithExifThumbnail({
+      thumbBuffer: targetedThumb,
+    });
+    await fs.promises.writeFile(
+      path.join(UPLOADS_DIR, 'private-photo.jpg'),
+      targetedJpeg,
+    );
     stateStore.setTargetedFile('private-photo.jpg', {
       recipientIds: ['dev_alice'],
       senderDeviceId: 'dev_host',
@@ -414,36 +533,55 @@ describe('HTTP GET /api/thumbnails/* route integration', () => {
 
     await withServer(async (baseUrl) => {
       // Hidden file -> 403
-      const hiddenRes = await fetch(`${baseUrl}/api/thumbnails/.hidden-photo.jpg`);
+      const hiddenRes = await fetch(
+        `${baseUrl}/api/thumbnails/.hidden-photo.jpg`,
+      );
       assert.equal(hiddenRes.status, 403);
 
       // Symlink escape -> 403
-      const symlinkRes = await fetch(`${baseUrl}/api/thumbnails/escape-link.jpg`);
+      const symlinkRes = await fetch(
+        `${baseUrl}/api/thumbnails/escape-link.jpg`,
+      );
       assert.equal(symlinkRes.status, 403);
 
       // Unauthorized peer -> 403
-      const eveRes = await fetch(`${baseUrl}/api/thumbnails/private-photo.jpg`, {
-        headers: peerHeaders('dev_eve'),
-      });
+      const eveRes = await fetch(
+        `${baseUrl}/api/thumbnails/private-photo.jpg`,
+        {
+          headers: peerHeaders('dev_eve'),
+        },
+      );
       assert.equal(eveRes.status, 403);
 
       // Permitted peer -> 200 on thumbnail (multiple times!)
-      const aliceThumb1 = await fetch(`${baseUrl}/api/thumbnails/private-photo.jpg`, {
-        headers: peerHeaders('dev_alice'),
-      });
+      const aliceThumb1 = await fetch(
+        `${baseUrl}/api/thumbnails/private-photo.jpg`,
+        {
+          headers: peerHeaders('dev_alice'),
+        },
+      );
       assert.equal(aliceThumb1.status, 200);
-      const aliceThumb2 = await fetch(`${baseUrl}/api/thumbnails/private-photo.jpg`, {
-        headers: peerHeaders('dev_alice'),
-      });
+      const aliceThumb2 = await fetch(
+        `${baseUrl}/api/thumbnails/private-photo.jpg`,
+        {
+          headers: peerHeaders('dev_alice'),
+        },
+      );
       assert.equal(aliceThumb2.status, 200);
 
       // Targeted download credit must NOT have been consumed
-      assert.equal(stateStore.getTargetedFile('private-photo.jpg')?.downloadedCount, 0);
+      assert.equal(
+        stateStore.getTargetedFile('private-photo.jpg')?.downloadedCount,
+        0,
+      );
 
       // Full download still succeeds once
-      const aliceDownload = await fetch(`${baseUrl}/api/files/private-photo.jpg`, {
-        headers: peerHeaders('dev_alice'),
-      });
+      const aliceDownload = await fetch(
+        `${baseUrl}/api/files/private-photo.jpg`,
+        {
+          headers: peerHeaders('dev_alice'),
+        },
+      );
       assert.equal(aliceDownload.status, 200);
     });
   });

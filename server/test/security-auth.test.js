@@ -30,9 +30,20 @@ const { createOfficeRouter } = require('../routes/office');
 describe('Security & Auth Unit Tests', () => {
   describe('getNormalizedRemoteAddress', () => {
     it('normalizes IPv4, IPv6, and IPv4-mapped IPv6 addresses from req.socket', () => {
-      assert.equal(getNormalizedRemoteAddress({ socket: { remoteAddress: '127.0.0.1' } }), '127.0.0.1');
-      assert.equal(getNormalizedRemoteAddress({ socket: { remoteAddress: '::1' } }), '::1');
-      assert.equal(getNormalizedRemoteAddress({ socket: { remoteAddress: '::ffff:192.168.1.42' } }), '192.168.1.42');
+      assert.equal(
+        getNormalizedRemoteAddress({ socket: { remoteAddress: '127.0.0.1' } }),
+        '127.0.0.1',
+      );
+      assert.equal(
+        getNormalizedRemoteAddress({ socket: { remoteAddress: '::1' } }),
+        '::1',
+      );
+      assert.equal(
+        getNormalizedRemoteAddress({
+          socket: { remoteAddress: '::ffff:192.168.1.42' },
+        }),
+        '192.168.1.42',
+      );
     });
 
     it('returns an empty string when req.socket or req.socket.remoteAddress is absent', () => {
@@ -42,16 +53,39 @@ describe('Security & Auth Unit Tests', () => {
     });
 
     it('does not fall back to deprecated req.connection.remoteAddress', () => {
-      assert.equal(getNormalizedRemoteAddress({ connection: { remoteAddress: '127.0.0.1' } }), '');
-      assert.equal(getNormalizedRemoteAddress({ socket: {}, connection: { remoteAddress: '192.168.1.10' } }), '');
+      assert.equal(
+        getNormalizedRemoteAddress({
+          connection: { remoteAddress: '127.0.0.1' },
+        }),
+        '',
+      );
+      assert.equal(
+        getNormalizedRemoteAddress({
+          socket: {},
+          connection: { remoteAddress: '192.168.1.10' },
+        }),
+        '',
+      );
     });
   });
 
   describe('isHostRequest', () => {
     it('accepts genuine loopback IPv4 and IPv6 addresses', () => {
-      assert.equal(isHostRequest({ socket: { remoteAddress: '127.0.0.1' }, headers: {} }), true);
-      assert.equal(isHostRequest({ socket: { remoteAddress: '::1' }, headers: {} }), true);
-      assert.equal(isHostRequest({ socket: { remoteAddress: '::ffff:127.0.0.1' }, headers: {} }), true);
+      assert.equal(
+        isHostRequest({ socket: { remoteAddress: '127.0.0.1' }, headers: {} }),
+        true,
+      );
+      assert.equal(
+        isHostRequest({ socket: { remoteAddress: '::1' }, headers: {} }),
+        true,
+      );
+      assert.equal(
+        isHostRequest({
+          socket: { remoteAddress: '::ffff:127.0.0.1' },
+          headers: {},
+        }),
+        true,
+      );
     });
 
     it('rejects spoofed Host or X-Forwarded-Host from remote LAN/external IPs', () => {
@@ -98,7 +132,10 @@ describe('Security & Auth Unit Tests', () => {
 
   describe('CORS Origin Validator', () => {
     function allowed(origin, remoteAddress = '127.0.0.1', ports = null) {
-      return isAllowedBrowserOrigin({ headers: { origin }, socket: { remoteAddress } }, ports);
+      return isAllowedBrowserOrigin(
+        { headers: { origin }, socket: { remoteAddress } },
+        ports,
+      );
     }
 
     it('allows requests with missing origin (same-origin / native apps)', () => {
@@ -121,11 +158,41 @@ describe('Security & Auth Unit Tests', () => {
     });
 
     it('validates custom active HTTP/HTTPS ports and implicit default ports 80/443', () => {
-      assert.equal(allowed('http://localhost:8080', '127.0.0.1', { httpPort: 8080, httpsPort: null }), true);
-      assert.equal(allowed('http://localhost:5050', '127.0.0.1', { httpPort: 8080, httpsPort: null }), false);
-      assert.equal(allowed('https://127.0.0.1:5443', '127.0.0.1', { httpPort: 8080, httpsPort: null }), false);
-      assert.equal(allowed('http://localhost', '127.0.0.1', { httpPort: 80, httpsPort: 443 }), true);
-      assert.equal(allowed('https://127.0.0.1', '127.0.0.1', { httpPort: 80, httpsPort: 443 }), true);
+      assert.equal(
+        allowed('http://localhost:8080', '127.0.0.1', {
+          httpPort: 8080,
+          httpsPort: null,
+        }),
+        true,
+      );
+      assert.equal(
+        allowed('http://localhost:5050', '127.0.0.1', {
+          httpPort: 8080,
+          httpsPort: null,
+        }),
+        false,
+      );
+      assert.equal(
+        allowed('https://127.0.0.1:5443', '127.0.0.1', {
+          httpPort: 8080,
+          httpsPort: null,
+        }),
+        false,
+      );
+      assert.equal(
+        allowed('http://localhost', '127.0.0.1', {
+          httpPort: 80,
+          httpsPort: 443,
+        }),
+        true,
+      );
+      assert.equal(
+        allowed('https://127.0.0.1', '127.0.0.1', {
+          httpPort: 80,
+          httpsPort: 443,
+        }),
+        true,
+      );
     });
 
     it('rejects malicious third-party external origins', () => {
@@ -133,20 +200,33 @@ describe('Security & Auth Unit Tests', () => {
     });
 
     it('allows the packaged extension on loopback only', () => {
-      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::ffff:127.0.0.1'), true);
+      assert.equal(
+        allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::ffff:127.0.0.1'),
+        true,
+      );
       assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::1'), true);
       assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.23'), false);
-      assert.equal(allowed('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), false);
+      assert.equal(
+        allowed('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+        false,
+      );
     });
   });
 
   describe('PIN Limiter & Lockout', () => {
     it('locks out direct PIN attempts on protected routes', () => {
       const ip = '10.0.0.43';
-      const state = { officeSecurity: { enabled: true, pin: '1234', requireApproval: false } };
-      const req = { socket: { remoteAddress: ip }, headers: { 'x-airbridge-pin': '0000' }, query: {} };
+      const state = {
+        officeSecurity: { enabled: true, pin: '1234', requireApproval: false },
+      };
+      const req = {
+        socket: { remoteAddress: ip },
+        headers: { 'x-airbridge-pin': '0000' },
+        query: {},
+      };
       resetPinAttempts(ip);
-      for (let i = 0; i < 5; i++) assert.equal(isAuthorizedRequest(req, state), false);
+      for (let i = 0; i < 5; i++)
+        assert.equal(isAuthorizedRequest(req, state), false);
       req.headers['x-airbridge-pin'] = '1234';
       assert.equal(isAuthorizedRequest(req, state), false);
       assert.equal(getPinLockoutInfo(ip).locked, true);
@@ -155,8 +235,14 @@ describe('Security & Auth Unit Tests', () => {
 
     it('invalidates sessions when security settings change', () => {
       const token = issueSession('10.0.0.44', 'device');
-      const req = { socket: { remoteAddress: '10.0.0.44' }, headers: { authorization: `Bearer ${token}` }, query: {} };
-      const state = { officeSecurity: { enabled: true, pin: '1234', requireApproval: false } };
+      const req = {
+        socket: { remoteAddress: '10.0.0.44' },
+        headers: { authorization: `Bearer ${token}` },
+        query: {},
+      };
+      const state = {
+        officeSecurity: { enabled: true, pin: '1234', requireApproval: false },
+      };
       assert.equal(isAuthorizedRequest(req, state), true);
       rotateSessions();
       assert.equal(isAuthorizedRequest(req, state), false);
@@ -220,21 +306,45 @@ describe('Security & Auth Unit Tests', () => {
       }
       const eightInfo = getPinLockoutInfo(ip, scopeB);
       assert.equal(eightInfo.locked, true);
-      assert.ok(eightInfo.waitSeconds > 15 * 60 && eightInfo.waitSeconds <= 30 * 60);
+      assert.ok(
+        eightInfo.waitSeconds > 15 * 60 && eightInfo.waitSeconds <= 30 * 60,
+      );
 
       for (let i = 9; i <= 12; i++) {
         recordFailedPinAttempt(ip, scopeB);
       }
       const twelveInfo = getPinLockoutInfo(ip, scopeB);
       assert.equal(twelveInfo.locked, true);
-      assert.ok(twelveInfo.waitSeconds > 30 * 60 && twelveInfo.waitSeconds <= 60 * 60);
+      assert.ok(
+        twelveInfo.waitSeconds > 30 * 60 && twelveInfo.waitSeconds <= 60 * 60,
+      );
 
       // Audit events include scope for both pin_failed and ip_locked
       const events = getSecurityEvents(50);
-      assert.ok(events.some((e) => e.type === 'pin_failed' && e.detail.includes('(scope: office)')));
-      assert.ok(events.some((e) => e.type === 'ip_locked' && e.detail.includes('(scope: office)')));
-      assert.ok(events.some((e) => e.type === 'pin_failed' && e.detail.includes('(scope: share:linkB)')));
-      assert.ok(events.some((e) => e.type === 'ip_locked' && e.detail.includes('(scope: share:linkB)')));
+      assert.ok(
+        events.some(
+          (e) =>
+            e.type === 'pin_failed' && e.detail.includes('(scope: office)'),
+        ),
+      );
+      assert.ok(
+        events.some(
+          (e) => e.type === 'ip_locked' && e.detail.includes('(scope: office)'),
+        ),
+      );
+      assert.ok(
+        events.some(
+          (e) =>
+            e.type === 'pin_failed' &&
+            e.detail.includes('(scope: share:linkB)'),
+        ),
+      );
+      assert.ok(
+        events.some(
+          (e) =>
+            e.type === 'ip_locked' && e.detail.includes('(scope: share:linkB)'),
+        ),
+      );
 
       resetPinAttempts(ip, 'office');
       resetPinAttempts(ip, scopeA);
@@ -272,8 +382,14 @@ describe('Security & Auth Unit Tests', () => {
           assert.ok(numericPin >= 1000 && numericPin <= 9999);
           pins.push(pin);
         }
-        assert.ok(pins.some((p) => p !== '2234'), 'generateRoomPin should not depend on Math.random()');
-        assert.ok(new Set(pins).size > 1, 'generateRoomPin should produce varying PINs');
+        assert.ok(
+          pins.some((p) => p !== '2234'),
+          'generateRoomPin should not depend on Math.random()',
+        );
+        assert.ok(
+          new Set(pins).size > 1,
+          'generateRoomPin should produce varying PINs',
+        );
       } finally {
         Math.random = originalRandom;
       }
@@ -292,10 +408,13 @@ describe('Security & Auth Unit Tests', () => {
 
       const app = express();
       app.use(express.json());
-      app.use('/api/office', createOfficeRouter({
-        stateStore: mockStateStore,
-        broadcast: () => {},
-      }));
+      app.use(
+        '/api/office',
+        createOfficeRouter({
+          stateStore: mockStateStore,
+          broadcast: () => {},
+        }),
+      );
 
       const server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -306,14 +425,17 @@ describe('Security & Auth Unit Tests', () => {
       try {
         const pins = [];
         for (let i = 0; i < 10; i++) {
-          const res = await fetch(`http://127.0.0.1:${port}/api/office/configure`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-airbridge-host-token': BOOT_HOST_SECRET,
+          const res = await fetch(
+            `http://127.0.0.1:${port}/api/office/configure`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-airbridge-host-token': BOOT_HOST_SECRET,
+              },
+              body: JSON.stringify({ regenerate: true }),
             },
-            body: JSON.stringify({ regenerate: true }),
-          });
+          );
           assert.equal(res.status, 200);
           const data = await res.json();
           const pin = data.officeSecurity.pin;
@@ -324,8 +446,14 @@ describe('Security & Auth Unit Tests', () => {
           pins.push(pin);
         }
 
-        assert.ok(pins.some((p) => p !== '2234'), 'Regenerated PINs should not depend on Math.random()');
-        assert.ok(new Set(pins).size > 1, 'Regenerated PINs should vary across calls');
+        assert.ok(
+          pins.some((p) => p !== '2234'),
+          'Regenerated PINs should not depend on Math.random()',
+        );
+        assert.ok(
+          new Set(pins).size > 1,
+          'Regenerated PINs should vary across calls',
+        );
       } finally {
         Math.random = originalRandom;
         await new Promise((resolve) => server.close(resolve));
@@ -340,21 +468,38 @@ describe('Security & Auth Unit Tests', () => {
       const uploadPathsFacade = require('../lib/uploadPaths');
 
       for (const [key, val] of Object.entries(authFacade)) {
-        assert.strictEqual(securityLayer[key], val, `Expected security/${key} to match middleware/auth`);
+        assert.strictEqual(
+          securityLayer[key],
+          val,
+          `Expected security/${key} to match middleware/auth`,
+        );
       }
       for (const [key, val] of Object.entries(uploadPathsFacade)) {
-        assert.strictEqual(securityLayer[key], val, `Expected security/${key} to match lib/uploadPaths`);
+        assert.strictEqual(
+          securityLayer[key],
+          val,
+          `Expected security/${key} to match lib/uploadPaths`,
+        );
       }
     });
 
     it('applies expected response hardening headers via applySecurityHeaders', () => {
-      const { applySecurityHeaders, applyNoStoreHeaders } = require('../security');
+      const {
+        applySecurityHeaders,
+        applyNoStoreHeaders,
+      } = require('../security');
       const headers = {};
       let nextCalled = false;
       applySecurityHeaders(
         {},
-        { setHeader: (k, v) => { headers[k] = v; } },
-        () => { nextCalled = true; }
+        {
+          setHeader: (k, v) => {
+            headers[k] = v;
+          },
+        },
+        () => {
+          nextCalled = true;
+        },
       );
       assert.equal(nextCalled, true);
       assert.equal(headers['X-Content-Type-Options'], 'nosniff');
@@ -364,15 +509,26 @@ describe('Security & Auth Unit Tests', () => {
       assert.equal(headers['X-Permitted-Cross-Domain-Policies'], 'none');
       assert.match(headers['Permissions-Policy'], /camera=\(self\)/);
       assert.match(headers['Content-Security-Policy'], /script-src 'self'/);
-      assert.equal(/script-src[^;]*'unsafe-inline'/.test(headers['Content-Security-Policy']), false);
+      assert.equal(
+        /script-src[^;]*'unsafe-inline'/.test(
+          headers['Content-Security-Policy'],
+        ),
+        false,
+      );
       assert.match(headers['Content-Security-Policy'], /object-src 'none'/);
 
       const noStoreHeaders = {};
       let noStoreNext = false;
       applyNoStoreHeaders(
         {},
-        { setHeader: (k, v) => { noStoreHeaders[k] = v; } },
-        () => { noStoreNext = true; }
+        {
+          setHeader: (k, v) => {
+            noStoreHeaders[k] = v;
+          },
+        },
+        () => {
+          noStoreNext = true;
+        },
       );
       assert.equal(noStoreNext, true);
       assert.match(noStoreHeaders['Cache-Control'], /no-store/);
@@ -390,9 +546,15 @@ describe('Security & Auth Unit Tests', () => {
 
       const token = issueDownloadToken('10.0.0.55', 'dev_dl_1', true, 60000);
       assert.ok(token);
-      assert.equal(verifyDownloadToken(token, '10.0.0.55').deviceId, 'dev_dl_1');
+      assert.equal(
+        verifyDownloadToken(token, '10.0.0.55').deviceId,
+        'dev_dl_1',
+      );
       assert.equal(verifyDownloadToken(token, '10.0.0.99'), null);
-      assert.equal(verifyDownloadToken(token.slice(0, -3) + 'xyz', '10.0.0.55'), null);
+      assert.equal(
+        verifyDownloadToken(token.slice(0, -3) + 'xyz', '10.0.0.55'),
+        null,
+      );
 
       const state = {
         officeSecurity: { enabled: true, pin: '5555', requireApproval: true },
@@ -408,8 +570,16 @@ describe('Security & Auth Unit Tests', () => {
       };
       // Default behavior rejects dlToken unless explicitly opted in
       assert.equal(isAuthorizedRequest(getReq, state), false);
-      assert.equal(isAuthorizedRequest(getReq, state, { allowDownloadToken: true }), true);
-      assert.equal(isAuthorizedRequest(getReq, state, { allowDownloadToken: isDownloadTokenAllowedRoute }), true);
+      assert.equal(
+        isAuthorizedRequest(getReq, state, { allowDownloadToken: true }),
+        true,
+      );
+      assert.equal(
+        isAuthorizedRequest(getReq, state, {
+          allowDownloadToken: isDownloadTokenAllowedRoute,
+        }),
+        true,
+      );
 
       const infoReq = {
         method: 'GET',
@@ -420,11 +590,19 @@ describe('Security & Auth Unit Tests', () => {
         query: { dlToken: token },
       };
       assert.equal(isAuthorizedRequest(infoReq, state), false);
-      assert.equal(isAuthorizedRequest(infoReq, state, { allowDownloadToken: isDownloadTokenAllowedRoute }), false);
+      assert.equal(
+        isAuthorizedRequest(infoReq, state, {
+          allowDownloadToken: isDownloadTokenAllowedRoute,
+        }),
+        false,
+      );
       // getClientDeviceId must not extract dlToken deviceId on non-download routes
       assert.equal(getClientDeviceId(infoReq), null);
       assert.equal(getClientDeviceId(getReq), 'dev_dl_1');
-      assert.equal(getClientDeviceId(infoReq, { allowDownloadToken: true }), 'dev_dl_1');
+      assert.equal(
+        getClientDeviceId(infoReq, { allowDownloadToken: true }),
+        'dev_dl_1',
+      );
 
       const postReq = {
         method: 'POST',
@@ -434,8 +612,16 @@ describe('Security & Auth Unit Tests', () => {
         headers: {},
         query: { dlToken: token },
       };
-      assert.equal(isAuthorizedRequest(postReq, state, { allowDownloadToken: true }), false);
-      assert.equal(isAuthorizedRequest(postReq, state, { allowDownloadToken: isDownloadTokenAllowedRoute }), false);
+      assert.equal(
+        isAuthorizedRequest(postReq, state, { allowDownloadToken: true }),
+        false,
+      );
+      assert.equal(
+        isAuthorizedRequest(postReq, state, {
+          allowDownloadToken: isDownloadTokenAllowedRoute,
+        }),
+        false,
+      );
 
       const wrongIpReq = {
         method: 'GET',
@@ -445,11 +631,17 @@ describe('Security & Auth Unit Tests', () => {
         headers: {},
         query: { dlToken: token },
       };
-      assert.equal(isAuthorizedRequest(wrongIpReq, state, { allowDownloadToken: true }), false);
+      assert.equal(
+        isAuthorizedRequest(wrongIpReq, state, { allowDownloadToken: true }),
+        false,
+      );
 
       rotateSessions();
       assert.equal(verifyDownloadToken(token, '10.0.0.55'), null);
-      assert.equal(isAuthorizedRequest(getReq, state, { allowDownloadToken: true }), false);
+      assert.equal(
+        isAuthorizedRequest(getReq, state, { allowDownloadToken: true }),
+        false,
+      );
     });
 
     it('matches only canonicalized GET/HEAD file download and preview routes in isDownloadTokenAllowedRoute', () => {
@@ -466,7 +658,11 @@ describe('Security & Auth Unit Tests', () => {
         { method: 'HEAD', baseUrl: '/api', path: '/download-zip' },
       ];
       for (const reqCase of allowedCases) {
-        assert.equal(isDownloadTokenAllowedRoute(reqCase), true, `Expected allowed: ${reqCase.method} ${reqCase.baseUrl}${reqCase.path}`);
+        assert.equal(
+          isDownloadTokenAllowedRoute(reqCase),
+          true,
+          `Expected allowed: ${reqCase.method} ${reqCase.baseUrl}${reqCase.path}`,
+        );
       }
 
       const disallowedCases = [
@@ -489,15 +685,27 @@ describe('Security & Auth Unit Tests', () => {
         { method: 'GET', baseUrl: '/api', path: '/download-zip/extra' },
         { method: 'GET', baseUrl: '/api', path: '/folder-manifest' },
         { method: 'GET', baseUrl: '/api', path: '/folder-manifest/MyFolder' },
-        { method: 'GET', baseUrl: '/api', path: '/upload-preflight/sess1/status' },
-        { method: 'GET', baseUrl: '/api', path: '/upload-parallel/file1/status' },
+        {
+          method: 'GET',
+          baseUrl: '/api',
+          path: '/upload-preflight/sess1/status',
+        },
+        {
+          method: 'GET',
+          baseUrl: '/api',
+          path: '/upload-parallel/file1/status',
+        },
         { method: 'POST', baseUrl: '/api', path: '/files/report.pdf' },
         { method: 'DELETE', baseUrl: '/api', path: '/files/report.pdf' },
         { method: 'POST', baseUrl: '/api', path: '/download-zip' },
         { method: 'GET', baseUrl: '', path: '' },
       ];
       for (const reqCase of disallowedCases) {
-        assert.equal(isDownloadTokenAllowedRoute(reqCase), false, `Expected rejected: ${reqCase.method} ${reqCase.baseUrl}${reqCase.path}`);
+        assert.equal(
+          isDownloadTokenAllowedRoute(reqCase),
+          false,
+          `Expected rejected: ${reqCase.method} ${reqCase.baseUrl}${reqCase.path}`,
+        );
       }
     });
 
@@ -510,22 +718,34 @@ describe('Security & Auth Unit Tests', () => {
       const mockStateStore = { getState: () => state, save: async () => {} };
       const app = express();
       app.use(express.json());
-      app.use('/api/office', createOfficeRouter({ stateStore: mockStateStore, broadcast: () => {} }));
+      app.use(
+        '/api/office',
+        createOfficeRouter({ stateStore: mockStateStore, broadcast: () => {} }),
+      );
 
       const server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       try {
         const port = server.address().port;
-        const unauth = await fetch(`http://127.0.0.1:${port}/api/office/download-token`, {
-          method: 'POST',
-          headers: { 'x-airbridge-simulated-peer': '1' },
-        });
+        const unauth = await fetch(
+          `http://127.0.0.1:${port}/api/office/download-token`,
+          {
+            method: 'POST',
+            headers: { 'x-airbridge-simulated-peer': '1' },
+          },
+        );
         assert.equal(unauth.status, 401);
 
-        const authed = await fetch(`http://127.0.0.1:${port}/api/office/download-token`, {
-          method: 'POST',
-          headers: { 'x-airbridge-simulated-peer': '1', 'x-airbridge-pin': '6789' },
-        });
+        const authed = await fetch(
+          `http://127.0.0.1:${port}/api/office/download-token`,
+          {
+            method: 'POST',
+            headers: {
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-pin': '6789',
+            },
+          },
+        );
         assert.equal(authed.status, 200);
         const body = await authed.json();
         assert.equal(body.success, true);
@@ -537,7 +757,10 @@ describe('Security & Auth Unit Tests', () => {
 
     it('enforces per-socket WebSocket rate limiting via createSocketRateLimiter', () => {
       const { createSocketRateLimiter } = require('../security');
-      const allow = createSocketRateLimiter({ maxMessages: 3, windowMs: 10000 });
+      const allow = createSocketRateLimiter({
+        maxMessages: 3,
+        windowMs: 10000,
+      });
       const ws1 = {};
       const ws2 = {};
       assert.equal(allow(ws1), true);
@@ -553,8 +776,10 @@ describe('Security & Auth Unit Tests', () => {
 
       // A join ticket must never be accepted as a session Bearer token
       assert.equal(
-        extractVerifiedSession({ headers: { authorization: `Bearer ${ticket}` } }),
-        null
+        extractVerifiedSession({
+          headers: { authorization: `Bearer ${ticket}` },
+        }),
+        null,
       );
 
       const first = consumeJoinTicket(ticket);
@@ -572,7 +797,10 @@ describe('Security & Auth Unit Tests', () => {
 
     it('blocks Sec-Fetch-Site: cross-site on /api while allowing loopback extension origin and logging audit events', async () => {
       clearSecurityEvents();
-      const { enforceSameSiteFetch, applySecurityHeaders } = require('../security');
+      const {
+        enforceSameSiteFetch,
+        applySecurityHeaders,
+      } = require('../security');
       const app = express();
       app.use(express.json());
       app.use(applySecurityHeaders);
@@ -585,15 +813,19 @@ describe('Security & Auth Unit Tests', () => {
         pendingApprovalRequests: [],
       };
       const mockStateStore = { getState: () => state, save: async () => {} };
-      app.use('/api/office', createOfficeRouter({
-        stateStore: mockStateStore,
-        broadcast: () => {},
-        getCertInfo: () => ({
-          fingerprint256: '11:22:33:44',
-          validTo: '2029-01-01',
-          certPem: '-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n',
+      app.use(
+        '/api/office',
+        createOfficeRouter({
+          stateStore: mockStateStore,
+          broadcast: () => {},
+          getCertInfo: () => ({
+            fingerprint256: '11:22:33:44',
+            validTo: '2029-01-01',
+            certPem:
+              '-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n',
+          }),
         }),
-      }));
+      );
 
       const server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -602,66 +834,98 @@ describe('Security & Auth Unit Tests', () => {
 
         // Cross-site request from an untrusted webpage is blocked with 403
         const blocked = await fetch(`http://127.0.0.1:${port}/api/ping`, {
-          headers: { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' },
+          headers: {
+            'Sec-Fetch-Site': 'cross-site',
+            Origin: 'https://evil.example',
+          },
         });
         assert.equal(blocked.status, 403);
 
         // Authorized extension on loopback is exempt from cross-site block
         const extAllowed = await fetch(`http://127.0.0.1:${port}/api/ping`, {
-          headers: { 'Sec-Fetch-Site': 'cross-site', Origin: AIRBRIDGE_EXTENSION_ORIGIN },
+          headers: {
+            'Sec-Fetch-Site': 'cross-site',
+            Origin: AIRBRIDGE_EXTENSION_ORIGIN,
+          },
         });
         assert.equal(extAllowed.status, 200);
 
         // Non-host peer cannot mint QR join tickets or read audit log
-        const peerMint = await fetch(`http://127.0.0.1:${port}/api/office/join-ticket`, {
-          method: 'POST',
-          headers: { 'x-airbridge-simulated-peer': '1' },
-        });
+        const peerMint = await fetch(
+          `http://127.0.0.1:${port}/api/office/join-ticket`,
+          {
+            method: 'POST',
+            headers: { 'x-airbridge-simulated-peer': '1' },
+          },
+        );
         assert.equal(peerMint.status, 403);
 
-        const peerAudit = await fetch(`http://127.0.0.1:${port}/api/office/security-audit`, {
-          headers: { 'x-airbridge-simulated-peer': '1' },
-        });
+        const peerAudit = await fetch(
+          `http://127.0.0.1:${port}/api/office/security-audit`,
+          {
+            headers: { 'x-airbridge-simulated-peer': '1' },
+          },
+        );
         assert.equal(peerAudit.status, 403);
 
         // Host can mint single-use join ticket and peer can redeem it exactly once
-        const hostMint = await fetch(`http://127.0.0.1:${port}/api/office/join-ticket`, {
-          method: 'POST',
-          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
-        });
+        const hostMint = await fetch(
+          `http://127.0.0.1:${port}/api/office/join-ticket`,
+          {
+            method: 'POST',
+            headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+          },
+        );
         assert.equal(hostMint.status, 200);
         const { ticket } = await hostMint.json();
         assert.ok(ticket);
 
-        const redeem1 = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-simulated-peer': '1',
-            'x-airbridge-device-id': 'dev_ticket_peer',
+        const redeem1 = await fetch(
+          `http://127.0.0.1:${port}/api/office/redeem-ticket`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-device-id': 'dev_ticket_peer',
+            },
+            body: JSON.stringify({
+              ticket,
+              deviceId: 'dev_ticket_peer',
+              deviceName: 'Phone',
+            }),
           },
-          body: JSON.stringify({ ticket, deviceId: 'dev_ticket_peer', deviceName: 'Phone' }),
-        });
+        );
         assert.equal(redeem1.status, 200);
         const redeem1Data = await redeem1.json();
         assert.equal(redeem1Data.success, true);
         assert.ok(redeem1Data.token);
 
-        const redeem2 = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-simulated-peer': '1',
-            'x-airbridge-device-id': 'dev_ticket_peer_2',
+        const redeem2 = await fetch(
+          `http://127.0.0.1:${port}/api/office/redeem-ticket`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-device-id': 'dev_ticket_peer_2',
+            },
+            body: JSON.stringify({
+              ticket,
+              deviceId: 'dev_ticket_peer_2',
+              deviceName: 'Attacker',
+            }),
           },
-          body: JSON.stringify({ ticket, deviceId: 'dev_ticket_peer_2', deviceName: 'Attacker' }),
-        });
+        );
         assert.equal(redeem2.status, 401);
 
         // Host can inspect live security audit log
-        const auditRes = await fetch(`http://127.0.0.1:${port}/api/office/security-audit`, {
-          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
-        });
+        const auditRes = await fetch(
+          `http://127.0.0.1:${port}/api/office/security-audit`,
+          {
+            headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+          },
+        );
         assert.equal(auditRes.status, 200);
         const auditBody = await auditRes.json();
         assert.ok(Array.isArray(auditBody.events));
@@ -670,9 +934,14 @@ describe('Security & Auth Unit Tests', () => {
         assert.ok(auditBody.events.some((e) => e.type === 'ticket_rejected'));
 
         // Public TLS certificate endpoint exposes cert.pem + fingerprint, never private key
-        const certRes = await fetch(`http://127.0.0.1:${port}/api/office/tls-cert`);
+        const certRes = await fetch(
+          `http://127.0.0.1:${port}/api/office/tls-cert`,
+        );
         assert.equal(certRes.status, 200);
-        assert.equal(certRes.headers.get('x-certificate-sha256'), '11:22:33:44');
+        assert.equal(
+          certRes.headers.get('x-certificate-sha256'),
+          '11:22:33:44',
+        );
         const certText = await certRes.text();
         assert.ok(certText.includes('BEGIN CERTIFICATE'));
         assert.equal(certText.includes('PRIVATE KEY'), false);
@@ -690,10 +959,13 @@ describe('Security & Auth Unit Tests', () => {
         pendingApprovalRequests: [],
       };
       const mockStateStore = { getState: () => state, save: async () => {} };
-      app.use('/api/office', createOfficeRouter({
-        stateStore: mockStateStore,
-        broadcast: () => {},
-      }));
+      app.use(
+        '/api/office',
+        createOfficeRouter({
+          stateStore: mockStateStore,
+          broadcast: () => {},
+        }),
+      );
 
       const server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -706,73 +978,117 @@ describe('Security & Auth Unit Tests', () => {
         for (let i = 0; i < 5; i++) {
           recordFailedPinAttempt('127.0.0.1', 'office');
         }
-        const lockedRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-simulated-peer': '1',
+        const lockedRes = await fetch(
+          `http://127.0.0.1:${port}/api/office/redeem-ticket`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-simulated-peer': '1',
+            },
+            body: JSON.stringify({
+              ticket,
+              deviceId: 'dev_locked_peer',
+              deviceName: 'Locked Peer',
+            }),
           },
-          body: JSON.stringify({ ticket, deviceId: 'dev_locked_peer', deviceName: 'Locked Peer' }),
-        });
+        );
         assert.equal(lockedRes.status, 429);
         const lockedBody = await lockedRes.json();
         assert.equal(lockedBody.locked, true);
         assert.ok(lockedBody.waitSeconds > 0);
-        assert.match(lockedBody.error, /^Too many verification attempts\. Please wait \d+ seconds\.$/);
+        assert.match(
+          lockedBody.error,
+          /^Too many verification attempts\. Please wait \d+ seconds\.$/,
+        );
         resetPinAttempts('127.0.0.1', 'office');
 
         // 2. Oversized deviceId 400 must reject without consuming ticket
-        const oversizedRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-simulated-peer': '1',
+        const oversizedRes = await fetch(
+          `http://127.0.0.1:${port}/api/office/redeem-ticket`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-simulated-peer': '1',
+            },
+            body: JSON.stringify({
+              ticket,
+              deviceId: 'd'.repeat(129),
+              deviceName: 'Oversized Peer',
+            }),
           },
-          body: JSON.stringify({ ticket, deviceId: 'd'.repeat(129), deviceName: 'Oversized Peer' }),
-        });
+        );
         assert.equal(oversizedRes.status, 400);
         const oversizedBody = await oversizedRes.json();
-        assert.equal(oversizedBody.error, 'Device ID must be at most 128 characters');
+        assert.equal(
+          oversizedBody.error,
+          'Device ID must be at most 128 characters',
+        );
 
         // 3. IP-bound deviceId spoofing 403 must reject without consuming ticket
         registerActiveDeviceIp(victimDeviceId, '10.9.9.42');
-        const spoofRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-simulated-peer': '1',
+        const spoofRes = await fetch(
+          `http://127.0.0.1:${port}/api/office/redeem-ticket`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-simulated-peer': '1',
+            },
+            body: JSON.stringify({
+              ticket,
+              deviceId: victimDeviceId,
+              deviceName: 'Spoofing Peer',
+            }),
           },
-          body: JSON.stringify({ ticket, deviceId: victimDeviceId, deviceName: 'Spoofing Peer' }),
-        });
+        );
         assert.equal(spoofRes.status, 403);
         const spoofBody = await spoofRes.json();
-        assert.equal(spoofBody.error, 'Device ID is bound to another IP address');
+        assert.equal(
+          spoofBody.error,
+          'Device ID is bound to another IP address',
+        );
 
         // 4. Ticket must still be unconsumed and redeemable once by a valid peer
-        const validRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-simulated-peer': '1',
-            'x-airbridge-device-id': 'dev_valid_redeem_peer',
+        const validRes = await fetch(
+          `http://127.0.0.1:${port}/api/office/redeem-ticket`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-device-id': 'dev_valid_redeem_peer',
+            },
+            body: JSON.stringify({
+              ticket,
+              deviceId: 'dev_valid_redeem_peer',
+              deviceName: 'Valid Peer',
+            }),
           },
-          body: JSON.stringify({ ticket, deviceId: 'dev_valid_redeem_peer', deviceName: 'Valid Peer' }),
-        });
+        );
         assert.equal(validRes.status, 200);
         const validBody = await validRes.json();
         assert.equal(validBody.success, true);
         assert.ok(validBody.token);
 
         // Replaying the now-consumed ticket must fail with 401
-        const replayRes = await fetch(`http://127.0.0.1:${port}/api/office/redeem-ticket`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-simulated-peer': '1',
-            'x-airbridge-device-id': 'dev_valid_redeem_peer_2',
+        const replayRes = await fetch(
+          `http://127.0.0.1:${port}/api/office/redeem-ticket`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-device-id': 'dev_valid_redeem_peer_2',
+            },
+            body: JSON.stringify({
+              ticket,
+              deviceId: 'dev_valid_redeem_peer_2',
+              deviceName: 'Replay Peer',
+            }),
           },
-          body: JSON.stringify({ ticket, deviceId: 'dev_valid_redeem_peer_2', deviceName: 'Replay Peer' }),
-        });
+        );
         assert.equal(replayRes.status, 401);
       } finally {
         resetPinAttempts('127.0.0.1', 'office');
@@ -784,7 +1100,10 @@ describe('Security & Auth Unit Tests', () => {
     it('bounds security audit log entries cleanly without retaining secret values', () => {
       clearSecurityEvents();
       for (let i = 0; i < 120; i++) {
-        recordSecurityEvent('pin_failed', { ip: `10.0.0.${i % 50}`, detail: `Attempt ${i}` });
+        recordSecurityEvent('pin_failed', {
+          ip: `10.0.0.${i % 50}`,
+          detail: `Attempt ${i}`,
+        });
       }
       const events = getSecurityEvents(100);
       assert.equal(events.length, 100);
@@ -802,49 +1121,71 @@ describe('Security & Auth Unit Tests', () => {
       header.set(salt, 6);
       header.set(iv, 22);
 
-      const meta = Buffer.from(JSON.stringify({ name: 'secret.txt', mimeType: 'text/plain' }));
+      const meta = Buffer.from(
+        JSON.stringify({ name: 'secret.txt', mimeType: 'text/plain' }),
+      );
       const payload = Buffer.from('zero-knowledge-airbridge-payload', 'utf8');
       const frame = new Uint8Array(4 + meta.length + payload.length);
       new DataView(frame.buffer).setUint32(0, meta.length, false);
       frame.set(meta, 4);
       frame.set(payload, 4 + meta.length);
 
-      const baseKey = await subtle.importKey('raw', Buffer.from('correct-passphrase'), 'PBKDF2', false, ['deriveKey']);
+      const baseKey = await subtle.importKey(
+        'raw',
+        Buffer.from('correct-passphrase'),
+        'PBKDF2',
+        false,
+        ['deriveKey'],
+      );
       const aesKey = await subtle.deriveKey(
         { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
         baseKey,
         { name: 'AES-GCM', length: 256 },
         false,
-        ['encrypt', 'decrypt']
+        ['encrypt', 'decrypt'],
       );
 
       const cipherBuf = await subtle.encrypt(
         { name: 'AES-GCM', iv, additionalData: header, tagLength: 128 },
         aesKey,
-        frame
+        frame,
       );
       const plainBuf = await subtle.decrypt(
         { name: 'AES-GCM', iv, additionalData: header, tagLength: 128 },
         aesKey,
-        cipherBuf
+        cipherBuf,
       );
       const decoded = new Uint8Array(plainBuf);
       const decodedMetaLen = new DataView(decoded.buffer).getUint32(0, false);
-      const decodedMeta = JSON.parse(Buffer.from(decoded.slice(4, 4 + decodedMetaLen)).toString('utf8'));
-      const decodedText = Buffer.from(decoded.slice(4 + decodedMetaLen)).toString('utf8');
+      const decodedMeta = JSON.parse(
+        Buffer.from(decoded.slice(4, 4 + decodedMetaLen)).toString('utf8'),
+      );
+      const decodedText = Buffer.from(
+        decoded.slice(4 + decodedMetaLen),
+      ).toString('utf8');
       assert.equal(decodedMeta.name, 'secret.txt');
       assert.equal(decodedText, 'zero-knowledge-airbridge-payload');
 
-      const wrongBase = await subtle.importKey('raw', Buffer.from('wrong-passphrase'), 'PBKDF2', false, ['deriveKey']);
+      const wrongBase = await subtle.importKey(
+        'raw',
+        Buffer.from('wrong-passphrase'),
+        'PBKDF2',
+        false,
+        ['deriveKey'],
+      );
       const wrongKey = await subtle.deriveKey(
         { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
         wrongBase,
         { name: 'AES-GCM', length: 256 },
         false,
-        ['decrypt']
+        ['decrypt'],
       );
-      await assert.rejects(
-        () => subtle.decrypt({ name: 'AES-GCM', iv, additionalData: header, tagLength: 128 }, wrongKey, cipherBuf)
+      await assert.rejects(() =>
+        subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: header, tagLength: 128 },
+          wrongKey,
+          cipherBuf,
+        ),
       );
     });
   });
@@ -854,7 +1195,9 @@ describe('Security & Auth Unit Tests', () => {
       const { createApiRateLimiter } = require('../security');
       const app = express();
       app.use('/api', createApiRateLimiter());
-      app.all('/api/{*splat}', (_req, res) => res.status(200).json({ ok: true }));
+      app.all('/api/{*splat}', (_req, res) =>
+        res.status(200).json({ ok: true }),
+      );
 
       const server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -874,11 +1217,25 @@ describe('Security & Auth Unit Tests', () => {
         assert.equal(rem2, rem1 - 1);
 
         // Query-string bypass attempts must still be counted and receive RateLimit-* headers
-        for (const bypassPath of ['/api/info?/upload', '/api/info?/files', '/api/info?/download']) {
-          const res = await fetch(`${base}${bypassPath}`, { headers: peerHeaders });
+        for (const bypassPath of [
+          '/api/info?/upload',
+          '/api/info?/files',
+          '/api/info?/download',
+        ]) {
+          const res = await fetch(`${base}${bypassPath}`, {
+            headers: peerHeaders,
+          });
           assert.equal(res.status, 200);
-          assert.equal(res.headers.get('ratelimit-limit'), '50000', `Expected RateLimit-Limit on ${bypassPath}`);
-          assert.notEqual(res.headers.get('ratelimit-remaining'), null, `Expected RateLimit-Remaining on ${bypassPath}`);
+          assert.equal(
+            res.headers.get('ratelimit-limit'),
+            '50000',
+            `Expected RateLimit-Limit on ${bypassPath}`,
+          );
+          assert.notEqual(
+            res.headers.get('ratelimit-remaining'),
+            null,
+            `Expected RateLimit-Remaining on ${bypassPath}`,
+          );
         }
 
         const b3 = await fetch(`${base}/api/info`, { headers: peerHeaders });
@@ -902,38 +1259,52 @@ describe('Security & Auth Unit Tests', () => {
         ];
 
         for (const { method, path: reqPath } of countedRequests) {
-          const res = await fetch(`${base}${reqPath}`, { method, headers: peerHeaders });
+          const res = await fetch(`${base}${reqPath}`, {
+            method,
+            headers: peerHeaders,
+          });
           assert.equal(res.status, 200);
-          assert.equal(res.headers.get('ratelimit-limit'), '50000', `Expected RateLimit-Limit on ${method} ${reqPath}`);
+          assert.equal(
+            res.headers.get('ratelimit-limit'),
+            '50000',
+            `Expected RateLimit-Limit on ${method} ${reqPath}`,
+          );
           expectedRemaining -= 1;
           assert.equal(
             Number(res.headers.get('ratelimit-remaining')),
             expectedRemaining,
-            `Expected ${method} ${reqPath} to decrement RateLimit-Remaining`
+            `Expected ${method} ${reqPath} to decrement RateLimit-Remaining`,
           );
         }
 
         // Raw HTTP dot-segment path traversal must not bypass rate limiting
-        const traversalStatusAndHeaders = await new Promise((resolve, reject) => {
-          const req = http.request(
-            {
-              hostname: '127.0.0.1',
-              port: server.address().port,
-              method: 'GET',
-              path: '/api/files/../info',
-              headers: peerHeaders,
-            },
-            (res) => {
-              res.resume();
-              res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
-            }
-          );
-          req.on('error', reject);
-          req.end();
-        });
+        const traversalStatusAndHeaders = await new Promise(
+          (resolve, reject) => {
+            const req = http.request(
+              {
+                hostname: '127.0.0.1',
+                port: server.address().port,
+                method: 'GET',
+                path: '/api/files/../info',
+                headers: peerHeaders,
+              },
+              (res) => {
+                res.resume();
+                res.on('end', () =>
+                  resolve({ status: res.statusCode, headers: res.headers }),
+                );
+              },
+            );
+            req.on('error', reject);
+            req.end();
+          },
+        );
         assert.equal(traversalStatusAndHeaders.status, 200);
         expectedRemaining -= 1;
-        assert.equal(Number(traversalStatusAndHeaders.headers['ratelimit-remaining']), expectedRemaining);
+        assert.equal(
+          Number(traversalStatusAndHeaders.headers['ratelimit-remaining']),
+          expectedRemaining,
+        );
 
         // Allowlisted high-volume transfer routes must skip the global API rate limiter
         const exemptRequests = [
@@ -957,12 +1328,15 @@ describe('Security & Auth Unit Tests', () => {
         ];
 
         for (const { method, path: reqPath } of exemptRequests) {
-          const res = await fetch(`${base}${reqPath}`, { method, headers: peerHeaders });
+          const res = await fetch(`${base}${reqPath}`, {
+            method,
+            headers: peerHeaders,
+          });
           assert.equal(res.status, 200);
           assert.equal(
             res.headers.get('ratelimit-remaining'),
             null,
-            `Expected ${method} ${reqPath} to skip global API rate limiter`
+            `Expected ${method} ${reqPath} to skip global API rate limiter`,
           );
         }
 
@@ -972,9 +1346,14 @@ describe('Security & Auth Unit Tests', () => {
         assert.equal(hostRes.headers.get('ratelimit-remaining'), null);
 
         // Confirm none of the exempt or host requests decremented the peer quota
-        const afterExempt = await fetch(`${base}/api/info`, { headers: peerHeaders });
+        const afterExempt = await fetch(`${base}/api/info`, {
+          headers: peerHeaders,
+        });
         assert.equal(afterExempt.status, 200);
-        assert.equal(Number(afterExempt.headers.get('ratelimit-remaining')), expectedRemaining - 1);
+        assert.equal(
+          Number(afterExempt.headers.get('ratelimit-remaining')),
+          expectedRemaining - 1,
+        );
       } finally {
         await new Promise((resolve) => server.close(resolve));
       }

@@ -5,7 +5,8 @@ const DNS_SD_ENUM_NAME = '_services._dns-sd._udp.local';
 const SERVICE_TYPE = '_airbridge._tcp.local';
 const DEFAULT_TTL_SECONDS = 120;
 const DEFAULT_POLL_INTERVAL_MS = 10000;
-const IPV4_REGEX = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const IPV4_REGEX =
+  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
 function trimEndChar(str, ch) {
   const code = ch.charCodeAt(0);
@@ -33,7 +34,9 @@ function trimChar(str, ch) {
  * Sanitizes a raw OS hostname into a valid RFC 1035 DNS label ([a-z0-9-], max 63 chars).
  */
 function sanitizeMdnsLabel(rawHostname) {
-  const raw = String(rawHostname || '').trim().toLowerCase();
+  const raw = String(rawHostname || '')
+    .trim()
+    .toLowerCase();
   let withoutLocal = raw;
   if (withoutLocal.endsWith('.local.')) {
     withoutLocal = withoutLocal.slice(0, -7);
@@ -62,18 +65,25 @@ function isValidDnsName(name) {
   const trimmed = name.trim().toLowerCase().replace(/\.$/, '');
   if (!trimmed || trimmed.length > 253) return false;
   const labels = trimmed.split('.');
-  return labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+  return labels.every((label) =>
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label),
+  );
 }
 
 function isValidIpv4(ip) {
-  return typeof ip === 'string' && IPV4_REGEX.test(ip) && !ip.startsWith('127.');
+  return (
+    typeof ip === 'string' && IPV4_REGEX.test(ip) && !ip.startsWith('127.')
+  );
 }
 
 function sanitizeServiceInstanceName(rawName, fallbackLabel) {
-  const cleaned = String(rawName || '')
-    .replace(/[\x00-\x1f\x7f.]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const raw = String(rawName || '');
+  let sanitized = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    sanitized += code <= 0x1f || code === 0x7f || code === 0x2e ? ' ' : raw[i];
+  }
+  const cleaned = sanitized.replace(/\s+/g, ' ').trim();
   const base = cleaned || fallbackLabel || 'AirBridge';
   // Keep UTF-8 byte length <= 63 for DNS-SD instance label
   let result = base;
@@ -104,7 +114,7 @@ function createMdnsResponder(options = {}) {
   const localHostname = `${label}.local`;
   const instanceLabel = sanitizeServiceInstanceName(
     typeof getDisplayName === 'function' ? getDisplayName() : label,
-    label
+    label,
   );
   const serviceInstance = `${instanceLabel}.${SERVICE_TYPE}`;
   const targetHostLower = localHostname.toLowerCase();
@@ -127,10 +137,14 @@ function createMdnsResponder(options = {}) {
       if (net && isValidIpv4(net.primaryIp)) {
         primaryIp = net.primaryIp;
       }
-    } catch (_) {}
-    const httpPort = Number(typeof getHttpPort === 'function' ? getHttpPort() : 5050) || 5050;
+    } catch {}
+    const httpPort =
+      Number(typeof getHttpPort === 'function' ? getHttpPort() : 5050) || 5050;
     const rawHttps = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
-    const httpsPort = Number.isInteger(Number(rawHttps)) && Number(rawHttps) > 0 ? Number(rawHttps) : null;
+    const httpsPort =
+      Number.isInteger(Number(rawHttps)) && Number(rawHttps) > 0
+        ? Number(rawHttps)
+        : null;
     return { primaryIp, httpPort, httpsPort };
   }
 
@@ -142,7 +156,12 @@ function createMdnsResponder(options = {}) {
     return entries.map((entry) => Buffer.from(entry, 'utf8'));
   }
 
-  function buildServiceRecords({ ip, httpPort, httpsPort, ttl = DEFAULT_TTL_SECONDS }) {
+  function buildServiceRecords({
+    ip,
+    httpPort,
+    httpsPort,
+    ttl = DEFAULT_TTL_SECONDS,
+  }) {
     const records = [
       {
         name: DNS_SD_ENUM_NAME,
@@ -199,7 +218,7 @@ function createMdnsResponder(options = {}) {
       mdns.respond(packet, null, () => {
         if (typeof cb === 'function') cb();
       });
-    } catch (_) {
+    } catch {
       if (typeof cb === 'function') cb();
     }
   }
@@ -278,7 +297,13 @@ function createMdnsResponder(options = {}) {
   }
 
   function handleQuery(query) {
-    if (!active || !mdns || !query || !Array.isArray(query.questions) || query.questions.length === 0) {
+    if (
+      !active ||
+      !mdns ||
+      !query ||
+      !Array.isArray(query.questions) ||
+      query.questions.length === 0
+    ) {
       return;
     }
 
@@ -306,10 +331,16 @@ function createMdnsResponder(options = {}) {
       if (qName === targetHostLower && (qType === 'A' || qType === 'ANY')) {
         if (!matchedActions) matchedActions = [];
         matchedActions.push(MATCH_HOST_A);
-      } else if (qName === DNS_SD_ENUM_NAME && (qType === 'PTR' || qType === 'ANY')) {
+      } else if (
+        qName === DNS_SD_ENUM_NAME &&
+        (qType === 'PTR' || qType === 'ANY')
+      ) {
         if (!matchedActions) matchedActions = [];
         matchedActions.push(MATCH_ENUM_PTR);
-      } else if (qName === serviceTypeLower && (qType === 'PTR' || qType === 'ANY')) {
+      } else if (
+        qName === serviceTypeLower &&
+        (qType === 'PTR' || qType === 'ANY')
+      ) {
         if (!matchedActions) matchedActions = [];
         matchedActions.push(MATCH_SERVICE_PTR);
       } else if (qName === serviceInstanceLower) {
@@ -332,11 +363,8 @@ function createMdnsResponder(options = {}) {
     currentHttpPort = httpPort;
     currentHttpsPort = httpsPort;
 
-    const { aRecord, srvRecord, txtRecord, ptrRecord, enumPtrRecord } = getCachedRecords(
-      currentIp,
-      currentHttpPort,
-      currentHttpsPort
-    );
+    const { aRecord, srvRecord, txtRecord, ptrRecord, enumPtrRecord } =
+      getCachedRecords(currentIp, currentHttpPort, currentHttpsPort);
 
     const BIT_A = 1;
     const BIT_SRV = 2;
@@ -389,7 +417,8 @@ function createMdnsResponder(options = {}) {
     if (!active || !mdns) return false;
     const { primaryIp, httpPort, httpsPort } = resolveCurrentTarget();
     const ipChanged = primaryIp !== currentIp;
-    const portsChanged = httpPort !== currentHttpPort || httpsPort !== currentHttpsPort;
+    const portsChanged =
+      httpPort !== currentHttpPort || httpsPort !== currentHttpsPort;
 
     if (!ipChanged && !portsChanged) {
       return false;
@@ -436,12 +465,12 @@ function createMdnsResponder(options = {}) {
     if (instance) {
       try {
         instance.destroy();
-      } catch (_) {}
+      } catch {}
     }
     if (err && typeof onError === 'function') {
       try {
         onError(err);
-      } catch (_) {}
+      } catch {}
     }
   }
 
@@ -521,7 +550,7 @@ function createMdnsResponder(options = {}) {
       const destroySocket = () => {
         try {
           instance.destroy(done);
-        } catch (_) {
+        } catch {
           done();
         }
       };
@@ -536,7 +565,7 @@ function createMdnsResponder(options = {}) {
           });
           instance.respond({ answers: goodbyeAnswers }, null, destroySocket);
           return;
-        } catch (_) {}
+        } catch {}
       }
       destroySocket();
     });

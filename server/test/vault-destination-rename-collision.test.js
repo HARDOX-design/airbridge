@@ -6,7 +6,9 @@ const os = require('os');
 const path = require('path');
 const express = require('express');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-vault-features-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-vault-features-'),
+);
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads_a');
 process.env.NODE_ENV = 'test';
@@ -39,13 +41,22 @@ function peerHeaders(deviceId, extra = {}) {
   };
 }
 
-async function uploadFile(baseUrl, relPath, content, { headers = {}, recipients = null } = {}) {
+async function uploadFile(
+  baseUrl,
+  relPath,
+  content,
+  { headers = {}, recipients = null } = {},
+) {
   const form = new FormData();
   form.append('paths', JSON.stringify([relPath]));
   if (recipients) {
     form.append('recipients', JSON.stringify(recipients));
   }
-  form.append('files', new Blob([content], { type: 'text/plain' }), path.basename(relPath));
+  form.append(
+    'files',
+    new Blob([content], { type: 'text/plain' }),
+    path.basename(relPath),
+  );
   return fetch(`${baseUrl}/api/upload`, {
     method: 'POST',
     headers,
@@ -53,16 +64,19 @@ async function uploadFile(baseUrl, relPath, content, { headers = {}, recipients 
   });
 }
 
-async function uploadParallelChunk(baseUrl, {
-  fileId,
-  chunkIndex = 0,
-  totalChunks = 1,
-  chunkSize = null,
-  fileSize = null,
-  relativePath,
-  payload,
-  headers = {},
-}) {
+async function uploadParallelChunk(
+  baseUrl,
+  {
+    fileId,
+    chunkIndex = 0,
+    totalChunks = 1,
+    chunkSize = null,
+    fileSize = null,
+    relativePath,
+    payload,
+    headers = {},
+  },
+) {
   const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
   const form = new FormData();
   form.append('fileId', fileId);
@@ -97,7 +111,9 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       // Non-host peer receives 403
       const peerRes = await fetch(`${baseUrl}/api/vault/destination`, {
         method: 'POST',
-        headers: peerHeaders('dev_peer_1', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_peer_1', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ destination: altDir }),
       });
       assert.equal(peerRes.status, 403);
@@ -106,7 +122,9 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       const missingRes = await fetch(`${baseUrl}/api/vault/destination`, {
         method: 'POST',
         headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ destination: path.join(TEST_ROOT_DIR, 'does-not-exist') }),
+        body: JSON.stringify({
+          destination: path.join(TEST_ROOT_DIR, 'does-not-exist'),
+        }),
       });
       assert.equal(missingRes.status, 400);
 
@@ -133,28 +151,43 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       assert.equal(switchRes.status, 200);
       const switchData = await switchRes.json();
       assert.equal(switchData.success, true);
-      assert.equal(fs.realpathSync(serverModule.UPLOADS_DIR), fs.realpathSync(altDir));
+      assert.equal(
+        fs.realpathSync(serverModule.UPLOADS_DIR),
+        fs.realpathSync(altDir),
+      );
 
       // Verify /api/info reflects updated downloadsDir
-      const infoRes = await fetch(`${baseUrl}/api/info`, { headers: hostHeaders() });
+      const infoRes = await fetch(`${baseUrl}/api/info`, {
+        headers: hostHeaders(),
+      });
       assert.equal(infoRes.status, 200);
       const infoData = await infoRes.json();
       assert.equal(infoData.downloadsDir, switchData.downloadsDir);
 
       // Verify new upload lands in altDir
-      const upRes = await uploadFile(baseUrl, 'in_alt_dir.txt', 'hello alt', { headers: hostHeaders() });
+      const upRes = await uploadFile(baseUrl, 'in_alt_dir.txt', 'hello alt', {
+        headers: hostHeaders(),
+      });
       assert.equal(upRes.status, 200);
-      assert.equal(fs.readFileSync(path.join(altDir, 'in_alt_dir.txt'), 'utf8'), 'hello alt');
+      assert.equal(
+        fs.readFileSync(path.join(altDir, 'in_alt_dir.txt'), 'utf8'),
+        'hello alt',
+      );
 
       // Verify persistence across StateStore + StorageManager restart
       await stateStore.flush();
-      const reloadedStore = new StateStore({ appDataDir: process.env.AIRBRIDGE_DATA_DIR });
+      const reloadedStore = new StateStore({
+        appDataDir: process.env.AIRBRIDGE_DATA_DIR,
+      });
       const reloadedStorage = createStorageManager({
         defaultDir: originalDir,
         fallbackDir: originalDir,
         stateStore: reloadedStore,
       });
-      assert.equal(fs.realpathSync(reloadedStorage.getUploadsDir()), fs.realpathSync(altDir));
+      assert.equal(
+        fs.realpathSync(reloadedStorage.getUploadsDir()),
+        fs.realpathSync(altDir),
+      );
     } finally {
       // Switch back to originalDir for subsequent tests
       await fetch(`${baseUrl}/api/vault/destination`, {
@@ -172,7 +205,9 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
     fs.mkdirSync(dirA, { recursive: true });
     fs.mkdirSync(dirB, { recursive: true });
 
-    const localStore = new StateStore({ appDataDir: path.join(TEST_ROOT_DIR, 'watch_state') });
+    const localStore = new StateStore({
+      appDataDir: path.join(TEST_ROOT_DIR, 'watch_state'),
+    });
     const localStorage = createStorageManager({
       defaultDir: dirA,
       fallbackDir: dirA,
@@ -197,7 +232,10 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       getUploadsDir: () => localStorage.getUploadsDir(),
       storageManager: localStorage,
       CHUNKS_TEMP_DIR: path.join(TEST_ROOT_DIR, 'watch_chunks'),
-      upload: { array: () => (_req, _res, next) => next(), single: () => (_req, _res, next) => next() },
+      upload: {
+        array: () => (_req, _res, next) => next(),
+        single: () => (_req, _res, next) => next(),
+      },
       broadcastFilesUploaded: () => {},
       broadcast: (msg) => broadcasts.push(msg),
       isMac: false,
@@ -218,11 +256,14 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       assert.equal(fs.realpathSync(watchers[0].dir), fs.realpathSync(dirA));
       assert.equal(watchers[0].closed, false);
 
-      const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/vault/destination`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ destination: dirB }),
-      });
+      const res = await fetch(
+        `http://127.0.0.1:${srv.address().port}/api/vault/destination`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ destination: dirB }),
+        },
+      );
       assert.equal(res.status, 200);
 
       assert.equal(watchers[0].closed, true);
@@ -239,7 +280,10 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       watchers[1].cb('rename', 'dropped_external.txt');
       await new Promise((r) => setTimeout(r, 40));
 
-      assert.equal(broadcasts.some((m) => m.type === 'vault_changed'), true);
+      assert.equal(
+        broadcasts.some((m) => m.type === 'vault_changed'),
+        true,
+      );
     } finally {
       await new Promise((resolve) => srv.close(resolve));
     }
@@ -289,7 +333,10 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       assert.equal(c1.status, 200);
       const c1Data = await c1.json();
       assert.equal(c1Data.completed, true);
-      assert.equal(fs.readFileSync(path.join(originalDir, 'inflight_test.txt'), 'utf8'), 'AAAABBBB');
+      assert.equal(
+        fs.readFileSync(path.join(originalDir, 'inflight_test.txt'), 'utf8'),
+        'AAAABBBB',
+      );
     } finally {
       await fetch(`${baseUrl}/api/vault/destination`, {
         method: 'POST',
@@ -310,7 +357,9 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       // Non-host peer receives 403 when updating collisionPolicy
       const peerPolicyRes = await fetch(`${baseUrl}/api/office/room-settings`, {
         method: 'POST',
-        headers: peerHeaders('dev_peer_policy', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_peer_policy', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ collisionPolicy: 'overwrite' }),
       });
       assert.equal(peerPolicyRes.status, 403);
@@ -324,17 +373,36 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       assert.equal(invalidRes.status, 400);
 
       // Default auto_suffix: nested folder collisions via /api/upload and /api/upload-parallel create suffixed copies
-      assert.equal(stateStore.getState().roomSettings.collisionPolicy, 'auto_suffix');
+      assert.equal(
+        stateStore.getState().roomSettings.collisionPolicy,
+        'auto_suffix',
+      );
 
-      const seed = await uploadFile(baseUrl, 'docs/report.pdf', 'v1_original', { headers: hostHeaders() });
+      const seed = await uploadFile(baseUrl, 'docs/report.pdf', 'v1_original', {
+        headers: hostHeaders(),
+      });
       assert.equal(seed.status, 200);
 
-      const dupStandard = await uploadFile(baseUrl, 'docs/report.pdf', 'v2_standard', { headers: hostHeaders() });
+      const dupStandard = await uploadFile(
+        baseUrl,
+        'docs/report.pdf',
+        'v2_standard',
+        { headers: hostHeaders() },
+      );
       assert.equal(dupStandard.status, 200);
       const dupStandardData = await dupStandard.json();
       assert.equal(dupStandardData.files[0].name, 'report (2).pdf');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'), 'v1_original');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'docs', 'report (2).pdf'), 'utf8'), 'v2_standard');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'),
+        'v1_original',
+      );
+      assert.equal(
+        fs.readFileSync(
+          path.join(uploadsDir, 'docs', 'report (2).pdf'),
+          'utf8',
+        ),
+        'v2_standard',
+      );
 
       const dupParallel = await uploadParallelChunk(baseUrl, {
         fileId: 'nested_autosuffix_1',
@@ -345,7 +413,13 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       assert.equal(dupParallel.status, 200);
       const dupParallelData = await dupParallel.json();
       assert.equal(dupParallelData.file.name, 'report (3).pdf');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'docs', 'report (3).pdf'), 'utf8'), 'v3_parallel');
+      assert.equal(
+        fs.readFileSync(
+          path.join(uploadsDir, 'docs', 'report (3).pdf'),
+          'utf8',
+        ),
+        'v3_parallel',
+      );
 
       // Switch to skip policy
       const skipSetting = await fetch(`${baseUrl}/api/office/room-settings`, {
@@ -355,12 +429,20 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       });
       assert.equal(skipSetting.status, 200);
 
-      const skipStandard = await uploadFile(baseUrl, 'docs/report.pdf', 'should_skip_1', { headers: hostHeaders() });
+      const skipStandard = await uploadFile(
+        baseUrl,
+        'docs/report.pdf',
+        'should_skip_1',
+        { headers: hostHeaders() },
+      );
       assert.equal(skipStandard.status, 200);
       const skipStandardData = await skipStandard.json();
       assert.equal(skipStandardData.files.length, 0);
       assert.equal(skipStandardData.skippedFiles.length, 1);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'), 'v1_original');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'),
+        'v1_original',
+      );
 
       const skipParallel = await uploadParallelChunk(baseUrl, {
         fileId: 'nested_skip_1',
@@ -371,19 +453,33 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       assert.equal(skipParallel.status, 200);
       const skipParallelData = await skipParallel.json();
       assert.equal(skipParallelData.skipped, true);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'), 'v1_original');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'),
+        'v1_original',
+      );
 
       // Switch to overwrite policy
-      const overwriteSetting = await fetch(`${baseUrl}/api/office/room-settings`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ collisionPolicy: 'overwrite' }),
-      });
+      const overwriteSetting = await fetch(
+        `${baseUrl}/api/office/room-settings`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ collisionPolicy: 'overwrite' }),
+        },
+      );
       assert.equal(overwriteSetting.status, 200);
 
-      const owStandard = await uploadFile(baseUrl, 'docs/report.pdf', 'v4_overwritten', { headers: hostHeaders() });
+      const owStandard = await uploadFile(
+        baseUrl,
+        'docs/report.pdf',
+        'v4_overwritten',
+        { headers: hostHeaders() },
+      );
       assert.equal(owStandard.status, 200);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'), 'v4_overwritten');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'),
+        'v4_overwritten',
+      );
 
       const owParallel = await uploadParallelChunk(baseUrl, {
         fileId: 'nested_overwrite_1',
@@ -392,7 +488,10 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
         headers: hostHeaders(),
       });
       assert.equal(owParallel.status, 200);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'), 'v5_overwritten_parallel');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'docs', 'report.pdf'), 'utf8'),
+        'v5_overwritten_parallel',
+      );
     } finally {
       await fetch(`${baseUrl}/api/office/room-settings`, {
         method: 'POST',
@@ -412,9 +511,15 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
     try {
       // Seed root file, folder with nested targeted file, and collision target
       fs.writeFileSync(path.join(uploadsDir, 'draft.txt'), 'draft_content');
-      fs.writeFileSync(path.join(uploadsDir, 'existing.txt'), 'existing_content');
+      fs.writeFileSync(
+        path.join(uploadsDir, 'existing.txt'),
+        'existing_content',
+      );
       fs.mkdirSync(path.join(uploadsDir, 'ProjectA'), { recursive: true });
-      fs.writeFileSync(path.join(uploadsDir, 'ProjectA', 'spec.md'), 'spec_content');
+      fs.writeFileSync(
+        path.join(uploadsDir, 'ProjectA', 'spec.md'),
+        'spec_content',
+      );
 
       stateStore.setTargetedFile('draft.txt', {
         recipientIds: ['dev_alice'],
@@ -452,13 +557,25 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       });
       assert.equal(sepRes.status, 400);
 
-      for (const badName of ['', '   ', 'a'.repeat(256), 'bad\x07name.txt', 'draft.', 'CON.txt', 'nul']) {
+      for (const badName of [
+        '',
+        '   ',
+        'a'.repeat(256),
+        'bad\x07name.txt',
+        'draft.',
+        'CON.txt',
+        'nul',
+      ]) {
         const badRes = await fetch(`${baseUrl}/api/files/rename`, {
           method: 'POST',
           headers: hostHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ path: 'draft.txt', newName: badName }),
         });
-        assert.equal(badRes.status, 400, `Expected 400 for rename newName=${JSON.stringify(badName)}`);
+        assert.equal(
+          badRes.status,
+          400,
+          `Expected 400 for rename newName=${JSON.stringify(badName)}`,
+        );
       }
 
       const travRes = await fetch(`${baseUrl}/api/files/rename`, {
@@ -482,7 +599,10 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       const symRes = await fetch(`${baseUrl}/api/files/rename`, {
         method: 'POST',
         headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ path: 'sym_file.txt', newName: 'renamed_sym.txt' }),
+        body: JSON.stringify({
+          path: 'sym_file.txt',
+          newName: 'renamed_sym.txt',
+        }),
       });
       assert.equal(symRes.status, 403);
 
@@ -494,20 +614,38 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       });
       assert.equal(rootRename.status, 200);
       assert.equal(fs.existsSync(path.join(uploadsDir, 'draft.txt')), false);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'final_draft.txt'), 'utf8'), 'draft_content');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'final_draft.txt'), 'utf8'),
+        'draft_content',
+      );
       assert.equal(stateStore.getTargetedFile('draft.txt'), null);
-      assert.deepEqual(stateStore.getTargetedFile('final_draft.txt').recipientIds, ['dev_alice']);
+      assert.deepEqual(
+        stateStore.getTargetedFile('final_draft.txt').recipientIds,
+        ['dev_alice'],
+      );
 
       // Rename nested file and verify targetedFiles migration
       const nestedRename = await fetch(`${baseUrl}/api/files/rename`, {
         method: 'POST',
         headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ path: 'ProjectA/spec.md', newName: 'roadmap.md' }),
+        body: JSON.stringify({
+          path: 'ProjectA/spec.md',
+          newName: 'roadmap.md',
+        }),
       });
       assert.equal(nestedRename.status, 200);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'ProjectA', 'roadmap.md'), 'utf8'), 'spec_content');
+      assert.equal(
+        fs.readFileSync(
+          path.join(uploadsDir, 'ProjectA', 'roadmap.md'),
+          'utf8',
+        ),
+        'spec_content',
+      );
       assert.equal(stateStore.getTargetedFile('ProjectA/spec.md'), null);
-      assert.deepEqual(stateStore.getTargetedFile('ProjectA/roadmap.md').recipientIds, ['dev_alice']);
+      assert.deepEqual(
+        stateStore.getTargetedFile('ProjectA/roadmap.md').recipientIds,
+        ['dev_alice'],
+      );
 
       // Rename root folder and verify descendant targetedFiles migration
       const folderRename = await fetch(`${baseUrl}/api/files/rename`, {
@@ -517,9 +655,18 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       });
       assert.equal(folderRename.status, 200);
       assert.equal(fs.existsSync(path.join(uploadsDir, 'ProjectA')), false);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'ProjectB', 'roadmap.md'), 'utf8'), 'spec_content');
+      assert.equal(
+        fs.readFileSync(
+          path.join(uploadsDir, 'ProjectB', 'roadmap.md'),
+          'utf8',
+        ),
+        'spec_content',
+      );
       assert.equal(stateStore.getTargetedFile('ProjectA/roadmap.md'), null);
-      assert.deepEqual(stateStore.getTargetedFile('ProjectB/roadmap.md').recipientIds, ['dev_alice']);
+      assert.deepEqual(
+        stateStore.getTargetedFile('ProjectB/roadmap.md').recipientIds,
+        ['dev_alice'],
+      );
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
     }
@@ -597,7 +744,7 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
             finalDest: path.join(targetDir, 'report.pdf'),
             policy: 'auto_suffix',
           }),
-        (err) => err && err.code === 'EACCES'
+        (err) => err && err.code === 'EACCES',
       );
       assert.equal(renameCalls, 0);
       assert.equal(originalExistsSync.call(fs, partPathErr), true);

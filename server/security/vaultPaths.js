@@ -7,7 +7,12 @@ function isSafeVaultPath(root, target, fsImpl = fs) {
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const relative = path.relative(base, resolved);
-  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+  if (
+    relative === '..' ||
+    relative.startsWith('..' + path.sep) ||
+    path.isAbsolute(relative)
+  )
+    return false;
   let current = base;
   for (const part of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, part);
@@ -27,7 +32,10 @@ async function isSafeVaultPathAsync(root, target, fsImplOrOptions = fs) {
   if (fsImplOrOptions instanceof Set) {
     verifiedDirs = fsImplOrOptions;
   } else if (fsImplOrOptions && typeof fsImplOrOptions === 'object') {
-    if (fsImplOrOptions.promises && typeof fsImplOrOptions.promises.lstat === 'function') {
+    if (
+      fsImplOrOptions.promises &&
+      typeof fsImplOrOptions.promises.lstat === 'function'
+    ) {
       fsImpl = fsImplOrOptions;
     } else {
       if (fsImplOrOptions.fsImpl) {
@@ -41,7 +49,12 @@ async function isSafeVaultPathAsync(root, target, fsImplOrOptions = fs) {
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const relative = path.relative(base, resolved);
-  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+  if (
+    relative === '..' ||
+    relative.startsWith('..' + path.sep) ||
+    path.isAbsolute(relative)
+  )
+    return false;
   const segments = relative ? relative.split(path.sep).filter(Boolean) : [];
   let current = base;
   for (let i = 0; i < segments.length; i++) {
@@ -51,12 +64,14 @@ async function isSafeVaultPathAsync(root, target, fsImplOrOptions = fs) {
       continue;
     }
     try {
-      const st = verifiedDirs && !isLast
-        ? await lstatAncestorDeduped(current, fsImpl, verifiedDirs)
-        : await fsImpl.promises.lstat(current);
+      const st =
+        verifiedDirs && !isLast
+          ? await lstatAncestorDeduped(current, fsImpl, verifiedDirs)
+          : await fsImpl.promises.lstat(current);
       if (st.isSymbolicLink()) return false;
       if (verifiedDirs) {
-        const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : !isLast;
+        const isDir =
+          typeof st.isDirectory === 'function' ? st.isDirectory() : !isLast;
         if (isDir) {
           verifiedDirs.add(current);
         }
@@ -77,7 +92,11 @@ function realpathNativeSync(targetPath, fsImpl = fs) {
 }
 
 function realpathNativeAsync(targetPath, fsImpl = fs) {
-  if (fsImpl.promises && fsImpl.promises.realpath && typeof fsImpl.promises.realpath.native === 'function') {
+  if (
+    fsImpl.promises &&
+    fsImpl.promises.realpath &&
+    typeof fsImpl.promises.realpath.native === 'function'
+  ) {
     return fsImpl.promises.realpath.native(targetPath);
   }
   if (fsImpl.realpath && typeof fsImpl.realpath.native === 'function') {
@@ -92,7 +111,11 @@ function realpathNativeAsync(targetPath, fsImpl = fs) {
 }
 
 function isRelativeOutsideBase(relPath) {
-  return relPath === '..' || relPath.startsWith('..' + path.sep) || path.isAbsolute(relPath);
+  return (
+    relPath === '..' ||
+    relPath.startsWith('..' + path.sep) ||
+    path.isAbsolute(relPath)
+  );
 }
 
 function isMissingPathError(err) {
@@ -162,7 +185,11 @@ function canonicalizeVaultPath(root, target, options = {}) {
     const realTarget = realpathNativeSync(resolved, fsImpl);
     const canonicalRelNative = path.relative(realRoot, realTarget);
     if (isRelativeOutsideBase(canonicalRelNative)) {
-      return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+      return {
+        ok: false,
+        symlinkBlocked: true,
+        reason: 'escape_after_realpath',
+      };
     }
     const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
     return {
@@ -170,7 +197,9 @@ function canonicalizeVaultPath(root, target, options = {}) {
       exists: true,
       realRoot,
       realPath: realTarget,
-      canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
+      canonicalFullPath: relFromUploads
+        ? path.resolve(base, relFromUploads)
+        : base,
       relFromUploads,
     };
   } catch (err) {
@@ -188,13 +217,21 @@ function canonicalizeVaultPath(root, target, options = {}) {
       const realAncestor = realpathNativeSync(ancestorPath, fsImpl);
       const ancestorRelNative = path.relative(realRoot, realAncestor);
       if (isRelativeOutsideBase(ancestorRelNative)) {
-        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+        return {
+          ok: false,
+          symlinkBlocked: true,
+          reason: 'escape_after_realpath',
+        };
       }
       const missingSuffix = segments.slice(i);
       const realPath = path.join(realAncestor, ...missingSuffix);
       const canonicalRelNative = path.relative(realRoot, realPath);
       if (isRelativeOutsideBase(canonicalRelNative)) {
-        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+        return {
+          ok: false,
+          symlinkBlocked: true,
+          reason: 'escape_after_realpath',
+        };
       }
       const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
       return {
@@ -202,12 +239,19 @@ function canonicalizeVaultPath(root, target, options = {}) {
         exists: false,
         realRoot,
         realPath,
-        canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
+        canonicalFullPath: relFromUploads
+          ? path.resolve(base, relFromUploads)
+          : base,
         relFromUploads,
       };
     } catch (ancestorErr) {
       if (!isMissingPathError(ancestorErr)) {
-        return { ok: false, symlinkBlocked: false, reason: 'error', error: ancestorErr };
+        return {
+          ok: false,
+          symlinkBlocked: false,
+          reason: 'error',
+          error: ancestorErr,
+        };
       }
     }
   }
@@ -252,7 +296,10 @@ function lstatAncestorDeduped(dirPath, fsImpl, verifiedDirs) {
  */
 async function canonicalizeVaultPathAsync(root, target, options = {}) {
   const fsImpl = (options && options.fsImpl) || fs;
-  const verifiedDirs = options && options.verifiedDirs instanceof Set ? options.verifiedDirs : null;
+  const verifiedDirs =
+    options && options.verifiedDirs instanceof Set
+      ? options.verifiedDirs
+      : null;
   const includeStat = Boolean(options && options.includeStat);
   const base = path.resolve(root);
   const resolved = path.resolve(target);
@@ -270,14 +317,19 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
   for (let i = 0; i < segments.length; i++) {
     current = path.join(current, segments[i]);
     const isLast = i === segments.length - 1;
-    if (verifiedDirs && verifiedDirs.has(current) && (!isLast || !includeStat)) {
+    if (
+      verifiedDirs &&
+      verifiedDirs.has(current) &&
+      (!isLast || !includeStat)
+    ) {
       deepestExistingIndex = i + 1;
       continue;
     }
     try {
-      const st = verifiedDirs && !isLast
-        ? await lstatAncestorDeduped(current, fsImpl, verifiedDirs)
-        : await fsImpl.promises.lstat(current);
+      const st =
+        verifiedDirs && !isLast
+          ? await lstatAncestorDeduped(current, fsImpl, verifiedDirs)
+          : await fsImpl.promises.lstat(current);
       if (st.isSymbolicLink()) {
         return { ok: false, symlinkBlocked: true, reason: 'symlink' };
       }
@@ -285,7 +337,8 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
         targetStat = st;
       }
       if (verifiedDirs) {
-        const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : !isLast;
+        const isDir =
+          typeof st.isDirectory === 'function' ? st.isDirectory() : !isLast;
         if (isDir) {
           verifiedDirs.add(current);
         }
@@ -300,9 +353,10 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
     }
   }
 
-  let realRoot = typeof (options && options.realRoot) === 'string' && options.realRoot
-    ? options.realRoot
-    : null;
+  let realRoot =
+    typeof (options && options.realRoot) === 'string' && options.realRoot
+      ? options.realRoot
+      : null;
   if (!realRoot) {
     try {
       realRoot = await realpathNativeAsync(base, fsImpl);
@@ -331,7 +385,12 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
         rootStat = await fsImpl.promises.lstat(base);
       } catch (err) {
         if (!isMissingPathError(err)) {
-          return { ok: false, symlinkBlocked: false, reason: 'error', error: err };
+          return {
+            ok: false,
+            symlinkBlocked: false,
+            reason: 'error',
+            error: err,
+          };
         }
       }
     }
@@ -352,7 +411,11 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
       const realTarget = await realpathNativeAsync(resolved, fsImpl);
       const canonicalRelNative = path.relative(realRoot, realTarget);
       if (isRelativeOutsideBase(canonicalRelNative)) {
-        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+        return {
+          ok: false,
+          symlinkBlocked: true,
+          reason: 'escape_after_realpath',
+        };
       }
       const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
       const res = {
@@ -360,14 +423,21 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
         exists: true,
         realRoot,
         realPath: realTarget,
-        canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
+        canonicalFullPath: relFromUploads
+          ? path.resolve(base, relFromUploads)
+          : base,
         relFromUploads,
       };
       if (includeStat) res.stat = targetStat;
       return res;
     } catch (err) {
       if (!isMissingPathError(err)) {
-        return { ok: false, symlinkBlocked: false, reason: 'error', error: err };
+        return {
+          ok: false,
+          symlinkBlocked: false,
+          reason: 'error',
+          error: err,
+        };
       }
     }
   }
@@ -379,13 +449,21 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
       const realAncestor = await realpathNativeAsync(ancestorPath, fsImpl);
       const ancestorRelNative = path.relative(realRoot, realAncestor);
       if (isRelativeOutsideBase(ancestorRelNative)) {
-        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+        return {
+          ok: false,
+          symlinkBlocked: true,
+          reason: 'escape_after_realpath',
+        };
       }
       const missingSuffix = segments.slice(i);
       const realPath = path.join(realAncestor, ...missingSuffix);
       const canonicalRelNative = path.relative(realRoot, realPath);
       if (isRelativeOutsideBase(canonicalRelNative)) {
-        return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
+        return {
+          ok: false,
+          symlinkBlocked: true,
+          reason: 'escape_after_realpath',
+        };
       }
       const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
       const res = {
@@ -393,14 +471,21 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
         exists: false,
         realRoot,
         realPath,
-        canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
+        canonicalFullPath: relFromUploads
+          ? path.resolve(base, relFromUploads)
+          : base,
         relFromUploads,
       };
       if (includeStat) res.stat = null;
       return res;
     } catch (ancestorErr) {
       if (!isMissingPathError(ancestorErr)) {
-        return { ok: false, symlinkBlocked: false, reason: 'error', error: ancestorErr };
+        return {
+          ok: false,
+          symlinkBlocked: false,
+          reason: 'error',
+          error: ancestorErr,
+        };
       }
     }
   }
@@ -418,9 +503,25 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
   return res;
 }
 
-const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
-const ASCII_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const ASCII_CONTROL_CHAR_GLOBAL_RE = new RegExp(ASCII_CONTROL_CHAR_RE.source, 'g');
+const WINDOWS_RESERVED_NAME_RE =
+  /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+function hasAsciiControlChar(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function replaceAsciiControlChars(value, replacement) {
+  let result = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    result += code <= 0x1f || code === 0x7f ? replacement : value[i];
+  }
+  return result;
+}
 
 /**
  * Validates a single filename or path segment for cross-platform safety.
@@ -443,13 +544,21 @@ function validateFilenameSegment(rawName, options = {}) {
   if (value.length > 255) {
     return { ok: false, error: 'Name is too long' };
   }
-  if (rejectPathSeparators && (value.includes('/') || value.includes('\\') || value.includes('\0'))) {
+  if (
+    rejectPathSeparators &&
+    (value.includes('/') || value.includes('\\') || value.includes('\0'))
+  ) {
     return { ok: false, error: 'Name cannot contain path separators' };
   }
-  if (ASCII_CONTROL_CHAR_RE.test(value)) {
+  if (hasAsciiControlChar(value)) {
     return { ok: false, error: 'Name contains invalid control characters' };
   }
-  if (value === '.' || value === '..' || value.startsWith('.') || value.trimStart().startsWith('.')) {
+  if (
+    value === '.' ||
+    value === '..' ||
+    value.startsWith('.') ||
+    value.trimStart().startsWith('.')
+  ) {
     return { ok: false, error: 'Hidden dot-prefixed names are not allowed' };
   }
   if (value.endsWith('.') || value.endsWith(' ')) {
@@ -467,7 +576,9 @@ function sanitizeUploadSegments(relPath) {
     .filter(Boolean)
     .map((seg) => {
       if (seg === '.' || seg === '..') return seg;
-      let cleanSeg = seg.replace(ASCII_CONTROL_CHAR_GLOBAL_RE, '_').trim().replace(/[. ]+$/, '');
+      let cleanSeg = replaceAsciiControlChars(seg, '_')
+        .trim()
+        .replace(/[. ]+$/, '');
       if (!cleanSeg || cleanSeg === '.' || cleanSeg === '..') return 'file';
       // Prevent peers from planting hidden config/hook dotfiles (.env, .htaccess, .git, .ssh)
       if (cleanSeg.startsWith('.')) {
@@ -490,7 +601,7 @@ function resolveUploadTarget(uploadsDir, rawRel) {
   const ROOT = path.resolve(uploadsDir);
   let clean = String(rawRel === undefined || rawRel === null ? '' : rawRel)
     .replace(/\\/g, '/')
-    .replace(/^(\.\.[\/\\])+/, '')
+    .replace(/^(\.\.[/\\])+/, '')
     .replace(/^\/+/, '');
   if (!clean || clean === '.') clean = 'file';
 
@@ -502,7 +613,9 @@ function resolveUploadTarget(uploadsDir, rawRel) {
     resolved = path.resolve(ROOT, clean);
   }
 
-  const sanitized = sanitizeUploadSegments(path.relative(ROOT, resolved).replace(/\\/g, '/')) || 'file';
+  const sanitized =
+    sanitizeUploadSegments(path.relative(ROOT, resolved).replace(/\\/g, '/')) ||
+    'file';
   resolved = path.resolve(ROOT, sanitized);
   if (!resolved.startsWith(ROOT + path.sep)) {
     clean = 'file';
@@ -535,7 +648,8 @@ function getCachedUploadPaths(req) {
     return null;
   }
   try {
-    const parsed = typeof rawPaths === 'string' ? JSON.parse(rawPaths) : rawPaths;
+    const parsed =
+      typeof rawPaths === 'string' ? JSON.parse(rawPaths) : rawPaths;
     req._parsedPaths = Array.isArray(parsed) ? parsed : null;
   } catch {
     req._parsedPaths = null;

@@ -94,13 +94,20 @@ describe('resolveUploadTarget', () => {
   });
 
   it('never resolves outside the vault', () => {
-    const raws = ['a/../../evil', '..', '../..', 'a/b/../../../../x', '/etc/passwd', 'a/..'];
+    const raws = [
+      'a/../../evil',
+      '..',
+      '../..',
+      'a/b/../../../../x',
+      '/etc/passwd',
+      'a/..',
+    ];
     for (const raw of raws) {
       const t = resolveUploadTarget(VAULT, raw);
       const resolved = path.resolve(t.targetDir, t.fileName);
       assert.ok(
         resolved.startsWith(VAULT + path.sep),
-        `${JSON.stringify(raw)} escaped to ${resolved}`
+        `${JSON.stringify(raw)} escaped to ${resolved}`,
       );
     }
   });
@@ -108,7 +115,9 @@ describe('resolveUploadTarget', () => {
 
 describe('isSafeVaultPathAsync', () => {
   it('allows safe existing and missing paths inside root and rejects escapes and symlinks', async () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-safe-async-'));
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-safe-async-'),
+    );
     const vaultDir = path.join(tmpRoot, 'vault');
     const outsideDir = path.join(tmpRoot, 'outside');
     fs.mkdirSync(path.join(vaultDir, 'nested'), { recursive: true });
@@ -117,22 +126,53 @@ describe('isSafeVaultPathAsync', () => {
     fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret');
 
     try {
-      assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(vaultDir, 'nested', 'ok.txt')), true);
-      assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(vaultDir, 'does-not-exist', 'new.txt')), true);
-      assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(outsideDir, 'secret.txt')), false);
-      assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(vaultDir, '..', 'outside', 'secret.txt')), false);
+      assert.equal(
+        await isSafeVaultPathAsync(
+          vaultDir,
+          path.join(vaultDir, 'nested', 'ok.txt'),
+        ),
+        true,
+      );
+      assert.equal(
+        await isSafeVaultPathAsync(
+          vaultDir,
+          path.join(vaultDir, 'does-not-exist', 'new.txt'),
+        ),
+        true,
+      );
+      assert.equal(
+        await isSafeVaultPathAsync(
+          vaultDir,
+          path.join(outsideDir, 'secret.txt'),
+        ),
+        false,
+      );
+      assert.equal(
+        await isSafeVaultPathAsync(
+          vaultDir,
+          path.join(vaultDir, '..', 'outside', 'secret.txt'),
+        ),
+        false,
+      );
 
       let symlinkCreated = true;
       const linkPath = path.join(vaultDir, 'sym-dir');
       try {
         fs.symlinkSync(outsideDir, linkPath, 'dir');
       } catch (err) {
-        if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+        if (err.code === 'EPERM' || err.code === 'EACCES')
+          symlinkCreated = false;
         else throw err;
       }
       if (symlinkCreated) {
         assert.equal(await isSafeVaultPathAsync(vaultDir, linkPath), false);
-        assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(linkPath, 'secret.txt')), false);
+        assert.equal(
+          await isSafeVaultPathAsync(
+            vaultDir,
+            path.join(linkPath, 'secret.txt'),
+          ),
+          false,
+        );
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -140,7 +180,9 @@ describe('isSafeVaultPathAsync', () => {
   });
 
   it('deduplicates ancestor lstat calls with verifiedDirs while preserving fsImpl compatibility and rejecting symlinks', async () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-safe-dedup-'));
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-safe-dedup-'),
+    );
     const vaultDir = path.join(tmpRoot, 'vault');
     const outsideDir = path.join(tmpRoot, 'outside');
     const nestedDir = path.join(vaultDir, 'a', 'b', 'c');
@@ -168,7 +210,12 @@ describe('isSafeVaultPathAsync', () => {
 
       // Concurrent checks of 4 depth-4 files sharing 3 ancestor directories
       const results = await Promise.all(
-        files.map((file) => isSafeVaultPathAsync(vaultDir, file, { fsImpl: instrumentedFs, verifiedDirs }))
+        files.map((file) =>
+          isSafeVaultPathAsync(vaultDir, file, {
+            fsImpl: instrumentedFs,
+            verifiedDirs,
+          }),
+        ),
       );
       assert.deepEqual(results, [true, true, true, true]);
       // 3 shared ancestor dirs + 4 leaf files = 7 lstat calls (never 4 * 4 = 16)
@@ -179,11 +226,17 @@ describe('isSafeVaultPathAsync', () => {
       assert.equal(verifiedDirs.has(files[0]), false);
 
       // Direct Set as 3rd argument is also accepted
-      assert.equal(await isSafeVaultPathAsync(vaultDir, files[0], verifiedDirs), true);
+      assert.equal(
+        await isSafeVaultPathAsync(vaultDir, files[0], verifiedDirs),
+        true,
+      );
 
       // Legacy 3rd-argument fsImpl remains backward-compatible
       lstatCalls = 0;
-      assert.equal(await isSafeVaultPathAsync(vaultDir, files[0], instrumentedFs), true);
+      assert.equal(
+        await isSafeVaultPathAsync(vaultDir, files[0], instrumentedFs),
+        true,
+      );
       assert.equal(lstatCalls, 4);
 
       // Symlinked leaf under already-verified ancestors and symlinked dir are both rejected
@@ -194,12 +247,26 @@ describe('isSafeVaultPathAsync', () => {
         fs.symlinkSync(path.join(outsideDir, 'secret.txt'), leafSym, 'file');
         fs.symlinkSync(outsideDir, dirSym, 'dir');
       } catch (err) {
-        if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+        if (err.code === 'EPERM' || err.code === 'EACCES')
+          symlinkCreated = false;
         else throw err;
       }
       if (symlinkCreated) {
-        assert.equal(await isSafeVaultPathAsync(vaultDir, leafSym, { fsImpl: instrumentedFs, verifiedDirs }), false);
-        assert.equal(await isSafeVaultPathAsync(vaultDir, path.join(dirSym, 'secret.txt'), { fsImpl: instrumentedFs, verifiedDirs }), false);
+        assert.equal(
+          await isSafeVaultPathAsync(vaultDir, leafSym, {
+            fsImpl: instrumentedFs,
+            verifiedDirs,
+          }),
+          false,
+        );
+        assert.equal(
+          await isSafeVaultPathAsync(
+            vaultDir,
+            path.join(dirSym, 'secret.txt'),
+            { fsImpl: instrumentedFs, verifiedDirs },
+          ),
+          false,
+        );
         assert.equal(verifiedDirs.has(dirSym), false);
       }
     } finally {
@@ -243,7 +310,7 @@ describe('getCachedUploadPaths', () => {
       assert.equal(parseCount, 1);
       assert.deepEqual(
         targets.map((t) => t.cleanRel),
-        ['folder/a.txt', 'folder/sub/b.txt', 'c.txt']
+        ['folder/a.txt', 'folder/sub/b.txt', 'c.txt'],
       );
       assert.deepEqual(req._parsedPaths, paths);
     } finally {
@@ -346,7 +413,10 @@ describe('hasHiddenPathSegment', () => {
     assert.equal(hasHiddenPathSegment('notes.txt'), false);
     assert.equal(hasHiddenPathSegment('archive.tar.gz'), false);
     assert.equal(hasHiddenPathSegment('project/src/app.v2.test.ts'), false);
-    assert.equal(hasHiddenPathSegment('project\\sub.dir\\report.2026.pdf'), false);
+    assert.equal(
+      hasHiddenPathSegment('project\\sub.dir\\report.2026.pdf'),
+      false,
+    );
     assert.equal(hasHiddenPathSegment(''), false);
     assert.equal(hasHiddenPathSegment(null), false);
     assert.equal(hasHiddenPathSegment(undefined), false);
@@ -354,7 +424,12 @@ describe('hasHiddenPathSegment', () => {
 });
 
 describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
-  function createCaseInsensitiveFsMock(vaultRoot, canonicalRoot, canonicalEntries, { symlinkPaths = new Set() } = {}) {
+  function createCaseInsensitiveFsMock(
+    vaultRoot,
+    canonicalRoot,
+    canonicalEntries,
+    { symlinkPaths = new Set() } = {},
+  ) {
     const base = path.resolve(vaultRoot);
     const realBase = path.resolve(canonicalRoot);
     const lowerMap = new Map();
@@ -363,7 +438,12 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       lowerMap.set(normalized.toLowerCase(), normalized);
     }
     const lowerSymlinks = new Set(
-      Array.from(symlinkPaths).map((rel) => rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase())
+      Array.from(symlinkPaths).map((rel) =>
+        rel
+          .replace(/\\/g, '/')
+          .replace(/^\/+|\/+$/g, '')
+          .toLowerCase(),
+      ),
     );
     let realpathCalls = 0;
 
@@ -400,7 +480,9 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       const info = lookup(p);
       return info.isRoot ? realBase : path.join(realBase, info.canonicalRel);
     };
-    const realpathSync = Object.assign((p) => realpathSyncNative(p), { native: realpathSyncNative });
+    const realpathSync = Object.assign((p) => realpathSyncNative(p), {
+      native: realpathSyncNative,
+    });
     const realpathNativeCb = (p, cb) => {
       try {
         cb(null, realpathSyncNative(p));
@@ -408,7 +490,9 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
         cb(err);
       }
     };
-    const realpath = Object.assign((p, cb) => realpathNativeCb(p, cb), { native: realpathNativeCb });
+    const realpath = Object.assign((p, cb) => realpathNativeCb(p, cb), {
+      native: realpathNativeCb,
+    });
 
     return {
       fsImpl: {
@@ -433,21 +517,31 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       'SecretFolder/CanaryFile.txt',
     ]);
 
-    const syncFile = canonicalizeVaultPath(vaultRoot, path.join(vaultRoot, 'canaryfile.txt'), { fsImpl });
+    const syncFile = canonicalizeVaultPath(
+      vaultRoot,
+      path.join(vaultRoot, 'canaryfile.txt'),
+      { fsImpl },
+    );
     assert.equal(syncFile.ok, true);
     assert.equal(syncFile.exists, true);
     assert.equal(syncFile.relFromUploads, 'CanaryFile.txt');
-    assert.equal(syncFile.canonicalFullPath, path.resolve(vaultRoot, 'CanaryFile.txt'));
+    assert.equal(
+      syncFile.canonicalFullPath,
+      path.resolve(vaultRoot, 'CanaryFile.txt'),
+    );
 
     const asyncNested = await canonicalizeVaultPathAsync(
       vaultRoot,
       path.join(vaultRoot, 'secretfolder', 'CANARYFILE.TXT'),
-      { fsImpl }
+      { fsImpl },
     );
     assert.equal(asyncNested.ok, true);
     assert.equal(asyncNested.exists, true);
     assert.equal(asyncNested.relFromUploads, 'SecretFolder/CanaryFile.txt');
-    assert.equal(asyncNested.canonicalFullPath, path.resolve(vaultRoot, 'SecretFolder/CanaryFile.txt'));
+    assert.equal(
+      asyncNested.canonicalFullPath,
+      path.resolve(vaultRoot, 'SecretFolder/CanaryFile.txt'),
+    );
   });
 
   it('rejects symlinks before calling realpath.native', async () => {
@@ -456,15 +550,23 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       vaultRoot,
       vaultRoot,
       ['SecretFolder'],
-      { symlinkPaths: new Set(['SecretFolder/Link.txt', 'SymDir']) }
+      { symlinkPaths: new Set(['SecretFolder/Link.txt', 'SymDir']) },
     );
 
-    const syncRes = canonicalizeVaultPath(vaultRoot, path.join(vaultRoot, 'secretfolder', 'link.txt'), { fsImpl });
+    const syncRes = canonicalizeVaultPath(
+      vaultRoot,
+      path.join(vaultRoot, 'secretfolder', 'link.txt'),
+      { fsImpl },
+    );
     assert.equal(syncRes.ok, false);
     assert.equal(syncRes.symlinkBlocked, true);
     assert.equal(getRealpathCalls(), 0);
 
-    const asyncRes = await canonicalizeVaultPathAsync(vaultRoot, path.join(vaultRoot, 'symdir', 'nested.txt'), { fsImpl });
+    const asyncRes = await canonicalizeVaultPathAsync(
+      vaultRoot,
+      path.join(vaultRoot, 'symdir', 'nested.txt'),
+      { fsImpl },
+    );
     assert.equal(asyncRes.ok, false);
     assert.equal(asyncRes.symlinkBlocked, true);
     assert.equal(getRealpathCalls(), 0);
@@ -472,21 +574,26 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
 
   it('handles ENOENT cleanly and canonicalizes existing parent directories for new uploads', async () => {
     const vaultRoot = path.resolve('/tmp/airbridge-enoent-mock');
-    const { fsImpl } = createCaseInsensitiveFsMock(vaultRoot, vaultRoot, ['SecretFolder']);
+    const { fsImpl } = createCaseInsensitiveFsMock(vaultRoot, vaultRoot, [
+      'SecretFolder',
+    ]);
 
     const missingInExistingDirSync = canonicalizeVaultPath(
       vaultRoot,
       path.join(vaultRoot, 'secretfolder', 'NewUpload.txt'),
-      { fsImpl }
+      { fsImpl },
     );
     assert.equal(missingInExistingDirSync.ok, true);
     assert.equal(missingInExistingDirSync.exists, false);
-    assert.equal(missingInExistingDirSync.relFromUploads, 'SecretFolder/NewUpload.txt');
+    assert.equal(
+      missingInExistingDirSync.relFromUploads,
+      'SecretFolder/NewUpload.txt',
+    );
 
     const missingCompletelyAsync = await canonicalizeVaultPathAsync(
       vaultRoot,
       path.join(vaultRoot, 'BrandNewDir', 'File.txt'),
-      { fsImpl }
+      { fsImpl },
     );
     assert.equal(missingCompletelyAsync.ok, true);
     assert.equal(missingCompletelyAsync.exists, false);
@@ -494,7 +601,9 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
   });
 
   it('rejects outside-vault paths and real filesystem symlinks', async () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-canon-real-'));
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-canon-real-'),
+    );
     const vaultDir = path.join(tmpRoot, 'vault');
     const outsideDir = path.join(tmpRoot, 'outside');
     fs.mkdirSync(path.join(vaultDir, 'SubDir'), { recursive: true });
@@ -503,12 +612,18 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
     fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret');
 
     try {
-      const okReal = await canonicalizeVaultPathAsync(vaultDir, path.join(vaultDir, 'SubDir', 'RealFile.txt'));
+      const okReal = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(vaultDir, 'SubDir', 'RealFile.txt'),
+      );
       assert.equal(okReal.ok, true);
       assert.equal(okReal.exists, true);
       assert.equal(okReal.relFromUploads, 'SubDir/RealFile.txt');
 
-      const outsideRes = await canonicalizeVaultPathAsync(vaultDir, path.join(outsideDir, 'secret.txt'));
+      const outsideRes = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(outsideDir, 'secret.txt'),
+      );
       assert.equal(outsideRes.ok, false);
 
       let symlinkCreated = true;
@@ -516,15 +631,22 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       try {
         fs.symlinkSync(outsideDir, linkPath, 'dir');
       } catch (err) {
-        if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+        if (err.code === 'EPERM' || err.code === 'EACCES')
+          symlinkCreated = false;
         else throw err;
       }
       if (symlinkCreated) {
-        const symSync = canonicalizeVaultPath(vaultDir, path.join(linkPath, 'secret.txt'));
+        const symSync = canonicalizeVaultPath(
+          vaultDir,
+          path.join(linkPath, 'secret.txt'),
+        );
         assert.equal(symSync.ok, false);
         assert.equal(symSync.symlinkBlocked, true);
 
-        const symAsync = await canonicalizeVaultPathAsync(vaultDir, path.join(linkPath, 'secret.txt'));
+        const symAsync = await canonicalizeVaultPathAsync(
+          vaultDir,
+          path.join(linkPath, 'secret.txt'),
+        );
         assert.equal(symAsync.ok, false);
         assert.equal(symAsync.symlinkBlocked, true);
       }
@@ -534,7 +656,9 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
   });
 
   it('reuses realRoot and verifiedDirs across calls and returns stat when includeStat is true', async () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-canon-singlepass-'));
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-canon-singlepass-'),
+    );
     const vaultDir = path.join(tmpRoot, 'vault');
     const nestedDir = path.join(vaultDir, 'a', 'b', 'c');
     fs.mkdirSync(nestedDir, { recursive: true });
@@ -570,8 +694,8 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
             realRoot,
             verifiedDirs,
             includeStat: true,
-          })
-        )
+          }),
+        ),
       );
 
       for (let i = 0; i < results.length; i++) {
@@ -594,7 +718,7 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       const missingRes = await canonicalizeVaultPathAsync(
         vaultDir,
         path.join(nestedDir, 'does-not-exist.txt'),
-        { fsImpl: instrumentedFs, realRoot, verifiedDirs, includeStat: true }
+        { fsImpl: instrumentedFs, realRoot, verifiedDirs, includeStat: true },
       );
       assert.equal(missingRes.ok, true);
       assert.equal(missingRes.exists, false);
@@ -620,7 +744,11 @@ describe('validateFilenameSegment', () => {
     ];
     for (const name of validNames) {
       const res = validateFilenameSegment(name);
-      assert.deepEqual(res, { ok: true, name }, `Expected ${JSON.stringify(name)} to be valid`);
+      assert.deepEqual(
+        res,
+        { ok: true, name },
+        `Expected ${JSON.stringify(name)} to be valid`,
+      );
     }
   });
 
@@ -631,14 +759,20 @@ describe('validateFilenameSegment', () => {
     const trimmed = validateFilenameSegment('  report.txt  ', { trim: true });
     assert.deepEqual(trimmed, { ok: true, name: 'report.txt' });
 
-    const trimmedTrailingDot = validateFilenameSegment('  report.txt.  ', { trim: true });
+    const trimmedTrailingDot = validateFilenameSegment('  report.txt.  ', {
+      trim: true,
+    });
     assert.equal(trimmedTrailingDot.ok, false);
   });
 
   it('rejects non-string, empty, and whitespace-only inputs', () => {
     for (const bad of [null, undefined, 123, {}, [], '', '   ', '\t\n']) {
       const res = validateFilenameSegment(bad);
-      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
       assert.equal(typeof res.error, 'string');
     }
   });
@@ -651,42 +785,83 @@ describe('validateFilenameSegment', () => {
   it('rejects path separators by default and honors rejectPathSeparators: false', () => {
     for (const bad of ['sub/file.txt', 'sub\\file.txt', 'bad\0file.txt']) {
       const res = validateFilenameSegment(bad);
-      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
     }
 
-    const allowedSlash = validateFilenameSegment('sub/file.txt', { rejectPathSeparators: false });
+    const allowedSlash = validateFilenameSegment('sub/file.txt', {
+      rejectPathSeparators: false,
+    });
     assert.deepEqual(allowedSlash, { ok: true, name: 'sub/file.txt' });
 
     // NUL is still rejected by ASCII control-character validation even when path separators are allowed
-    const stillRejectsNul = validateFilenameSegment('bad\0file.txt', { rejectPathSeparators: false });
+    const stillRejectsNul = validateFilenameSegment('bad\0file.txt', {
+      rejectPathSeparators: false,
+    });
     assert.equal(stillRejectsNul.ok, false);
   });
 
   it('rejects ASCII control characters', () => {
-    for (const bad of ['bad\x00.txt', 'bad\x07.txt', 'bad\n.txt', 'bad\r.txt', 'bad\x1f.txt', 'bad\x7f.txt']) {
+    for (const bad of [
+      'bad\x00.txt',
+      'bad\x07.txt',
+      'bad\n.txt',
+      'bad\r.txt',
+      'bad\x1f.txt',
+      'bad\x7f.txt',
+    ]) {
       const res = validateFilenameSegment(bad);
-      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
     }
   });
 
   it('rejects dot-prefixed names including . and ..', () => {
     for (const bad of ['.', '..', '.env', '.gitignore', ' .secret']) {
       const res = validateFilenameSegment(bad);
-      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
     }
   });
 
   it('rejects trailing dots and spaces', () => {
     for (const bad of ['file.', 'file.txt.', 'file ', 'file. ']) {
       const res = validateFilenameSegment(bad);
-      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
     }
   });
 
   it('rejects Windows reserved device names case-insensitively with or without extensions', () => {
-    for (const bad of ['CON', 'con', 'prn.txt', 'AUX.log', 'nul', 'COM1', 'com9.pdf', 'LPT1', 'lpt9.tar.gz']) {
+    for (const bad of [
+      'CON',
+      'con',
+      'prn.txt',
+      'AUX.log',
+      'nul',
+      'COM1',
+      'com9.pdf',
+      'LPT1',
+      'lpt9.tar.gz',
+    ]) {
       const res = validateFilenameSegment(bad);
-      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
     }
   });
 });

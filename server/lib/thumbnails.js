@@ -142,7 +142,11 @@ function parseExifTiffForThumbnail(buf, tiffStart, tiffLen) {
     }
     visitedIfds.add(currentIfdOffset);
 
-    const numEntries = readUInt16(buf, tiffStart + currentIfdOffset, littleEndian);
+    const numEntries = readUInt16(
+      buf,
+      tiffStart + currentIfdOffset,
+      littleEndian,
+    );
     if (numEntries > MAX_IFD_ENTRIES) return null;
 
     const entriesEnd = currentIfdOffset + 2 + numEntries * 12;
@@ -278,7 +282,10 @@ function extractExifThumbnailFromBuffer(buf) {
   }
 }
 
-async function extractExifThumbnailFromFile(filePath, { vaultRoot = null } = {}) {
+async function extractExifThumbnailFromFile(
+  filePath,
+  { vaultRoot = null } = {},
+) {
   const safePath = path.resolve(String(filePath || ''));
   if (vaultRoot) {
     const safeRoot = path.resolve(String(vaultRoot));
@@ -295,7 +302,12 @@ async function extractExifThumbnailFromFile(filePath, { vaultRoot = null } = {})
   try {
     fh = await fs.promises.open(safePath, 'r');
     const headerBuf = Buffer.allocUnsafe(EXIF_HEADER_READ_BYTES);
-    const { bytesRead } = await fh.read(headerBuf, 0, EXIF_HEADER_READ_BYTES, 0);
+    const { bytesRead } = await fh.read(
+      headerBuf,
+      0,
+      EXIF_HEADER_READ_BYTES,
+      0,
+    );
     if (bytesRead < 24) {
       return null;
     }
@@ -365,7 +377,7 @@ function createThumbnailService({
         (err) => {
           if (err) reject(err);
           else resolve();
-        }
+        },
       );
     });
   }
@@ -424,7 +436,12 @@ function createThumbnailService({
     });
   }
 
-  async function getThumbnail({ filePath, vaultRoot = null, stat, width: rawWidth }) {
+  async function getThumbnail({
+    filePath,
+    vaultRoot = null,
+    stat,
+    width: rawWidth,
+  }) {
     const safePath = path.resolve(String(filePath || ''));
     if (vaultRoot) {
       const safeRoot = path.resolve(String(vaultRoot));
@@ -453,9 +470,15 @@ function createThumbnailService({
     const workPromise = (async () => {
       try {
         // 1. Try pure-JS EXIF APP1 thumbnail extraction (JPEG only, reads first 64 KB)
-        const exifBuf = await extractExifThumbnailFromFile(safePath, { vaultRoot });
+        const exifBuf = await extractExifThumbnailFromFile(safePath, {
+          vaultRoot,
+        });
         if (exifBuf) {
-          const result = { buffer: exifBuf, contentType: 'image/jpeg', source: 'exif' };
+          const result = {
+            buffer: exifBuf,
+            contentType: 'image/jpeg',
+            source: 'exif',
+          };
           setCached(cacheKey, result);
           return result;
         }
@@ -463,7 +486,11 @@ function createThumbnailService({
         // 2. Fall back to OS-native resizer where available (macOS sips / Windows WIC)
         const osBuf = await generateOsThumbnail(safePath, width);
         if (osBuf) {
-          const result = { buffer: osBuf, contentType: 'image/jpeg', source: 'os' };
+          const result = {
+            buffer: osBuf,
+            contentType: 'image/jpeg',
+            source: 'os',
+          };
           setCached(cacheKey, result);
           return result;
         }

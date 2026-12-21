@@ -33,7 +33,9 @@ function runIsolatedNode(code, env) {
 
 describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
   it('enforces 0o700 on ~/.airbridge_ssl and 0o600 on key.pem under umask 0022 (create and reload)', () => {
-    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-tls-perm-'));
+    const sandbox = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-tls-perm-'),
+    );
     const homeDir = path.join(sandbox, 'home');
     const tmpDir = path.join(sandbox, 'tmp');
     const dataDir = path.join(sandbox, 'appdata');
@@ -83,7 +85,7 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
           TMPDIR: tmpDir,
           AIRBRIDGE_DATA_DIR: dataDir,
           AIRBRIDGE_UPLOADS_DIR: path.join(sandbox, 'uploads'),
-        }
+        },
       );
 
       const lines = out.trim().split('\n');
@@ -105,7 +107,9 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
   });
 
   it('stores chunks in private app data dir with 0o700 and uses lstatSync without following symlinks', () => {
-    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-chunk-perm-'));
+    const sandbox = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-chunk-perm-'),
+    );
     const homeDir = path.join(sandbox, 'home');
     const tmpDir = path.join(sandbox, 'tmp');
     const dataDir = path.join(sandbox, 'appdata');
@@ -162,7 +166,7 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
           HOME: homeDir,
           TMPDIR: tmpDir,
           AIRBRIDGE_DATA_DIR: dataDir,
-        }
+        },
       );
 
       const lines = out.trim().split('\n');
@@ -186,7 +190,9 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
   });
 
   it('starts server under umask 0022 with isolated HOME/TMPDIR and enforces private TLS and chunk paths', async () => {
-    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-server-perm-'));
+    const sandbox = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-server-perm-'),
+    );
     const homeDir = path.join(sandbox, 'home');
     const tmpDir = path.join(sandbox, 'tmp');
     const xdgConfig = path.join(homeDir, '.config');
@@ -195,7 +201,8 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
 
     const httpPort = await getFreePort();
     const httpsPort = await getFreePort();
-    const prevUmask = process.platform !== 'win32' ? process.umask(0o022) : null;
+    const prevUmask =
+      process.platform !== 'win32' ? process.umask(0o022) : null;
 
     const serverChild = spawn(
       process.execPath,
@@ -214,7 +221,7 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
           AUTO_OPEN: 'false',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
-      }
+      },
     );
 
     if (prevUmask !== null) {
@@ -230,7 +237,10 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
 
         const onData = (chunk) => {
           output += chunk.toString();
-          if (output.includes('AirBridge: Multi-Device LAN') || output.includes('Secure HTTPS URL')) {
+          if (
+            output.includes('AirBridge: Multi-Device LAN') ||
+            output.includes('Secure HTTPS URL')
+          ) {
             clearTimeout(timer);
             resolve();
           }
@@ -240,14 +250,20 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
         serverChild.stderr.on('data', onData);
         serverChild.on('exit', (code) => {
           clearTimeout(timer);
-          reject(new Error(`Server exited early with code ${code}. Output:\n${output}`));
+          reject(
+            new Error(
+              `Server exited early with code ${code}. Output:\n${output}`,
+            ),
+          );
         });
       });
 
       const sslDir = path.join(homeDir, '.airbridge_ssl');
       const keyPath = path.join(sslDir, 'key.pem');
       const chunksDir = path.join(sandbox, 'appdata', 'chunks');
-      const sharedTmpExists = fs.existsSync(path.join(tmpDir, 'airbridge_chunks'));
+      const sharedTmpExists = fs.existsSync(
+        path.join(tmpDir, 'airbridge_chunks'),
+      );
 
       assert.equal(fs.existsSync(sslDir), true);
       assert.equal(fs.existsSync(keyPath), true);
@@ -273,23 +289,34 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
   });
 
   it('configures macOS service scripts to log inside private $HOME/Library/Logs/AirBridge', () => {
-    const installScript = fs.readFileSync(path.join(REPO_ROOT, 'install-service.sh'), 'utf8');
+    const installScript = fs.readFileSync(
+      path.join(REPO_ROOT, 'install-service.sh'),
+      'utf8',
+    );
     const appLauncher = fs.readFileSync(
       path.join(REPO_ROOT, 'AirBridge.app', 'Contents', 'MacOS', 'AirBridge'),
-      'utf8'
+      'utf8',
     );
 
     for (const [name, content] of [
       ['install-service.sh', installScript],
       ['AirBridge.app/Contents/MacOS/AirBridge', appLauncher],
     ]) {
-      assert.equal(content.includes('/tmp/airbridge.log'), false, `${name} must not log to /tmp/airbridge.log`);
+      assert.equal(
+        content.includes('/tmp/airbridge.log'),
+        false,
+        `${name} must not log to /tmp/airbridge.log`,
+      );
       assert.equal(
         content.includes('$HOME/Library/Logs/AirBridge'),
         true,
-        `${name} must use $HOME/Library/Logs/AirBridge`
+        `${name} must use $HOME/Library/Logs/AirBridge`,
       );
-      assert.equal(content.includes('chmod 700'), true, `${name} must enforce chmod 700 on log dir`);
+      assert.equal(
+        content.includes('chmod 700'),
+        true,
+        `${name} must enforce chmod 700 on log dir`,
+      );
     }
   });
 });

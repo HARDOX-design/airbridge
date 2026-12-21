@@ -15,14 +15,18 @@ const VALID_EXTENSION_ID = 'mmcdohjcjbkehiabglfbjoppdlclnndc';
 const PROJECT_DIR = path.resolve(__dirname, '..', '..');
 
 function makeTempHome(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `airbridge-native-host-${prefix}-`));
+  return fs.mkdtempSync(
+    path.join(os.tmpdir(), `airbridge-native-host-${prefix}-`),
+  );
 }
 
 test('native-host/install.cjs installs and validates manifest + systemd unit on Linux', () => {
   const homeDir = makeTempHome('linux');
   try {
     // Pre-create Chromium config dir so optional Chromium target is also registered
-    fs.mkdirSync(path.join(homeDir, '.config', 'chromium'), { recursive: true });
+    fs.mkdirSync(path.join(homeDir, '.config', 'chromium'), {
+      recursive: true,
+    });
 
     const result = install({
       extensionId: VALID_EXTENSION_ID,
@@ -41,7 +45,11 @@ test('native-host/install.cjs installs and validates manifest + systemd unit on 
 
     const expectedOrigin = `chrome-extension://${VALID_EXTENSION_ID}/`;
     for (const manifestPath of result.manifestPaths) {
-      const parsed = validateManifestFile(manifestPath, result.launcher, expectedOrigin);
+      const parsed = validateManifestFile(
+        manifestPath,
+        result.launcher,
+        expectedOrigin,
+      );
       assert.equal(parsed.name, HOST_NAME);
       assert.equal(parsed.type, 'stdio');
     }
@@ -50,9 +58,14 @@ test('native-host/install.cjs installs and validates manifest + systemd unit on 
     const unitText = fs.readFileSync(result.serviceFile, 'utf8');
     assert.match(unitText, /Environment=PORT=5050/);
     assert.match(unitText, /Environment=AUTO_OPEN=false/);
-    assert.match(unitText, new RegExp(`Environment=AIRBRIDGE_EXTENSION_ID=${VALID_EXTENSION_ID}`));
+    assert.match(
+      unitText,
+      new RegExp(`Environment=AIRBRIDGE_EXTENSION_ID=${VALID_EXTENSION_ID}`),
+    );
 
-    const config = JSON.parse(fs.readFileSync(path.join(result.nativeDirectory, 'config.json'), 'utf8'));
+    const config = JSON.parse(
+      fs.readFileSync(path.join(result.nativeDirectory, 'config.json'), 'utf8'),
+    );
     assert.equal(config.platform, 'linux');
     assert.equal(config.serviceLabel, SERVICE_LABEL);
     assert.equal(config.extensionOrigin, expectedOrigin);
@@ -86,16 +99,25 @@ test('native-host/install.cjs installs and validates manifest + registry entries
     assert.ok(result.serviceFile.endsWith('start-server.cmd'));
 
     const expectedOrigin = `chrome-extension://${VALID_EXTENSION_ID}/`;
-    const parsed = validateManifestFile(result.manifestPaths[0], result.launcher, expectedOrigin);
+    const parsed = validateManifestFile(
+      result.manifestPaths[0],
+      result.launcher,
+      expectedOrigin,
+    );
     assert.equal(parsed.name, HOST_NAME);
     assert.equal(parsed.path, result.launcher);
 
     const chromeRegCall = regCalls.find(
       (call) =>
         call.cmd === 'reg.exe' &&
-        call.args.includes(`HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`)
+        call.args.includes(
+          `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`,
+        ),
     );
-    assert.ok(chromeRegCall, 'Expected reg.exe call registering Chrome native messaging host');
+    assert.ok(
+      chromeRegCall,
+      'Expected reg.exe call registering Chrome native messaging host',
+    );
     assert.ok(chromeRegCall.args.includes(result.manifestPaths[0]));
   } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
@@ -123,10 +145,17 @@ test('native-host/install.cjs installs and validates manifest + LaunchAgent plis
     assert.ok(fs.existsSync(result.serviceFile));
     const plistText = fs.readFileSync(result.serviceFile, 'utf8');
     assert.match(plistText, new RegExp(`<string>${SERVICE_LABEL}</string>`));
-    assert.match(plistText, new RegExp(`<string>${VALID_EXTENSION_ID}</string>`));
+    assert.match(
+      plistText,
+      new RegExp(`<string>${VALID_EXTENSION_ID}</string>`),
+    );
 
     const expectedOrigin = `chrome-extension://${VALID_EXTENSION_ID}/`;
-    const parsed = validateManifestFile(result.manifestPaths[0], result.launcher, expectedOrigin);
+    const parsed = validateManifestFile(
+      result.manifestPaths[0],
+      result.launcher,
+      expectedOrigin,
+    );
     assert.equal(parsed.name, HOST_NAME);
     assert.equal(parsed.path, result.launcher);
   } finally {
@@ -144,6 +173,6 @@ test('native-host/install.cjs rejects invalid extension IDs', () => {
         skipDependencyCheck: true,
         silent: true,
       }),
-    /32-letter extension ID/
+    /32-letter extension ID/,
   );
 });

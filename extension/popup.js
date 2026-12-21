@@ -13,7 +13,9 @@ let busy = false;
 function setRunning(value) {
   running = value;
   statusTitle.textContent = value ? 'AirBridge is on' : 'AirBridge is off';
-  statusDetail.textContent = value ? 'Available to devices on your local network' : 'Files are not being shared right now';
+  statusDetail.textContent = value
+    ? 'Available to devices on your local network'
+    : 'Files are not being shared right now';
   statusDot.className = `dot ${value ? 'online' : 'offline'}`;
   switchState.textContent = value ? 'ON' : 'OFF';
   switchState.classList.toggle('is-on', value);
@@ -26,18 +28,26 @@ function setRunning(value) {
 async function sendNativeMessage(action) {
   let response;
   try {
-    response = await chrome.runtime.sendNativeMessage('com.airbridge.host', { action });
+    response = await chrome.runtime.sendNativeMessage('com.airbridge.host', {
+      action,
+    });
   } catch {
-    throw new Error(`Host setup required. Run node native-host/install.cjs ${chrome.runtime.id} from the AirBridge folder.`);
+    throw new Error(
+      `Host setup required. Run node native-host/install.cjs ${chrome.runtime.id} from the AirBridge folder.`,
+    );
   }
   if (!response || response.ok !== true) {
-    throw new Error(response?.error || 'AirBridge could not complete that action.');
+    throw new Error(
+      response?.error || 'AirBridge could not complete that action.',
+    );
   }
   return response;
 }
 
 function setExtensionEnabled(value) {
-  try { localStorage.setItem(DISABLED_KEY, value ? 'true' : 'false'); } catch {}
+  try {
+    localStorage.setItem(DISABLED_KEY, value ? 'true' : 'false');
+  } catch {}
 }
 
 async function refreshStatus() {
