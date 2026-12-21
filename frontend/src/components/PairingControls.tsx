@@ -207,15 +207,16 @@ interface PairingProtocolToggleProps {
 export const PairingProtocolToggle: React.FC<PairingProtocolToggleProps> = ({
   useHttps,
   onSelectProtocol,
-  ariaLabel = 'Pairing protocol',
+  ariaLabel,
   httpsLabel = 'HTTPS (PWA)',
   variant = 'surface',
   islandTheme,
 }) => {
+  const { t } = useTranslation();
   const isIsland = variant === 'island';
   return (
     <SegmentedToggleGroup
-      ariaLabel={ariaLabel}
+      ariaLabel={ariaLabel ?? t('pairing.protocolAriaLabel')}
       variant={variant}
       islandTheme={islandTheme}
       options={[
@@ -253,13 +254,14 @@ interface PairingAddressModeToggleProps {
 export const PairingAddressModeToggle: React.FC<PairingAddressModeToggleProps> = ({
   useMdns,
   onSelectAddressMode,
-  ariaLabel = 'Pairing address mode',
+  ariaLabel,
   variant = 'surface',
   islandTheme,
 }) => {
+  const { t } = useTranslation();
   return (
     <SegmentedToggleGroup
-      ariaLabel={ariaLabel}
+      ariaLabel={ariaLabel ?? t('pairing.addressModeAriaLabel')}
       variant={variant}
       islandTheme={islandTheme}
       options={[

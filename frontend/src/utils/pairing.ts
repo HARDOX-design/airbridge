@@ -1,3 +1,5 @@
+import { translate } from '../i18n/locale.ts';
+import type { SupportedLocale } from '../i18n/types.ts';
 import { getAuthHeaders } from './device.ts';
 import { serverOrigin, serverUrl } from './serverUrl.ts';
 
@@ -240,10 +242,13 @@ export function appendJoinTicket(baseUrl: string, ticket?: string | null): strin
   return `${normalizedBase}/?ticket=${encodeURIComponent(ticket)}`;
 }
 
-export function formatPairingQrLabel(url?: string): string {
+export function formatPairingQrLabel(
+  url?: string,
+  locale: SupportedLocale = 'en'
+): string {
   return url
-    ? `QR code to connect to AirBridge at ${url}`
-    : 'QR code to connect to AirBridge';
+    ? translate(locale, 'pairing.qrConnectAt', { url })
+    : translate(locale, 'pairing.qrConnect');
 }
 
 export function formatNetworkIpOptionLabel(ip: PairingNetworkIp): string {

@@ -804,7 +804,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 {t('fileTransfer.collisionsLabel')}
               </span>
               <select
-                aria-label="File collision policy"
+                aria-label={t('fileTransfer.collisionPolicyAria')}
                 data-testid="collision-policy-select"
                 value={collisionPolicy}
                 disabled={isUpdatingPolicy}
@@ -1214,6 +1214,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           canPreview,
                           onOpenFolder: () => handleOpenFolder(file),
                           onPreview: () => setPreviewFile(file),
+                          openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
+                          previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
                         })}
                         className="min-w-0 flex-1 rounded-lg"
                       >
@@ -1357,6 +1359,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       isDirectory: false,
                       canPreview,
                       onPreview: () => setPreviewFile(file),
+                      previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
                     })}
                     className="relative block w-full h-28 mb-3 rounded-lg overflow-hidden bg-black/5 dark:bg-black/20"
                     style={{ border: '1px solid var(--border)' }}
@@ -1394,6 +1397,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       canPreview,
                       onOpenFolder: () => handleOpenFolder(file),
                       onPreview: () => setPreviewFile(file),
+                      openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
+                      previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
                     })}
                     className="relative w-full h-28 mb-3 rounded-lg flex flex-col items-center justify-center gap-1.5"
                     style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
@@ -1629,7 +1634,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               type="button"
               onClick={closeDecryptModal}
               className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-              aria-label="Close"
+              aria-label={t('common.close')}
             >
               <X className="w-4 h-4" />
             </button>
@@ -1782,7 +1787,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 }
               }}
               className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-              aria-label="Close"
+              aria-label={t('common.close')}
             >
               <X className="w-4 h-4" />
             </button>

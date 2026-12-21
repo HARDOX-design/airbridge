@@ -282,7 +282,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                         </div>
 
                         {pendingRequests.length > 0 && (
-                          <div className="space-y-2" aria-label={`Pending requests for ${item.name}`}>
+                          <div className="space-y-2" aria-label={t('shareLink.pendingRequestsFor', { name: item.name })}>
                             {pendingRequests.map((reqItem) => {
                               const isDeciding =
                                 decidingRequestId === reqItem.id || localDecidingRequestId === reqItem.id;

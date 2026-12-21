@@ -21,6 +21,7 @@ import {
   translateSecurityAuditEventType,
 } from '../src/i18n/locale.ts';
 import type { SupportedLocale, TranslationCatalog, TranslationKey } from '../src/i18n/types.ts';
+import { formatExternalOpenLinkLabel } from '../src/utils/urlLinks.ts';
 
 describe('i18n core locale resolution & typed catalogs', () => {
   it('ships all 8 core locales with matching metadata', () => {
@@ -280,6 +281,188 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(headerSrc.includes("t('header.desktopAlerts')"));
     assert.ok(headerSrc.includes("t('header.autoClearTray')"));
     assert.ok(!headerSrc.includes('border text-left transition-colors'));
+    assert.ok(
+      /lang=\{locale\}\s+dir=\{dir\}[\s\S]{0,800}t\('header\.languageRtlBadge'\)/.test(headerSrc),
+      'Header.tsx RTL badge must restore active page lang={locale} and dir={dir}'
+    );
+  });
+
+  it('prevents hardcoded English string literals in aria-label attributes across frontend/src', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const srcRoot = path.resolve(testDir, '../src');
+
+    const collectSourceFiles = (dir: string): string[] => {
+      const results: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          results.push(...collectSourceFiles(fullPath));
+        } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+          results.push(fullPath);
+        }
+      }
+      return results;
+    };
+
+    const stripTemplateExpressions = (tpl: string): string => {
+      let out = '';
+      for (let i = 0; i < tpl.length; i++) {
+        if (tpl[i] === '$' && tpl[i + 1] === '{') {
+          let depth = 1;
+          i += 2;
+          while (i < tpl.length && depth > 0) {
+            if (tpl[i] === '{') depth++;
+            else if (tpl[i] === '}') depth--;
+            i++;
+          }
+          i--;
+        } else {
+          out += tpl[i];
+        }
+      }
+      return out;
+    };
+
+    const extractBracedExpr = (src: string, openBraceIdx: number): string => {
+      let depth = 0;
+      let quote: string | null = null;
+      for (let i = openBraceIdx; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+          if (ch === '\\') {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+          quote = ch;
+        } else if (ch === '{') {
+          depth++;
+        } else if (ch === '}') {
+          depth--;
+          if (depth === 0) {
+            return src.slice(openBraceIdx + 1, i);
+          }
+        }
+      }
+      return '';
+    };
+
+    const hasHardcodedTextLiteral = (expr: string): boolean => {
+      // Check template literals for hardcoded alphabetic text outside ${...}
+      for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (ch === '`') {
+          let j = i + 1;
+          let depth = 0;
+          while (j < expr.length) {
+            if (expr[j] === '\\') {
+              j += 2;
+              continue;
+            }
+            if (expr[j] === '$' && expr[j + 1] === '{') {
+              depth++;
+              j += 2;
+              continue;
+            }
+            if (depth > 0) {
+              if (expr[j] === '{') depth++;
+              else if (expr[j] === '}') depth--;
+              j++;
+              continue;
+            }
+            if (expr[j] === '`') break;
+            j++;
+          }
+          const tplBody = expr.slice(i + 1, j);
+          const staticText = stripTemplateExpressions(tplBody);
+          if (/[A-Za-z]{2,}/.test(staticText)) {
+            return true;
+          }
+          i = j;
+        } else if (ch === '"' || ch === "'") {
+          // Allow string literals that are arguments to t(...) calls or equality comparison operands
+          const before = expr.slice(Math.max(0, i - 10), i);
+          const isTranslationKeyArg = /\bt\(\s*$/.test(before);
+          const isComparisonOperand = /[!=]==?\s*$/.test(before);
+          let j = i + 1;
+          while (j < expr.length) {
+            if (expr[j] === '\\') {
+              j += 2;
+              continue;
+            }
+            if (expr[j] === ch) break;
+            j++;
+          }
+          const literal = expr.slice(i + 1, j);
+          if (!isTranslationKeyArg && !isComparisonOperand && /[A-Za-z]{2,}/.test(literal)) {
+            return true;
+          }
+          i = j;
+        }
+      }
+      return false;
+    };
+
+    const violations: string[] = [];
+
+    for (const filePath of collectSourceFiles(srcRoot)) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      const relPath = path.relative(srcRoot, filePath);
+
+      // 1. Direct JSX string attribute: aria-label="..." or aria-label='...'
+      const directAttrRe = /\baria-label\s*=\s*(["'])([^"']*)\1/g;
+      let match: RegExpExecArray | null;
+      while ((match = directAttrRe.exec(content)) !== null) {
+        const line = content.slice(0, match.index).split('\n').length;
+        violations.push(`${relPath}:${line} -> aria-label=${match[1]}${match[2]}${match[1]}`);
+      }
+
+      // 2. JSX expression attribute: aria-label={...} containing raw English literals
+      const exprAttrRe = /\baria-label\s*=\s*\{/g;
+      while ((match = exprAttrRe.exec(content)) !== null) {
+        const openBraceIdx = match.index + match[0].length - 1;
+        const expr = extractBracedExpr(content, openBraceIdx);
+        if (hasHardcodedTextLiteral(expr)) {
+          const line = content.slice(0, match.index).split('\n').length;
+          violations.push(`${relPath}:${line} -> aria-label={${expr.trim().replace(/\s+/g, ' ').slice(0, 80)}}`);
+        }
+      }
+    }
+
+    assert.deepEqual(
+      violations,
+      [],
+      `Found hardcoded aria-label literals in frontend/src:\n${violations.join('\n')}`
+    );
+  });
+
+  it('ensures ExternalOpenLink and ShareDownloadPage accessible names contain their visible labels across all 8 locales (WCAG SC 2.5.3)', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+    for (const locale of SUPPORTED_LOCALES) {
+      const visibleOpen = translate(locale, 'common.open');
+      const hostAria = formatExternalOpenLinkLabel('https://example.com/docs', locale);
+      const fallbackAria = formatExternalOpenLinkLabel('', locale);
+
+      assert.ok(
+        hostAria.includes(visibleOpen),
+        `${locale}: ExternalOpenLink host aria-label "${hostAria}" must contain visible "${visibleOpen}"`
+      );
+      assert.ok(
+        fallbackAria.includes(visibleOpen),
+        `${locale}: ExternalOpenLink fallback aria-label "${fallbackAria}" must contain visible "${visibleOpen}"`
+      );
+
+      const visibleDownload = translate(locale, 'shareDownload.downloadNow');
+      const downloadAria = translate(locale, 'shareDownload.downloadItemAria', { name: 'report.pdf' });
+
+      assert.ok(
+        downloadAria.includes(visibleDownload),
+        `${locale}: ShareDownloadPage download aria-label "${downloadAria}" must contain visible "${visibleDownload}"`
+      );
+    }
   });
 
   it('ensures every key in en catalog is statically referenced in frontend/src or explicitly allowlisted', async () => {

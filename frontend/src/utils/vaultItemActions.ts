@@ -41,6 +41,8 @@ export interface VaultInteractiveSurfaceOptions {
   canPreview: boolean;
   onOpenFolder?: () => void;
   onPreview?: () => void;
+  openFolderLabel?: string;
+  previewLabel?: string;
 }
 
 export interface VaultInteractiveSurfaceProps {
@@ -159,17 +161,19 @@ export function buildVaultItemInteractiveSurfaceProps({
   canPreview,
   onOpenFolder,
   onPreview,
+  openFolderLabel,
+  previewLabel,
 }: VaultInteractiveSurfaceOptions): VaultInteractiveSurfaceProps {
   if (isDirectory && onOpenFolder) {
     return {
       onClick: onOpenFolder,
-      'aria-label': `Open folder ${name}`,
+      'aria-label': openFolderLabel ?? `Open folder ${name}`,
     };
   }
   if (!isDirectory && canPreview && onPreview) {
     return {
       onClick: onPreview,
-      'aria-label': `Preview ${name}`,
+      'aria-label': previewLabel ?? `Preview ${name}`,
     };
   }
   return {};

@@ -459,6 +459,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       isDirectory: false,
                       canPreview,
                       onPreview: () => onPreviewFile({ ...entry, name: leafName }),
+                      previewLabel: t('fileTransfer.previewItemAria', { name: leafName }),
                     })}
                     className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
                   >

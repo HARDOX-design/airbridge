@@ -355,7 +355,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       </div>
 
       {/* Sequential Probe Results */}
-      <section aria-label="Diagnostic checks" className="space-y-2 mb-5">
+      <section aria-label={t('troubleshooter.diagnosticChecksAria')} className="space-y-2 mb-5">
         {probes.map((probe) => (
           <div
             key={probe.id}
@@ -394,7 +394,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       {/* Offline Fallback Guidance when HTTP is Unreachable */}
       {httpFailed && (
         <section
-          aria-label="Offline troubleshooting guidance"
+          aria-label={t('troubleshooter.offlineGuidanceAria')}
           className="rounded-2xl p-4 mb-5 border space-y-2"
           style={{
             background: 'var(--surface-alt)',
@@ -418,7 +418,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
 
       {/* Host Network Interfaces */}
       {interfaces.length > 0 && (
-        <section aria-label="Host network interfaces" className="mb-5 space-y-2">
+        <section aria-label={t('troubleshooter.hostInterfacesAria')} className="mb-5 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
               <Network className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
@@ -500,7 +500,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       )}
 
       {/* Copyable OS-Specific Firewall Commands */}
-      <section aria-label="Host firewall commands" className="mb-5 space-y-2.5">
+      <section aria-label={t('troubleshooter.hostFirewallCommandsAria')} className="mb-5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
             <Shield className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
@@ -561,7 +561,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                 <ScrollableRegion
                   as="pre"
                   role="region"
-                  aria-label={`${entry.label} command`}
+                  aria-label={t('troubleshooter.commandAria', { label: entry.label })}
                   className="text-[11px] font-mono p-2.5 rounded-lg overflow-x-auto select-all"
                   style={{
                     background: 'var(--surface-alt)',
@@ -579,7 +579,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
 
       {/* Fallback Connection Modes -> OnTheGoModal */}
       <section
-        aria-label="Alternative connection modes"
+        aria-label={t('troubleshooter.alternativeModesAria')}
         className="rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
       >

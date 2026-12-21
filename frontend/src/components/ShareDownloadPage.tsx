@@ -1166,7 +1166,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           <button
                             type="button"
                             onClick={() => removeSelectedFile(idx)}
-                            aria-label={`Remove ${file.name}`}
+                            aria-label={t('stagingQueue.removeItem', { name: file.name })}
                             className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
                             style={{ color: 'var(--text-tertiary)' }}
                           >
@@ -1446,7 +1446,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                             disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
                             onClick={() => handleDownloadAction(item.index)}
                             className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
-                            aria-label={`Download ${item.name}`}
+                            aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
                           >
                             <Download className="w-3 h-3" />
                             <span>{t('shareDownload.downloadNow')}</span>

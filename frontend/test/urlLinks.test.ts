@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
+import { SUPPORTED_LOCALES, loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
 import {
   extractFirstSafeUrl,
   formatExternalOpenLinkLabel,
@@ -195,6 +196,10 @@ describe('urlLinks utilities', () => {
   });
 
   describe('formatExternalOpenLinkLabel', () => {
+    before(async () => {
+      await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+    });
+
     it('formats standard HTTP and HTTPS domains without default ports', () => {
       assert.equal(
         formatExternalOpenLinkLabel('https://example.com/docs?tab=1#top'),
@@ -242,6 +247,32 @@ describe('urlLinks utilities', () => {
       assert.equal(formatExternalOpenLinkLabel('javascript:alert(1)'), 'Open link in new tab');
       assert.equal(formatExternalOpenLinkLabel('mailto:user@example.com'), 'Open link in new tab');
       assert.equal(formatExternalOpenLinkLabel('ftp://files.example.com/pub'), 'Open link in new tab');
+    });
+
+    it('localizes labels across all 8 locales while starting with common.open for SC 2.5.3', () => {
+      for (const locale of SUPPORTED_LOCALES) {
+        const visibleOpen = translate(locale, 'common.open');
+        const hostLabel = formatExternalOpenLinkLabel('https://www.example.com:8443/docs', locale);
+        const fallbackLabel = formatExternalOpenLinkLabel('', locale);
+
+        assert.ok(
+          hostLabel.startsWith(visibleOpen),
+          `${locale}: host label "${hostLabel}" must start with "${visibleOpen}"`,
+        );
+        assert.equal(
+          hostLabel,
+          translate(locale, 'externalLink.openHostInNewTab', { destination: 'example.com:8443' }),
+          `${locale}: host label "${hostLabel}" must match localized template with destination`,
+        );
+        assert.ok(
+          fallbackLabel.startsWith(visibleOpen),
+          `${locale}: fallback label "${fallbackLabel}" must start with "${visibleOpen}"`,
+        );
+        if (locale !== 'en') {
+          assert.notEqual(hostLabel, formatExternalOpenLinkLabel('https://www.example.com:8443/docs', 'en'));
+          assert.notEqual(fallbackLabel, formatExternalOpenLinkLabel('', 'en'));
+        }
+      }
     });
   });
 });

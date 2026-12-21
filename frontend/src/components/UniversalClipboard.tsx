@@ -241,7 +241,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
             type="button"
             onClick={() => onPreviewImage(item)}
             className="block w-full rounded-lg overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            aria-label={`Preview ${item.filename || 'clipboard image'}`}
+            aria-label={t('fileTransfer.previewItemAria', { name: item.filename || t('clipboard.imageFallbackName') })}
           >
             <img
               src={getClipboardImageSrc(item.imageUrl)}
@@ -533,7 +533,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={previewItem.filename || 'Clipboard image preview'}
+          aria-label={previewItem.filename || t('clipboard.imagePreviewAria')}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
           onClick={() => setPreviewItem(null)}
         >
@@ -544,7 +544,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             <button
               type="button"
               onClick={() => setPreviewItem(null)}
-              aria-label="Close image preview"
+              aria-label={t('clipboard.closeImagePreviewAria')}
               className="apple-press self-end w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
             >
               <X className="w-4 h-4" />

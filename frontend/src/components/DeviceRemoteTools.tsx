@@ -113,7 +113,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         <div
           className="ab-card-flush px-4 py-3 flex flex-wrap items-center justify-between gap-3"
           role="region"
-          aria-label="Pair a device for remote tools"
+          aria-label={t('tools.pairForRemoteToolsAria')}
         >
           <p className="text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
             {t('header.noPeers')}

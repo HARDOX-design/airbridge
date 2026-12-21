@@ -296,7 +296,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
             {queueCount > 1 && (
               <span
                 className="inline-flex shrink-0 items-center rounded-full bg-blue-500/10 border border-blue-500/25 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300"
-                aria-label={`${queueCount} transfers queued for review`}
+                aria-label={t('incomingTransfer.queuedForReviewAria', { count: queueCount })}
               >
                 1 / {queueCount}
               </span>
@@ -399,7 +399,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
       {/* Incoming Files List */}
       <ScrollableRegion
         role="region"
-        aria-label="Incoming transfer files"
+        aria-label={t('incomingTransfer.filesRegionAria')}
         className="max-h-[45vh] overflow-y-auto divide-y divide-black/[0.08] dark:divide-[#242428]"
       >
         {files.map((file) => {
@@ -434,7 +434,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                       <input
                         ref={renameInputRef}
                         type="text"
-                        aria-label={`Edit filename for ${file.relativePath}`}
+                        aria-label={t('incomingTransfer.editFilenameAria', { path: file.relativePath })}
                         value={editDraft}
                         onChange={(e) => setEditDraft(e.target.value)}
                         onBlur={() => {

@@ -608,7 +608,7 @@ export const Header: React.FC<HeaderProps> = ({
                     aria-valuemax={100}
                     aria-valuenow={Math.round(Math.min(100, Math.max(0, transferProgress)))}
                     aria-valuetext={`${Math.round(transferProgress)}%${transferFileName ? `: ${transferFileName}` : ''}${transferSpeedMBs !== undefined && transferSpeedMBs > 0 ? `, ${transferSpeedMBs} MB/s` : ''}`}
-                    aria-label={transferFileName ? `Uploading ${transferFileName}` : 'File upload progress'}
+                    aria-label={transferFileName ? t('liveAnnouncer.uploading', { target: transferFileName }) : t('header.fileUploadProgressAria')}
                     className="px-4 py-2 space-y-1"
                   >
                     <div className="flex items-center justify-between gap-2.5 text-xs">
@@ -1194,7 +1194,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     disabled={savingRoom || maxLimit <= 0}
                                     onClick={() => handleApplyRoomLimit(Math.max(0, maxLimit - 1))}
                                     className={`w-7 h-7 rounded-lg flex items-center justify-center disabled:opacity-30 transition-colors ${islandHoverBg}`}
-                                    aria-label="Decrease limit"
+                                    aria-label={t('header.decreaseLimitAria')}
                                   >
                                     <Minus className="w-3.5 h-3.5" />
                                   </motion.button>
@@ -1224,7 +1224,7 @@ export const Header: React.FC<HeaderProps> = ({
                                         }
                                       }}
                                       className="ab-focus-inset w-12 h-7 text-center bg-transparent rounded-md text-xs font-mono font-semibold tabular-nums p-0"
-                                      aria-label="Room people limit"
+                                      aria-label={t('header.roomPeopleLimitAria')}
                                     />
                                   </motion.div>
 
@@ -1235,7 +1235,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     disabled={savingRoom || maxLimit >= 100}
                                     onClick={() => handleApplyRoomLimit(maxLimit + 1)}
                                     className={`w-7 h-7 rounded-lg flex items-center justify-center disabled:opacity-30 transition-colors ${islandHoverBg}`}
-                                    aria-label="Increase limit"
+                                    aria-label={t('header.increaseLimitAria')}
                                   >
                                     <Plus className="w-3.5 h-3.5" />
                                   </motion.button>
@@ -1443,6 +1443,8 @@ export const Header: React.FC<HeaderProps> = ({
                                   <span>{item.nativeName}</span>
                                   {item.dir === 'rtl' && (
                                     <span
+                                      lang={locale}
+                                      dir={dir}
                                       className={`text-[9px] font-mono uppercase px-1 py-0.25 rounded ${
                                         active
                                           ? isDark

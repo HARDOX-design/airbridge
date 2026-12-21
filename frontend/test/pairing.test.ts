@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, before, beforeEach, describe, it } from 'node:test';
+import { SUPPORTED_LOCALES, loadLocaleCatalog } from '../src/i18n/locale.ts';
 import {
   DEFAULT_JOIN_TICKET_TTL_MS,
   TICKET_AUTO_REFRESH_LEAD_MS,
@@ -186,6 +187,10 @@ describe('pairing utilities', () => {
   });
 
   describe('formatPairingQrLabel', () => {
+    before(async () => {
+      await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+    });
+
     it('formats accessible label with or without a URL', () => {
       assert.equal(
         formatPairingQrLabel('http://192.168.1.42:5050/?ticket=abc'),
@@ -193,6 +198,24 @@ describe('pairing utilities', () => {
       );
       assert.equal(formatPairingQrLabel(''), 'QR code to connect to AirBridge');
       assert.equal(formatPairingQrLabel(), 'QR code to connect to AirBridge');
+    });
+
+    it('localizes accessible QR labels across all 8 locales', () => {
+      const sampleUrl = 'http://192.168.1.42:5050/?ticket=abc';
+      const enWithUrl = formatPairingQrLabel(sampleUrl, 'en');
+      const enWithoutUrl = formatPairingQrLabel('', 'en');
+
+      for (const locale of SUPPORTED_LOCALES) {
+        const withUrl = formatPairingQrLabel(sampleUrl, locale);
+        const withoutUrl = formatPairingQrLabel('', locale);
+
+        assert.ok(withUrl.includes(sampleUrl), `${locale}: QR label must include URL`);
+        assert.ok(withoutUrl.trim().length > 0, `${locale}: fallback QR label must be non-empty`);
+        if (locale !== 'en') {
+          assert.notEqual(withUrl, enWithUrl, `${locale}: QR label with URL should be localized`);
+          assert.notEqual(withoutUrl, enWithoutUrl, `${locale}: fallback QR label should be localized`);
+        }
+      }
     });
   });
 

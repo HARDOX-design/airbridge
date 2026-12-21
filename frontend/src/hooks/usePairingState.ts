@@ -54,7 +54,7 @@ export function usePairingState({
   enabled,
   resetKey = '',
 }: UsePairingStateOptions): UsePairingStateResult {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [protocol, setProtocol] = useState<PairingProtocol>('http');
   const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
@@ -99,7 +99,7 @@ export function usePairingState({
     requiresTicket: enabled,
     ticket: hasValidTicket ? joinTicket : '',
   });
-  const qrLabel = formatPairingQrLabel(currentUrl);
+  const qrLabel = formatPairingQrLabel(currentUrl, locale);
   const countdownText = formatTicketCountdown(remainingSeconds);
 
   const ticketButtonLabel =
