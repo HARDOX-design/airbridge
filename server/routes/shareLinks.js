@@ -1253,33 +1253,45 @@ function createShareLinksPublicRouter({
       });
     }
 
+    const resolvedItems = await mapWithConcurrency(
+      live.items,
+      SHARE_BUNDLE_FS_CONCURRENCY,
+      async (entry, i) => {
+        let itemSize = entry.stat.size;
+        let itemFileCount = entry.item.fileCount;
+        if (entry.item.isDirectory) {
+          const stats = await resolveDirectoryStatsAsync(entry.resolved.fullPath, entry.stat.mtimeMs, getDirectoryStatsAsync, {
+            rootDir: entry.resolved.ROOT,
+            stateStore,
+            excludeTargeted: true,
+          });
+          itemSize = stats.totalSize;
+          itemFileCount = stats.fileCount;
+        }
+        return {
+          index: i,
+          name: entry.item.name,
+          isDirectory: entry.item.isDirectory,
+          size: itemSize,
+          fileCount: entry.item.isDirectory ? itemFileCount : null,
+          countedFiles: entry.item.isDirectory ? itemFileCount : 1,
+        };
+      }
+    );
+
     let totalSize = 0;
     let totalFileCount = 0;
     const publicItems = [];
 
-    for (let i = 0; i < live.items.length; i++) {
-      const entry = live.items[i];
-      let itemSize = entry.stat.size;
-      let itemFileCount = entry.item.fileCount;
-      if (entry.item.isDirectory) {
-        const stats = await resolveDirectoryStatsAsync(entry.resolved.fullPath, entry.stat.mtimeMs, getDirectoryStatsAsync, {
-          rootDir: entry.resolved.ROOT,
-          stateStore,
-          excludeTargeted: true,
-        });
-        itemSize = stats.totalSize;
-        itemFileCount = stats.fileCount;
-        totalFileCount += itemFileCount;
-      } else {
-        totalFileCount += 1;
-      }
-      totalSize += itemSize;
+    for (const item of resolvedItems) {
+      totalSize += item.size;
+      totalFileCount += item.countedFiles;
       publicItems.push({
-        index: i,
-        name: entry.item.name,
-        isDirectory: entry.item.isDirectory,
-        size: itemSize,
-        fileCount: entry.item.isDirectory ? itemFileCount : null,
+        index: item.index,
+        name: item.name,
+        isDirectory: item.isDirectory,
+        size: item.size,
+        fileCount: item.fileCount,
       });
     }
 
@@ -1601,22 +1613,44 @@ function createShareLinksPublicRouter({
 
     if (link.isBundle && live.items.length > 1) {
       const verifiedDirs = live.verifiedDirs instanceof Set ? live.verifiedDirs : new Set();
-      const explicitEntries = [];
-      for (const entry of live.items) {
-        if (entry.item.isDirectory) {
+      const itemDescriptors = await mapWithConcurrency(
+        live.items,
+        SHARE_BUNDLE_FS_CONCURRENCY,
+        async (entry) => {
+          if (!entry.item.isDirectory) {
+            return { isDirectory: false, entry };
+          }
           const stats = await resolveDirectoryStatsAsync(entry.resolved.fullPath, entry.stat.mtimeMs, getDirectoryStatsAsync, {
             rootDir: entry.resolved.ROOT,
             stateStore,
             excludeTargeted: true,
           });
-          const safetyFlags = await mapWithConcurrency(
-            stats.entries,
-            SHARE_BUNDLE_FS_CONCURRENCY,
-            (nested) => isSafeVaultPathAsync(entry.resolved.ROOT, nested.fullPath, { verifiedDirs })
-          );
-          for (let i = 0; i < stats.entries.length; i++) {
-            if (!safetyFlags[i]) continue;
-            const nested = stats.entries[i];
+          return { isDirectory: true, entry, entries: stats.entries };
+        }
+      );
+
+      const nestedChecks = [];
+      for (const desc of itemDescriptors) {
+        if (!desc.isDirectory) continue;
+        for (const nested of desc.entries) {
+          nestedChecks.push({ rootDir: desc.entry.resolved.ROOT, fullPath: nested.fullPath });
+        }
+      }
+
+      const safetyFlags = await mapWithConcurrency(
+        nestedChecks,
+        SHARE_BUNDLE_FS_CONCURRENCY,
+        (check) => isSafeVaultPathAsync(check.rootDir, check.fullPath, { verifiedDirs })
+      );
+
+      const explicitEntries = [];
+      let safetyIndex = 0;
+      for (const desc of itemDescriptors) {
+        const { entry } = desc;
+        if (desc.isDirectory) {
+          for (const nested of desc.entries) {
+            const isSafe = safetyFlags[safetyIndex++];
+            if (!isSafe) continue;
             const nestedRel = nested.relFromUploads || `${entry.item.relPath}/${nested.archiveName}`;
             explicitEntries.push({
               fullPath: nested.fullPath,
@@ -1726,7 +1760,7 @@ function createShareLinksPublicRouter({
     }
 
     const { link, ROOT } = ctx;
-    if (!req.files || req.files.length === 0) {
+    if (!Array.isArray(req.files) || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 
@@ -1754,18 +1788,34 @@ function createShareLinksPublicRouter({
       });
     }
 
+    const realRoot = await resolveVaultRealRootAsync(ROOT).catch(() => null);
+    const verifiedDirs = new Set();
+    const outcomes = await mapWithConcurrency(
+      req.files,
+      SHARE_BUNDLE_FS_CONCURRENCY,
+      async (file) => {
+        const canonical = await canonicalizeVaultPathAsync(ROOT, file.path, {
+          realRoot,
+          verifiedDirs,
+        });
+        if (!canonical.ok) {
+          return { ok: false, error: 'Forbidden: symbolic links are not allowed' };
+        }
+        const relFromUploads = canonical.relFromUploads || path.relative(ROOT, file.path).replace(/\\/g, '/');
+        if (hasHiddenPathSegment(relFromUploads)) {
+          return { ok: false, error: 'Forbidden: hidden dot-prefixed paths are not allowed' };
+        }
+        return { ok: true, file, relFromUploads };
+      }
+    );
+
     const uploadedFiles = [];
-    for (const file of req.files) {
-      const canonical = await canonicalizeVaultPathAsync(ROOT, file.path);
-      if (!canonical.ok) {
+    for (const outcome of outcomes) {
+      if (!outcome.ok) {
         await cleanupUploadedFiles();
-        return res.status(403).json({ error: 'Forbidden: symbolic links are not allowed' });
+        return res.status(403).json({ error: outcome.error });
       }
-      const relFromUploads = canonical.relFromUploads || path.relative(ROOT, file.path).replace(/\\/g, '/');
-      if (hasHiddenPathSegment(relFromUploads)) {
-        await cleanupUploadedFiles();
-        return res.status(403).json({ error: 'Forbidden: hidden dot-prefixed paths are not allowed' });
-      }
+      const { file, relFromUploads } = outcome;
       uploadedFiles.push({
         name: file.filename,
         originalName: file.originalname,
