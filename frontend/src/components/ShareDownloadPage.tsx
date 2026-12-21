@@ -11,6 +11,9 @@ import {
   CheckCircle2,
   FolderArchive,
   FileText,
+  Image as ImageIcon,
+  Film,
+  Music,
   Sparkles,
   RotateCw,
   X,
@@ -25,6 +28,19 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
+import { classifyVaultFile } from '../utils/fileClassification';
+import {
+  extractFilesFromList,
+  scanDataTransferItems,
+  type TraversedFile,
+} from '../utils/folderUpload';
+import {
+  MAX_GUEST_UPLOAD_FILES,
+  formatGuestUploadEta,
+  stageGuestUploadFiles,
+  uploadGuestFilesXhr,
+  type GuestUploadProgress,
+} from '../utils/guestShareUpload';
 import {
   buildHttpsSwitchUrl,
   decryptBufferAesGcm,
@@ -83,6 +99,20 @@ function getFileExtensionLabel(name: string, isDirectory: boolean): string {
   return 'FILE';
 }
 
+function renderGuestFileIcon(name: string): React.ReactNode {
+  const { kind } = classifyVaultFile(name);
+  switch (kind) {
+    case 'image':
+      return <ImageIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />;
+    case 'video':
+      return <Film className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />;
+    case 'audio':
+      return <Music className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />;
+    default:
+      return <FileText className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />;
+  }
+}
+
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
@@ -120,13 +150,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [isRequestingAccess, setIsRequestingAccess] = useState(false);
 
   // Receive-via-Link upload state
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [selectedFiles, setSelectedFiles] = useState<TraversedFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<GuestUploadProgress | null>(null);
+  const [skippedHiddenCount, setSkippedHiddenCount] = useState(0);
   const [uploadError, setUploadError] = useState('');
   const [uploadDoneCount, setUploadDoneCount] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const selectedFilesRef = useRef<File[]>([]);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedFilesRef = useRef<TraversedFile[]>([]);
+  const activeUploadAbortRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     selectedFilesRef.current = selectedFiles;
@@ -162,10 +196,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setApprovalFeedback('');
     setUploadDoneCount(null);
     setSelectedFiles([]);
+    setIsUploading(false);
+    setUploadProgress(null);
+    setSkippedHiddenCount(0);
+    setUploadError('');
   }
 
   useEffect(() => {
     cachedCiphertextRef.current = null;
+    return () => {
+      activeUploadAbortRef.current?.();
+      activeUploadAbortRef.current = null;
+    };
   }, [token]);
 
   useEffect(() => {
@@ -518,46 +560,73 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const executeGuestUpload = useCallback(
-    async (filesToSend: File[], approvalToken?: string) => {
+    async (filesToSend: TraversedFile[], approvalToken?: string) => {
       if (filesToSend.length === 0) return;
+      if (filesToSend.length > MAX_GUEST_UPLOAD_FILES) {
+        setUploadError(
+          `You can send up to ${MAX_GUEST_UPLOAD_FILES} files at a time (${filesToSend.length} selected). Remove some files or send in smaller batches.`
+        );
+        return;
+      }
+
+      const totalBytes = filesToSend.reduce((sum, item) => sum + item.file.size, 0);
       setIsUploading(true);
       setUploadError('');
-      try {
-        const formData = new FormData();
-        for (const file of filesToSend) {
-          formData.append('files', file, file.name);
-        }
-        const headers: Record<string, string> = {};
-        if (accessToken) headers['x-airbridge-share-access'] = accessToken;
-        if (approvalToken) headers['x-airbridge-share-approval'] = approvalToken;
+      setUploadDoneCount(null);
+      setUploadProgress({
+        loaded: 0,
+        total: totalBytes,
+        percent: 0,
+        speedBytesPerSec: null,
+        remainingSeconds: null,
+      });
 
-        const res = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/upload`), {
-          method: 'POST',
-          headers,
-          body: formData,
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.status === 410 || res.status === 404) {
+      const handle = uploadGuestFilesXhr({
+        url: serverUrl(`/api/share/${encodeURIComponent(token)}/upload`),
+        items: filesToSend,
+        accessToken: accessToken || undefined,
+        approvalToken,
+        onProgress: (progress) => {
+          setUploadProgress(progress);
+        },
+      });
+      activeUploadAbortRef.current = handle.abort;
+
+      try {
+        const outcome = await handle.promise;
+        if (outcome.status === 'gone') {
           setMeta(null);
           setErrorState({
-            status: (data.status as ShareErrorStatus) || 'expired',
-            message: data.error || 'This share link is no longer active',
+            status: outcome.errorStatus,
+            message: outcome.message,
           });
           return;
         }
-        if (!res.ok) {
-          throw new Error(data.error || 'Upload failed');
+        if (outcome.status === 'aborted') {
+          return;
         }
-        setUploadDoneCount(Number(data.uploadedCount) || filesToSend.length);
+        if (outcome.status === 'error') {
+          setUploadError(outcome.message);
+          return;
+        }
+        setUploadDoneCount(outcome.uploadedCount);
+        selectedFilesRef.current = [];
         setSelectedFiles([]);
-      } catch (err) {
-        setUploadError(err instanceof Error ? err.message : 'Upload failed');
+        setSkippedHiddenCount(0);
       } finally {
+        if (activeUploadAbortRef.current === handle.abort) {
+          activeUploadAbortRef.current = null;
+        }
         setIsUploading(false);
+        setUploadProgress(null);
       }
     },
     [accessToken, token]
   );
+
+  const handleCancelUpload = () => {
+    activeUploadAbortRef.current?.();
+  };
 
   // Poll host approval status when a guest request is pending
   useEffect(() => {
@@ -766,36 +835,90 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const handleUploadAction = () => {
     if (!meta || selectedFiles.length === 0) return;
+    if (selectedFiles.length > MAX_GUEST_UPLOAD_FILES) {
+      setUploadError(
+        `You can send up to ${MAX_GUEST_UPLOAD_FILES} files at a time (${selectedFiles.length} selected). Remove some files or send in smaller batches.`
+      );
+      return;
+    }
     setApprovalFeedback('');
     setUploadError('');
     if (meta.autoAccept) {
       void executeGuestUpload(selectedFiles);
       return;
     }
-    const totalSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+    const totalSize = selectedFiles.reduce((sum, item) => sum + item.file.size, 0);
     const label =
       selectedFiles.length === 1
-        ? selectedFiles[0].name
+        ? selectedFiles[0].relativePath
         : `${selectedFiles.length} files (${formatByteCount(totalSize)})`;
     void requestHostApproval({
       action: 'upload',
       itemIndex: null,
       label,
-      fileNames: selectedFiles.map((f) => f.name),
+      fileNames: selectedFiles.map((item) => item.relativePath),
       totalSize,
     });
   };
 
-  const appendSelectedFiles = (incoming: FileList | File[]) => {
-    const arr = Array.from(incoming);
-    if (arr.length === 0) return;
+  const appendSelectedItems = (incoming: TraversedFile[]) => {
+    if (incoming.length === 0 || isUploading) return;
+    const result = stageGuestUploadFiles(selectedFilesRef.current, incoming, MAX_GUEST_UPLOAD_FILES);
     setUploadDoneCount(null);
+    if (result.skippedHiddenCount > 0) {
+      setSkippedHiddenCount((prev) => prev + result.skippedHiddenCount);
+    }
+    if (result.limitExceeded) {
+      setUploadError(
+        `You can send up to ${MAX_GUEST_UPLOAD_FILES} files at a time (${result.attemptedTotal} selected). Remove some files or send in smaller batches.`
+      );
+      return;
+    }
     setUploadError('');
-    setSelectedFiles((prev) => [...prev, ...arr]);
+    selectedFilesRef.current = result.nextFiles;
+    setSelectedFiles(result.nextFiles);
+  };
+
+  const handlePickFolder = () => {
+    if (isUploading || !folderInputRef.current) return;
+    folderInputRef.current.value = '';
+    (folderInputRef.current as HTMLInputElement & { webkitdirectory?: boolean; directory?: boolean }).webkitdirectory = true;
+    (folderInputRef.current as HTMLInputElement & { webkitdirectory?: boolean; directory?: boolean }).directory = true;
+    folderInputRef.current.setAttribute('webkitdirectory', '');
+    folderInputRef.current.setAttribute('directory', '');
+    folderInputRef.current.click();
+  };
+
+  const handleReceiveDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (isUploading) return;
+    try {
+      const scanned = await scanDataTransferItems(e.dataTransfer.items);
+      if (scanned.length > 0) {
+        appendSelectedItems(scanned);
+        return;
+      }
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        appendSelectedItems(extractFilesFromList(e.dataTransfer.files));
+      }
+    } catch (err) {
+      setUploadError(
+        err instanceof Error
+          ? err.message
+          : 'Could not read the dropped files. Select them again using Select Files or Add Folder.'
+      );
+    }
   };
 
   const removeSelectedFile = (index: number) => {
-    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
+    if (isUploading) return;
+    const next = selectedFilesRef.current.filter((_, i) => i !== index);
+    selectedFilesRef.current = next;
+    setSelectedFiles(next);
+    if (next.length === 0) {
+      setSkippedHiddenCount(0);
+    }
   };
 
   const getErrorHeading = (status: ShareErrorStatus) => {
@@ -818,7 +941,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const isSingleUseCompleted = Boolean(meta?.singleUse && downloadStarted);
   const isReceiveMode = meta?.mode === 'receive';
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
-  const totalSelectedUploadSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+  const totalSelectedUploadSize = selectedFiles.reduce((sum, item) => sum + item.file.size, 0);
   const badgeLabel = isReceiveMode
     ? t('shareDownload.receiveTitle')
     : isBundle
@@ -1095,51 +1218,118 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     multiple
                     className="hidden"
                     onChange={(e) => {
-                      if (e.target.files) {
-                        appendSelectedFiles(e.target.files);
+                      if (e.target.files && e.target.files.length > 0) {
+                        appendSelectedItems(extractFilesFromList(e.target.files));
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={(el) => {
+                      folderInputRef.current = el;
+                      if (el) {
+                        (el as HTMLInputElement & { webkitdirectory?: boolean; directory?: boolean }).webkitdirectory = true;
+                        (el as HTMLInputElement & { webkitdirectory?: boolean; directory?: boolean }).directory = true;
+                        el.setAttribute('webkitdirectory', '');
+                        el.setAttribute('directory', '');
+                      }
+                    }}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        appendSelectedItems(extractFilesFromList(e.target.files));
                       }
                       e.target.value = '';
                     }}
                   />
 
                   <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => fileInputRef.current?.click()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        fileInputRef.current?.click();
-                      }
+                    role="region"
+                    aria-label={t('shareDownload.receiveSubtitle')}
+                    onClick={() => {
+                      if (!isUploading) fileInputRef.current?.click();
                     }}
                     onDragOver={(e) => {
                       e.preventDefault();
-                      setIsDragging(true);
+                      if (!isUploading) setIsDragging(true);
                     }}
-                    onDragLeave={() => setIsDragging(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDragging(false);
-                      if (e.dataTransfer.files) {
-                        appendSelectedFiles(e.dataTransfer.files);
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setIsDragging(false);
                       }
                     }}
-                    className={`rounded-xl p-6 text-center cursor-pointer transition-colors ${
-                      isDragging ? 'border-blue-500 bg-blue-500/10' : ''
-                    }`}
+                    onDrop={(e) => {
+                      void handleReceiveDrop(e);
+                    }}
+                    className={`rounded-xl p-5 text-center transition-colors ${
+                      isUploading ? 'opacity-70 cursor-default' : 'cursor-pointer'
+                    } ${isDragging ? 'border-blue-500 bg-blue-500/10' : ''}`}
                     style={{
                       background: isDragging ? undefined : 'var(--surface)',
                       border: `1.5px dashed ${isDragging ? '#3b82f6' : 'var(--border)'}`,
                     }}
                   >
-                    <Upload className="w-6 h-6 mx-auto mb-2" style={{ color: 'var(--text-secondary)' }} />
-                    <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {t('shareDownload.receiveSubtitle')}
+                    <div
+                      className="w-9 h-9 rounded-full flex items-center justify-center mx-auto mb-2.5"
+                      style={{
+                        background: 'var(--surface-alt)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <Upload className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Drop files or folders here or tap to browse
                     </p>
-                    <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                      Files are saved directly to an isolated drop folder on the host
-                    </p>
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isUploading}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          fileInputRef.current?.click();
+                        }}
+                        className="px-3 h-8 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+                        style={{
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        Select Files
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUploading}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePickFolder();
+                        }}
+                        className="px-3 h-8 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+                        style={{
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        Add Folder
+                      </button>
+                    </div>
                   </div>
+
+                  {skippedHiddenCount > 0 && (
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      data-testid="share-hidden-files-notice"
+                      className="text-[11px] font-medium text-center"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Skipped {skippedHiddenCount} hidden {skippedHiddenCount === 1 ? 'file' : 'files'} (dot-prefixed entries are not uploaded).
+                    </p>
+                  )}
 
                   {selectedFiles.length > 0 && (
                     <div
@@ -1150,56 +1340,115 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         borderColor: 'var(--border)',
                       }}
                     >
-                      {selectedFiles.map((file, idx) => (
+                      {selectedFiles.map((item, idx) => (
                         <div
-                          key={`${file.name}-${file.size}-${idx}`}
-                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          key={`${item.relativePath}-${item.file.size}-${idx}`}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
                           style={{ borderColor: 'var(--border)' }}
                         >
-                          <div className="min-w-0 flex items-center gap-2">
-                            <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                            <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                              {file.name}
-                            </span>
-                            <span className="font-mono text-[11px] shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                              {formatByteCount(file.size)}
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            {renderGuestFileIcon(item.file.name)}
+                            <span
+                              className="truncate font-medium"
+                              style={{ color: 'var(--text-primary)' }}
+                              title={item.relativePath}
+                            >
+                              {item.relativePath}
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => removeSelectedFile(idx)}
-                            aria-label={t('stagingQueue.removeItem', { name: file.name })}
-                            className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-                            style={{ color: 'var(--text-tertiary)' }}
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className="font-mono text-[11px] tabular-nums"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              {formatByteCount(item.file.size)}
+                            </span>
+                            {!isUploading && (
+                              <button
+                                type="button"
+                                onClick={() => removeSelectedFile(idx)}
+                                aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
+                                className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ color: 'var(--text-tertiary)' }}
+                              >
+                                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={selectedFiles.length === 0 || isUploading || isRequestingAccess}
-                    onClick={handleUploadAction}
-                    className="ab-btn ab-btn-primary w-full h-11 text-sm disabled:opacity-50"
-                  >
-                    {isUploading || isRequestingAccess ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Upload className="w-4 h-4" />
-                    )}
-                    <span>
-                      {isUploading
-                        ? t('shareDownload.sendingFiles')
-                        : selectedFiles.length === 1
-                          ? t('shareDownload.sendOneFile', { size: formatByteCount(totalSelectedUploadSize) })
-                          : selectedFiles.length > 1
-                            ? t('shareDownload.sendManyFiles', { count: selectedFiles.length, size: formatByteCount(totalSelectedUploadSize) })
-                            : t('shareDownload.sendFiles')}
-                    </span>
-                  </button>
+                  {isUploading && uploadProgress ? (
+                    <div className="pt-1" data-testid="share-upload-progress-panel">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span
+                          className="text-xs font-semibold tabular-nums"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          Sending {selectedFiles.length} {selectedFiles.length === 1 ? 'file' : 'files'} · {uploadProgress.percent}%
+                        </span>
+                        {(uploadProgress.speedBytesPerSec !== null || uploadProgress.remainingSeconds !== null) && (
+                          <span
+                            className="text-[11px] font-mono tabular-nums"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {uploadProgress.speedBytesPerSec !== null ? `${formatByteCount(uploadProgress.speedBytesPerSec)}/s` : ''}
+                            {uploadProgress.speedBytesPerSec !== null && uploadProgress.remainingSeconds !== null ? ' · ' : ''}
+                            {uploadProgress.remainingSeconds !== null ? formatGuestUploadEta(uploadProgress.remainingSeconds) : ''}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <ProgressBar
+                          value={uploadProgress.percent}
+                          label={t('shareDownload.sendingFiles')}
+                          valueText={`${uploadProgress.percent}%`}
+                          data-testid="share-upload-progress"
+                          trackClassName="flex-1 h-2 rounded-full overflow-hidden"
+                          trackStyle={{ background: 'var(--border)' }}
+                          fillClassName="h-full rounded-full transition-all duration-200"
+                          fillStyle={{ background: 'var(--accent)' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCancelUpload}
+                          data-testid="share-upload-cancel"
+                          className="px-3 h-8 rounded-lg text-xs font-medium transition-colors shrink-0"
+                          style={{
+                            background: 'var(--surface)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={selectedFiles.length === 0 || isRequestingAccess}
+                      onClick={handleUploadAction}
+                      className="ab-btn ab-btn-primary w-full h-11 text-sm disabled:opacity-50"
+                    >
+                      {isRequestingAccess ? (
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Upload className="w-4 h-4" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isRequestingAccess
+                          ? t('shareDownload.sendingFiles')
+                          : selectedFiles.length === 1
+                            ? t('shareDownload.sendOneFile', { size: formatByteCount(totalSelectedUploadSize) })
+                            : selectedFiles.length > 1
+                              ? t('shareDownload.sendManyFiles', { count: selectedFiles.length, size: formatByteCount(totalSelectedUploadSize) })
+                              : t('shareDownload.sendFiles')}
+                      </span>
+                    </button>
+                  )}
 
                   <LiveStatusRegion
                     politeness="assertive"
