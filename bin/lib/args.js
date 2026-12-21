@@ -3,13 +3,21 @@
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
 
-const COMMANDS = new Set([
-  'send',
-  'clipboard',
-  'context-menu',
-  'install-context-menu',
-  'uninstall-context-menu',
+const COMMAND_ALIASES = new Map([
+  ['send', 'send'],
+  ['ls', 'ls'],
+  ['get', 'get'],
+  ['pull', 'get'],
+  ['peers', 'peers'],
+  ['devices', 'peers'],
+  ['clipboard', 'clipboard'],
+  ['paste', 'paste'],
+  ['context-menu', 'context-menu'],
+  ['install-context-menu', 'install-context-menu'],
+  ['uninstall-context-menu', 'uninstall-context-menu'],
 ]);
+
+const COMMANDS = new Set(COMMAND_ALIASES.keys());
 
 function parsePort(value, flagName) {
   const num = Number(value);
@@ -35,14 +43,26 @@ function getHelpText() {
   return [
     'Usage:',
     '  airbridge [send] [options] <file-or-folder...>',
+    '  airbridge ls [options]',
+    '  airbridge get|pull [options] <remote-path...>',
+    '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
+    '  airbridge peers|devices [options]',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
+    '  airbridge clipboard [--get] [options]',
+    '  airbridge paste [options]',
     '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
     '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
     '',
     'Options:',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
+    '  --get                       Read latest synced clipboard text (with "clipboard")',
+    '  -o, --out <dir|->           Output directory for "get" (use "-" to write to stdout)',
+    '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
+    '  --zip                       Download folder or --all as a ZIP archive',
+    '  --all                       Download all shared files/folders (with "get")',
+    '  --overwrite                 Overwrite existing local files when downloading',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
     '  --host <host>               AirBridge server host (default: 127.0.0.1)',
@@ -56,6 +76,10 @@ function getHelpText() {
     '  --platform <os>             Override platform for context-menu commands (darwin|win32|linux)',
     '  -h, --help                  Show this help message',
     '  -v, --version               Show CLI version',
+    '',
+    'Notes:',
+    '  "airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
+    '  This briefly appears as a room join and requires Node.js 22+ or installed server/node_modules/ws.',
   ].join('\n');
 }
 
@@ -70,6 +94,12 @@ function parseArgs(argv, env = process.env) {
     paths: [],
     text: null,
     readStdin: false,
+    get: false,
+    out: null,
+    stdout: false,
+    zip: false,
+    all: false,
+    overwrite: false,
     recipients: [],
     host: DEFAULT_HOST,
     port: defaultPort,
@@ -121,6 +151,60 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--json') {
       parsed.json = true;
+      continue;
+    }
+
+    if (arg === '--get') {
+      parsed.get = true;
+      continue;
+    }
+
+    if (arg === '--stdout') {
+      parsed.stdout = true;
+      parsed.out = null;
+      continue;
+    }
+
+    if (arg === '--zip') {
+      parsed.zip = true;
+      continue;
+    }
+
+    if (arg === '--all') {
+      parsed.all = true;
+      continue;
+    }
+
+    if (arg === '--overwrite') {
+      parsed.overwrite = true;
+      continue;
+    }
+
+    if (arg === '-o' || arg === '--out') {
+      if (i + 1 >= argv.length) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      const outVal = argv[++i];
+      if (outVal === '-') {
+        parsed.stdout = true;
+        parsed.out = null;
+      } else {
+        parsed.out = outVal;
+      }
+      continue;
+    }
+
+    if (arg.startsWith('--out=')) {
+      const outVal = arg.slice('--out='.length);
+      if (outVal.length === 0) {
+        throw new Error('Missing value for --out');
+      }
+      if (outVal === '-') {
+        parsed.stdout = true;
+        parsed.out = null;
+      } else {
+        parsed.out = outVal;
+      }
       continue;
     }
 
@@ -248,7 +332,13 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
-      parsed.command = arg;
+      const normalizedCommand = COMMAND_ALIASES.get(arg);
+      if (normalizedCommand === 'paste') {
+        parsed.command = 'clipboard';
+        parsed.get = true;
+      } else {
+        parsed.command = normalizedCommand;
+      }
       continue;
     }
 
@@ -261,7 +351,7 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
-    if (parsed.command === 'clipboard' && parsed.text === null && !parsed.readStdin) {
+    if (parsed.command === 'clipboard' && !parsed.get && parsed.text === null && !parsed.readStdin) {
       if (arg === '-') {
         parsed.readStdin = true;
       } else {
@@ -276,9 +366,24 @@ function parseArgs(argv, env = process.env) {
   if (!parsed.command) {
     if (parsed.text !== null || parsed.readStdin) {
       parsed.command = 'clipboard';
+    } else if (parsed.get && parsed.paths.length === 0) {
+      parsed.command = 'clipboard';
     } else if (parsed.paths.length > 0) {
       parsed.command = 'send';
     }
+  }
+
+  if (parsed.command === 'clipboard') {
+    if (!parsed.get && parsed.text === null && !parsed.readStdin && parsed.paths.length === 0) {
+      parsed.get = true;
+    }
+    if (parsed.get && (parsed.text !== null || parsed.readStdin || parsed.paths.length > 0)) {
+      throw new Error('Cannot combine clipboard read mode (--get/paste) with clipboard text input.');
+    }
+  }
+
+  if (parsed.command === 'get' && parsed.stdout && parsed.json) {
+    throw new Error('Cannot combine --stdout with --json.');
   }
 
   if (parsed.url) {
