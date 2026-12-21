@@ -631,5 +631,15 @@
   "roomDirectory.editAlias": "{name} का उपनाम संपादित करें",
   "roomDirectory.removeDevice": "{name} को डायरेक्टरी से हटाएं",
   "roomDirectory.aliasInputLabel": "{name} के लिए साझा उपनाम",
-  "roomDirectory.clearTarget": "लक्ष्य साफ़ करें"
+  "roomDirectory.clearTarget": "लक्ष्य साफ़ करें",
+  "clipboard.readFromClipboard": "पेस्ट और सिंक करें",
+  "clipboard.clipboardEmpty": "क्लिपबोर्ड खाली है",
+  "clipboard.pastePermissionDenied": "क्लिपबोर्ड एक्सेस अस्वीकार किया गया। पेस्ट करने के लिए बॉक्स में Ctrl+V / ⌘V दबाएँ।",
+  "clipboard.pasteFallbackHint": "HTTP पर पेस्ट करने के लिए बॉक्स में Ctrl+V / ⌘V दबाएँ",
+  "clipboard.searchPlaceholder": "क्लिपबोर्ड खोजें...",
+  "clipboard.searchAriaLabel": "क्लिपबोर्ड इतिहास खोजें",
+  "clipboard.clearSearch": "क्लिपबोर्ड खोज साफ़ करें",
+  "clipboard.noSearchResults": "आपकी खोज से कोई क्लिपबोर्ड आइटम मेल नहीं खाता",
+  "clipboard.deleteItem": "क्लिपबोर्ड आइटम हटाएँ",
+  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया"
 }

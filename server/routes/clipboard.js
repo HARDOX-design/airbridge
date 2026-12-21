@@ -1,5 +1,5 @@
 const express = require('express');
-const { isHostRequest } = require('../middleware/auth');
+const { isHostRequest, getClientDeviceId } = require('../middleware/auth');
 const { MAX_CLIPBOARD_IMAGE_BYTES } = require('../lib/clipboardImages');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
@@ -42,12 +42,14 @@ function createClipboardRouter(options) {
 
     const text = body.text;
     const defaultFrom = typeof getDefaultSenderName === 'function' ? getDefaultSenderName() : 'Host';
+    const fromId = getClientDeviceId(req);
     const clipItem = {
       id: (typeof body.id === 'string' && body.id.trim().slice(0, 80))
         || ('clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
       kind: 'text',
       text,
       from: (typeof body.from === 'string' && body.from.trim().slice(0, 80)) || defaultFrom,
+      ...(fromId ? { fromId } : {}),
       timestamp: typeof body.timestamp === 'number' && Number.isFinite(body.timestamp)
         ? body.timestamp
         : Date.now(),
@@ -121,6 +123,7 @@ function createClipboardRouter(options) {
           filename: decodedName,
         });
         const defaultFrom = typeof getDefaultSenderName === 'function' ? getDefaultSenderName() : 'Host';
+        const fromId = getClientDeviceId(req);
         const clipItem = {
           id: saved.id,
           kind: 'image',
@@ -132,6 +135,7 @@ function createClipboardRouter(options) {
           filename: saved.filename,
           sha256: saved.sha256,
           from: decodedFrom.trim().slice(0, 80) || defaultFrom,
+          ...(fromId ? { fromId } : {}),
           timestamp: saved.timestamp,
           isUrl: false,
           isPhone: false,
@@ -212,6 +216,33 @@ function createClipboardRouter(options) {
       return res.status(500).json({ error: 'Could not write image to host clipboard' });
     }
     return res.json({ success: true });
+  });
+
+  router.delete('/:id', async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ error: 'Clipboard item ID is required' });
+    }
+
+    const state = stateStore.getState();
+    const target = state.clipboardHistory.find((c) => c && c.id === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Clipboard item not found' });
+    }
+
+    const isHost = isHostRequest(req, true);
+    const requesterId = getClientDeviceId(req);
+    const isOriginalSender = Boolean(requesterId && target.fromId && requesterId === target.fromId);
+    if (!isHost && !isOriginalSender) {
+      return res.status(403).json({ error: 'Only the host or original sender can delete this clipboard item' });
+    }
+
+    await stateStore.recordClipboardDelete(id);
+    if (clipboardImageStore && target.kind === 'image') {
+      await clipboardImageStore.pruneToItems(stateStore.getState().clipboardHistory);
+    }
+    broadcast({ type: 'clipboard_delete', id });
+    return res.json({ success: true, id });
   });
 
   router.post('/clear', async (req, res) => {

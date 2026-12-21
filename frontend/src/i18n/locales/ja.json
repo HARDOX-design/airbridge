@@ -631,5 +631,15 @@
   "roomDirectory.editAlias": "{name} のエイリアスを編集",
   "roomDirectory.removeDevice": "{name} をディレクトリから削除",
   "roomDirectory.aliasInputLabel": "{name} の共有エイリアス",
-  "roomDirectory.clearTarget": "送信先をクリア"
+  "roomDirectory.clearTarget": "送信先をクリア",
+  "clipboard.readFromClipboard": "貼り付けて同期",
+  "clipboard.clipboardEmpty": "クリップボードが空です",
+  "clipboard.pastePermissionDenied": "クリップボードへのアクセスが拒否されました。入力欄で Ctrl+V / ⌘V を押して貼り付けてください。",
+  "clipboard.pasteFallbackHint": "HTTP 環境では入力欄で Ctrl+V / ⌘V を押して貼り付けてください",
+  "clipboard.searchPlaceholder": "クリップボードを検索...",
+  "clipboard.searchAriaLabel": "クリップボード履歴を検索",
+  "clipboard.clearSearch": "クリップボード検索をクリア",
+  "clipboard.noSearchResults": "検索に一致するクリップボード項目がありません",
+  "clipboard.deleteItem": "クリップボード項目を削除",
+  "clipboard.itemDeleted": "クリップボード項目を削除しました"
 }

@@ -631,5 +631,15 @@
   "roomDirectory.editAlias": "Editar alias de {name}",
   "roomDirectory.removeDevice": "Quitar {name} del directorio",
   "roomDirectory.aliasInputLabel": "Alias compartido para {name}",
-  "roomDirectory.clearTarget": "Limpiar destino"
+  "roomDirectory.clearTarget": "Limpiar destino",
+  "clipboard.readFromClipboard": "Pegar y sincronizar",
+  "clipboard.clipboardEmpty": "El portapapeles está vacío",
+  "clipboard.pastePermissionDenied": "Acceso al portapapeles denegado. Pulsa Ctrl+V / ⌘V en el cuadro para pegar.",
+  "clipboard.pasteFallbackHint": "Pulsa Ctrl+V / ⌘V en el cuadro para pegar sobre HTTP",
+  "clipboard.searchPlaceholder": "Buscar en el portapapeles...",
+  "clipboard.searchAriaLabel": "Buscar en el historial del portapapeles",
+  "clipboard.clearSearch": "Borrar búsqueda del portapapeles",
+  "clipboard.noSearchResults": "Ningún elemento del portapapeles coincide con tu búsqueda",
+  "clipboard.deleteItem": "Eliminar elemento del portapapeles",
+  "clipboard.itemDeleted": "Elemento del portapapeles eliminado"
 }

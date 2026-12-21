@@ -631,5 +631,15 @@
   "roomDirectory.editAlias": "编辑 {name} 的别名",
   "roomDirectory.removeDevice": "从目录移除 {name}",
   "roomDirectory.aliasInputLabel": "{name} 的共享别名",
-  "roomDirectory.clearTarget": "清除目标"
+  "roomDirectory.clearTarget": "清除目标",
+  "clipboard.readFromClipboard": "粘贴并同步",
+  "clipboard.clipboardEmpty": "剪贴板为空",
+  "clipboard.pastePermissionDenied": "剪贴板访问被拒绝。请在输入框中按 Ctrl+V / ⌘V 粘贴。",
+  "clipboard.pasteFallbackHint": "在 HTTP 下请在输入框中按 Ctrl+V / ⌘V 粘贴",
+  "clipboard.searchPlaceholder": "搜索剪贴板...",
+  "clipboard.searchAriaLabel": "搜索剪贴板历史记录",
+  "clipboard.clearSearch": "清除剪贴板搜索",
+  "clipboard.noSearchResults": "没有与搜索匹配的剪贴板条目",
+  "clipboard.deleteItem": "删除剪贴板条目",
+  "clipboard.itemDeleted": "已删除剪贴板条目"
 }

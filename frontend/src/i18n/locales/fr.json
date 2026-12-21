@@ -631,5 +631,15 @@
   "roomDirectory.editAlias": "Modifier l’alias de {name}",
   "roomDirectory.removeDevice": "Retirer {name} du répertoire",
   "roomDirectory.aliasInputLabel": "Alias partagé pour {name}",
-  "roomDirectory.clearTarget": "Effacer la cible"
+  "roomDirectory.clearTarget": "Effacer la cible",
+  "clipboard.readFromClipboard": "Coller et synchroniser",
+  "clipboard.clipboardEmpty": "Le presse-papiers est vide",
+  "clipboard.pastePermissionDenied": "Accès au presse-papiers refusé. Appuyez sur Ctrl+V / ⌘V dans le champ pour coller.",
+  "clipboard.pasteFallbackHint": "Appuyez sur Ctrl+V / ⌘V dans le champ pour coller en HTTP",
+  "clipboard.searchPlaceholder": "Rechercher dans le presse-papiers...",
+  "clipboard.searchAriaLabel": "Rechercher dans l'historique du presse-papiers",
+  "clipboard.clearSearch": "Effacer la recherche du presse-papiers",
+  "clipboard.noSearchResults": "Aucun élément du presse-papiers ne correspond à votre recherche",
+  "clipboard.deleteItem": "Supprimer l'élément du presse-papiers",
+  "clipboard.itemDeleted": "Élément du presse-papiers supprimé"
 }

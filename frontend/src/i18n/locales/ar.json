@@ -631,5 +631,15 @@
   "roomDirectory.editAlias": "تعديل الاسم المستعار لـ {name}",
   "roomDirectory.removeDevice": "إزالة {name} من الدليل",
   "roomDirectory.aliasInputLabel": "الاسم المستعار المشترك لـ {name}",
-  "roomDirectory.clearTarget": "مسح الهدف"
+  "roomDirectory.clearTarget": "مسح الهدف",
+  "clipboard.readFromClipboard": "لصق ومزامنة",
+  "clipboard.clipboardEmpty": "الحافظة فارغة",
+  "clipboard.pastePermissionDenied": "تم رفض الوصول إلى الحافظة. اضغط Ctrl+V / ⌘V داخل الحقل للصق.",
+  "clipboard.pasteFallbackHint": "اضغط Ctrl+V / ⌘V داخل الحقل للصق عبر HTTP",
+  "clipboard.searchPlaceholder": "ابحث في الحافظة...",
+  "clipboard.searchAriaLabel": "البحث في سجل الحافظة",
+  "clipboard.clearSearch": "مسح بحث الحافظة",
+  "clipboard.noSearchResults": "لا توجد عناصر في الحافظة تطابق بحثك",
+  "clipboard.deleteItem": "حذف عنصر الحافظة",
+  "clipboard.itemDeleted": "تم حذف عنصر الحافظة"
 }

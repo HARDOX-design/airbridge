@@ -1447,6 +1447,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
             text,
             from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
+            fromId: clientId,
             timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
             isUrl: /^https?:\/\//i.test(text.trim()),
             isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
@@ -1578,6 +1579,28 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           }
           await stateStore.recordChatClear({ scope: 'broadcast' });
           broadcast({ type: 'chat_cleared', scope: 'broadcast' });
+          break;
+        }
+
+        case 'delete_clipboard_item': {
+          const rawId = msg.payload && typeof msg.payload === 'object' ? msg.payload.id : msg.id;
+          const id = typeof rawId === 'string' ? rawId.trim() : '';
+          if (!id) break;
+          const target = s.clipboardHistory.find((c) => c && c.id === id);
+          if (!target) break;
+          const isOriginalSender = Boolean(clientId && target.fromId && clientId === target.fromId);
+          if (!ws.isHost && !isOriginalSender) {
+            ws.send(JSON.stringify({
+              type: 'toast',
+              message: 'Only the host or original sender can delete this clipboard item',
+            }));
+            break;
+          }
+          await stateStore.recordClipboardDelete(id);
+          if (target.kind === 'image') {
+            await clipboardImageStore.pruneToItems(stateStore.getState().clipboardHistory);
+          }
+          broadcast({ type: 'clipboard_delete', id });
           break;
         }
 

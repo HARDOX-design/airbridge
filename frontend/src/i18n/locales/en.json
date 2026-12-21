@@ -631,5 +631,15 @@
   "roomDirectory.editAlias": "Edit alias for {name}",
   "roomDirectory.removeDevice": "Remove {name} from directory",
   "roomDirectory.aliasInputLabel": "Shared alias for {name}",
-  "roomDirectory.clearTarget": "Clear target"
+  "roomDirectory.clearTarget": "Clear target",
+  "clipboard.readFromClipboard": "Paste & Sync",
+  "clipboard.clipboardEmpty": "Clipboard is empty",
+  "clipboard.pastePermissionDenied": "Clipboard access denied. Press Ctrl+V / ⌘V in the box to paste.",
+  "clipboard.pasteFallbackHint": "Press Ctrl+V / ⌘V in the box to paste on HTTP",
+  "clipboard.searchPlaceholder": "Search clipboard...",
+  "clipboard.searchAriaLabel": "Search clipboard history",
+  "clipboard.clearSearch": "Clear clipboard search",
+  "clipboard.noSearchResults": "No clipboard items match your search",
+  "clipboard.deleteItem": "Delete clipboard item",
+  "clipboard.itemDeleted": "Clipboard item deleted"
 }

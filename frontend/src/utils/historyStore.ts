@@ -155,7 +155,7 @@ export function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
   return sorted.length > CHAT_HISTORY_LIMIT ? sorted.slice(-CHAT_HISTORY_LIMIT) : sorted;
 }
 
-function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
+export function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
   const map = new Map<string, ClipboardItem>();
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
@@ -165,6 +165,10 @@ function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
       typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
         : 0;
+    const fromId =
+      typeof candidate.fromId === 'string' && candidate.fromId.trim().length > 0
+        ? candidate.fromId.trim()
+        : undefined;
     const isImage = candidate.kind === 'image' && typeof candidate.imageUrl === 'string' && candidate.imageUrl.length > 0;
     map.set(candidate.id, {
       id: candidate.id,
@@ -181,6 +185,7 @@ function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
           }
         : {}),
       from: typeof candidate.from === 'string' ? candidate.from : '',
+      ...(fromId ? { fromId } : {}),
       timestamp,
       isUrl: Boolean(candidate.isUrl),
       isPhone: Boolean(candidate.isPhone),
@@ -586,6 +591,25 @@ export async function replaceCachedClipboard(items: ClipboardItem[]): Promise<vo
         }
       }
       pruneStoreByIndex(store, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function deleteClipboardItem(id: string): Promise<void> {
+  if (!id) return;
+  const gen = storeGenerations.clipboard;
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.clipboard !== gen) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
+      tx.objectStore(STORE_CLIPBOARD).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
