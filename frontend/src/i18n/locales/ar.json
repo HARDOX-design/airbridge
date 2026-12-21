@@ -611,5 +611,11 @@
   "shareDownload.showPassphrase": "إظهار عبارة المرور",
   "clipboard.imageFallbackName": "صورة الحافظة",
   "clipboard.imagePreviewAria": "معاينة صورة الحافظة",
-  "clipboard.closeImagePreviewAria": "إغلاق معاينة الصورة"
+  "clipboard.closeImagePreviewAria": "إغلاق معاينة الصورة",
+  "fileTransfer.vaultLoading": "جارٍ تحميل الملفات المشتركة...",
+  "fileTransfer.vaultLoadErrorTitle": "تعذر تحميل الملفات المشتركة",
+  "fileTransfer.vaultStaleErrorTitle": "عرض الملفات المخزنة مؤقتًا",
+  "fileTransfer.vaultStaleErrorHint": "تعذر تحديث المخزن. تحقق من اتصال Wi-Fi وأعد المحاولة.",
+  "filePreview.loadingMedia": "جارٍ تحميل المعاينة...",
+  "filePreview.mediaUnavailableHint": "أعد المحاولة أو قم بتنزيل الملف مباشرة."
 }

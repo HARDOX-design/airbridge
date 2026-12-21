@@ -611,5 +611,11 @@
   "shareDownload.showPassphrase": "パスフレーズを表示",
   "clipboard.imageFallbackName": "クリップボード画像",
   "clipboard.imagePreviewAria": "クリップボード画像のプレビュー",
-  "clipboard.closeImagePreviewAria": "画像プレビューを閉じる"
+  "clipboard.closeImagePreviewAria": "画像プレビューを閉じる",
+  "fileTransfer.vaultLoading": "共有ファイルを読み込み中...",
+  "fileTransfer.vaultLoadErrorTitle": "共有ファイルを読み込めませんでした",
+  "fileTransfer.vaultStaleErrorTitle": "キャッシュされたファイルを表示中",
+  "fileTransfer.vaultStaleErrorHint": "ボールトを更新できませんでした。Wi-Fi 接続を確認して再試行してください。",
+  "filePreview.loadingMedia": "プレビューを読み込み中...",
+  "filePreview.mediaUnavailableHint": "再試行するか、ファイルを直接ダウンロードしてください。"
 }

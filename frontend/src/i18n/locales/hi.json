@@ -611,5 +611,11 @@
   "shareDownload.showPassphrase": "पासफ़्रेज़ दिखाएं",
   "clipboard.imageFallbackName": "क्लिपबोर्ड छवि",
   "clipboard.imagePreviewAria": "क्लिपबोर्ड छवि पूर्वावलोकन",
-  "clipboard.closeImagePreviewAria": "छवि पूर्वावलोकन बंद करें"
+  "clipboard.closeImagePreviewAria": "छवि पूर्वावलोकन बंद करें",
+  "fileTransfer.vaultLoading": "साझा फ़ाइलें लोड हो रही हैं...",
+  "fileTransfer.vaultLoadErrorTitle": "साझा फ़ाइलें लोड नहीं हो सकीं",
+  "fileTransfer.vaultStaleErrorTitle": "कैश की गई फ़ाइलें दिखाई जा रही हैं",
+  "fileTransfer.vaultStaleErrorHint": "वॉल्ट रीफ़्रेश नहीं हो सका। अपना Wi-Fi कनेक्शन जांचें और फिर से प्रयास करें।",
+  "filePreview.loadingMedia": "प्रीव्यू लोड हो रहा है...",
+  "filePreview.mediaUnavailableHint": "पुनः प्रयास करें या फ़ाइल को सीधे डाउनलोड करें।"
 }

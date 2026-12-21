@@ -611,5 +611,11 @@
   "shareDownload.showPassphrase": "Mostrar frase",
   "clipboard.imageFallbackName": "imagen del portapapeles",
   "clipboard.imagePreviewAria": "Vista previa de imagen del portapapeles",
-  "clipboard.closeImagePreviewAria": "Cerrar vista previa de imagen"
+  "clipboard.closeImagePreviewAria": "Cerrar vista previa de imagen",
+  "fileTransfer.vaultLoading": "Cargando archivos compartidos...",
+  "fileTransfer.vaultLoadErrorTitle": "No se pudieron cargar los archivos compartidos",
+  "fileTransfer.vaultStaleErrorTitle": "Mostrando archivos en caché",
+  "fileTransfer.vaultStaleErrorHint": "No se pudo actualizar la bóveda. Comprueba tu conexión Wi-Fi e inténtalo de nuevo.",
+  "filePreview.loadingMedia": "Cargando vista previa...",
+  "filePreview.mediaUnavailableHint": "Inténtalo de nuevo o descarga el archivo directamente."
 }

@@ -611,5 +611,11 @@
   "shareDownload.showPassphrase": "Afficher la phrase secrète",
   "clipboard.imageFallbackName": "image du presse-papiers",
   "clipboard.imagePreviewAria": "Aperçu de l'image du presse-papiers",
-  "clipboard.closeImagePreviewAria": "Fermer l'aperçu de l'image"
+  "clipboard.closeImagePreviewAria": "Fermer l'aperçu de l'image",
+  "fileTransfer.vaultLoading": "Chargement des fichiers partagés...",
+  "fileTransfer.vaultLoadErrorTitle": "Impossible de charger les fichiers partagés",
+  "fileTransfer.vaultStaleErrorTitle": "Affichage des fichiers en cache",
+  "fileTransfer.vaultStaleErrorHint": "Impossible d’actualiser le coffre. Vérifiez votre connexion Wi-Fi et réessayez.",
+  "filePreview.loadingMedia": "Chargement de l’aperçu...",
+  "filePreview.mediaUnavailableHint": "Réessayez ou téléchargez le fichier directement."
 }

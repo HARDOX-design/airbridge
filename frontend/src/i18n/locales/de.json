@@ -611,5 +611,11 @@
   "shareDownload.showPassphrase": "Passphrase anzeigen",
   "clipboard.imageFallbackName": "Zwischenablagebild",
   "clipboard.imagePreviewAria": "Vorschau des Zwischenablagebilds",
-  "clipboard.closeImagePreviewAria": "Bildvorschau schließen"
+  "clipboard.closeImagePreviewAria": "Bildvorschau schließen",
+  "fileTransfer.vaultLoading": "Freigegebene Dateien werden geladen...",
+  "fileTransfer.vaultLoadErrorTitle": "Freigegebene Dateien konnten nicht geladen werden",
+  "fileTransfer.vaultStaleErrorTitle": "Zwischengespeicherte Dateien werden angezeigt",
+  "fileTransfer.vaultStaleErrorHint": "Der Tresor konnte nicht aktualisiert werden. Prüfe deine WLAN-Verbindung und versuche es erneut.",
+  "filePreview.loadingMedia": "Vorschau wird geladen...",
+  "filePreview.mediaUnavailableHint": "Versuche es erneut oder lade die Datei direkt herunter."
 }

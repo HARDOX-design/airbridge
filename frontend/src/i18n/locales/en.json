@@ -611,5 +611,11 @@
   "shareDownload.showPassphrase": "Show passphrase",
   "clipboard.imageFallbackName": "clipboard image",
   "clipboard.imagePreviewAria": "Clipboard image preview",
-  "clipboard.closeImagePreviewAria": "Close image preview"
+  "clipboard.closeImagePreviewAria": "Close image preview",
+  "fileTransfer.vaultLoading": "Loading shared files...",
+  "fileTransfer.vaultLoadErrorTitle": "Unable to load shared files",
+  "fileTransfer.vaultStaleErrorTitle": "Showing cached files",
+  "fileTransfer.vaultStaleErrorHint": "Could not refresh the vault. Check your Wi-Fi connection and retry.",
+  "filePreview.loadingMedia": "Loading preview...",
+  "filePreview.mediaUnavailableHint": "Try again or download the file directly."
 }
