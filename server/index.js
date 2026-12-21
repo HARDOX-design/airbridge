@@ -33,6 +33,7 @@ const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
+const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -172,57 +173,9 @@ function getNetworkIps() {
   );
 }
 
-// Battery state helper for macOS
-function getMacBattery() {
-  return new Promise((resolve) => {
-    if (!isMac) return resolve(null);
-    execFile('pmset', ['-g', 'batt'], (err, stdout) => {
-      if (err || !stdout) return resolve(null);
-      const match = stdout.match(/(\d+)%/);
-      const isDischarging = /discharging/i.test(stdout);
-      const isCharging = !isDischarging && (/charging|AC Power/i.test(stdout));
-      if (match) {
-        resolve({
-          level: parseInt(match[1], 10),
-          charging: isCharging,
-        });
-      } else {
-        resolve(null);
-      }
-    });
-  });
-}
-
-// Battery state helper for Windows
-function getWindowsBattery() {
-  return new Promise((resolve) => {
-    if (!isWindows) return resolve(null);
-    execFile('powershell', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1 -Property EstimatedChargeRemaining, BatteryStatus | ConvertTo-Json'
-    ], (err, stdout) => {
-      if (err || !stdout) return resolve(null);
-      try {
-        const parsed = JSON.parse(stdout);
-        const level = parseInt(parsed.EstimatedChargeRemaining, 10);
-        const status = parseInt(parsed.BatteryStatus, 10);
-        const charging = status === 2 || status === 6 || status === 7 || status === 8;
-        if (!isNaN(level)) {
-          return resolve({ level, charging });
-        }
-      } catch (e) {}
-      resolve(null);
-    });
-  });
-}
-
-async function getHostBattery() {
-  if (isMac) return await getMacBattery();
-  if (isWindows) return await getWindowsBattery();
-  return null;
-}
+// Cached host battery provider with single-flight coalescing and subprocess timeouts
+const hostBatteryProvider = createHostBatteryProvider();
+const getHostBattery = () => hostBatteryProvider.getHostBattery();
 
 function sanitizeBattery(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
