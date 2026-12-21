@@ -63,6 +63,7 @@ const STORED_ZIP_PLAN_CACHE_MAX = 32;
 const STORED_ZIP_PLAN_CACHE_TTL_MS = 60 * 1000;
 const FOLDER_CATALOG_CACHE_MAX = 64;
 const FOLDER_CATALOG_CACHE_TTL_MS = 30 * 1000;
+const FILE_SHA256_CACHE_MAX = 256;
 const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
 const CATALOG_SCAN_CONCURRENCY = 8;
@@ -2894,6 +2895,50 @@ function createFilesRouter(options) {
     };
   }
 
+  const fileSha256Cache = new Map();
+  const inflightFileSha256 = new Map();
+
+  function getCachedFileSha256(filePath, stat) {
+    const cacheKey = `${filePath}\0${stat.size}\0${stat.mtimeMs}`;
+    if (fileSha256Cache.has(cacheKey)) {
+      const cached = fileSha256Cache.get(cacheKey);
+      // Refresh LRU insertion order
+      fileSha256Cache.delete(cacheKey);
+      fileSha256Cache.set(cacheKey, cached);
+      return Promise.resolve(cached);
+    }
+
+    const existing = inflightFileSha256.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = Promise.resolve()
+      .then(() => computeFileSha256(filePath))
+      .then((digest) => {
+        const normalized = String(digest).toLowerCase();
+        if (fileSha256Cache.has(cacheKey)) {
+          fileSha256Cache.delete(cacheKey);
+        } else {
+          while (fileSha256Cache.size >= FILE_SHA256_CACHE_MAX) {
+            const oldestKey = fileSha256Cache.keys().next().value;
+            if (oldestKey === undefined) break;
+            fileSha256Cache.delete(oldestKey);
+          }
+        }
+        fileSha256Cache.set(cacheKey, normalized);
+        return normalized;
+      })
+      .finally(() => {
+        if (inflightFileSha256.get(cacheKey) === promise) {
+          inflightFileSha256.delete(cacheKey);
+        }
+      });
+
+    inflightFileSha256.set(cacheKey, promise);
+    return promise;
+  }
+
   async function handleServeFile(req, res, { inlineSafe = false, targetRelPath = null, skipTargetedCheck = false, excludeAllTargeted = false, cacheControl = null, onConsumeDownload = null } = {}) {
     try {
       const resolved = await resolveSafeVaultEntry(
@@ -2989,6 +3034,10 @@ function createFilesRouter(options) {
         return res.sendFile(filePath);
       }
 
+      const contentSha256 = await getCachedFileSha256(filePath, stat);
+      if (res.headersSent || res.destroyed) return;
+
+      res.setHeader('X-Content-SHA256', contentSha256);
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(

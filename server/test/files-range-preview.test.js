@@ -1,5 +1,6 @@
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -148,6 +149,129 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
       const decoded = new TextDecoder('utf-8').decode(bytes, { stream: true });
       assert.equal(decoded.includes('\uFFFD'), false);
       assert.equal(decoded.length, PREVIEW_MAX_BYTES - 2);
+    });
+  });
+});
+
+describe('X-Content-SHA256 download header, caching, and CORS exposure', () => {
+  const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+  it('sets X-Content-SHA256 on GET, HEAD, and ranged 206 responses for /api/files/ and /api/files-ranged/', async () => {
+    const content = Buffer.from('AirBridge SHA-256 download integrity verification payload\n'.repeat(100), 'utf8');
+    const expectedHash = sha256(content);
+    fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-sample.bin'), content);
+
+    await withServer(async (baseUrl) => {
+      for (const prefix of ['/api/files', '/api/files-ranged']) {
+        // Full GET
+        const getRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`);
+        assert.equal(getRes.status, 200);
+        assert.equal(getRes.headers.get('x-content-sha256'), expectedHash);
+        const body = Buffer.from(await getRes.arrayBuffer());
+        assert.equal(body.compare(content), 0);
+
+        // Full HEAD
+        const headRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, { method: 'HEAD' });
+        assert.equal(headRes.status, 200);
+        assert.equal(headRes.headers.get('x-content-sha256'), expectedHash);
+        assert.equal(headRes.headers.get('content-length'), String(content.byteLength));
+
+        // Ranged GET (206) still reports full-file SHA-256
+        const rangeRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, {
+          headers: { Range: 'bytes=0-127' },
+        });
+        assert.equal(rangeRes.status, 206);
+        assert.equal(rangeRes.headers.get('x-content-sha256'), expectedHash);
+        const slice = Buffer.from(await rangeRes.arrayBuffer());
+        assert.equal(slice.byteLength, 128);
+        assert.equal(slice.compare(content.subarray(0, 128)), 0);
+
+        // Ranged HEAD (206)
+        const rangeHeadRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, {
+          method: 'HEAD',
+          headers: { Range: 'bytes=0-127' },
+        });
+        assert.equal(rangeHeadRes.status, 206);
+        assert.equal(rangeHeadRes.headers.get('x-content-sha256'), expectedHash);
+      }
+    });
+  });
+
+  it('handles 0-byte files with the empty SHA-256 digest on GET and HEAD', async () => {
+    const emptyHash = sha256(Buffer.alloc(0));
+    fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-empty.bin'), Buffer.alloc(0));
+
+    await withServer(async (baseUrl) => {
+      const getRes = await fetch(`${baseUrl}/api/files/sha-empty.bin`);
+      assert.equal(getRes.status, 200);
+      assert.equal(getRes.headers.get('x-content-sha256'), emptyHash);
+      assert.equal((await getRes.arrayBuffer()).byteLength, 0);
+
+      const headRes = await fetch(`${baseUrl}/api/files/sha-empty.bin`, { method: 'HEAD' });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get('x-content-sha256'), emptyHash);
+    });
+  });
+
+  it('invalidates cached SHA-256 digest when file contents are edited', async () => {
+    const filePath = path.join(UPLOADS_DIR, 'sha-mutable.txt');
+    const v1 = Buffer.from('version-1-payload', 'utf8');
+    const v2 = Buffer.from('version-2-updated-payload', 'utf8');
+    const v3 = Buffer.from('version-3-same-len-payld!', 'utf8'); // same length as v2
+    assert.equal(v2.byteLength, v3.byteLength);
+
+    fs.writeFileSync(filePath, v1);
+
+    await withServer(async (baseUrl) => {
+      const res1 = await fetch(`${baseUrl}/api/files/sha-mutable.txt`);
+      assert.equal(res1.status, 200);
+      assert.equal(res1.headers.get('x-content-sha256'), sha256(v1));
+
+      // Edit with different size
+      fs.writeFileSync(filePath, v2);
+      const res2 = await fetch(`${baseUrl}/api/files/sha-mutable.txt`);
+      assert.equal(res2.status, 200);
+      assert.equal(res2.headers.get('x-content-sha256'), sha256(v2));
+
+      // Edit with same size and bumped mtimeMs
+      fs.writeFileSync(filePath, v3);
+      const future = new Date(Date.now() + 5000);
+      fs.utimesSync(filePath, future, future);
+      const res3 = await fetch(`${baseUrl}/api/files/sha-mutable.txt`);
+      assert.equal(res3.status, 200);
+      assert.equal(res3.headers.get('x-content-sha256'), sha256(v3));
+    });
+  });
+
+  it('excludes X-Content-SHA256 from inline preview responses on /api/files-raw/', async () => {
+    const previewContent = Buffer.from('inline preview content', 'utf8');
+    fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-preview.txt'), previewContent);
+
+    await withServer(async (baseUrl) => {
+      const getRes = await fetch(`${baseUrl}/api/files-raw/sha-preview.txt`);
+      assert.equal(getRes.status, 200);
+      assert.equal(getRes.headers.get('x-content-sha256'), null);
+
+      const headRes = await fetch(`${baseUrl}/api/files-raw/sha-preview.txt`, { method: 'HEAD' });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get('x-content-sha256'), null);
+    });
+  });
+
+  it('exposes X-Content-SHA256 and Content-Range via CORS Access-Control-Expose-Headers', async () => {
+    const content = Buffer.from('cors-exposed-header-test', 'utf8');
+    fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-cors.txt'), content);
+
+    await withServer(async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/files/sha-cors.txt`, {
+        headers: { Origin: baseUrl },
+      });
+      assert.equal(res.status, 200);
+      const exposed = (res.headers.get('access-control-expose-headers') || '')
+        .split(',')
+        .map((h) => h.trim().toLowerCase());
+      assert.ok(exposed.includes('content-range'), `Expected Content-Range in ${exposed}`);
+      assert.ok(exposed.includes('x-content-sha256'), `Expected X-Content-SHA256 in ${exposed}`);
     });
   });
 });
