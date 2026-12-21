@@ -50,15 +50,13 @@ const HeaderQuickQr = lazy(() =>
 );
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import { copyToClipboard } from '../utils/clipboard';
-import { usePairingTicket } from '../hooks/usePairingTicket';
+import { usePairingState } from '../hooks/usePairingState';
 import {
-  buildPairingBaseUrl,
-  formatPairingQrLabel,
-  formatTicketCountdown,
-  resolveDefaultAddressMode,
-  resolvePairingUrl,
-  type PairingAddressMode,
-} from '../utils/pairing';
+  PairingAddressModeToggle,
+  PairingProtocolToggle,
+  PairingQrFrame,
+  PairingTicketRefreshButton,
+} from './PairingControls';
 import { formatSecondsCompact } from '../utils/formatDuration';
 import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
@@ -150,8 +148,6 @@ export const Header: React.FC<HeaderProps> = ({
   const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
   const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
   const [showIslandQr, setShowIslandQr] = useState(false);
-  const [pairingProtocol, setPairingProtocol] = useState<'https' | 'http'>('http');
-  const [pairingAddressOverride, setPairingAddressOverride] = useState<PairingAddressMode | null>(null);
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
@@ -186,13 +182,23 @@ export const Header: React.FC<HeaderProps> = ({
 
   const shouldFetchIslandTicket = isExpanded && showIslandQr && officeSecurityEnabled && isHost;
   const {
-    joinTicket: islandTicket,
     loadingTicket: loadingIslandTicket,
-    status: islandTicketStatus,
-    remainingSeconds: islandTicketRemainingSeconds,
-    error: islandTicketError,
+    ticketStatus: islandTicketStatus,
+    ticketError: islandTicketError,
     refreshJoinTicket: refreshIslandTicket,
-  } = usePairingTicket({
+    setProtocol: setPairingProtocol,
+    setAddressMode: setPairingAddressMode,
+    hasHttps,
+    useHttps,
+    hasMdns,
+    useMdns,
+    hasValidTicket: hasValidIslandTicket,
+    baseUrl: rawPairingUrl,
+    currentUrl: pairingUrl,
+    qrLabel: quickQrLabel,
+    ticketButtonLabel: islandTicketLabel,
+  } = usePairingState({
+    serverInfo,
     enabled: shouldFetchIslandTicket,
     resetKey: officePin,
   });
@@ -209,35 +215,6 @@ export const Header: React.FC<HeaderProps> = ({
     setTempRoomName(syncedRoomName);
     setTempMaxLimit(syncedMaxLimit);
   }
-
-  const hasHttps = Boolean(serverInfo?.httpsPort);
-  const useHttps = hasHttps && pairingProtocol === 'https';
-  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
-  const pairingAddressMode: PairingAddressMode = hasMdns
-    ? (pairingAddressOverride ?? resolveDefaultAddressMode(serverInfo))
-    : 'ip';
-  const useMdns = hasMdns && pairingAddressMode === 'mdns';
-
-  const rawPairingUrl = buildPairingBaseUrl(serverInfo, {
-    protocol: pairingProtocol,
-    addressMode: pairingAddressMode,
-  });
-  const hasValidIslandTicket =
-    Boolean(islandTicket) && islandTicketStatus !== 'expired' && !islandTicketError;
-  const pairingUrl = resolvePairingUrl(rawPairingUrl, {
-    requiresTicket: shouldFetchIslandTicket,
-    ticket: hasValidIslandTicket ? islandTicket : '',
-  });
-  const quickQrLabel = formatPairingQrLabel(pairingUrl);
-  const islandTicketCountdown = formatTicketCountdown(islandTicketRemainingSeconds);
-  const islandTicketLabel =
-    islandTicketStatus === 'error'
-      ? t('pairing.ticketRetry')
-      : islandTicketStatus === 'expired'
-        ? t('pairing.ticketExpired')
-        : hasValidIslandTicket
-          ? t('pairing.expiresIn', { time: islandTicketCountdown })
-          : t('pairing.ticketRefreshing');
 
   useEffect(() => {
     if (!isExpanded) return;
@@ -964,39 +941,20 @@ export const Header: React.FC<HeaderProps> = ({
                               className="overflow-hidden"
                             >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
-                                {shouldFetchIslandTicket && !hasValidIslandTicket ? (
-                                  islandTicketError ? (
-                                    <div
-                                      role="alert"
-                                      data-testid="quick-qr-error"
-                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
-                                    >
-                                      <AlertCircle className="w-4 h-4 text-ab-statusDanger shrink-0" aria-hidden="true" />
-                                      <span className="text-[10px] font-medium text-ab-statusDanger leading-tight">
-                                        {t('pairing.ticketError')}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => void refreshIslandTicket()}
-                                        className={`apple-press ab-target-pill gap-1 text-[10px] font-semibold ${islandPillActive}`}
-                                      >
-                                        <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
-                                        <span>{t('pairing.ticketRetry')}</span>
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <div
-                                      role="status"
-                                      data-testid="quick-qr-loading"
-                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
-                                    >
-                                      <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
-                                      <span className={`text-[10px] leading-tight ${islandMuted}`}>
-                                        {t('pairing.ticketRefreshing')}
-                                      </span>
-                                    </div>
-                                  )
-                                ) : (
+                                <PairingQrFrame
+                                  variant="island"
+                                  isPending={shouldFetchIslandTicket && !hasValidIslandTicket}
+                                  error={islandTicketError}
+                                  onRetry={refreshIslandTicket}
+                                  errorTestId="quick-qr-error"
+                                  loadingTestId="quick-qr-loading"
+                                  islandTheme={{
+                                    softBg: islandSoftBg,
+                                    border: islandBorder,
+                                    pillActive: islandPillActive,
+                                    muted: islandMuted,
+                                  }}
+                                >
                                   <Suspense
                                     fallback={
                                       <div
@@ -1007,68 +965,40 @@ export const Header: React.FC<HeaderProps> = ({
                                   >
                                     <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
                                   </Suspense>
-                                )}
+                                </PairingQrFrame>
                                 <div className="w-full space-y-1.5 text-center sm:text-start min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
                                     <p className="text-xs font-semibold">{t('header.scanToJoinRoom')}</p>
                                     {(hasHttps || hasMdns) && (
                                       <div className="flex flex-wrap items-center justify-center gap-1.5">
                                         {hasHttps && (
-                                          <div
-                                            className={`inline-flex items-center gap-1 p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
-                                            role="group"
-                                            aria-label={t('header.quickQrProtocol')}
-                                          >
-                                            <button
-                                              type="button"
-                                              onClick={() => setPairingProtocol('https')}
-                                              aria-pressed={useHttps}
-                                              className={`ab-target-pill gap-1 text-[11px] font-semibold transition-colors ${
-                                                useHttps ? islandPillActive : islandMuted
-                                              }`}
-                                            >
-                                              <Lock className="w-2.5 h-2.5" />
-                                              <span>HTTPS</span>
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => setPairingProtocol('http')}
-                                              aria-pressed={!useHttps}
-                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
-                                                !useHttps ? islandPillActive : islandMuted
-                                              }`}
-                                            >
-                                              HTTP
-                                            </button>
-                                          </div>
+                                          <PairingProtocolToggle
+                                            useHttps={useHttps}
+                                            onSelectProtocol={setPairingProtocol}
+                                            ariaLabel={t('header.quickQrProtocol')}
+                                            httpsLabel="HTTPS"
+                                            variant="island"
+                                            islandTheme={{
+                                              softBg: islandSoftBg,
+                                              border: islandBorder,
+                                              pillActive: islandPillActive,
+                                              muted: islandMuted,
+                                            }}
+                                          />
                                         )}
                                         {hasMdns && (
-                                          <div
-                                            className={`inline-flex items-center gap-1 p-0.5 rounded-full border ${islandSoftBg} ${islandBorder}`}
-                                            role="group"
-                                            aria-label={t('header.quickQrAddressMode')}
-                                          >
-                                            <button
-                                              type="button"
-                                              onClick={() => setPairingAddressOverride('mdns')}
-                                              aria-pressed={useMdns}
-                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
-                                                useMdns ? islandPillActive : islandMuted
-                                              }`}
-                                            >
-                                              .local
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => setPairingAddressOverride('ip')}
-                                              aria-pressed={!useMdns}
-                                              className={`ab-target-pill text-[11px] font-semibold transition-colors ${
-                                                !useMdns ? islandPillActive : islandMuted
-                                              }`}
-                                            >
-                                              IP
-                                            </button>
-                                          </div>
+                                          <PairingAddressModeToggle
+                                            useMdns={useMdns}
+                                            onSelectAddressMode={setPairingAddressMode}
+                                            ariaLabel={t('header.quickQrAddressMode')}
+                                            variant="island"
+                                            islandTheme={{
+                                              softBg: islandSoftBg,
+                                              border: islandBorder,
+                                              pillActive: islandPillActive,
+                                              muted: islandMuted,
+                                            }}
+                                          />
                                         )}
                                       </div>
                                     )}
@@ -1104,21 +1034,14 @@ export const Header: React.FC<HeaderProps> = ({
                                       <span>{copiedUrl ? t('common.copied') : t('common.copyLink')}</span>
                                     </button>
                                     {shouldFetchIslandTicket && (
-                                      <button
-                                        type="button"
-                                        onClick={() => void refreshIslandTicket()}
-                                        disabled={loadingIslandTicket}
-                                        data-testid="quick-qr-ticket-refresh"
-                                        className={`ab-focus-inset apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums border transition-colors disabled:opacity-60 ${
-                                          islandTicketStatus === 'error'
-                                            ? 'bg-rose-500/10 text-ab-statusDanger border-rose-500/25'
-                                            : 'bg-[#2563EB]/10 text-ab-accent border-[#2563EB]/25 hover:bg-[#2563EB]/15'
-                                        }`}
-                                        title={t('pairing.ticketTitle')}
-                                      >
-                                        <RefreshCw className={`w-3 h-3 ${loadingIslandTicket ? 'animate-spin' : ''}`} aria-hidden="true" />
-                                        <span>{islandTicketLabel}</span>
-                                      </button>
+                                      <PairingTicketRefreshButton
+                                        loading={loadingIslandTicket}
+                                        status={islandTicketStatus}
+                                        label={islandTicketLabel}
+                                        onRefresh={refreshIslandTicket}
+                                        testId="quick-qr-ticket-refresh"
+                                        variant="island"
+                                      />
                                     )}
                                   </div>
                                 </div>
