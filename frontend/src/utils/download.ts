@@ -1009,7 +1009,7 @@ function generateStreamId(): string {
  * Streams 4x-6x parallel HTTP Range fetches through the local Service Worker directly
  * into the OS Downloads manager so multi-GB downloads bypass JS Blob RAM caps offline.
  */
-async function downloadParallelViaServiceWorker(
+export async function downloadParallelViaServiceWorker(
   url: string,
   filename: string,
   fileSize: number,

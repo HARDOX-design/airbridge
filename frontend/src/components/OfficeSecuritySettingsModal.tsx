@@ -110,10 +110,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [netError, setNetError] = useState<string>('');
   const [netLoadFailed, setNetLoadFailed] = useState<boolean>(false);
   const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
-  const [loadingNetwork, setLoadingNetwork] = useState<boolean>(false);
+  const [loadingNetwork, setLoadingNetwork] = useState<boolean>(() => Boolean(isOpen && serverInfo?.isHost));
   const [refreshingAdapters, setRefreshingAdapters] = useState<boolean>(false);
   const networkAbortRef = useRef<AbortController | null>(null);
   const networkRequestIdRef = useRef<number>(0);
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
 
   const isHost = Boolean(serverInfo?.isHost);
   const effectiveHostTab: HostSettingsTabId = isHost ? activeHostTab : 'security';
@@ -221,7 +225,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       .then(async (res) => {
         if (!res.ok) {
           if (!cancelled) {
-            dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+            dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
           }
           return;
         }
@@ -230,18 +234,18 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         if (Array.isArray(data?.events)) {
           dispatchAudit({ type: 'FETCH_SUCCESS', events: data.events });
         } else {
-          dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+          dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
         }
       })
       .catch((err) => {
         if (cancelled || isAbortError(err)) return;
-        dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+        dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
       });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [shouldLoadAudit, t]);
+  }, [shouldLoadAudit]);
 
   const executeNetworkSettingsFetch = useCallback(async (adaptersOnly: boolean) => {
     if (!isHost) return;
@@ -263,13 +267,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       if (!res.ok) {
         if (!adaptersOnly) setNetLoadFailed(true);
         const serverError = data && typeof data === 'object' && typeof data.error === 'string' ? data.error : '';
-        setNetError(serverError || t('networkSettings.loadError'));
+        setNetError(serverError || tRef.current('networkSettings.loadError'));
         return;
       }
 
       if (!data || typeof data !== 'object') {
         if (!adaptersOnly) setNetLoadFailed(true);
-        setNetError(t('networkSettings.loadError'));
+        setNetError(tRef.current('networkSettings.loadError'));
         return;
       }
 
@@ -312,7 +316,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         return;
       }
       if (!adaptersOnly) setNetLoadFailed(true);
-      setNetError(t('networkSettings.loadFailed'));
+      setNetError(tRef.current('networkSettings.loadFailed'));
     } finally {
       if (networkRequestIdRef.current === requestId) {
         if (networkAbortRef.current === controller) {
@@ -325,7 +329,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         }
       }
     }
-  }, [isHost, t]);
+  }, [isHost]);
 
   const fetchNetworkSettings = useCallback(async (options?: { adaptersOnly?: boolean }) => {
     if (!isHost) return;

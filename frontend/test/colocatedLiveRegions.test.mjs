@@ -28,6 +28,7 @@ const HARNESS_ENTRY = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import '/src/index.css';
+import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshooterModal.tsx';
 import { ShareDownloadPage } from '/src/components/ShareDownloadPage.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
@@ -444,7 +445,9 @@ function ColocatedLiveRegionsHarness() {
   return null;
 }
 
-createRoot(document.getElementById('root')).render(React.createElement(ColocatedLiveRegionsHarness));
+loadLocaleCatalog('en').then(() => {
+  createRoot(document.getElementById('root')).render(React.createElement(ColocatedLiveRegionsHarness));
+});
 `;
 
 function resolveChromiumExecutable() {

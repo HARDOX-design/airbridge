@@ -32,6 +32,14 @@ const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
+const {
+  readOsClipboard,
+  writeOsClipboard,
+  getOsClipboardImageSignature,
+  readOsClipboardImage,
+  writeOsClipboardImage,
+} = require('./lib/osClipboard');
+const { createClipboardImageStore } = require('./lib/clipboardImages');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
@@ -106,6 +114,10 @@ const FALLBACK_UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
 // Initialize persistent state store with auto-migration from legacy uploads directory
 const stateStore = new StateStore({
   legacyUploadsDir: DEFAULT_DOWNLOADS_DIR,
+});
+
+const clipboardImageStore = createClipboardImageStore({
+  baseDir: stateStore.appDataDir,
 });
 
 // Resolve startup ports & HTTPS state (env vars override persisted networkSettings)
@@ -1438,7 +1450,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               ws.send(JSON.stringify({
                 type: 'toast',
                 toastType: 'error',
-                message: `${offlineLabel} is offline — private message not sent`,
+                message: `${offlineLabel} is offline: private message not sent`,
               }));
               break;
             }
@@ -1503,6 +1515,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             break;
           }
           await stateStore.recordClipboardClear();
+          await clipboardImageStore.clearAll();
           broadcast({ type: 'clipboard_cleared' });
           break;
         }
@@ -1538,45 +1551,25 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 });
 
 let lastSyncedOsClip = '';
-function readOsClipboard() {
-  return new Promise((resolve) => {
-    if (process.platform === 'darwin') {
-      execFile('pbpaste', { timeout: 1000, maxBuffer: 512 * 1024 }, (err, stdout) => {
-        resolve(err ? '' : String(stdout || ''));
-      });
-    } else if (process.platform === 'win32') {
-      execFile('powershell', ['-NoProfile', '-Command', 'Get-Clipboard'], { timeout: 1500, maxBuffer: 512 * 1024 }, (err, stdout) => {
-        resolve(err ? '' : String(stdout || '').replace(/\r?\n$/, ''));
-      });
-    } else {
-      resolve('');
-    }
-  });
-}
-
-function writeOsClipboard(text) {
-  if (!text) return;
-  try {
-    if (process.platform === 'darwin') {
-      const p = spawn('pbcopy');
-      p.stdin.end(text);
-    } else if (process.platform === 'win32') {
-      const p = spawn('clip');
-      p.stdin.end(text);
-    }
-  } catch (_) {}
-}
+let lastSyncedOsClipImageHash = '';
 
 let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
   osClipboardPoller = createOsClipboardPoller({
     readOsClipboard,
+    readOsClipboardImage,
+    getOsClipboardImageSignature,
+    clipboardImageStore,
     stateStore,
     connectedClients,
     broadcast,
     getLastSyncedOsClip: () => lastSyncedOsClip,
     setLastSyncedOsClip: (text) => {
       lastSyncedOsClip = text;
+    },
+    getLastSyncedOsClipImageHash: () => lastSyncedOsClipImageHash,
+    setLastSyncedOsClipImageHash: (hash) => {
+      lastSyncedOsClipImageHash = hash;
     },
   });
   osClipboardPoller.start();
@@ -1669,8 +1662,13 @@ app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
   broadcast,
   getDefaultSenderName: () => getSanitizedHostname(),
   writeOsClipboard,
+  writeOsClipboardImage,
+  clipboardImageStore,
   setLastSyncedOsClip: (text) => {
     lastSyncedOsClip = text;
+  },
+  setLastSyncedOsClipImageHash: (hash) => {
+    lastSyncedOsClipImageHash = hash;
   },
 }));
 

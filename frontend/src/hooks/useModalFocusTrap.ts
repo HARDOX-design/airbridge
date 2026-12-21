@@ -244,7 +244,10 @@ export function useModalFocusTrap({
       if (!container) return;
 
       const target = e.target;
-      if (target instanceof Node && container.contains(target)) {
+      if (
+        (target instanceof Node && container.contains(target)) ||
+        (target instanceof HTMLElement && target.dataset.clipboardHelper === 'true')
+      ) {
         return;
       }
 

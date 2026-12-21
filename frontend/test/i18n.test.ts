@@ -282,7 +282,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(!headerSrc.includes('border text-left transition-colors'));
   });
 
-  it('ensures every key in CATALOGS.en is statically referenced in frontend/src or explicitly allowlisted', () => {
+  it('ensures every key in en catalog is statically referenced in frontend/src or explicitly allowlisted', async () => {
     // Dynamic key prefixes resolved via template literals or lookup tables:
     // - accent.*: Header.tsx accent color selector (`accent.${key}`)
     // - preflight.error.*: locale.ts PREFLIGHT_ERROR_KEY_MAP and UNKNOWN fallback
@@ -309,7 +309,8 @@ describe('i18n core locale resolution & typed catalogs', () => {
       .map((filePath) => fs.readFileSync(filePath, 'utf8'))
       .join('\n');
 
-    const unreferencedKeys = (Object.keys(CATALOGS.en) as TranslationKey[]).filter((key) => {
+    const enCatalog = await loadLocaleCatalog('en');
+    const unreferencedKeys = (Object.keys(enCatalog) as TranslationKey[]).filter((key) => {
       if (DYNAMIC_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
         return false;
       }

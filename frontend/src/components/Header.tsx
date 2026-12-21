@@ -59,7 +59,11 @@ import { useSuspenseLoadingState } from '../utils/suspenseProgress';
 
 const HeaderQuickQr = LazyHeaderQuickQr.Component;
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
-import { copyToClipboard } from '../utils/clipboard';
+import {
+  copyToClipboard,
+  copyImageToClipboard,
+  getClipboardImageSrc,
+} from '../utils/clipboard';
 import { usePairingState } from '../hooks/usePairingState';
 import {
   PairingAddressModeToggle,
@@ -274,7 +278,21 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const handleCopyLatestClip = async () => {
-    if (!latestClipboard?.text) return;
+    if (!latestClipboard) return;
+    if (latestClipboard.kind === 'image' && latestClipboard.imageUrl) {
+      const res = await copyImageToClipboard(latestClipboard.imageUrl, latestClipboard.imageId, isHost);
+      if (res.ok) {
+        setCopiedClip(true);
+        onShowToast?.('Image copied to clipboard', 'success');
+        setTimeout(() => setCopiedClip(false), 1800);
+      } else if (res.method === 'unsupported') {
+        onShowToast?.('Use Download on HTTP or open HTTPS to copy images', 'warning');
+      } else {
+        onShowToast?.('Failed to copy image', 'error');
+      }
+      return;
+    }
+    if (!latestClipboard.text) return;
     const ok = await copyToClipboard(latestClipboard.text);
     if (ok) {
       setCopiedClip(true);
@@ -1075,8 +1093,23 @@ export const Header: React.FC<HeaderProps> = ({
                       {latestClipboard && (
                         <div className={`flex items-center justify-between gap-3 px-3 py-2 rounded-xl border ${islandCard}`}>
                           <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <M3ClipboardIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" filled />
-                            <span className="text-xs font-mono truncate">{latestClipboard.text}</span>
+                            {latestClipboard.kind === 'image' && latestClipboard.imageUrl ? (
+                              <>
+                                <img
+                                  src={getClipboardImageSrc(latestClipboard.imageUrl)}
+                                  alt={latestClipboard.filename || 'Clipboard image'}
+                                  className="w-7 h-7 rounded-md object-cover border border-black/10 dark:border-white/10 shrink-0"
+                                />
+                                <span className="text-xs font-mono truncate">
+                                  Image: {latestClipboard.filename || 'clipboard.png'}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <M3ClipboardIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" filled />
+                                <span className="text-xs font-mono truncate">{latestClipboard.text}</span>
+                              </>
+                            )}
                           </div>
                           <button
                             type="button"

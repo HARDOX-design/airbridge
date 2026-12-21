@@ -165,9 +165,21 @@ function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
       typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
         : 0;
+    const isImage = candidate.kind === 'image' && typeof candidate.imageUrl === 'string' && candidate.imageUrl.length > 0;
     map.set(candidate.id, {
       id: candidate.id,
+      kind: isImage ? 'image' : 'text',
       text: typeof candidate.text === 'string' ? candidate.text : '',
+      ...(isImage
+        ? {
+            imageId: typeof candidate.imageId === 'string' ? candidate.imageId : undefined,
+            imageUrl: candidate.imageUrl,
+            mimeType: typeof candidate.mimeType === 'string' ? candidate.mimeType : undefined,
+            size: typeof candidate.size === 'number' && Number.isFinite(candidate.size) ? candidate.size : undefined,
+            filename: typeof candidate.filename === 'string' ? candidate.filename : undefined,
+            sha256: typeof candidate.sha256 === 'string' ? candidate.sha256 : undefined,
+          }
+        : {}),
       from: typeof candidate.from === 'string' ? candidate.from : '',
       timestamp,
       isUrl: Boolean(candidate.isUrl),
@@ -544,6 +556,36 @@ export async function clearBroadcastChatHistory(): Promise<void> {
         }
         cursor.continue();
       };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function replaceCachedClipboard(items: ClipboardItem[]): Promise<void> {
+  storeGenerations.clipboard += 1;
+  const gen = storeGenerations.clipboard;
+  safeRemoveLegacyKey(LEGACY_CLIPBOARD_KEY);
+
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.clipboard !== gen) return;
+
+  const trimmed = sanitizeClipboardItems(items);
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
+      const store = tx.objectStore(STORE_CLIPBOARD);
+      store.clear();
+      for (const item of trimmed) {
+        if (item && typeof item.id === 'string') {
+          store.put(item);
+        }
+      }
+      pruneStoreByIndex(store, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

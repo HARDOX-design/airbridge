@@ -653,9 +653,10 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
 
-    // Switch to Clipboard tab
+    // Switch to Clipboard tab (wait for lazy UniversalClipboard content, not TabLoadingShell)
     await page.getByRole('button', { name: 'Clipboard' }).first().click();
-    await page.waitForSelector('text=Universal Clipboard', { timeout: 5000 });
+    await page.waitForSelector('text=airbridge.local/shared-link', { timeout: 5000 });
+    await page.waitForTimeout(250);
     await runContrastCheck(page, `${theme}: Clipboard tab`, failures);
 
     // Switch to Chat tab
@@ -668,9 +669,10 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForTimeout(200);
     await runContrastCheck(page, `${theme}: Tools tab`, failures);
 
-    // Open DevicePairingQR modal
+    // Open DevicePairingQR modal (wait for lazy modal content, not ModalLoadingShell)
     await page.locator('button[title="Pair Device via QR"]').first().click();
-    await page.waitForSelector('text=AirBridge Pairing', { timeout: 5000 });
+    await page.waitForSelector('text=Single-Use Join Link', { timeout: 5000 });
+    await page.waitForTimeout(300);
     await runContrastCheck(page, `${theme}: DevicePairingQR modal`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `pairing-${theme}.png`) });

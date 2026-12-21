@@ -18,7 +18,9 @@ import {
 import { getHostLabel } from './utils/deviceOs';
 import {
   copyToClipboard,
+  copyImageToClipboard,
   extractFilesFromClipboardData,
+  extractImageFilesFromClipboardData,
   isEditableElement,
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
@@ -196,6 +198,7 @@ const RoomDashboardContent: React.FC = () => {
     respondToTransferReview,
     activeToast,
     sendClipboard,
+    sendClipboardImage,
     clearClipboard,
     ringDevice,
     dismissRing,
@@ -1422,7 +1425,19 @@ const RoomDashboardContent: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        const ok = await copyToClipboard(clipboardItems[0].text);
+                        const latest = clipboardItems[0];
+                        if (latest.kind === 'image' && latest.imageUrl) {
+                          const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
+                          if (res.ok) {
+                            setCopiedLatestClip(true);
+                            showToast('Image copied to clipboard');
+                            setTimeout(() => setCopiedLatestClip(false), 1600);
+                          } else if (res.method === 'unsupported') {
+                            showToast('Open Clipboard tab to download on HTTP', 'warning');
+                          }
+                          return;
+                        }
+                        const ok = await copyToClipboard(latest.text);
                         if (ok) {
                           setCopiedLatestClip(true);
                           showToast('Copied latest clip');
@@ -1444,6 +1459,23 @@ const RoomDashboardContent: React.FC = () => {
                     value={quickPasteDraft}
                     onChange={(e) => setQuickPasteDraft(e.target.value)}
                     onPaste={(e) => {
+                      const pastedImages = extractImageFilesFromClipboardData(e.clipboardData);
+                      if (pastedImages.length > 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent.stopPropagation();
+                        void (async () => {
+                          let count = 0;
+                          for (const img of pastedImages) {
+                            const saved = await sendClipboardImage(img, img.name);
+                            if (saved) count++;
+                          }
+                          if (count > 0) {
+                            showToast(count === 1 ? 'Image synced to clipboard' : `${count} images synced to clipboard`);
+                          }
+                        })();
+                        return;
+                      }
                       if (handleClipboardFilePaste(e.clipboardData)) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1473,7 +1505,9 @@ const RoomDashboardContent: React.FC = () => {
                     }}
                     placeholder={
                       clipboardItems[0]
-                        ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
+                        ? clipboardItems[0].kind === 'image'
+                          ? `Latest image (${clipboardItems[0].from}): ${clipboardItems[0].filename || 'clipboard.png'}`
+                          : `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
                         : t('app.quickPastePlaceholder')
                     }
                     className="ab-input h-9 text-xs flex-1 min-w-0"
@@ -1482,7 +1516,19 @@ const RoomDashboardContent: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        const ok = await copyToClipboard(clipboardItems[0].text);
+                        const latest = clipboardItems[0];
+                        if (latest.kind === 'image' && latest.imageUrl) {
+                          const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
+                          if (res.ok) {
+                            setCopiedLatestClip(true);
+                            showToast('Image copied to clipboard');
+                            setTimeout(() => setCopiedLatestClip(false), 1600);
+                          } else if (res.method === 'unsupported') {
+                            showToast('Open Clipboard tab to download on HTTP', 'warning');
+                          }
+                          return;
+                        }
+                        const ok = await copyToClipboard(latest.text);
                         if (ok) {
                           setCopiedLatestClip(true);
                           showToast('Copied to clipboard');
@@ -1548,6 +1594,7 @@ const RoomDashboardContent: React.FC = () => {
               <UniversalClipboard
                 items={clipboardItems}
                 onSendClipboard={sendClipboard}
+                onSendClipboardImage={sendClipboardImage}
                 onPasteFiles={handleClipboardFilePaste}
                 onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
                 isMac={isMac}

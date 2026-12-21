@@ -63,7 +63,7 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
           <button
             type="button"
             onClick={() => void onRetry()}
-            className={`apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${pillActive}`}
+            className={`apple-press ab-target-pill gap-1 px-2 text-[10px] font-semibold ${pillActive}`}
           >
             <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
             <span>{t('pairing.ticketRetry')}</span>
