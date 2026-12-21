@@ -1527,6 +1527,137 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     assert.equal(getShareLinkById(siblingLink.id).revoked, false);
   });
 
+  it('invalidates share links case-insensitively on POST /api/files/rename when stateStore.caseInsensitive is enabled', async () => {
+    const prevCaseInsensitive = stateStore.caseInsensitive;
+    stateStore.caseInsensitive = true;
+
+    const reportUpper = path.join(UPLOADS_DIR, 'Report.txt');
+    const reportLower = path.join(UPLOADS_DIR, 'report.txt');
+    const archivedPath = path.join(UPLOADS_DIR, 'archived.txt');
+    const caseOnlyUpper = path.join(UPLOADS_DIR, 'CaseOnly.txt');
+    const caseOnlyLower = path.join(UPLOADS_DIR, 'caseonly.txt');
+    const docsUpper = path.join(UPLOADS_DIR, 'Docs');
+    const docsLower = path.join(UPLOADS_DIR, 'docs');
+    const docsArchive = path.join(UPLOADS_DIR, 'docs-archive');
+    const docsOther = path.join(UPLOADS_DIR, 'DocsOther');
+
+    try {
+      await withServer(async (url) => {
+        // 1. Case-variant file rename revokes active share link and blocks downloading a new file at the original path
+        fs.writeFileSync(reportUpper, 'ORIGINAL_SENSITIVE_CONTENT');
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'Report.txt', expiresIn: '1h' }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = await createRes.json();
+
+        // Simulate case-variant on-disk path and rename via POST /api/files/rename
+        fs.renameSync(reportUpper, reportLower);
+        const renameRes = await fetch(`${url}/api/files/rename`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'report.txt', newName: 'archived.txt' }),
+        });
+        assert.equal(renameRes.status, 200);
+        assert.equal(getShareLinkById(created.id).revoked, true);
+
+        fs.writeFileSync(reportUpper, 'NEW_UNRELATED_FILE_CANARY');
+        const downloadRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(downloadRes.status, 410);
+
+        // 2. Case-only file rename revokes share link
+        fs.writeFileSync(caseOnlyUpper, 'case-only content');
+        const caseOnlyCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'CaseOnly.txt', expiresIn: '1h' }),
+        });
+        assert.equal(caseOnlyCreate.status, 201);
+        const caseOnlyLink = await caseOnlyCreate.json();
+
+        const caseOnlyRename = await fetch(`${url}/api/files/rename`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'CaseOnly.txt', newName: 'caseonly.txt' }),
+        });
+        assert.equal(caseOnlyRename.status, 200);
+        assert.equal(getShareLinkById(caseOnlyLink.id).revoked, true);
+
+        // 3. Case-variant folder rename revokes descendant share links but preserves prefix-similar siblings
+        fs.mkdirSync(path.join(docsUpper, 'Sub'), { recursive: true });
+        fs.writeFileSync(path.join(docsUpper, 'Sub', 'Brief.txt'), 'nested brief');
+        fs.mkdirSync(docsOther, { recursive: true });
+        fs.writeFileSync(path.join(docsOther, 'Keep.txt'), 'sibling content');
+
+        const childCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'Docs/Sub/Brief.txt', expiresIn: '1h' }),
+        });
+        assert.equal(childCreate.status, 201);
+        const childLink = await childCreate.json();
+
+        const siblingCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'DocsOther/Keep.txt', expiresIn: '1h' }),
+        });
+        assert.equal(siblingCreate.status, 201);
+        const siblingLink = await siblingCreate.json();
+
+        fs.renameSync(docsUpper, docsLower);
+        const folderRename = await fetch(`${url}/api/files/rename`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'docs', newName: 'docs-archive' }),
+        });
+        assert.equal(folderRename.status, 200);
+        assert.equal(getShareLinkById(childLink.id).revoked, true);
+        assert.equal(getShareLinkById(siblingLink.id).revoked, false);
+      });
+    } finally {
+      stateStore.caseInsensitive = prevCaseInsensitive;
+      for (const target of [
+        reportUpper,
+        reportLower,
+        archivedPath,
+        caseOnlyUpper,
+        caseOnlyLower,
+        docsUpper,
+        docsLower,
+        docsArchive,
+        docsOther,
+      ]) {
+        try { fs.rmSync(target, { recursive: true, force: true }); } catch (_) {}
+      }
+    }
+  });
+
   it('includes httpsPort in /api/share/:token/meta only when HTTPS is configured', async () => {
     const express = require('express');
     const { createShareLinksPublicRouter } = require('../routes/shareLinks');

@@ -4232,7 +4232,9 @@ function createFilesRouter(options) {
           await stateStore.save();
         }
       }
-      invalidateShareLinksForPath(oldRel);
+      invalidateShareLinksForPath(oldRel, {
+        caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+      });
 
       const affectedFolders = new Set();
       const oldTop = getTopFolderFromRelativePath(oldRel, isDirectory);
