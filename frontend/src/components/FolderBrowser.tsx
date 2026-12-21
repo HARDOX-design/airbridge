@@ -2,23 +2,23 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Download,
-  Eye,
   FolderOpen,
-  Link2,
   Loader2,
   Lock,
   Search,
-  SquarePen,
   X,
 } from 'lucide-react';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TransferTimingRecord } from './FileTransfer';
 import type { ShareLinkTarget } from './ShareLinkModal';
-import { normalizeShareRelPath } from '../hooks/useShareLinks';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
-import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
+import { VaultItemActionBar } from './VaultItemActionBar';
+import {
+  buildVaultItemInteractiveSurfaceProps,
+  normalizeVaultShareRelPath,
+} from '../utils/vaultItemActions';
 import { isPreviewableFile } from '../utils/filePreview';
 import { classifyVaultFile } from '../utils/fileClassification';
 import { getAuthHeaders } from '../utils/device';
@@ -454,8 +454,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                   </div>
                 ) : (
                   <InteractiveSurface
-                    onClick={canPreview ? () => onPreviewFile({ ...entry, name: leafName }) : undefined}
-                    aria-label={canPreview ? `Preview ${leafName}` : undefined}
+                    {...buildVaultItemInteractiveSurfaceProps({
+                      name: leafName,
+                      isDirectory: false,
+                      canPreview,
+                      onPreview: () => onPreviewFile({ ...entry, name: leafName }),
+                    })}
                     className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
                   >
                     <div
@@ -503,105 +507,34 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                   </InteractiveSurface>
                 )}
 
-                {!isEditingThis && (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setRenamingEntry(entry.name)}
-                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--text-secondary)' }}
-                    title={t('common.rename')}
-                    aria-label={`${t('common.rename')} ${leafName}`}
-                  >
-                    <SquarePen className="w-4 h-4" />
-                  </button>
-                  {canPreview && (
-                    <button
-                      type="button"
-                      onClick={() => onPreviewFile({ ...entry, name: leafName })}
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title={t('common.preview')}
-                    >
-                      <Eye className="w-4 h-4" />
-                    </button>
-                  )}
-                  {isEncrypted ? (
-                    <button
-                      type="button"
-                      onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
-                      className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                      title={t('encryptedMenu.decryptDownload')}
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>{t('encryptedMenu.decryptDownload')}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                      disabled={isEntryDownloading}
-                      className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
-                    >
-                      {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>
-                        {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
-                          ? `${Math.round(activeEntryDownload.percent)}%`
-                          : isEntryDownloading
-                            ? t('transferTray.active')
-                            : t('common.save')}
-                      </span>
-                    </button>
-                  )}
-                  {onShareFile && (() => {
-                    const entryRelPath = normalizeShareRelPath(`${folder.name}/${entry.name}`);
-                    const hasActiveLink = Boolean(activeLinkPaths?.has(entryRelPath));
-                    return (
-                      <button
-                        type="button"
-                        onClick={() =>
+                <VaultItemActionBar
+                  layout="folder"
+                  itemName={leafName}
+                  shareRelPath={normalizeVaultShareRelPath(`${folder.name}/${entry.name}`)}
+                  isDirectory={false}
+                  isEncrypted={isEncrypted}
+                  canPreview={canPreview}
+                  isEditing={isEditingThis}
+                  isDownloading={isEntryDownloading}
+                  activeDownload={activeEntryDownload}
+                  activeLinkPaths={activeLinkPaths}
+                  onRename={() => setRenamingEntry(entry.name)}
+                  onPreview={() => onPreviewFile({ ...entry, name: leafName })}
+                  onDecrypt={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
+                  onDownload={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
+                  onDownloadEncrypted={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
+                  onShare={
+                    onShareFile
+                      ? () =>
                           onShareFile({
-                            relPath: entryRelPath,
+                            relPath: normalizeVaultShareRelPath(`${folder.name}/${entry.name}`),
                             name: leafName,
                             size: entry.size,
                             isDirectory: false,
                           })
-                        }
-                        className="apple-press relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                        style={
-                          hasActiveLink
-                            ? {
-                                background: 'var(--accent-soft)',
-                                color: 'var(--accent)',
-                              }
-                            : { color: 'var(--text-secondary)' }
-                        }
-                        title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
-                        aria-label={
-                          hasActiveLink
-                            ? `Manage active share link for ${leafName}`
-                            : `Share ${leafName} via Link`
-                        }
-                      >
-                        <Link2 className="w-4 h-4" />
-                        {hasActiveLink && (
-                          <span
-                            className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    );
-                  })()}
-                  {isEncrypted && (
-                    <EncryptedFileOverflowMenu
-                      fileName={leafName}
-                      disabled={isEntryDownloading}
-                      onDownloadEncrypted={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                    />
-                  )}
-                </div>
-                )}
+                      : undefined
+                  }
+                />
               </div>
             );
           })}
