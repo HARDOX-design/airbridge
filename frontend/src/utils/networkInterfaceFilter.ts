@@ -1,4 +1,4 @@
-import { translate } from '../i18n/locale.ts';
+import { getFallbackTranslationLocale, translate } from '../i18n/locale.ts';
 import type { TranslationKey, TranslationParams } from '../i18n/types.ts';
 
 export type NetworkSettingsTranslator = (
@@ -7,7 +7,7 @@ export type NetworkSettingsTranslator = (
 ) => string;
 
 const defaultTranslator: NetworkSettingsTranslator = (key, params) =>
-  translate('en', key, params);
+  translate(getFallbackTranslationLocale(), key, params);
 
 export type InterfaceFilterMode = 'none' | 'allowlist' | 'blocklist';
 

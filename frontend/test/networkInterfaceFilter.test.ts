@@ -1,6 +1,6 @@
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { translate } from '../src/i18n/locale.ts';
+import { loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
 import type { TranslationKey, TranslationParams } from '../src/i18n/types.ts';
 import {
   evaluateAdapterPreview,
@@ -20,6 +20,14 @@ const ADAPTERS = [
 ];
 
 describe('networkInterfaceFilter', () => {
+  before(async () => {
+    await Promise.all([
+      loadLocaleCatalog('en'),
+      loadLocaleCatalog('ar'),
+      loadLocaleCatalog('de'),
+      loadLocaleCatalog('ja'),
+    ]);
+  });
   it('matches wildcards and adapter names case-insensitively', () => {
     assert.equal(matchWildcard('172.17.0.1', '172.17.*'), true);
     assert.equal(matchWildcard('172.18.0.1', '172.17.*'), false);

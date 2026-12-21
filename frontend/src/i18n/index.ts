@@ -9,9 +9,12 @@ export {
   matchLocaleTag,
   matchBrowserLocale,
   getBrowserLanguages,
+  getSavedLanguagePreference,
   resolveLocale,
   getLocaleDirection,
   getLocaleMetadata,
+  isLocaleCatalogLoaded,
+  loadLocaleCatalog,
   interpolate,
   translate,
   formatNumber,
@@ -19,7 +22,6 @@ export {
   formatDurationLocalized,
   translatePreflightError,
 } from './locale.ts';
-export { CATALOGS } from './catalogs.ts';
 export type {
   SupportedLocale,
   LanguagePreference,
