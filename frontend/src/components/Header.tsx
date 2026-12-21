@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useId, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -158,6 +158,9 @@ export const Header: React.FC<HeaderProps> = ({
   const { t, dir, locale } = useTranslation();
   const activeLocaleMeta = getLocaleMetadata(locale);
   const idPrefix = useId();
+  const leftToggleRef = useRef<HTMLButtonElement | null>(null);
+  const rightToggleRef = useRef<HTMLButtonElement | null>(null);
+  const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
   const islandTabs: readonly { id: IslandTabId; label: string; icon: React.ReactNode }[] = [
@@ -240,8 +243,11 @@ export const Header: React.FC<HeaderProps> = ({
     if (!isExpanded) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         setIsExpanded(false);
         setIsEditingName(false);
+        const trigger = lastToggleTriggerRef.current ?? rightToggleRef.current ?? leftToggleRef.current;
+        trigger?.focus({ preventScroll: true });
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -413,8 +419,12 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="flex items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5">
             {/* Left: Brand / Room Identity + Live Occupancy Pill */}
             <button
+              ref={leftToggleRef}
               type="button"
-              onClick={() => setIsExpanded((p) => !p)}
+              onClick={() => {
+                lastToggleTriggerRef.current = leftToggleRef.current;
+                setIsExpanded((p) => !p);
+              }}
               aria-expanded={isExpanded}
               aria-controls={islandPanelId}
               className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
@@ -551,8 +561,12 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
 
               <button
+                ref={rightToggleRef}
                 type="button"
-                onClick={() => setIsExpanded((p) => !p)}
+                onClick={() => {
+                  lastToggleTriggerRef.current = rightToggleRef.current;
+                  setIsExpanded((p) => !p);
+                }}
                 aria-expanded={isExpanded}
                 aria-controls={islandPanelId}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
@@ -1411,61 +1425,66 @@ export const Header: React.FC<HeaderProps> = ({
                               : activeLocaleMeta.nativeName}
                           </span>
                         </div>
-                        <div
-                          role="radiogroup"
-                          aria-label={t('header.language')}
-                          className="flex flex-wrap items-center gap-1.5"
-                        >
-                          <button
-                            type="button"
-                            role="radio"
-                            aria-checked={uiPrefs.language === 'auto'}
-                            onClick={() => onUpdateUiPrefs({ language: 'auto' })}
-                            className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                        <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0 m-0 min-w-0">
+                          <legend className="sr-only">{t('header.language')}</legend>
+                          <label
+                            className={`relative cursor-pointer apple-press inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
                               uiPrefs.language === 'auto'
                                 ? `${islandPillActive} border-transparent font-semibold`
                                 : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
                             }`}
                           >
-                            {t('header.languageAuto')}
-                          </button>
+                            <input
+                              type="radio"
+                              className="sr-only peer"
+                              name={`${idPrefix}-language`}
+                              value="auto"
+                              checked={uiPrefs.language === 'auto'}
+                              onChange={() => onUpdateUiPrefs({ language: 'auto' })}
+                            />
+                            <span>{t('header.languageAuto')}</span>
+                          </label>
                           {LOCALE_METADATA.map((item) => {
                             const active = uiPrefs.language === item.code;
                             return (
-                              <button
+                              <label
                                 key={item.code}
-                                type="button"
-                                role="radio"
-                                aria-checked={active}
-                                lang={item.code}
-                                dir={item.dir}
-                                onClick={() => onUpdateUiPrefs({ language: item.code })}
-                                className={`apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                                className={`relative cursor-pointer apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
                                   active
                                     ? `${islandPillActive} border-transparent font-semibold`
                                     : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
                                 }`}
                               >
-                                <span>{item.nativeName}</span>
-                                {item.dir === 'rtl' && (
-                                  <span
-                                    className={`text-[9px] font-mono uppercase px-1 py-0.25 rounded ${
-                                      active
-                                        ? isDark
-                                          ? 'bg-black/15 text-[#0B0B0E]'
-                                          : 'bg-white/20 text-white'
-                                        : isDark
-                                        ? 'bg-white/10 text-zinc-300'
-                                        : 'bg-black/[0.08] text-gray-700'
-                                    }`}
-                                  >
-                                    {t('header.languageRtlBadge')}
-                                  </span>
-                                )}
-                              </button>
+                                <input
+                                  type="radio"
+                                  className="sr-only peer"
+                                  name={`${idPrefix}-language`}
+                                  value={item.code}
+                                  checked={active}
+                                  onChange={() => onUpdateUiPrefs({ language: item.code })}
+                                />
+                                <span lang={item.code} dir={item.dir} className="inline-flex items-center gap-1.5">
+                                  <span>{item.nativeName}</span>
+                                  {item.dir === 'rtl' && (
+                                    <span
+                                      className={`text-[9px] font-mono uppercase px-1 py-0.25 rounded ${
+                                        active
+                                          ? isDark
+                                            ? 'bg-black/15 text-[#0B0B0E]'
+                                            : 'bg-white/20 text-white'
+                                          : isDark
+                                          ? 'bg-white/10 text-zinc-300'
+                                          : 'bg-black/[0.08] text-gray-700'
+                                      }`}
+                                    >
+                                      {t('header.languageRtlBadge')}
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
                             );
                           })}
-                        </div>
+                        </fieldset>
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
