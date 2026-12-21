@@ -201,7 +201,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   const capacityBarColor = capacity.isOverCapacity
     ? 'var(--danger)'
     : capacity.isNearCapacity
-      ? '#D97706'
+      ? 'var(--status-warning-bar)'
       : 'var(--text-primary)';
 
   return (

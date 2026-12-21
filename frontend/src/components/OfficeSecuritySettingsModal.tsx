@@ -784,7 +784,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       key={`${entry.interface}-${entry.address}`}
                       className={`flex items-center gap-2 ${
                         entry.ignored
-                          ? 'text-[#64748B] dark:text-zinc-500 line-through'
+                          ? 'text-ab-textTertiary line-through'
                           : 'text-[#0F1115] dark:text-white'
                       }`}
                     >
@@ -1039,9 +1039,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
                   className="mb-4 overflow-hidden"
                 >
-                  <div className="p-4 rounded-2xl bg-[#0071E3]/10 dark:bg-[#0071E3]/15 border border-[#0071E3]/30 space-y-3">
+                  <div className="p-4 rounded-2xl bg-ab-accentSoft border border-[#0071E3]/30 space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#0071E3] dark:text-[#38BDF8]">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-ab-accent">
                         {t('officeSecurity.pendingRequests')} ({pendingRequests.length})
                       </span>
                     </div>
@@ -1061,7 +1061,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                               <p className="text-xs font-bold text-[#0F1115] dark:text-white truncate">
                                 {req.name}
                               </p>
-                              <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8] font-mono mt-0.5">
+                              <p className="text-[10px] text-ab-textSecondary font-mono mt-0.5">
                                 {req.ip}
                               </p>
                             </div>
@@ -1078,7 +1078,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                   }
                                 }}
                                 disabled={approvingId === req.id}
-                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#10B981] hover:bg-[#059669] active:scale-95 text-white shadow-sm transition-all duration-150 disabled:opacity-60 cursor-pointer"
+                                className="ab-btn-success flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 shadow-sm transition-all duration-150 disabled:opacity-60 cursor-pointer"
                                 title="Approve access"
                               >
                                 {approvingId === req.id ? (
@@ -1100,7 +1100,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                   }
                                 }}
                                 disabled={approvingId === req.id}
-                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-red-500/10 hover:bg-red-500/20 active:scale-95 text-red-600 dark:text-red-400 border border-red-500/20 transition-all duration-150 disabled:opacity-60 cursor-pointer"
+                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-red-500/10 hover:bg-red-500/20 active:scale-95 text-ab-danger border border-red-500/20 transition-all duration-150 disabled:opacity-60 cursor-pointer"
                                 title={t('officeSecurity.deny')}
                               >
                                 <UserX className="w-3.5 h-3.5" />
@@ -1146,15 +1146,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
                   className="space-y-3"
                 >
-                  <div className="p-4 rounded-2xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.06] space-y-3">
+                  <div className="p-4 rounded-2xl bg-ab-surfaceAlt border border-black/[0.06] dark:border-white/[0.06] space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-ab-textSecondary">
                         {t('officeSecurity.currentPin')}
                       </span>
                       <button
                         onClick={handleGenerateNewPin}
                         disabled={isGeneratingPin}
-                        className="apple-press text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline cursor-pointer"
+                        className="apple-press text-[11px] font-semibold text-ab-accent flex items-center gap-1 hover:underline cursor-pointer"
                       >
                         <RefreshCw className={`w-3 h-3 ${isGeneratingPin ? 'animate-spin' : ''}`} />
                         <span>{t('officeSecurity.regeneratePin')}</span>
@@ -1174,7 +1174,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       </button>
                     </div>
 
-                    <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    <p className="text-[11px] text-ab-textSecondary">
                       Colleagues typing the host IP in their browser must enter this PIN to access the shared folder.
                     </p>
                   </div>
