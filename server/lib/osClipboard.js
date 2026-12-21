@@ -159,17 +159,41 @@ async function getOsClipboardImageSignature({
   return '';
 }
 
+async function readBoundedTempFile(filePath, maxBytes) {
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  let handle;
+  try {
+    handle = await fs.promises.open(filePath, openFlags);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return null;
+    return await handle.readFile();
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ELOOP')) return null;
+    throw err;
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
+}
+
+async function createPrivateTempDir() {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'airbridge-clip-'));
+  await fs.promises.chmod(dir, 0o700).catch(() => {});
+  return dir;
+}
+
 async function readOsClipboardImage({
   platform = process.platform,
   env = process.env,
   execFile = defaultExecFile,
   maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
 } = {}) {
-  const token = crypto.randomBytes(6).toString('hex');
-  const tmpRaw = path.join(os.tmpdir(), `airbridge-clip-read-${process.pid}-${token}.raw`);
-  const tmpPng = path.join(os.tmpdir(), `airbridge-clip-read-${process.pid}-${token}.png`);
+  if (platform !== 'darwin' && platform !== 'win32') return null;
+  let tmpDir = null;
 
   try {
+    tmpDir = await createPrivateTempDir();
+    const tmpRaw = path.join(tmpDir, 'read.raw');
+    const tmpPng = path.join(tmpDir, 'read.png');
     if (platform === 'darwin') {
       const macEnv = buildMacUtf8Env(env);
       const { stdout } = await execFileAsync(
@@ -216,10 +240,8 @@ async function readOsClipboardImage({
         targetFile = tmpPng;
       }
 
-      const stat = await fs.promises.stat(targetFile);
-      if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return null;
-
-      const buffer = await fs.promises.readFile(targetFile);
+      const buffer = await readBoundedTempFile(targetFile, maxBytes);
+      if (!buffer) return null;
       const format = detectImageFormat(buffer);
       if (!format) return null;
 
@@ -250,11 +272,8 @@ async function readOsClipboardImage({
         }
       );
 
-      if (!fs.existsSync(tmpPng)) return null;
-      const stat = await fs.promises.stat(tmpPng);
-      if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return null;
-
-      const buffer = await fs.promises.readFile(tmpPng);
+      const buffer = await readBoundedTempFile(tmpPng, maxBytes);
+      if (!buffer) return null;
       const format = detectImageFormat(buffer);
       if (!format) return null;
 
@@ -271,8 +290,9 @@ async function readOsClipboardImage({
   } catch (_) {
     return null;
   } finally {
-    await fs.promises.unlink(tmpRaw).catch(() => {});
-    await fs.promises.unlink(tmpPng).catch(() => {});
+    if (tmpDir) {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   return null;
@@ -288,10 +308,12 @@ async function writeOsClipboardImage(
   } = {}
 ) {
   if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath)) return false;
-  const token = crypto.randomBytes(6).toString('hex');
-  const tmpPng = path.join(os.tmpdir(), `airbridge-clip-write-${process.pid}-${token}.png`);
+  if (platform !== 'darwin' && platform !== 'win32') return false;
+  let tmpDir = null;
 
   try {
+    tmpDir = platform === 'darwin' && mimeType !== 'image/png' ? await createPrivateTempDir() : null;
+    const tmpPng = tmpDir ? path.join(tmpDir, 'write.png') : '';
     if (platform === 'darwin') {
       const macEnv = buildMacUtf8Env(env);
       let sourcePath = filePath;
@@ -341,7 +363,9 @@ async function writeOsClipboardImage(
   } catch (_) {
     return false;
   } finally {
-    await fs.promises.unlink(tmpPng).catch(() => {});
+    if (tmpDir) {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   return false;
