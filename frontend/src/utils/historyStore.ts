@@ -10,13 +10,13 @@ const STORE_DEVICES = 'devices';
 const INDEX_TIMESTAMP = 'timestamp';
 const INDEX_CONNECTED_AT = 'connectedAt';
 
-export const LEGACY_CHAT_KEY = 'airbridge_chat_history';
-export const LEGACY_CLIPBOARD_KEY = 'airbridge_clipboard_history';
-export const LEGACY_DEVICES_KEY = 'airbridge_cached_devices';
+const LEGACY_CHAT_KEY = 'airbridge_chat_history';
+const LEGACY_CLIPBOARD_KEY = 'airbridge_clipboard_history';
+const LEGACY_DEVICES_KEY = 'airbridge_cached_devices';
 
 export const CHAT_HISTORY_LIMIT = 500;
 export const CLIPBOARD_HISTORY_LIMIT = 50;
-export const CACHED_DEVICES_LIMIT = 50;
+const CACHED_DEVICES_LIMIT = 50;
 
 export interface HydratedHistory {
   chatMessages: ChatMessage[];

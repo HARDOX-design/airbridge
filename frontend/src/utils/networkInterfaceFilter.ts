@@ -42,9 +42,9 @@ export interface AdapterPreviewResult {
   adapters: Array<NetworkAdapterEntry & { ignored: boolean; isPrimary: boolean }>;
 }
 
-export const MIN_NETWORK_PORT = 1024;
-export const MAX_NETWORK_PORT = 65535;
-export const MAX_INTERFACE_PATTERNS = 64;
+const MIN_NETWORK_PORT = 1024;
+const MAX_NETWORK_PORT = 65535;
+const MAX_INTERFACE_PATTERNS = 64;
 const MAX_PATTERN_LENGTH = 64;
 const ALLOWED_PATTERN_REGEX = /^[a-zA-Z0-9.*:_\-\s]+$/;
 
@@ -99,7 +99,7 @@ export function matchWildcard(text: string, pattern: string): boolean {
   return pi === p.length;
 }
 
-export function matchesAnyInterfacePattern(
+function matchesAnyInterfacePattern(
   entry: Pick<NetworkAdapterEntry, 'interface' | 'address'>,
   patterns: readonly string[]
 ): boolean {

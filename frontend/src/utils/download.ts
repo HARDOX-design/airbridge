@@ -42,11 +42,11 @@ export interface DownloadOptions {
 
 const TERMINAL_DOWNLOAD_HTTP_STATUSES = new Set([401, 403, 404, 410]);
 
-export function isTerminalDownloadHttpStatus(status: number): boolean {
+function isTerminalDownloadHttpStatus(status: number): boolean {
   return TERMINAL_DOWNLOAD_HTTP_STATUSES.has(status);
 }
 
-export class DownloadHttpError extends Error {
+class DownloadHttpError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -882,7 +882,7 @@ function generateStreamId(): string {
  * Streams 4x-6x parallel HTTP Range fetches through the local Service Worker directly
  * into the OS Downloads manager so multi-GB downloads bypass JS Blob RAM caps offline.
  */
-export async function downloadParallelViaServiceWorker(
+async function downloadParallelViaServiceWorker(
   url: string,
   filename: string,
   fileSize: number,

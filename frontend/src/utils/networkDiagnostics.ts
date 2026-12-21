@@ -85,7 +85,7 @@ export interface DiagnosticRunResult {
   durationMs: number;
 }
 
-export const DEFAULT_PROBE_TIMEOUT_MS = 2000;
+const DEFAULT_PROBE_TIMEOUT_MS = 2000;
 
 export function buildFallbackFirewallCommands(
   httpPort = 5050,

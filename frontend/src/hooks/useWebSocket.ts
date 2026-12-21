@@ -1909,8 +1909,6 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     isAndroid,
     isMac,
     isWindows,
-    isIOS,
-    isLinux,
     officePin,
     isOfficeLocked,
     isAuthenticated,

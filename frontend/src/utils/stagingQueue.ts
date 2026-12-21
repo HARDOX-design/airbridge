@@ -120,7 +120,7 @@ export function normalizeStagedPath(relativePath: string | undefined, fallbackNa
   return cleaned || fallbackName || 'file';
 }
 
-export function splitStagedPath(normalizedPath: string): { name: string; folderPath: string } {
+function splitStagedPath(normalizedPath: string): { name: string; folderPath: string } {
   const lastSlash = normalizedPath.lastIndexOf('/');
   if (lastSlash === -1) {
     return { name: normalizedPath, folderPath: '' };
@@ -131,11 +131,11 @@ export function splitStagedPath(normalizedPath: string): { name: string; folderP
   };
 }
 
-export function getStagedDedupeKey(relativePath: string, size: number): string {
+function getStagedDedupeKey(relativePath: string, size: number): string {
   return `${relativePath}::${size}`;
 }
 
-export function detectStagedKind(name: string, mimeType: string): PreviewKind {
+function detectStagedKind(name: string, mimeType: string): PreviewKind {
   const byExt = getPreviewKind(name);
   if (byExt !== 'unknown') return byExt;
   const lowerMime = (mimeType || '').toLowerCase();

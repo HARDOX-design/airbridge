@@ -142,7 +142,7 @@ export function setSessionAuthToken(token: string): void {
   } catch {}
 }
 
-export function getDeviceAuthToken(): string {
+function getDeviceAuthToken(): string {
   if (memDeviceToken) return memDeviceToken;
   try {
     return sessionStorage.getItem('airbridge_device_token') || '';

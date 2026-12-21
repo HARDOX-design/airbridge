@@ -534,7 +534,7 @@ export async function notifyServerAbortChunkedUpload(fileId: string): Promise<vo
 /**
  * Notifies the server to mark an active chunked upload as paused and extend its idle TTL.
  */
-export async function notifyServerPauseChunkedUpload(fileId: string): Promise<void> {
+async function notifyServerPauseChunkedUpload(fileId: string): Promise<void> {
   if (!fileId || typeof fetch !== 'function') return;
   try {
     await fetch(serverUrl(`/api/upload-parallel/${encodeURIComponent(fileId)}/pause`), {
@@ -550,7 +550,7 @@ export async function notifyServerPauseChunkedUpload(fileId: string): Promise<vo
 /**
  * Queries the server for already-persisted chunks of a resumable chunked upload.
  */
-export async function fetchChunkedUploadStatus(
+async function fetchChunkedUploadStatus(
   fileId: string,
   signal?: AbortSignal
 ): Promise<ChunkedUploadStatus | null> {
