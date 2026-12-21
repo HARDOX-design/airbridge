@@ -159,6 +159,22 @@ async function getOsClipboardImageSignature({
   return '';
 }
 
+async function readBoundedTempFile(filePath, maxBytes) {
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  let handle;
+  try {
+    handle = await fs.promises.open(filePath, openFlags);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return null;
+    return await handle.readFile();
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ELOOP')) return null;
+    throw err;
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
+}
+
 async function readOsClipboardImage({
   platform = process.platform,
   env = process.env,
@@ -216,10 +232,8 @@ async function readOsClipboardImage({
         targetFile = tmpPng;
       }
 
-      const stat = await fs.promises.stat(targetFile);
-      if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return null;
-
-      const buffer = await fs.promises.readFile(targetFile);
+      const buffer = await readBoundedTempFile(targetFile, maxBytes);
+      if (!buffer) return null;
       const format = detectImageFormat(buffer);
       if (!format) return null;
 
@@ -250,11 +264,8 @@ async function readOsClipboardImage({
         }
       );
 
-      if (!fs.existsSync(tmpPng)) return null;
-      const stat = await fs.promises.stat(tmpPng);
-      if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return null;
-
-      const buffer = await fs.promises.readFile(tmpPng);
+      const buffer = await readBoundedTempFile(tmpPng, maxBytes);
+      if (!buffer) return null;
       const format = detectImageFormat(buffer);
       if (!format) return null;
 
