@@ -3,6 +3,7 @@ export const AUTO_CLEAR_COMPLETED_DELAY_MS = 3000;
 export interface AutoClearCandidateJob {
   id: string;
   status: string;
+  blobUrl?: string;
 }
 
 export interface AutoClearTimerController {
@@ -10,9 +11,15 @@ export interface AutoClearTimerController {
   clearAll: () => void;
 }
 
+export function isAutoClearEligible(job: AutoClearCandidateJob): boolean {
+  return (job.status === 'completed' || job.status === 'started_native') && !job.blobUrl;
+}
+
 /**
- * Manages per-job auto-clear timers for completed transfers.
- * Only jobs with status === 'completed' are scheduled for automatic dismissal;
+ * Manages per-job auto-clear timers for completed and native transfers.
+ * Only jobs with status === 'completed' or 'started_native' and no active blobUrl
+ * are scheduled for automatic dismissal; unsaved blob-backed downloads remain
+ * available until their blobUrl expires or the user dismisses them, and
  * failed, partial, paused, active, queued, and cancelled jobs are preserved.
  */
 export function createAutoClearTimerController(
@@ -41,10 +48,10 @@ export function createAutoClearTimerController(
       return;
     }
 
-    const completedIds = new Set<string>();
+    const eligibleIds = new Set<string>();
     for (const job of jobs) {
-      if (job.status === 'completed') {
-        completedIds.add(job.id);
+      if (isAutoClearEligible(job)) {
+        eligibleIds.add(job.id);
         if (!timers.has(job.id)) {
           const jobId = job.id;
           const handle = schedule(() => {
@@ -57,7 +64,7 @@ export function createAutoClearTimerController(
     }
 
     for (const [jobId, handle] of timers.entries()) {
-      if (!completedIds.has(jobId)) {
+      if (!eligibleIds.has(jobId)) {
         cancel(handle);
         timers.delete(jobId);
       }
