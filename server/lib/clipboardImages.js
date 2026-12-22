@@ -89,17 +89,66 @@ function sanitizeImageLabel(rawName, ext, timestamp = Date.now()) {
   return `clipboard-${stamp}.${ext}`;
 }
 
+const UNLINK_BATCH_SIZE = 8;
+
 function createClipboardImageStore({
   baseDir,
   maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
   maxImages = MAX_CLIPBOARD_IMAGES,
 }) {
   const imagesDir = path.resolve(baseDir, 'clipboard-images');
+  const maxCacheEntries = Math.max(maxImages * 2, 64);
+  const imageCache = new Map();
+  let ensureDirPromise = null;
 
   function ensureDir() {
-    if (!fs.existsSync(imagesDir)) {
-      fs.mkdirSync(imagesDir, { recursive: true, mode: 0o700 });
+    if (!ensureDirPromise) {
+      ensureDirPromise = fs.promises
+        .mkdir(imagesDir, { recursive: true, mode: 0o700 })
+        .catch((err) => {
+          ensureDirPromise = null;
+          throw err;
+        });
     }
+    return ensureDirPromise;
+  }
+
+  function setCachedImage(id, entry) {
+    if (imageCache.has(id)) {
+      imageCache.delete(id);
+    }
+    imageCache.set(id, entry);
+    while (imageCache.size > maxCacheEntries) {
+      const oldestKey = imageCache.keys().next().value;
+      imageCache.delete(oldestKey);
+    }
+  }
+
+  function invalidateImage(id) {
+    if (typeof id === 'string') {
+      imageCache.delete(id);
+    }
+  }
+
+  async function unlinkInBatches(filePaths, batchSize = UNLINK_BATCH_SIZE) {
+    let removed = 0;
+    for (let i = 0; i < filePaths.length; i += batchSize) {
+      const batch = filePaths.slice(i, i + batchSize);
+      const results = await Promise.all(
+        batch.map(async (targetPath) => {
+          try {
+            await fs.promises.unlink(targetPath);
+            return 1;
+          } catch (_) {
+            return 0;
+          }
+        })
+      );
+      for (const count of results) {
+        removed += count;
+      }
+    }
+    return removed;
   }
 
   function assertContained(targetPath) {
@@ -129,7 +178,7 @@ function createClipboardImageStore({
       throw err;
     }
 
-    ensureDir();
+    await ensureDir();
     const timestamp =
       typeof opts.timestamp === 'number' && Number.isFinite(opts.timestamp)
         ? opts.timestamp
@@ -145,13 +194,35 @@ function createClipboardImageStore({
       path.join(imagesDir, `.${id}.${crypto.randomBytes(4).toString('hex')}.tmp`)
     );
 
-    try {
-      await fs.promises.writeFile(tmpPath, buffer, { mode: 0o600 });
-      await fs.promises.rename(tmpPath, filePath);
-    } catch (err) {
-      await fs.promises.unlink(tmpPath).catch(() => {});
-      throw err;
+    async function writeAtomically() {
+      try {
+        await fs.promises.writeFile(tmpPath, buffer, { mode: 0o600 });
+        await fs.promises.rename(tmpPath, filePath);
+      } catch (err) {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+        throw err;
+      }
     }
+
+    try {
+      await writeAtomically();
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        ensureDirPromise = null;
+        await ensureDir();
+        await writeAtomically();
+      } else {
+        throw err;
+      }
+    }
+
+    setCachedImage(id, {
+      id,
+      ext: format.ext,
+      mimeType: format.mimeType,
+      size: buffer.length,
+      filePath,
+    });
 
     return {
       id,
@@ -167,28 +238,41 @@ function createClipboardImageStore({
     };
   }
 
-  function resolveImageFile(id) {
+  async function resolveImageFile(id) {
     if (!isValidImageId(id)) return null;
-    for (const ext of ALLOWED_EXTS) {
+    const cached = imageCache.get(id);
+    if (cached) {
+      imageCache.delete(id);
+      imageCache.set(id, cached);
+      return { ...cached };
+    }
+
+    const probes = ALLOWED_EXTS.map((ext) => {
       const candidate = assertContained(path.join(imagesDir, `${id}.${ext}`));
-      try {
-        const stat = fs.statSync(candidate);
-        if (stat.isFile()) {
-          return {
-            id,
-            ext,
-            mimeType: extToMimeType(ext),
-            size: stat.size,
-            filePath: candidate,
-          };
-        }
-      } catch (_) {}
+      return fs.promises
+        .stat(candidate)
+        .then((stat) => (stat && stat.isFile() ? { ext, candidate, size: stat.size } : null))
+        .catch(() => null);
+    });
+
+    const results = await Promise.all(probes);
+    for (const match of results) {
+      if (match) {
+        const entry = {
+          id,
+          ext: match.ext,
+          mimeType: extToMimeType(match.ext),
+          size: match.size,
+          filePath: match.candidate,
+        };
+        setCachedImage(id, entry);
+        return { ...entry };
+      }
     }
     return null;
   }
 
   async function pruneToItems(items) {
-    if (!fs.existsSync(imagesDir)) return 0;
     const keepIds = new Set();
     const imageItems = [];
     for (const item of Array.isArray(items) ? items : []) {
@@ -200,37 +284,62 @@ function createClipboardImageStore({
       keepIds.add(id);
     }
 
-    let removed = 0;
-    const entries = await fs.promises.readdir(imagesDir).catch(() => []);
+    for (const cachedId of Array.from(imageCache.keys())) {
+      if (!keepIds.has(cachedId)) {
+        imageCache.delete(cachedId);
+      }
+    }
+
+    let entries;
+    try {
+      entries = await fs.promises.readdir(imagesDir);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        ensureDirPromise = null;
+        return 0;
+      }
+      return 0;
+    }
+
+    const toRemove = [];
     for (const entry of entries) {
       const match = IMAGE_FILENAME_RE.exec(entry);
       if (!match) continue;
       const entryId = match[1];
       if (!keepIds.has(entryId)) {
-        try {
-          await fs.promises.unlink(assertContained(path.join(imagesDir, entry)));
-          removed++;
-        } catch (_) {}
+        imageCache.delete(entryId);
+        toRemove.push(assertContained(path.join(imagesDir, entry)));
       }
     }
-    return removed;
+    return unlinkInBatches(toRemove);
   }
 
   async function clearAll() {
-    if (!fs.existsSync(imagesDir)) return;
-    const entries = await fs.promises.readdir(imagesDir).catch(() => []);
+    imageCache.clear();
+
+    let entries;
+    try {
+      entries = await fs.promises.readdir(imagesDir);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        ensureDirPromise = null;
+      }
+      return;
+    }
+
+    const toRemove = [];
     for (const entry of entries) {
       if (!IMAGE_FILENAME_RE.test(entry) && !entry.startsWith('.clipimg_')) continue;
-      try {
-        await fs.promises.unlink(assertContained(path.join(imagesDir, entry)));
-      } catch (_) {}
+      toRemove.push(assertContained(path.join(imagesDir, entry)));
     }
+    await unlinkInBatches(toRemove);
   }
 
   return {
     imagesDir,
     saveImage,
     resolveImageFile,
+    invalidateImage,
     pruneToItems,
     clearAll,
     isValidImageId,
