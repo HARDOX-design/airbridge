@@ -2,6 +2,8 @@ const DISABLED_KEY = 'airbridge_server_enabled';
 const API_BASE = 'http://localhost:5050';
 const NATIVE_HOST_NAME = 'com.airbridge.host';
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
+const LAST_CONTEXT_MENU_ERROR_KEY = 'airbridge_last_context_menu_error';
+const DEFAULT_ACTION_TITLE = 'AirBridge controls';
 
 function getUtf8ByteLength(text) {
   return new TextEncoder().encode(text).length;
@@ -141,20 +143,85 @@ async function postClipboardWithAutoStart(text, options = {}) {
   }
 }
 
-function initPopup() {
-  const toggleButton = document.getElementById('toggle');
-  const openButton = document.getElementById('open-dashboard');
-  const statusTitle = document.getElementById('status-title');
-  const statusDetail = document.getElementById('status-detail');
-  const statusDot = document.getElementById('status-dot');
-  const switchState = document.getElementById('switch-state');
-  const message = document.getElementById('message');
-  const sendTabButton = document.getElementById('send-tab-btn');
-  const currentTabUrlEl = document.getElementById('current-tab-url');
-  const quickSendInput = document.getElementById('quick-send-input');
-  const sendNoteButton = document.getElementById('send-note-btn');
-  const quickSendStatus = document.getElementById('quick-send-status');
-  const quickSendStatusText = document.getElementById('quick-send-status-text');
+async function openOrFocusDashboard(
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
+  if (!chromeApi || !chromeApi.runtime || !chromeApi.tabs) return null;
+  const dashboardUrl = chromeApi.runtime.getURL('index.html');
+  if (typeof chromeApi.runtime.getContexts === 'function') {
+    try {
+      const contexts = await chromeApi.runtime.getContexts({
+        contextTypes: ['TAB'],
+        documentUrls: [dashboardUrl],
+      });
+      const dashboard = Array.isArray(contexts) ? contexts[0] : null;
+      if (dashboard && typeof dashboard.tabId === 'number') {
+        await chromeApi.tabs.update(dashboard.tabId, { active: true });
+        if (
+          typeof dashboard.windowId === 'number' &&
+          chromeApi.windows &&
+          typeof chromeApi.windows.update === 'function'
+        ) {
+          await chromeApi.windows.update(dashboard.windowId, { focused: true });
+        }
+        return { reused: true, tabId: dashboard.tabId };
+      }
+    } catch {
+      // A tab or window can close between lookup and activation.
+    }
+  }
+  const tab = await chromeApi.tabs.create({ url: dashboardUrl });
+  return { reused: false, tab };
+}
+
+async function clearContextMenuError(
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
+  if (!chromeApi) return;
+  if (
+    chromeApi.storage &&
+    chromeApi.storage.local &&
+    typeof chromeApi.storage.local.remove === 'function'
+  ) {
+    try {
+      await chromeApi.storage.local.remove(LAST_CONTEXT_MENU_ERROR_KEY);
+    } catch {
+      // Best-effort error cleanup.
+    }
+  }
+  if (chromeApi.action && typeof chromeApi.action.setTitle === 'function') {
+    try {
+      await chromeApi.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+    } catch {
+      // Best-effort tooltip reset.
+    }
+  }
+}
+
+function initPopup(options = {}) {
+  const doc =
+    options.doc || (typeof document !== 'undefined' ? document : null);
+  const chromeApi =
+    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  const fetchImpl =
+    options.fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
+  const apiBase = options.apiBase || API_BASE;
+
+  if (!doc) return;
+
+  const toggleButton = doc.getElementById('toggle');
+  const openButton = doc.getElementById('open-dashboard');
+  const statusTitle = doc.getElementById('status-title');
+  const statusDetail = doc.getElementById('status-detail');
+  const statusDot = doc.getElementById('status-dot');
+  const switchState = doc.getElementById('switch-state');
+  const message = doc.getElementById('message');
+  const sendTabButton = doc.getElementById('send-tab-btn');
+  const currentTabUrlEl = doc.getElementById('current-tab-url');
+  const quickSendInput = doc.getElementById('quick-send-input');
+  const sendNoteButton = doc.getElementById('send-note-btn');
+  const quickSendStatus = doc.getElementById('quick-send-status');
+  const quickSendStatusText = doc.getElementById('quick-send-status-text');
 
   if (!toggleButton || !openButton || !statusTitle || !statusDetail) {
     return;
@@ -190,7 +257,10 @@ function initPopup() {
       sendTabButton.disabled = sending || !activeTabUrl;
     }
     if (sendNoteButton) {
-      sendNoteButton.disabled = sending;
+      const hasNoteText = Boolean(
+        quickSendInput && quickSendInput.value.trim().length > 0,
+      );
+      sendNoteButton.disabled = sending || !hasNoteText;
     }
   }
 
@@ -215,12 +285,12 @@ function initPopup() {
   async function sendNativeMessage(action) {
     let response;
     try {
-      response = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
+      response = await chromeApi.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
         action,
       });
     } catch {
       throw new Error(
-        `Host setup required. Run node native-host/install.cjs ${chrome.runtime.id} from the AirBridge folder.`,
+        `Host setup required. Run node native-host/install.cjs ${chromeApi?.runtime?.id || ''} from the AirBridge folder.`,
       );
     }
     if (!response || response.ok !== true) {
@@ -239,7 +309,7 @@ function initPopup() {
 
   async function refreshLiveInfo() {
     try {
-      const info = await fetchServerInfo();
+      const info = await fetchServerInfo({ apiBase, fetchImpl });
       const formatted = formatPeerStatus(info);
       lastConnectedCount = formatted.connectedCount;
       setStatusDetail(formatted.text, formatted.isMono);
@@ -253,10 +323,35 @@ function initPopup() {
     }
   }
 
+  async function loadPersistedContextMenuError() {
+    if (
+      !chromeApi ||
+      !chromeApi.storage ||
+      !chromeApi.storage.local ||
+      typeof chromeApi.storage.local.get !== 'function'
+    ) {
+      return;
+    }
+    try {
+      const stored = await chromeApi.storage.local.get(
+        LAST_CONTEXT_MENU_ERROR_KEY,
+      );
+      const entry = stored ? stored[LAST_CONTEXT_MENU_ERROR_KEY] : null;
+      if (entry && typeof entry.message === 'string' && entry.message.trim()) {
+        if (!sending && quickSendStatus && quickSendStatus.hidden) {
+          setQuickSendFeedback('error', entry.message.trim());
+        }
+        await clearContextMenuError(chromeApi);
+      }
+    } catch {
+      // Best-effort read of persisted context-menu errors.
+    }
+  }
+
   async function loadActiveTab() {
     if (!currentTabUrlEl) return;
     try {
-      const [tab] = await chrome.tabs.query({
+      const [tab] = await chromeApi.tabs.query({
         active: true,
         currentWindow: true,
       });
@@ -322,9 +417,12 @@ function initPopup() {
     sending = true;
     updateQuickSendControls();
     setQuickSendFeedback('pending', 'Sending...');
+    void clearContextMenuError(chromeApi);
 
     try {
       const result = await postClipboardWithAutoStart(text, {
+        apiBase,
+        fetchImpl,
         onStartingServer: () => {
           setQuickSendFeedback('pending', 'Starting AirBridge...');
         },
@@ -375,10 +473,11 @@ function initPopup() {
         setExtensionEnabled(true);
         setRunning(true);
         await refreshLiveInfo();
-        await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+        await openOrFocusDashboard(chromeApi);
       }
     } catch (error) {
       message.textContent = error.message;
+      setRunning(running);
     } finally {
       busy = false;
       toggleButton.disabled = false;
@@ -386,7 +485,7 @@ function initPopup() {
   });
 
   openButton.addEventListener('click', async () => {
-    await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+    await openOrFocusDashboard(chromeApi);
   });
 
   if (sendTabButton) {
@@ -400,6 +499,10 @@ function initPopup() {
   }
 
   if (sendNoteButton && quickSendInput) {
+    quickSendInput.addEventListener('input', () => {
+      updateQuickSendControls();
+    });
+
     sendNoteButton.addEventListener('click', () => {
       void handleQuickSend(quickSendInput.value, { clearInput: true });
     });
@@ -407,11 +510,16 @@ function initPopup() {
     quickSendInput.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         event.preventDefault();
+        if (quickSendInput.value.trim().length === 0) {
+          return;
+        }
         void handleQuickSend(quickSendInput.value, { clearInput: true });
       }
     });
   }
 
+  updateQuickSendControls();
+  void loadPersistedContextMenuError();
   void loadActiveTab();
   void refreshStatus();
 }
@@ -424,6 +532,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     API_BASE,
     MAX_CLIPBOARD_BYTES,
+    LAST_CONTEXT_MENU_ERROR_KEY,
+    DEFAULT_ACTION_TITLE,
     validateClipboardText,
     formatRoomAddress,
     formatPeerStatus,
@@ -433,5 +543,8 @@ if (typeof module !== 'undefined' && module.exports) {
     fetchServerInfo,
     postClipboardPayload,
     postClipboardWithAutoStart,
+    openOrFocusDashboard,
+    clearContextMenuError,
+    initPopup,
   };
 }

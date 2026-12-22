@@ -246,7 +246,7 @@ body {
 
 .send-btn:disabled {
   opacity: 0.55;
-  cursor: wait;
+  cursor: not-allowed;
 }
 
 .quick-send-status {
