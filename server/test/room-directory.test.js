@@ -64,6 +64,45 @@ function connectWs(port, query = '', headers = {}) {
   });
 }
 
+function closeWs(ws) {
+  if (!ws || ws.readyState === WebSocket.CLOSED) return Promise.resolve();
+  return new Promise((resolve) => {
+    ws.once('close', () => resolve());
+    ws.close();
+  });
+}
+
+async function closeConnectionsAndWaitForServer(sockets, timeoutMs = 2000) {
+  const openSockets = sockets.filter((ws) => ws && ws.readyState !== WebSocket.CLOSED);
+  if (openSockets.length === 0) return;
+
+  const originalGetRoomDirectory = stateStore.getRoomDirectory;
+  let serverCloseReads = 0;
+  let resolveServerCloses;
+  const serverClosesDone = new Promise((resolve) => {
+    resolveServerCloses = resolve;
+  });
+  const timer = setTimeout(() => resolveServerCloses(), timeoutMs);
+
+  stateStore.getRoomDirectory = function wrappedGetRoomDirectory(...args) {
+    serverCloseReads += 1;
+    if (serverCloseReads >= openSockets.length) {
+      resolveServerCloses();
+    }
+    return originalGetRoomDirectory.apply(this, args);
+  };
+
+  try {
+    await Promise.all([
+      ...openSockets.map((ws) => closeWs(ws)),
+      serverClosesDone,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    stateStore.getRoomDirectory = originalGetRoomDirectory;
+  }
+}
+
 function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -416,8 +455,7 @@ describe('Room Directory API and WebSocket synchronization', () => {
         false
       );
     } finally {
-      hostConn.ws.close();
-      peerConn.ws.close();
+      await closeConnectionsAndWaitForServer([hostConn.ws, peerConn.ws]);
     }
   });
 
@@ -493,7 +531,7 @@ describe('Room Directory API and WebSocket synchronization', () => {
     } finally {
       stateStore.getRoomDirectory = originalGetRoomDirectory;
       if (peerConn) {
-        peerConn.ws.close();
+        await closeWs(peerConn.ws);
       }
     }
   });
