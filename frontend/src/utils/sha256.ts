@@ -705,6 +705,8 @@ export function createStreamingSha256Session(
   let finalized = false;
   let settled = false;
   let fatalError: Error | null = null;
+  const isSessionAborted = () => aborted || Boolean(signal?.aborted);
+  const getSessionFatalError = () => fatalError;
   let nextSeq = 1;
   let inFlightCount = 0;
   let initResolved = false;
@@ -840,12 +842,13 @@ export function createStreamingSha256Session(
 
       if (!fallbackHasher && !workerPoolVerified && !initResolved) {
         await initPromise;
-        if (aborted || signal?.aborted) {
+        if (isSessionAborted()) {
           session.abort();
           throw createAbortError();
         }
-        if (fatalError) {
-          throw fatalError;
+        const postInitError = getSessionFatalError();
+        if (postInitError) {
+          throw postInitError;
         }
       }
 
@@ -873,7 +876,7 @@ export function createStreamingSha256Session(
       }
 
       if (!activeSlot) {
-        throw fatalError ?? new Error('SHA-256 streaming session is no longer active');
+        throw getSessionFatalError() ?? new Error('SHA-256 streaming session is no longer active');
       }
 
       const transfer = Boolean(updateOptions?.transfer);
