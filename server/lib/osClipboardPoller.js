@@ -2,9 +2,14 @@ const os = require('os');
 
 /**
  * Creates a serialized OS clipboard poller that:
- * - Never overlaps OS clipboard subprocesses (uses a self-scheduling setTimeout loop).
- * - Waits for the startup clipboard seed to settle before scheduling the first poll timer.
- * - Skips spawning OS reads when no clients are connected or allowClipboard is false.
+ * - Uses an optional persistent OS clipboard change-count watcher when provided,
+ *   spawning zero idle subprocesses while the clipboard stays unchanged.
+ * - Starts the watcher lazily when connectedClients.size > 0 and allowClipboard is not false,
+ *   and stops it immediately when no clients remain, allowClipboard becomes false, or stop() runs.
+ * - Restarts crashed watchers with bounded exponential backoff and falls back to serialized
+ *   polling if the persistent helper fails repeatedly.
+ * - Never overlaps OS clipboard subprocesses (uses serialized reads and self-scheduling setTimeout).
+ * - Waits for the startup clipboard seed to settle before activating the watcher or polling timer.
  * - Syncs both UTF-8 text and clipboard images (PNG/JPEG/TIFF->PNG) with echo suppression.
  * - Re-checks allowClipboard and stopped state after async awaits before mutating or broadcasting.
  * - Stops cleanly on shutdown, clearing any pending timer and preventing further scheduling.
@@ -14,6 +19,7 @@ function createOsClipboardPoller({
   readOsClipboardImage = null,
   getOsClipboardImageSignature = null,
   clipboardImageStore = null,
+  clipboardWatcher = null,
   stateStore,
   connectedClients,
   broadcast,
@@ -23,8 +29,13 @@ function createOsClipboardPoller({
   setLastSyncedOsClipImageHash = null,
   getHostName = () => os.hostname().split('.')[0] || 'Host',
   pollIntervalMs = 900,
+  watcherMaxRestarts = 3,
+  watcherRestartBaseDelayMs = 1000,
+  watcherRestartMaxDelayMs = 10000,
+  watcherStableResetMs = 30000,
   setTimeoutFn = setTimeout,
   clearTimeoutFn = clearTimeout,
+  nowFn = Date.now,
   seedOnStart = true,
 }) {
   let internalLastSynced = '';
@@ -40,23 +51,185 @@ function createOsClipboardPoller({
   });
 
   let lastSeenImageSignature = '';
+  let lastSeenSequence = null;
   let timer = null;
+  let restartTimer = null;
   let stopped = false;
   let started = false;
+  let seedSettled = false;
+  let watcherActive = false;
+  let watcherStartedAt = 0;
+  let watcherRestartAttempts = 0;
+  let fallbackToPolling = false;
+  let pollInFlight = false;
+  let pendingWatcherChange = false;
 
   function isClipboardAllowed() {
     const s = stateStore.getState();
     return !(s && s.roomSettings && s.roomSettings.allowClipboard === false);
   }
 
+  function canWatch() {
+    return started && !stopped && seedSettled && connectedClients.size > 0 && isClipboardAllowed();
+  }
+
+  function clearPollTimer() {
+    if (timer !== null) {
+      clearTimeoutFn(timer);
+      timer = null;
+    }
+  }
+
+  function clearRestartTimer() {
+    if (restartTimer !== null) {
+      clearTimeoutFn(restartTimer);
+      restartTimer = null;
+    }
+  }
+
   function scheduleNext() {
     if (stopped) return;
+    if (clipboardWatcher && fallbackToPolling && !canWatch()) return;
+    if (timer !== null) return;
     timer = setTimeoutFn(() => {
       timer = null;
       void pollOnce();
     }, pollIntervalMs);
     if (timer && typeof timer.unref === 'function') {
       timer.unref();
+    }
+  }
+
+  function stopWatcherOnly() {
+    clearRestartTimer();
+    pendingWatcherChange = false;
+    if (clipboardWatcher && watcherActive) {
+      watcherActive = false;
+      try {
+        clipboardWatcher.stop();
+      } catch (_) {}
+    }
+  }
+
+  async function runClipboardCheck() {
+    const syncedText = await pollTextOnce();
+    if (!syncedText && !stopped && isClipboardAllowed() && readOsClipboardImage && clipboardImageStore) {
+      await pollImageOnce();
+    }
+  }
+
+  async function drainWatcherChanges() {
+    if (pollInFlight || stopped) return;
+    pollInFlight = true;
+    try {
+      do {
+        pendingWatcherChange = false;
+        if (stopped || connectedClients.size === 0 || !isClipboardAllowed()) {
+          if (!canWatch()) {
+            stopWatcherOnly();
+          }
+          break;
+        }
+        await runClipboardCheck();
+      } while (pendingWatcherChange && !stopped && connectedClients.size > 0 && isClipboardAllowed());
+    } catch (_) {
+      // Keep the watcher loop resilient if clipboard read or state recording rejects
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  function handleWatcherChange(seq) {
+    if (stopped) return;
+    if (connectedClients.size === 0 || !isClipboardAllowed()) {
+      stopWatcherOnly();
+      return;
+    }
+    const normalized = String(seq ?? '').trim();
+    if (!normalized) return;
+    if (normalized === lastSeenSequence) return;
+    lastSeenSequence = normalized;
+
+    if (pollInFlight) {
+      pendingWatcherChange = true;
+      return;
+    }
+    void drainWatcherChanges();
+  }
+
+  function handleWatcherExit() {
+    watcherActive = false;
+    if (stopped || !canWatch()) {
+      clearRestartTimer();
+      return;
+    }
+
+    if (watcherStartedAt > 0 && nowFn() - watcherStartedAt >= watcherStableResetMs) {
+      watcherRestartAttempts = 0;
+    }
+
+    if (watcherRestartAttempts >= watcherMaxRestarts) {
+      fallbackToPolling = true;
+      clearRestartTimer();
+      scheduleNext();
+      return;
+    }
+
+    const delay = Math.min(
+      watcherRestartMaxDelayMs,
+      watcherRestartBaseDelayMs * Math.pow(2, watcherRestartAttempts)
+    );
+    watcherRestartAttempts++;
+    clearRestartTimer();
+    restartTimer = setTimeoutFn(() => {
+      restartTimer = null;
+      if (!stopped && canWatch() && !fallbackToPolling) {
+        startWatcher();
+      }
+    }, delay);
+    if (restartTimer && typeof restartTimer.unref === 'function') {
+      restartTimer.unref();
+    }
+  }
+
+  function startWatcher() {
+    if (!clipboardWatcher || watcherActive || fallbackToPolling || !canWatch()) return;
+    clearRestartTimer();
+    watcherStartedAt = nowFn();
+    watcherActive = true;
+    let startedOk = false;
+    try {
+      startedOk = clipboardWatcher.start({
+        onChange: handleWatcherChange,
+        onExit: handleWatcherExit,
+        onError: () => {},
+      }) !== false;
+    } catch (_) {
+      startedOk = false;
+    }
+    if (!startedOk && watcherActive) {
+      handleWatcherExit();
+    }
+  }
+
+  function syncWatcherState() {
+    if (stopped) {
+      stopWatcherOnly();
+      clearPollTimer();
+      return;
+    }
+    if (!clipboardWatcher) return;
+    if (!started || !seedSettled) return;
+
+    if (canWatch()) {
+      if (fallbackToPolling) {
+        scheduleNext();
+      } else if (!watcherActive && restartTimer === null) {
+        startWatcher();
+      }
+    } else {
+      stopWatcherOnly();
+      clearPollTimer();
     }
   }
 
@@ -98,7 +271,9 @@ function createOsClipboardPoller({
       }
     }
 
-    const image = await readOsClipboardImage();
+    const image = signature
+      ? await readOsClipboardImage({ signature })
+      : await readOsClipboardImage();
     if (stopped || !isClipboardAllowed()) return false;
     if (signature) {
       lastSeenImageSignature = signature;
@@ -112,7 +287,7 @@ function createOsClipboardPoller({
     if (stopped || !isClipboardAllowed()) return false;
 
     writeLastImageHash(saved.sha256);
-    if (image.signature) {
+    if (!signature && image.signature) {
       lastSeenImageSignature = image.signature;
     }
 
@@ -144,14 +319,11 @@ function createOsClipboardPoller({
       if (connectedClients.size === 0) return;
       if (!isClipboardAllowed()) return;
 
-      const syncedText = await pollTextOnce();
-      if (!syncedText && readOsClipboardImage && clipboardImageStore) {
-        await pollImageOnce();
-      }
+      await runClipboardCheck();
     } catch (_) {
       // Keep the polling loop resilient if clipboard read or state recording rejects
     } finally {
-      if (!stopped) {
+      if (!stopped && (!clipboardWatcher || (fallbackToPolling && canWatch()))) {
         scheduleNext();
       }
     }
@@ -176,7 +348,7 @@ function createOsClipboardPoller({
           const sig = await getOsClipboardImageSignature();
           if (!stopped && isClipboardAllowed() && sig) {
             lastSeenImageSignature = sig;
-            const img = await readOsClipboardImage();
+            const img = await readOsClipboardImage({ signature: sig });
             if (!stopped && isClipboardAllowed() && img && img.sha256) {
               writeLastImageHash(img.sha256);
             }
@@ -186,25 +358,32 @@ function createOsClipboardPoller({
       : Promise.resolve();
 
     return seedPromise.finally(() => {
+      seedSettled = true;
       if (!stopped) {
-        scheduleNext();
+        if (clipboardWatcher) {
+          syncWatcherState();
+        } else {
+          scheduleNext();
+        }
       }
     });
   }
 
   function stop() {
     stopped = true;
-    if (timer !== null) {
-      clearTimeoutFn(timer);
-      timer = null;
-    }
+    stopWatcherOnly();
+    clearPollTimer();
   }
 
   return {
     start,
     stop,
     pollOnce,
+    refresh: syncWatcherState,
+    syncWatcherState,
     isStopped: () => stopped,
+    isWatching: () => watcherActive,
+    isUsingFallbackPolling: () => fallbackToPolling,
   };
 }
 

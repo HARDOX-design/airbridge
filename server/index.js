@@ -38,6 +38,7 @@ const {
   getOsClipboardImageSignature,
   readOsClipboardImage,
   writeOsClipboardImage,
+  createOsClipboardWatcher,
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
@@ -1065,6 +1066,7 @@ function kickDeviceById(deviceId) {
     }
   }
   broadcastDevicesList();
+  osClipboardPoller?.refresh();
 }
 
 // Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
@@ -1292,6 +1294,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   };
 
   connectedClients.set(ws, initialDeviceInfo);
+  osClipboardPoller?.refresh();
 
   function sendClientInit(targetWs, snapshot = null) {
     const s = stateStore.getState();
@@ -1663,6 +1666,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   ws.on('close', () => {
     const info = connectedClients.get(ws);
     connectedClients.delete(ws);
+    osClipboardPoller?.refresh();
     if (ws.deviceIpRegistered && info && info.id) {
       const targetIp = ws.remoteIp || info.ip || ip;
       let stillConnectedFromSameIp = false;
@@ -1707,6 +1711,7 @@ if (process.env.NODE_ENV !== 'test') {
     readOsClipboardImage,
     getOsClipboardImageSignature,
     clipboardImageStore,
+    clipboardWatcher: createOsClipboardWatcher(),
     stateStore,
     connectedClients,
     broadcast,
@@ -1737,6 +1742,7 @@ const heartbeatInterval = setInterval(() => {
     try { clientWs.ping(); } catch (e) {}
   }
   broadcastDevicesList();
+  osClipboardPoller?.refresh();
 }, 20000);
 if (heartbeatInterval.unref) {
   heartbeatInterval.unref();
@@ -1801,6 +1807,9 @@ app.use('/api/office', createOfficeRouter({
   getLiveDeviceById,
   getRoomDirectoryWithStatus,
   broadcastDevicesList,
+  onRoomSettingsUpdated: () => {
+    osClipboardPoller?.refresh();
+  },
 }));
 
 app.use('/api/chat', requireOfficeAuth, createChatRouter({
@@ -2048,6 +2057,9 @@ if (require.main === module) {
   const handleShutdownSignal = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (osClipboardPoller) {
+      osClipboardPoller.stop();
+    }
     const forceExit = setTimeout(() => process.exit(0), 1500);
     forceExit.unref?.();
     Promise.resolve(mdnsResponder.stop())
