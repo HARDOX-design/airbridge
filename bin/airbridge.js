@@ -197,6 +197,8 @@ async function runCli(argv, io = {}) {
         zip: parsed.zip,
         all: parsed.all,
         overwrite: parsed.overwrite,
+        concurrency: parsed.concurrency,
+        archiveStream: parsed.archiveStream,
         pin: parsed.pin,
         stdout,
         fetchImpl: io.fetchImpl || undefined,

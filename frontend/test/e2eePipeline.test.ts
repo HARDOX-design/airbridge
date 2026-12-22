@@ -480,4 +480,315 @@ describe('E2EE zero-copy buffers and pipelined upload slots', () => {
     manager.dismissTransfer(jobId);
     assert.equal(manager.getSnapshot().jobs.length, 0);
   });
+
+  it('throttles and deduplicates progress updates for multi-thousand-chunk determinate streams', async () => {
+    const chunkCount = 2000;
+    const chunkSize = 16;
+    const totalBytes = chunkCount * chunkSize;
+    const expected = new Uint8Array(totalBytes);
+    for (let i = 0; i < totalBytes; i++) {
+      expected[i] = i & 0xff;
+    }
+
+    const originalPerfNow = performance.now.bind(performance);
+    let fakeNow = 1000;
+    performance.now = () => fakeNow;
+
+    try {
+      // 1. Multi-interval stream (2,000 chunks, 1ms per chunk -> 2,000ms total)
+      const timedStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < chunkCount; i++) {
+            controller.enqueue(expected.subarray(i * chunkSize, (i + 1) * chunkSize));
+          }
+          controller.close();
+        },
+      });
+      const baseReader = timedStream.getReader();
+      const timedResponse = {
+        headers: new Headers({ 'content-length': String(totalBytes) }),
+        body: {
+          getReader() {
+            return {
+              async read() {
+                const res = await baseReader.read();
+                if (!res.done) {
+                  fakeNow += 1;
+                }
+                return res;
+              },
+            };
+          },
+        },
+      } as unknown as Response;
+
+      const timedEvents: Array<{ loaded: number; total: number; percent: number | null; at: number }> = [];
+      const mergedTimed = await e2eeMod.readResponseWithProgress(timedResponse, undefined, (p) => {
+        timedEvents.push({ ...p, at: fakeNow });
+      });
+
+      assert.deepEqual(mergedTimed, expected);
+      assert.deepEqual(
+        { loaded: timedEvents[0].loaded, total: timedEvents[0].total, percent: timedEvents[0].percent },
+        { loaded: 0, total: totalBytes, percent: 0 }
+      );
+      const lastTimed = timedEvents[timedEvents.length - 1];
+      assert.deepEqual(
+        { loaded: lastTimed.loaded, total: lastTimed.total, percent: lastTimed.percent },
+        { loaded: totalBytes, total: totalBytes, percent: 100 }
+      );
+      assert.ok(
+        timedEvents.length > 2 && timedEvents.length <= 101,
+        `Expected bounded intermediate callbacks (3..101), got ${timedEvents.length}`
+      );
+      for (let i = 1; i < timedEvents.length; i++) {
+        assert.ok(
+          (timedEvents[i].percent as number) >= (timedEvents[i - 1].percent as number),
+          'Percentages must be monotonic'
+        );
+      }
+      // All intermediate emissions (excluding final completion) must be >= 100ms apart and strictly increase percent
+      for (let i = 1; i < timedEvents.length - 1; i++) {
+        assert.ok(
+          timedEvents[i].at - timedEvents[i - 1].at >= 100,
+          `Intermediate emit ${i} fired too early (${timedEvents[i].at - timedEvents[i - 1].at}ms)`
+        );
+        assert.ok(
+          (timedEvents[i].percent as number) > (timedEvents[i - 1].percent as number),
+          `Intermediate emit ${i} repeated percent ${timedEvents[i].percent}`
+        );
+      }
+
+      // 2. Fast stream finishing in under 100ms still emits initial 0% and final 100%
+      fakeNow = 5000;
+      const fastResponse = new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let i = 0; i < chunkCount; i++) {
+              controller.enqueue(expected.subarray(i * chunkSize, (i + 1) * chunkSize));
+            }
+            controller.close();
+          },
+        }),
+        { headers: { 'content-length': String(totalBytes) } }
+      );
+      const fastEvents: Array<{ loaded: number; total: number; percent: number | null }> = [];
+      const mergedFast = await e2eeMod.readResponseWithProgress(fastResponse, undefined, (p) => {
+        fastEvents.push(p);
+      });
+      assert.deepEqual(mergedFast, expected);
+      assert.equal(fastEvents.length, 2);
+      assert.deepEqual(fastEvents[0], { loaded: 0, total: totalBytes, percent: 0 });
+      assert.deepEqual(fastEvents[1], { loaded: totalBytes, total: totalBytes, percent: 100 });
+
+      // 3. Slow stream where >= 100ms elapses without integer percentage change suppresses duplicates
+      fakeNow = 10000;
+      const slowChunks = [new Uint8Array(1), new Uint8Array(1), new Uint8Array(1), new Uint8Array(2)];
+      let slowIdx = 0;
+      const slowResponse = {
+        headers: new Headers({ 'content-length': '1000' }),
+        body: {
+          getReader() {
+            return {
+              async read() {
+                if (slowIdx >= slowChunks.length) return { done: true, value: undefined };
+                fakeNow += 150;
+                return { done: false, value: slowChunks[slowIdx++] };
+              },
+            };
+          },
+        },
+      } as unknown as Response;
+
+      const slowEvents: Array<{ loaded: number; total: number; percent: number | null }> = [];
+      const mergedSlow = await e2eeMod.readResponseWithProgress(slowResponse, undefined, (p) => {
+        slowEvents.push(p);
+      });
+      assert.equal(mergedSlow.byteLength, 5);
+      // 0% initial, chunks 1..3 (loaded 1,2,3 / 1000 -> rounds to 0%) suppressed, chunk 4 (5/1000 -> 1%) emitted, final 100%
+      assert.deepEqual(slowEvents, [
+        { loaded: 0, total: 1000, percent: 0 },
+        { loaded: 5, total: 1000, percent: 1 },
+        { loaded: 5, total: 1000, percent: 100 },
+      ]);
+    } finally {
+      performance.now = originalPerfNow;
+    }
+  });
+
+  it('throttles indeterminate streams, preserves null percent, and handles empty or oversized streams', async () => {
+    const originalPerfNow = performance.now.bind(performance);
+    let fakeNow = 2000;
+    performance.now = () => fakeNow;
+
+    try {
+      // 1. Indeterminate stream (total === 0): percent stays null during loop, time-throttled >= 100ms
+      const chunkCount = 20;
+      const chunkSize = 32;
+      const expected = new Uint8Array(chunkCount * chunkSize);
+      for (let i = 0; i < expected.length; i++) {
+        expected[i] = (i * 7) & 0xff;
+      }
+
+      let idx = 0;
+      const indeterminateResponse = {
+        headers: new Headers(),
+        body: {
+          getReader() {
+            return {
+              async read() {
+                if (idx >= chunkCount) return { done: true, value: undefined };
+                fakeNow += 25;
+                const chunk = expected.subarray(idx * chunkSize, (idx + 1) * chunkSize);
+                idx++;
+                return { done: false, value: chunk };
+              },
+            };
+          },
+        },
+      } as unknown as Response;
+
+      const indetEvents: Array<{ loaded: number; total: number; percent: number | null; at: number }> = [];
+      const mergedIndet = await e2eeMod.readResponseWithProgress(indeterminateResponse, undefined, (p) => {
+        indetEvents.push({ ...p, at: fakeNow });
+      });
+
+      assert.deepEqual(mergedIndet, expected);
+      assert.equal(indetEvents[0].percent, null);
+      assert.equal(indetEvents[0].loaded, 0);
+      assert.equal(indetEvents[0].total, 0);
+      assert.ok(
+        indetEvents.length > 2 && indetEvents.length < chunkCount,
+        `Expected time-throttled callbacks, got ${indetEvents.length}`
+      );
+      for (let i = 1; i < indetEvents.length - 1; i++) {
+        assert.equal(indetEvents[i].percent, null);
+        assert.equal(indetEvents[i].total, 0);
+        assert.ok(indetEvents[i].at - indetEvents[i - 1].at >= 100);
+        assert.ok(indetEvents[i].loaded > indetEvents[i - 1].loaded);
+      }
+      const finalIndet = indetEvents[indetEvents.length - 1];
+      assert.deepEqual(
+        { loaded: finalIndet.loaded, total: finalIndet.total, percent: finalIndet.percent },
+        { loaded: expected.byteLength, total: expected.byteLength, percent: 100 }
+      );
+
+      // 2. Empty stream (loaded === 0, total === 0) keeps percent: null without division errors
+      const emptyResponse = new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close();
+          },
+        })
+      );
+      const emptyEvents: Array<{ loaded: number; total: number; percent: number | null }> = [];
+      const mergedEmpty = await e2eeMod.readResponseWithProgress(emptyResponse, undefined, (p) => {
+        emptyEvents.push(p);
+      });
+      assert.equal(mergedEmpty.byteLength, 0);
+      assert.deepEqual(emptyEvents, [
+        { loaded: 0, total: 0, percent: null },
+        { loaded: 0, total: 0, percent: null },
+      ]);
+
+      // 3. Oversized stream (loaded > total) clamps percent at 100
+      fakeNow = 8000;
+      const oversizedChunks = [new Uint8Array(60), new Uint8Array(60), new Uint8Array(60)];
+      let overIdx = 0;
+      const oversizedResponse = {
+        headers: new Headers({ 'content-length': '100' }),
+        body: {
+          getReader() {
+            return {
+              async read() {
+                if (overIdx >= oversizedChunks.length) return { done: true, value: undefined };
+                fakeNow += 150;
+                return { done: false, value: oversizedChunks[overIdx++] };
+              },
+            };
+          },
+        },
+      } as unknown as Response;
+
+      const oversizedEvents: Array<{ loaded: number; total: number; percent: number | null }> = [];
+      const mergedOversized = await e2eeMod.readResponseWithProgress(oversizedResponse, undefined, (p) => {
+        oversizedEvents.push(p);
+      });
+      assert.equal(mergedOversized.byteLength, 180);
+      assert.ok(oversizedEvents.every((e) => e.percent !== null && e.percent <= 100));
+      assert.deepEqual(oversizedEvents, [
+        { loaded: 0, total: 100, percent: 0 },
+        { loaded: 60, total: 100, percent: 60 },
+        { loaded: 120, total: 100, percent: 100 },
+        { loaded: 180, total: 100, percent: 100 },
+      ]);
+    } finally {
+      performance.now = originalPerfNow;
+    }
+  });
+
+  it('flushes trailing progress when a stream pauses mid-transfer and cancels pending timers on error', async () => {
+    // 1. Stream delivers 50% immediately and pauses before finishing
+    const streamControl: { finish?: () => void } = {};
+    const half = new Uint8Array(32).fill(1);
+    const secondHalf = new Uint8Array(32).fill(2);
+    const pausedResponse = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(half);
+          streamControl.finish = () => {
+            controller.enqueue(secondHalf);
+            controller.close();
+          };
+        },
+      }),
+      { headers: { 'content-length': '64' } }
+    );
+
+    const pausedEvents: Array<{ loaded: number; total: number; percent: number | null }> = [];
+    const readPromise = e2eeMod.readResponseWithProgress(pausedResponse, undefined, (p) => {
+      pausedEvents.push(p);
+    });
+
+    await waitFor(() => pausedEvents.some((e) => e.percent === 50), 1000);
+    assert.deepEqual(pausedEvents, [
+      { loaded: 0, total: 64, percent: 0 },
+      { loaded: 32, total: 64, percent: 50 },
+    ]);
+
+    streamControl.finish?.();
+    const mergedPaused = await readPromise;
+    assert.equal(mergedPaused.byteLength, 64);
+    assert.deepEqual(pausedEvents[pausedEvents.length - 1], { loaded: 64, total: 64, percent: 100 });
+
+    // 2. Stream errors while a trailing timer is pending -> timer must be cleared
+    let chunkDelivered = false;
+    const errorResponse = {
+      headers: new Headers({ 'content-length': '64' }),
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (!chunkDelivered) {
+                chunkDelivered = true;
+                return { done: false, value: half };
+              }
+              throw new Error('Simulated stream abort');
+            },
+          };
+        },
+      },
+    } as unknown as Response;
+
+    const errorEvents: Array<{ loaded: number; total: number; percent: number | null }> = [];
+    await assert.rejects(
+      () =>
+        e2eeMod.readResponseWithProgress(errorResponse, undefined, (p) => {
+          errorEvents.push(p);
+        }),
+      /Simulated stream abort/
+    );
+    await delay(150);
+    assert.deepEqual(errorEvents, [{ loaded: 0, total: 64, percent: 0 }]);
+  });
 });

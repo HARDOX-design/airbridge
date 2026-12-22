@@ -49,6 +49,7 @@ const {
   getOsClipboardImageSignature,
   readOsClipboardImage,
   writeOsClipboardImage,
+  createOsClipboardWatcher,
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
@@ -94,7 +95,7 @@ const {
   createSocketRateLimiter,
 } = require('./security');
 
-const { createInfoRouter } = require('./routes/info');
+const { createInfoRouter, createServerInfoBuilder } = require('./routes/info');
 const { createNetworkSettingsRouter } = require('./routes/networkSettings');
 const { createOfficeRouter } = require('./routes/office');
 const {
@@ -209,6 +210,7 @@ function getNetworkIps() {
 // Cached host battery provider with single-flight coalescing and subprocess timeouts
 const hostBatteryProvider = createHostBatteryProvider();
 const getHostBattery = () => hostBatteryProvider.getHostBattery();
+const getCachedHostBattery = () => hostBatteryProvider.getCachedHostBattery();
 
 function sanitizeBattery(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -1036,12 +1038,15 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
 
 broadcastFilesUploaded.flushBatches = flushUploadBatches;
 
-function getUniqueDevices() {
+function getUniqueDevices(directoryEntries = null) {
   const deviceMap = new Map();
   const state = stateStore.getState();
   const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const directoryList = Array.isArray(directoryEntries)
+    ? directoryEntries
+    : stateStore.getRoomDirectory();
   const directoryById = new Map();
-  for (const entry of stateStore.getRoomDirectory()) {
+  for (const entry of directoryList) {
     directoryById.set(entry.deviceId, entry);
   }
 
@@ -1072,8 +1077,32 @@ function getUniqueDevices() {
   return Array.from(deviceMap.values()).slice(0, 50);
 }
 
-function getRoomDirectoryWithStatus() {
-  const onlineDevices = getUniqueDevices();
+function getLiveDeviceById(deviceId) {
+  if (!deviceId || typeof deviceId !== 'string') return null;
+  const state = stateStore.getState();
+  const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  let matched = null;
+  for (const [ws, info] of connectedClients.entries()) {
+    if (ws.readyState !== WebSocket.OPEN || !info) continue;
+    if (isSecEnabled && !ws.isAuthenticated && !ws.isHost) continue;
+    if (info.id !== deviceId) continue;
+    if (!matched || (!matched.battery && info.battery)) {
+      matched = info;
+    }
+  }
+  return matched;
+}
+
+function getRoomDirectoryWithStatus(
+  precomputedOnlineDevices = null,
+  precomputedDirectoryEntries = null,
+) {
+  const directoryEntries = Array.isArray(precomputedDirectoryEntries)
+    ? precomputedDirectoryEntries
+    : stateStore.getRoomDirectory();
+  const onlineDevices = Array.isArray(precomputedOnlineDevices)
+    ? precomputedOnlineDevices
+    : getUniqueDevices(directoryEntries);
   const onlineById = new Map();
   for (const dev of onlineDevices) {
     if (dev && dev.id) {
@@ -1084,7 +1113,7 @@ function getRoomDirectoryWithStatus() {
   const merged = [];
   const seenIds = new Set();
 
-  for (const entry of stateStore.getRoomDirectory()) {
+  for (const entry of directoryEntries) {
     if (!entry || !entry.deviceId || seenIds.has(entry.deviceId)) continue;
     seenIds.add(entry.deviceId);
     const live = onlineById.get(entry.deviceId) || null;
@@ -1135,14 +1164,26 @@ function getRoomDirectoryWithStatus() {
   return merged;
 }
 
-function broadcastDevicesList() {
-  const devices = getUniqueDevices();
-  const roomDirectory = getRoomDirectoryWithStatus();
+function buildRoomDeviceSnapshot() {
+  const directoryEntries = stateStore.getRoomDirectory();
+  const devices = getUniqueDevices(directoryEntries);
+  const roomDirectory = getRoomDirectoryWithStatus(devices, directoryEntries);
+  return { devices, roomDirectory };
+}
+
+function broadcastDevicesList(snapshot = null) {
+  const resolved =
+    snapshot &&
+    Array.isArray(snapshot.devices) &&
+    Array.isArray(snapshot.roomDirectory)
+      ? snapshot
+      : buildRoomDeviceSnapshot();
   broadcast({
     type: 'devices_update',
-    devices,
-    roomDirectory,
+    devices: resolved.devices,
+    roomDirectory: resolved.roomDirectory,
   });
+  return resolved;
 }
 
 function isRoomFullForDevice(deviceId, isHost) {
@@ -1188,6 +1229,7 @@ function kickDeviceById(deviceId) {
     }
   }
   broadcastDevicesList();
+  osClipboardPoller?.refresh();
 }
 
 // Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
@@ -1292,6 +1334,7 @@ function handleUpgradeRequest(req, socket, head) {
     ...authInfo,
     hasPinAuth,
     issuedDeviceId: req._issuedDeviceId || null,
+    issuedDeviceToken: req._issuedDeviceToken || null,
   };
 
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -1330,7 +1373,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     isDeviceBoundToOtherIp,
     verifiedDeviceId,
     issuedDeviceId,
+    issuedDeviceToken,
   } = authInfo;
+  const mintedDeviceToken = issuedDeviceToken || req._issuedDeviceToken || null;
   const hasPinAuth =
     typeof authInfo.hasPinAuth === 'boolean'
       ? authInfo.hasPinAuth
@@ -1452,51 +1497,100 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   };
 
   connectedClients.set(ws, initialDeviceInfo);
+  osClipboardPoller?.refresh();
 
-  function sendClientInit(targetWs) {
+  function sendClientInit(targetWs, snapshot = null) {
     const s = stateStore.getState();
+    const resolved =
+      snapshot &&
+      Array.isArray(snapshot.devices) &&
+      Array.isArray(snapshot.roomDirectory)
+        ? snapshot
+        : buildRoomDeviceSnapshot();
+    const isAuthed = Boolean(ws.isHost || ws.isAuthenticated);
+    const cachedDiskSpace =
+      isAuthed &&
+      filesRouter &&
+      typeof filesRouter.getCachedDiskSpaceInfo === 'function'
+        ? filesRouter.getCachedDiskSpaceInfo()
+        : null;
+    const fullInfo = buildServerInfo({
+      req,
+      state: s,
+      isHost: ws.isHost,
+      isAuthed,
+      assignedDeviceId: clientId,
+      deviceTokenToReturn: mintedDeviceToken,
+      isPendingApproval: false,
+      diskSpace: cachedDiskSpace,
+      connectedCount: resolved.devices.length,
+    });
+    const {
+      hostToken: resolvedHostToken,
+      deviceToken: resolvedDeviceToken,
+      deviceId: _omittedDeviceId,
+      ...serverInfoPayload
+    } = fullInfo;
+
     targetWs.send(
       JSON.stringify({
         type: 'init',
         clientId,
         deviceInfo: initialDeviceInfo,
-        devices: getUniqueDevices(),
-        roomDirectory: getRoomDirectoryWithStatus(),
+        devices: resolved.devices,
+        roomDirectory: resolved.roomDirectory,
         chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(
           -200,
         ),
         clipboardHistory: s.clipboardHistory.slice(-50),
-        serverInfo: {
-          downloadsDir: getSanitizedDownloadsDir(),
-          hostname: getSanitizedHostname(),
-          platform: process.platform,
-          isWindows,
-          isMac,
-          isLinux,
-        },
+        serverInfo: serverInfoPayload,
         isHost: ws.isHost,
-        hostToken: ws.isHost ? BOOT_HOST_SECRET : undefined,
-        roomSettings: s.roomSettings || {
-          roomName: 'AirBridge Room',
-          maxParticipants: 0,
-          allowUploads: true,
-          allowChat: true,
-          allowClipboard: true,
-        },
-        officeSecurity: {
-          enabled: Boolean(s.officeSecurity?.enabled),
-          pin:
-            ws.isHost || ws.isAuthenticated ? s.officeSecurity?.pin : undefined,
-        },
+        hostToken: resolvedHostToken,
+        ...(resolvedDeviceToken ? { deviceToken: resolvedDeviceToken } : {}),
+        roomSettings: fullInfo.roomSettings,
+        officeSecurity: fullInfo.officeSecurity,
+        ...(fullInfo.approvedDevices !== undefined
+          ? { approvedDevices: fullInfo.approvedDevices }
+          : {}),
+        ...(fullInfo.pendingApprovalRequests !== undefined
+          ? { pendingApprovalRequests: fullInfo.pendingApprovalRequests }
+          : {}),
       }),
     );
+
+    if (
+      !cachedDiskSpace &&
+      isAuthed &&
+      filesRouter &&
+      typeof filesRouter.getDiskSpaceInfo === 'function'
+    ) {
+      Promise.resolve(filesRouter.getDiskSpaceInfo())
+        .then((diskSpace) => {
+          if (
+            targetWs.readyState === WebSocket.OPEN &&
+            diskSpace &&
+            Number.isFinite(diskSpace.freeDiskBytes) &&
+            Number.isFinite(diskSpace.availableUploadBytes)
+          ) {
+            targetWs.send(
+              JSON.stringify({
+                type: 'disk_space_updated',
+                freeDiskBytes: diskSpace.freeDiskBytes,
+                availableUploadBytes: diskSpace.availableUploadBytes,
+              }),
+            );
+          }
+        })
+        .catch(() => {});
+    }
   }
 
-  ws.sendClientInit = () => sendClientInit(ws);
+  ws.sendClientInit = (snapshot = null) => sendClientInit(ws, snapshot);
 
   if (isAuthenticated) {
-    sendClientInit(ws);
-    broadcastDevicesList();
+    const snapshot = buildRoomDeviceSnapshot();
+    sendClientInit(ws, snapshot);
+    broadcastDevicesList(snapshot);
   } else {
     ws.send(
       JSON.stringify({
@@ -1621,8 +1715,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             ws.deviceIpRegistered = true;
           }
           ws.isAuthenticated = true;
-          sendClientInit(ws);
-          broadcastDevicesList();
+          const snapshot = buildRoomDeviceSnapshot();
+          sendClientInit(ws, snapshot);
+          broadcastDevicesList(snapshot);
         } else {
           if (!ws.isHost) recordFailedPinAttempt(ip, 'office');
           ws.send(
@@ -1652,8 +1747,14 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           if (requestedId && requestedId !== persistentId) break;
 
           let clientBattery = sanitizeBattery(payload.battery);
+          let shouldFetchHostBatteryAsync = false;
           if (!clientBattery && ws.isHost) {
-            clientBattery = sanitizeBattery(await getHostBattery());
+            const cachedBattery = getCachedHostBattery();
+            if (cachedBattery !== undefined) {
+              clientBattery = sanitizeBattery(cachedBattery);
+            } else {
+              shouldFetchHostBatteryAsync = true;
+            }
           }
           const safeName =
             typeof payload.name === 'string'
@@ -1682,6 +1783,58 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           connectedClients.set(ws, updatedDevice);
 
           await stateStore.recordDeviceUpdate(updatedDevice);
+          broadcastDevicesList();
+
+          if (shouldFetchHostBatteryAsync) {
+            Promise.resolve(getHostBattery())
+              .then((rawBattery) => {
+                const resolvedBattery = sanitizeBattery(rawBattery);
+                if (!resolvedBattery || ws.readyState !== WebSocket.OPEN)
+                  return;
+                const latest = connectedClients.get(ws);
+                if (!latest) return;
+                if (
+                  latest.battery &&
+                  latest.battery.level === resolvedBattery.level &&
+                  latest.battery.charging === resolvedBattery.charging
+                ) {
+                  return;
+                }
+                connectedClients.set(ws, {
+                  ...latest,
+                  battery: resolvedBattery,
+                  lastSeen: Date.now(),
+                });
+                broadcastDevicesList();
+              })
+              .catch(() => {});
+          }
+          break;
+        }
+
+        case 'battery_update': {
+          const current = connectedClients.get(ws);
+          if (!current) break;
+          const payload =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : msg;
+          const clientBattery = sanitizeBattery(payload.battery);
+          if (!clientBattery) break;
+          if (
+            current.battery &&
+            current.battery.level === clientBattery.level &&
+            current.battery.charging === clientBattery.charging
+          ) {
+            break;
+          }
+          connectedClients.set(ws, {
+            ...current,
+            battery: clientBattery,
+            lastSeen: Date.now(),
+          });
           broadcastDevicesList();
           break;
         }
@@ -1974,6 +2127,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   ws.on('close', () => {
     const info = connectedClients.get(ws);
     connectedClients.delete(ws);
+    osClipboardPoller?.refresh();
     if (ws.deviceIpRegistered && info && info.id) {
       const targetIp = ws.remoteIp || info.ip || ip;
       let stillConnectedFromSameIp = false;
@@ -2027,6 +2181,7 @@ if (process.env.NODE_ENV !== 'test') {
     readOsClipboardImage,
     getOsClipboardImageSignature,
     clipboardImageStore,
+    clipboardWatcher: createOsClipboardWatcher(),
     stateStore,
     connectedClients,
     broadcast,
@@ -2061,6 +2216,7 @@ const heartbeatInterval = setInterval(() => {
     } catch {}
   }
   broadcastDevicesList();
+  osClipboardPoller?.refresh();
 }, 20000);
 if (heartbeatInterval.unref) {
   heartbeatInterval.unref();
@@ -2089,22 +2245,28 @@ const mdnsResponder = createMdnsResponder({
   getDisplayName: () => getSanitizedHostname(),
 });
 
+const sharedInfoOptions = {
+  getNetworkIps,
+  PORT,
+  getHttpPort: () => activeHttpPort,
+  getHttpsPort: () => activeHttpsPort,
+  getCertInfo: getLocalCertInfo,
+  getMdnsInfo: () => mdnsResponder.getStatus(),
+  getSanitizedHostname,
+  isWindows,
+  isMac,
+  isLinux,
+  getSanitizedDownloadsDir,
+  getUniqueDevices,
+};
+
+const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
+
 // Wire modular routes
 app.use(
   '/api',
   createInfoRouter({
-    getNetworkIps,
-    PORT,
-    getHttpPort: () => activeHttpPort,
-    getHttpsPort: () => activeHttpsPort,
-    getCertInfo: getLocalCertInfo,
-    getMdnsInfo: () => mdnsResponder.getStatus(),
-    getSanitizedHostname,
-    isWindows,
-    isMac,
-    isLinux,
-    getSanitizedDownloadsDir,
-    getUniqueDevices,
+    ...sharedInfoOptions,
     getWsClientCount: () => wss.clients.size,
     maxWsClients: MAX_WS_CLIENTS,
     stateStore,
@@ -2133,8 +2295,12 @@ app.use(
     kickDeviceById,
     getCertInfo: getLocalCertInfo,
     getUniqueDevices,
+    getLiveDeviceById,
     getRoomDirectoryWithStatus,
     broadcastDevicesList,
+    onRoomSettingsUpdated: () => {
+      osClipboardPoller?.refresh();
+    },
   }),
 );
 
@@ -2298,7 +2464,14 @@ function gracefulShutdown(exitCode = 1) {
       });
     } catch {}
     Promise.resolve()
-      .then(() => stateStore.flush())
+      .then(() =>
+        Promise.all([
+          stateStore.flush(),
+          typeof filesRouter?.flushDigestCache === 'function'
+            ? filesRouter.flushDigestCache()
+            : Promise.resolve(),
+        ]),
+      )
       .catch((err) => {
         console.error(
           '[AirBridge Server] Error flushing state store during shutdown:',
@@ -2448,6 +2621,9 @@ if (require.main === module) {
   const handleShutdownSignal = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (osClipboardPoller) {
+      osClipboardPoller.stop();
+    }
     const forceExit = setTimeout(() => process.exit(0), 1500);
     forceExit.unref?.();
     Promise.resolve(mdnsResponder.stop())

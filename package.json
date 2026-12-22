@@ -26,6 +26,7 @@
     "format": "prettier --write \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"extension/**/*.{js,cjs,mjs}\" \"native-host/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",
     "hooks:install": "git config core.hooksPath .githooks",
     "package:extension": "node scripts/package-extension.mjs",
+    "test:cli": "cd bin && node --test",
     "start": "node server/index.js",
     "dev": "node server/index.js"
   },

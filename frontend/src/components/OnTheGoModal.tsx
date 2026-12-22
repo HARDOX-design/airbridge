@@ -1,5 +1,5 @@
 import React, { useState, useId } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { 
   X, 
   Smartphone, 
@@ -127,7 +127,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             {/* Sub Tab Views */}
             <AnimatePresence mode="wait">
               {activeSubTab === 'install' && (
-                <motion.div
+                <m.div
                   {...getSubTabPanelProps('install')}
                   key="install-view"
                   initial={{ opacity: 0 }}
@@ -199,11 +199,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       <p>2. Drag it into your <strong>/Applications</strong> folder or Dock for 1-click launch anytime.</p>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
 
               {activeSubTab === 'hotspot' && (
-                <motion.div
+                <m.div
                   {...getSubTabPanelProps('hotspot')}
                   key="hotspot-view"
                   initial={{ opacity: 0 }}
@@ -230,11 +230,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       </div>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
 
               {activeSubTab === 'usb' && (
-                <motion.div
+                <m.div
                   {...getSubTabPanelProps('usb')}
                   key="usb-view"
                   initial={{ opacity: 0 }}
@@ -259,7 +259,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       <p>3. macOS instantly establishes a direct hardware network link at up to 10 Gbps speeds!</p>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 

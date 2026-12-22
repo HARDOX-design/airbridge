@@ -181,6 +181,18 @@ function createHostBatteryProvider(options = {}) {
     return lookupPromise.then(cloneBattery);
   }
 
+  function getCachedHostBattery() {
+    if (!isMac && !isWindows) {
+      return null;
+    }
+
+    if (hasCache && nowFn() < cacheExpiresAt) {
+      return cloneBattery(cachedValue);
+    }
+
+    return undefined;
+  }
+
   function clearCache() {
     cacheGeneration += 1;
     hasCache = false;
@@ -190,6 +202,7 @@ function createHostBatteryProvider(options = {}) {
 
   return {
     getHostBattery,
+    getCachedHostBattery,
     getMacBattery,
     getWindowsBattery,
     clearCache,

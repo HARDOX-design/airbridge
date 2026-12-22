@@ -32,6 +32,7 @@ const HARNESS_HTML = `<!doctype html>
 const HARNESS_ENTRY = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
@@ -251,7 +252,9 @@ function ContrastHarness() {
 }
 
 document.documentElement.classList.toggle('dark', localStorage.getItem('airbridge_theme') === 'dark');
-createRoot(document.getElementById('root')).render(React.createElement(ContrastHarness));
+createRoot(document.getElementById('root')).render(
+  React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(ContrastHarness))
+);
 `;
 
 function resolveChromiumExecutable() {

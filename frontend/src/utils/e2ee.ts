@@ -4,6 +4,7 @@ const IV_BYTES = 12;
 const HEADER_BYTES = ABENC_MAGIC.length + SALT_BYTES + IV_BYTES; // 34 bytes
 const GCM_TAG_BYTES = 16;
 const PBKDF2_ITERATIONS = 310000;
+const PROGRESS_THROTTLE_MS = 100;
 
 export interface DownloadProgress {
   loaded: number;
@@ -115,24 +116,64 @@ export async function readResponseWithProgress(
   const chunks: Uint8Array[] = [];
   let loaded = 0;
 
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const initialPercent = total > 0 ? 0 : null;
+  let lastEmitAt = nowMs();
+  let lastEmittedPercent: number | null = initialPercent;
+  let pendingTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+
+  const clearPendingTimer = () => {
+    if (pendingTimer !== null) {
+      globalThis.clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+  };
+
+  const emitProgressIfChanged = (now: number) => {
+    if (!onProgress) return;
+    const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
+    if (percent === null || lastEmittedPercent === null || percent !== lastEmittedPercent) {
+      lastEmitAt = now;
+      lastEmittedPercent = percent;
+      onProgress({
+        loaded,
+        total,
+        percent,
+      });
+    }
+  };
+
   onProgress?.({
     loaded: 0,
     total,
-    percent: total > 0 ? 0 : null,
+    percent: initialPercent,
   });
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value && value.byteLength > 0) {
-      chunks.push(value);
-      loaded += value.byteLength;
-      onProgress?.({
-        loaded,
-        total,
-        percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null,
-      });
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        if (onProgress) {
+          const now = nowMs();
+          const elapsed = now - lastEmitAt;
+          if (elapsed >= PROGRESS_THROTTLE_MS) {
+            clearPendingTimer();
+            emitProgressIfChanged(now);
+          } else if (pendingTimer === null) {
+            const delayMs = Math.min(PROGRESS_THROTTLE_MS, Math.max(0, PROGRESS_THROTTLE_MS - elapsed));
+            pendingTimer = globalThis.setTimeout(() => {
+              pendingTimer = null;
+              emitProgressIfChanged(nowMs());
+            }, delayMs);
+          }
+        }
+      }
     }
+  } finally {
+    clearPendingTimer();
   }
 
   const merged = new Uint8Array(loaded);

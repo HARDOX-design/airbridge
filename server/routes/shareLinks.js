@@ -35,6 +35,8 @@ const {
   issueSharePinAccessToken,
   verifySharePinAccessToken,
   verifyShareApprovalToken,
+  normalizeShareUploadManifest,
+  claimShareUploadApproval,
   createShareAccessRequest,
   getShareAccessRequestStatus,
   decideShareAccessRequest,
@@ -1165,6 +1167,18 @@ function createShareLinksPublicRouter({
           return cb(err);
         }
 
+        if (ctx.approvalClaim) {
+          const matched = ctx.approvalClaim.matchFilePath(rawStr);
+          if (!matched.ok) {
+            const err = new Error(
+              matched.error || 'Uploaded file is not in the approved manifest',
+            );
+            err.status = 403;
+            err.manifestMismatch = true;
+            return cb(err);
+          }
+        }
+
         const target = resolveUploadTarget(ctx.dropDir, rawStr);
         if (hasHiddenPathSegment(target.cleanRel)) {
           const err = new Error(
@@ -1233,9 +1247,12 @@ function createShareLinksPublicRouter({
         const base = path.basename(finalName, ext);
         finalName = `${base}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}${ext}`;
       }
-      ctx.link.uploadedNames.add(
-        `${path.relative(ctx.dropDir, meta.targetDir).replace(/\\/g, '/')}/${finalName}`.toLowerCase(),
-      );
+      const addedKey =
+        `${path.relative(ctx.dropDir, meta.targetDir).replace(/\\/g, '/')}/${finalName}`.toLowerCase();
+      ctx.link.uploadedNames.add(addedKey);
+      if (Array.isArray(ctx.addedUploadedNames)) {
+        ctx.addedUploadedNames.push(addedKey);
+      }
       return cb(null, finalName);
     },
   });
@@ -1695,6 +1712,7 @@ function createShareLinksPublicRouter({
       }
       let itemIndex = null;
       let summary = '';
+      let uploadManifest = null;
 
       if (action === 'download') {
         if (
@@ -1720,17 +1738,16 @@ function createShareLinksPublicRouter({
           summary = `${single.item.name} (${formatBytesCompact(single.item.size)})`;
         }
       } else {
-        const fileNames = Array.isArray(body.fileNames)
-          ? body.fileNames
-              .filter((n) => typeof n === 'string' && n.trim())
-              .slice(0, 50)
-          : [];
-        const fileCount =
-          fileNames.length ||
-          (Number.isInteger(body.fileCount) && body.fileCount > 0
-            ? body.fileCount
-            : 1);
-        const totalSize = Number(body.totalSize) || 0;
+        const manifestResult = normalizeShareUploadManifest({
+          fileNames: body.fileNames,
+          fileCount: body.fileCount,
+          totalSize: body.totalSize,
+        });
+        if (!manifestResult.ok) {
+          return res.status(400).json({ error: manifestResult.error });
+        }
+        uploadManifest = manifestResult.manifest;
+        const { files: fileNames, fileCount, totalSize } = uploadManifest;
         if (fileCount === 1 && fileNames.length === 1) {
           summary =
             totalSize > 0
@@ -1755,6 +1772,7 @@ function createShareLinksPublicRouter({
         action,
         itemIndex,
         summary,
+        uploadManifest,
         forceRequireApproval:
           link.mode === 'receive' && roomControls.requireReceiveReview,
       });
@@ -2029,6 +2047,37 @@ function createShareLinksPublicRouter({
   router.get('/:token/download', handleScopedDownload);
   router.head('/:token/download', handleScopedDownload);
 
+  async function cleanupShareUploadFiles(files, ROOT, ctx) {
+    if (Array.isArray(files) && files.length > 0) {
+      await Promise.all(
+        files.map(async (f) => {
+          if (!f || !f.path) return;
+          const resolvedPath = path.resolve(f.path);
+          const rel = path.relative(ROOT, resolvedPath);
+          if (
+            rel &&
+            !rel.startsWith('..') &&
+            !path.isAbsolute(rel) &&
+            resolvedPath.startsWith(ROOT + path.sep)
+          ) {
+            await fs.promises.unlink(resolvedPath).catch(() => {});
+          }
+        }),
+      );
+    }
+    if (
+      ctx &&
+      ctx.link &&
+      ctx.link.uploadedNames instanceof Set &&
+      Array.isArray(ctx.addedUploadedNames)
+    ) {
+      for (const addedKey of ctx.addedUploadedNames) {
+        ctx.link.uploadedNames.delete(addedKey);
+      }
+      ctx.addedUploadedNames.length = 0;
+    }
+  }
+
   // Public scoped Receive-via-Link upload endpoint (strictly isolated drop folder, never mints office_user session)
   router.post(
     '/:token/upload',
@@ -2056,33 +2105,53 @@ function createShareLinksPublicRouter({
       }
 
       const requireApproval = !link.autoAccept || requireReceiveReview;
+      let approvalClaim = null;
       if (requireApproval) {
         const approvalToken = extractShareApproval(req);
-        if (
-          !verifyShareApprovalToken(
-            approvalToken,
-            link.id,
-            clientIp,
-            'upload',
-            null,
-            {
-              requireHostApproval: requireReceiveReview,
-            },
-          )
-        ) {
+        const claimResult = claimShareUploadApproval(
+          link,
+          approvalToken,
+          clientIp,
+          {
+            requireHostApproval: requireReceiveReview,
+          },
+        );
+        if (!claimResult.ok) {
           return res.status(403).json({
-            error: 'Host approval required before uploading',
+            error:
+              claimResult.error || 'Host approval required before uploading',
             requireApproval: true,
           });
         }
+        approvalClaim = claimResult;
+        res.once('close', () => {
+          if (!res.writableEnded) {
+            approvalClaim.release();
+          }
+        });
       }
 
       const contentLength =
         parseInt(req.headers['content-length'] || '0', 10) || 0;
+      if (approvalClaim) {
+        const maxMultipartOverhead =
+          64 * 1024 + approvalClaim.manifest.fileCount * 4096;
+        if (
+          contentLength >
+          approvalClaim.manifest.totalSize + maxMultipartOverhead
+        ) {
+          approvalClaim.consume();
+          return res.status(403).json({
+            error: 'Uploaded payload exceeds the approved manifest size',
+          });
+        }
+      }
+
       if (
         typeof hasSufficientDiskSpace === 'function' &&
         !(await hasSufficientDiskSpace(contentLength))
       ) {
+        if (approvalClaim) approvalClaim.release();
         return res
           .status(507)
           .json({ error: 'Insufficient disk space on host storage' });
@@ -2095,21 +2164,55 @@ function createShareLinksPublicRouter({
         !dropDir.startsWith(ROOT + path.sep) ||
         !(await isSafeVaultPathAsync(ROOT, dropDir, { verifiedDirs }))
       ) {
+        if (approvalClaim) approvalClaim.release();
         return res
           .status(403)
           .json({ error: 'Forbidden: invalid drop folder' });
       }
 
-      shareUploadContextMap.set(req, {
+      const uploadCtx = {
         link,
         ROOT,
         dropDir,
         fileCounter: 0,
         verifiedDirs,
-      });
+        approvalClaim,
+        addedUploadedNames: [],
+      };
+      shareUploadContextMap.set(req, uploadCtx);
 
-      return shareDropUpload.array('files')(req, res, (err) => {
+      const activeUpload = approvalClaim
+        ? multer({
+            storage: shareDropStorage,
+            limits: {
+              fieldSize: 10 * 1024 * 1024,
+              files: approvalClaim.manifest.fileCount,
+              fileSize: approvalClaim.manifest.totalSize,
+            },
+          })
+        : shareDropUpload;
+
+      return activeUpload.array('files')(req, res, async (err) => {
         if (err) {
+          await cleanupShareUploadFiles(req.files, ROOT, uploadCtx);
+          if (approvalClaim) {
+            if (
+              err.manifestMismatch ||
+              err.status === 403 ||
+              err.code === 'LIMIT_FILE_COUNT' ||
+              err.code === 'LIMIT_FILE_SIZE'
+            ) {
+              approvalClaim.consume();
+              const message =
+                err.code === 'LIMIT_FILE_COUNT' ||
+                err.code === 'LIMIT_FILE_SIZE'
+                  ? 'Uploaded files exceed the approved manifest limits'
+                  : err.message ||
+                    'Uploaded files do not match the approved manifest';
+              return res.status(403).json({ error: message });
+            }
+            approvalClaim.release();
+          }
           const status =
             err.status || (err.code === 'LIMIT_FILE_COUNT' ? 400 : 400);
           return res
@@ -2127,34 +2230,29 @@ function createShareLinksPublicRouter({
           .json({ error: 'Upload session context unavailable' });
       }
 
-      const { link, ROOT } = ctx;
+      const { link, ROOT, approvalClaim } = ctx;
+      const cleanupUploadedFiles = () =>
+        cleanupShareUploadFiles(req.files, ROOT, ctx);
+
+      if (approvalClaim) {
+        const batchCheck = approvalClaim.verifyUploadedBatch(req.files);
+        if (!batchCheck.ok) {
+          await cleanupUploadedFiles();
+          approvalClaim.consume();
+          return res.status(403).json({ error: batchCheck.error });
+        }
+      }
+
       if (!Array.isArray(req.files) || req.files.length === 0) {
         return res.status(400).json({ error: 'No files uploaded' });
       }
-
-      const cleanupUploadedFiles = async () => {
-        await Promise.all(
-          req.files.map(async (f) => {
-            if (!f || !f.path) return;
-            const resolvedPath = path.resolve(f.path);
-            const rel = path.relative(ROOT, resolvedPath);
-            if (
-              rel &&
-              !rel.startsWith('..') &&
-              !path.isAbsolute(rel) &&
-              resolvedPath.startsWith(ROOT + path.sep)
-            ) {
-              await fs.promises.unlink(resolvedPath).catch(() => {});
-            }
-          }),
-        );
-      };
 
       if (
         typeof hasSufficientDiskSpace === 'function' &&
         !(await hasSufficientDiskSpace())
       ) {
         await cleanupUploadedFiles();
+        if (approvalClaim) approvalClaim.release();
         return res
           .status(507)
           .json({ error: 'Insufficient disk space on host storage' });
@@ -2162,6 +2260,7 @@ function createShareLinksPublicRouter({
 
       if (!consumeShareUpload(link)) {
         await cleanupUploadedFiles();
+        if (approvalClaim) approvalClaim.consume();
         return res.status(410).json({
           error: 'This single-use receive link has already been used',
           status: 'exhausted',
@@ -2202,6 +2301,7 @@ function createShareLinksPublicRouter({
       for (const outcome of outcomes) {
         if (!outcome.ok) {
           await cleanupUploadedFiles();
+          if (approvalClaim) approvalClaim.consume();
           return res.status(403).json({ error: outcome.error });
         }
         const { file, relFromUploads } = outcome;
@@ -2216,6 +2316,10 @@ function createShareLinksPublicRouter({
           uploadedAt: Date.now(),
           targeted: false,
         });
+      }
+
+      if (approvalClaim) {
+        approvalClaim.consume();
       }
 
       if (typeof invalidateCache === 'function') {

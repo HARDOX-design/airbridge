@@ -24,6 +24,7 @@ const HARNESS_HTML = `<!doctype html>
 const HARNESS_ENTRY = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshooterModal.tsx';
 import { FilePreviewModal } from '/src/components/FilePreviewModal.tsx';
@@ -176,7 +177,9 @@ function ScrollableHarness() {
   );
 }
 
-createRoot(document.getElementById('root')).render(React.createElement(ScrollableHarness));
+createRoot(document.getElementById('root')).render(
+  React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(ScrollableHarness))
+);
 `;
 
 function resolveChromiumExecutable() {

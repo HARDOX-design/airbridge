@@ -1,5 +1,5 @@
 import React, { useId } from 'react';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { Volume2, CheckCircle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { useTranslation } from '../i18n';
@@ -34,13 +34,13 @@ export const RingingModal: React.FC<RingingModalProps> = ({
       panelExit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
     >
       {/* Pulsing Alert Icon */}
-      <motion.div
+      <m.div
         animate={{ scale: [1, 1.08, 1] }}
         transition={{ repeat: Infinity, duration: 1.2, ease: 'easeInOut' }}
         className="w-20 h-20 mx-auto rounded-3xl bg-red-500/15 text-ab-danger flex items-center justify-center mb-4 shadow-sm"
       >
         <Volume2 className="w-10 h-10" />
-      </motion.div>
+      </m.div>
 
       <h3 id={titleId} className="font-display text-2xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
         {t('ringing.title')}

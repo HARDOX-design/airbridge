@@ -1,6 +1,8 @@
 const crypto = require('crypto');
+const path = require('path');
 const { verifyPinTimingSafe } = require('./session');
 const { getNormalizedRemoteAddress } = require('./networkOrigin');
+const { hasHiddenPathSegment } = require('./vaultPaths');
 
 // Dedicated per-boot secret strictly isolated from SESSION_SECRET so share
 // tokens and PIN access grants can never be verified as office_user sessions.
@@ -20,6 +22,7 @@ const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
 const PENDING_REQUEST_TTL_MS = 2 * 60 * 1000;
 const MAX_PENDING_REQUESTS_PER_LINK = 50;
+const MAX_SHARE_UPLOAD_FILES = 200;
 const MAX_ACTIVE_LINKS = 2000;
 const MAX_ACTIVE_LINKS_PER_CLIENT = 50;
 const MAX_SSE_PER_TOKEN = 20;
@@ -58,6 +61,128 @@ function emitShareLinksChanged(event) {
   }
 }
 
+function stripLeadingAndTrailingSlashes(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end && str.charCodeAt(start) === 47) start++;
+  while (end > start && str.charCodeAt(end - 1) === 47) end--;
+  return str.slice(start, end);
+}
+
+function normalizeManifestRelativePath(rawPath) {
+  if (typeof rawPath !== 'string') return '';
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return '';
+  const posixRaw = trimmed.replace(/\\/g, '/');
+  if (posixRaw.startsWith('/') || /^[a-zA-Z]:/.test(posixRaw)) return '';
+  const normalized = path.posix.normalize(posixRaw);
+  if (
+    !normalized ||
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('../') ||
+    normalized.includes('/../')
+  ) {
+    return '';
+  }
+  const stripped = stripLeadingAndTrailingSlashes(normalized);
+  if (!stripped || hasHiddenPathSegment(stripped)) return '';
+  return stripped;
+}
+
+function computeUploadManifestDigest(files, fileCount, totalSize) {
+  const canonical = JSON.stringify({
+    files: [...files].sort(),
+    fileCount,
+    totalSize,
+  });
+  return crypto.createHash('sha256').update(canonical).digest('base64url');
+}
+
+function normalizeShareUploadManifest({
+  fileNames,
+  fileCount,
+  totalSize,
+} = {}) {
+  if (!Array.isArray(fileNames) || fileNames.length === 0) {
+    return {
+      ok: false,
+      error: 'Upload approval request must include at least one file',
+    };
+  }
+  if (fileNames.length > MAX_SHARE_UPLOAD_FILES) {
+    return {
+      ok: false,
+      error: `Upload approval request cannot exceed ${MAX_SHARE_UPLOAD_FILES} files`,
+    };
+  }
+
+  const normalizedFiles = [];
+  for (const rawName of fileNames) {
+    const cleanRel = normalizeManifestRelativePath(rawName);
+    if (!cleanRel) {
+      return {
+        ok: false,
+        error:
+          'Upload approval request contains an invalid or hidden file path',
+      };
+    }
+    normalizedFiles.push(cleanRel);
+  }
+
+  if (fileCount !== undefined && fileCount !== null && fileCount !== '') {
+    const parsedCount = Number(fileCount);
+    if (
+      !Number.isInteger(parsedCount) ||
+      parsedCount !== normalizedFiles.length
+    ) {
+      return {
+        ok: false,
+        error: 'Upload approval request fileCount does not match fileNames',
+      };
+    }
+  }
+
+  if (
+    typeof totalSize !== 'number' ||
+    !Number.isSafeInteger(totalSize) ||
+    totalSize < 0
+  ) {
+    return {
+      ok: false,
+      error:
+        'Upload approval request must include a valid non-negative totalSize',
+    };
+  }
+
+  const normalizedCount = normalizedFiles.length;
+  const digest = computeUploadManifestDigest(
+    normalizedFiles,
+    normalizedCount,
+    totalSize,
+  );
+  return {
+    ok: true,
+    manifest: {
+      files: normalizedFiles,
+      fileCount: normalizedCount,
+      totalSize,
+      digest,
+    },
+  };
+}
+
+function isApprovedGrantStillActive(reqRec, now) {
+  if (!reqRec || reqRec.status !== 'approved' || reqRec.consumedAt)
+    return false;
+  if (reqRec.inUse) return true;
+  const grantExpiresAt =
+    typeof reqRec.grantExpiresAt === 'number'
+      ? reqRec.grantExpiresAt
+      : (reqRec.decidedAt || reqRec.createdAt) + SHARE_APPROVAL_GRANT_TTL_MS;
+  return grantExpiresAt > now;
+}
+
 function prunePendingRequestsForLink(link, now = Date.now()) {
   if (!link || !(link.pendingRequests instanceof Map)) return;
   for (const [reqId, reqRec] of link.pendingRequests.entries()) {
@@ -65,9 +190,15 @@ function prunePendingRequestsForLink(link, now = Date.now()) {
       reqRec.status = 'expired';
       reqRec.decidedAt = now;
     }
-    const staleAfter =
-      (reqRec.decidedAt || reqRec.expiresAt || reqRec.createdAt) +
-      PENDING_REQUEST_TTL_MS;
+    if (isApprovedGrantStillActive(reqRec, now)) {
+      continue;
+    }
+    const baseTime =
+      reqRec.consumedAt ||
+      reqRec.decidedAt ||
+      reqRec.expiresAt ||
+      reqRec.createdAt;
+    const staleAfter = baseTime + PENDING_REQUEST_TTL_MS;
     if (reqRec.status !== 'pending' && staleAfter <= now) {
       link.pendingRequests.delete(reqId);
     }
@@ -686,6 +817,10 @@ function updateShareLink(
           reqRec.status = 'approved';
           reqRec.decidedAt = now;
           reqRec.approvedByHost = Boolean(isHost);
+          reqRec.grantExpiresAt = Math.min(
+            link.expiresAt,
+            now + SHARE_APPROVAL_GRANT_TTL_MS,
+          );
           reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
         }
       }
@@ -955,6 +1090,10 @@ function consumeShareUpload(link) {
  */
 function issueShareApprovalToken(link, request) {
   const now = Date.now();
+  const exp =
+    typeof request.grantExpiresAt === 'number'
+      ? request.grantExpiresAt
+      : Math.min(link.expiresAt, now + SHARE_APPROVAL_GRANT_TTL_MS);
   const payload = {
     sub: 'share_approval_grant',
     linkId: link.id,
@@ -963,8 +1102,10 @@ function issueShareApprovalToken(link, request) {
     action: request.action === 'upload' ? 'upload' : 'download',
     itemIndex: Number.isInteger(request.itemIndex) ? request.itemIndex : null,
     hostApproved: Boolean(request && request.approvedByHost),
+    manifestDigest:
+      request && request.uploadManifest ? request.uploadManifest.digest : null,
     iat: now,
-    exp: Math.min(link.expiresAt, now + SHARE_APPROVAL_GRANT_TTL_MS),
+    exp,
   };
   const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto
@@ -974,7 +1115,7 @@ function issueShareApprovalToken(link, request) {
   return `${raw}.${sig}`;
 }
 
-function verifyShareApprovalToken(
+function parseAndVerifyShareApprovalToken(
   approvalToken,
   expectedLinkId,
   clientIp,
@@ -983,12 +1124,12 @@ function verifyShareApprovalToken(
   { requireHostApproval = false } = {},
 ) {
   if (typeof approvalToken !== 'string' || !approvalToken || !expectedLinkId)
-    return false;
+    return null;
   try {
     const parts = approvalToken.split('.');
-    if (parts.length !== 2) return false;
+    if (parts.length !== 2) return null;
     const [raw, sig] = parts;
-    if (!raw || !sig) return false;
+    if (!raw || !sig) return null;
 
     const expectedSig = crypto
       .createHmac('sha256', SHARE_LINK_SECRET)
@@ -1000,34 +1141,195 @@ function verifyShareApprovalToken(
       sigBuf.length !== expectedBuf.length ||
       !crypto.timingSafeEqual(sigBuf, expectedBuf)
     ) {
-      return false;
+      return null;
     }
 
     const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
-    if (!payload || payload.sub !== 'share_approval_grant') return false;
-    if (payload.linkId !== expectedLinkId) return false;
+    if (!payload || payload.sub !== 'share_approval_grant') return null;
+    if (payload.linkId !== expectedLinkId) return null;
     if (typeof payload.exp !== 'number' || Date.now() > payload.exp)
-      return false;
+      return null;
     if (
       payload.ip &&
       clientIp &&
       normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)
     ) {
-      return false;
+      return null;
     }
-    if (expectedAction && payload.action !== expectedAction) return false;
-    if (requireHostApproval && !payload.hostApproved) return false;
+    if (expectedAction && payload.action !== expectedAction) return null;
+    if (requireHostApproval && !payload.hostApproved) return null;
     const normExpectedIdx = Number.isInteger(expectedItemIndex)
       ? expectedItemIndex
       : null;
     const normPayloadIdx = Number.isInteger(payload.itemIndex)
       ? payload.itemIndex
       : null;
-    if (normPayloadIdx !== normExpectedIdx) return false;
-    return true;
+    if (normPayloadIdx !== normExpectedIdx) return null;
+    return payload;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function verifyShareApprovalToken(
+  approvalToken,
+  expectedLinkId,
+  clientIp,
+  expectedAction,
+  expectedItemIndex = null,
+  { requireHostApproval = false } = {},
+) {
+  return Boolean(
+    parseAndVerifyShareApprovalToken(
+      approvalToken,
+      expectedLinkId,
+      clientIp,
+      expectedAction,
+      expectedItemIndex,
+      { requireHostApproval },
+    ),
+  );
+}
+
+/**
+ * Verifies an upload approval token against the live access request record,
+ * enforces manifest binding and single-use consumption, and synchronously marks
+ * the request in-use before any filesystem writes occur.
+ */
+function claimShareUploadApproval(
+  link,
+  approvalToken,
+  clientIp,
+  { requireHostApproval = false } = {},
+) {
+  if (!link || !(link.pendingRequests instanceof Map)) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+
+  const payload = parseAndVerifyShareApprovalToken(
+    approvalToken,
+    link.id,
+    clientIp,
+    'upload',
+    null,
+    { requireHostApproval },
+  );
+  if (!payload || typeof payload.requestId !== 'string' || !payload.requestId) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (typeof payload.manifestDigest !== 'string' || !payload.manifestDigest) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+
+  const now = Date.now();
+  prunePendingRequestsForLink(link, now);
+
+  const reqRec = link.pendingRequests.get(payload.requestId);
+  if (!reqRec) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (reqRec.status !== 'approved' || reqRec.action !== 'upload') {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (requireHostApproval && !reqRec.approvedByHost) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (
+    !reqRec.uploadManifest ||
+    reqRec.uploadManifest.digest !== payload.manifestDigest
+  ) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (
+    typeof reqRec.grantExpiresAt === 'number' &&
+    now > reqRec.grantExpiresAt
+  ) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (reqRec.consumedAt || reqRec.inUse) {
+    return { ok: false, error: 'Upload approval token has already been used' };
+  }
+
+  // Synchronously claim the request before any async disk or multer operations
+  reqRec.inUse = true;
+
+  const manifest = reqRec.uploadManifest;
+  const remainingCounts = new Map();
+  for (const relPath of manifest.files) {
+    remainingCounts.set(relPath, (remainingCounts.get(relPath) || 0) + 1);
+  }
+  let matchedCount = 0;
+
+  return {
+    ok: true,
+    requestId: reqRec.id,
+    manifest,
+    matchFilePath(rawRelPath) {
+      const normalized = normalizeManifestRelativePath(rawRelPath);
+      if (!normalized) {
+        return {
+          ok: false,
+          error: 'Uploaded file path does not match the approved manifest',
+        };
+      }
+      const remaining = remainingCounts.get(normalized) || 0;
+      if (remaining <= 0) {
+        return {
+          ok: false,
+          error: 'Uploaded file is not in the approved manifest',
+        };
+      }
+      remainingCounts.set(normalized, remaining - 1);
+      matchedCount += 1;
+      return { ok: true, normalizedPath: normalized };
+    },
+    verifyUploadedBatch(files) {
+      if (
+        !Array.isArray(files) ||
+        files.length !== manifest.fileCount ||
+        matchedCount !== manifest.fileCount
+      ) {
+        return {
+          ok: false,
+          error: 'Uploaded file count does not match the approved manifest',
+        };
+      }
+      for (const count of remainingCounts.values()) {
+        if (count !== 0) {
+          return {
+            ok: false,
+            error: 'Uploaded files do not match the approved manifest',
+          };
+        }
+      }
+      let actualTotalSize = 0;
+      for (const f of files) {
+        const size = Number(f && f.size);
+        if (!Number.isFinite(size) || size < 0) {
+          return { ok: false, error: 'Uploaded file size is invalid' };
+        }
+        actualTotalSize += size;
+      }
+      if (actualTotalSize !== manifest.totalSize) {
+        return {
+          ok: false,
+          error: 'Uploaded total size does not match the approved manifest',
+        };
+      }
+      return { ok: true };
+    },
+    consume() {
+      if (!reqRec.consumedAt) {
+        reqRec.consumedAt = Date.now();
+      }
+      reqRec.inUse = false;
+    },
+    release() {
+      if (!reqRec.consumedAt) {
+        reqRec.inUse = false;
+      }
+    },
+  };
 }
 
 function serializeAccessRequestForOwner(reqRec) {
@@ -1043,6 +1345,25 @@ function serializeAccessRequestForOwner(reqRec) {
   };
 }
 
+function evictOldestInactiveRequest(link, now) {
+  let fallbackKey = null;
+  for (const [key, existing] of link.pendingRequests.entries()) {
+    if (!fallbackKey) fallbackKey = key;
+    if (
+      existing.status !== 'pending' &&
+      !isApprovedGrantStillActive(existing, now)
+    ) {
+      link.pendingRequests.delete(key);
+      return true;
+    }
+  }
+  if (fallbackKey) {
+    link.pendingRequests.delete(fallbackKey);
+    return true;
+  }
+  return false;
+}
+
 function createShareAccessRequest(
   link,
   {
@@ -1051,6 +1372,7 @@ function createShareAccessRequest(
     action = 'download',
     itemIndex = null,
     summary = '',
+    uploadManifest = null,
     forceRequireApproval = false,
   } = {},
 ) {
@@ -1059,6 +1381,26 @@ function createShareAccessRequest(
 
   const normalizedAction = action === 'upload' ? 'upload' : 'download';
   const normalizedItemIndex = Number.isInteger(itemIndex) ? itemIndex : null;
+
+  let validatedManifest = null;
+  if (normalizedAction === 'upload') {
+    const manifestCheck =
+      uploadManifest && typeof uploadManifest === 'object'
+        ? normalizeShareUploadManifest({
+            fileNames: uploadManifest.files || uploadManifest.fileNames,
+            fileCount: uploadManifest.fileCount,
+            totalSize: uploadManifest.totalSize,
+          })
+        : {
+            ok: false,
+            error: 'Upload approval request must include a valid file manifest',
+          };
+    if (!manifestCheck.ok) {
+      return { ok: false, status: 400, error: manifestCheck.error };
+    }
+    validatedManifest = manifestCheck.manifest;
+  }
+
   const effectiveAutoAccept = Boolean(link.autoAccept) && !forceRequireApproval;
   const reqId = crypto.randomBytes(8).toString('base64url');
   const reqRecord = {
@@ -1074,16 +1416,28 @@ function createShareAccessRequest(
     summary: String(summary || '')
       .trim()
       .slice(0, 140),
+    uploadManifest: validatedManifest,
     status: effectiveAutoAccept ? 'approved' : 'pending',
     createdAt: now,
     expiresAt: now + PENDING_REQUEST_TTL_MS,
     decidedAt: effectiveAutoAccept ? now : null,
+    grantExpiresAt: effectiveAutoAccept
+      ? Math.min(link.expiresAt, now + SHARE_APPROVAL_GRANT_TTL_MS)
+      : null,
+    consumedAt: null,
+    inUse: false,
     approvedByHost: false,
     approvalToken: null,
   };
 
   if (effectiveAutoAccept) {
     reqRecord.approvalToken = issueShareApprovalToken(link, reqRecord);
+    if (normalizedAction === 'upload') {
+      while (link.pendingRequests.size >= MAX_PENDING_REQUESTS_PER_LINK) {
+        if (!evictOldestInactiveRequest(link, now)) break;
+      }
+      link.pendingRequests.set(reqId, reqRecord);
+    }
     return {
       ok: true,
       request: {
@@ -1110,9 +1464,7 @@ function createShareAccessRequest(
   }
 
   while (link.pendingRequests.size >= MAX_PENDING_REQUESTS_PER_LINK) {
-    const oldestKey = link.pendingRequests.keys().next().value;
-    if (!oldestKey) break;
-    link.pendingRequests.delete(oldestKey);
+    if (!evictOldestInactiveRequest(link, now)) break;
   }
 
   link.pendingRequests.set(reqId, reqRecord);
@@ -1208,6 +1560,10 @@ function decideShareAccessRequest(
     reqRec.status = 'approved';
     reqRec.decidedAt = now;
     reqRec.approvedByHost = Boolean(isHost);
+    reqRec.grantExpiresAt = Math.min(
+      link.expiresAt,
+      now + SHARE_APPROVAL_GRANT_TTL_MS,
+    );
     reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
   } else if (
     normalizedDecision === 'decline' ||
@@ -1216,6 +1572,7 @@ function decideShareAccessRequest(
     reqRec.status = 'declined';
     reqRec.decidedAt = now;
     reqRec.approvedByHost = false;
+    reqRec.grantExpiresAt = null;
     reqRec.approvalToken = null;
   } else {
     return {
@@ -1442,6 +1799,8 @@ module.exports = {
   issueSharePinAccessToken,
   verifySharePinAccessToken,
   verifyShareApprovalToken,
+  normalizeShareUploadManifest,
+  claimShareUploadApproval,
   createShareAccessRequest,
   getShareAccessRequestStatus,
   decideShareAccessRequest,

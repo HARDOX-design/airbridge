@@ -61,10 +61,12 @@ npm run check
 npm run lint
 npm test
 npm audit --audit-level=high
+cd ..
+npm run test:cli
 ```
 
 - `npm run check`: Runs `node --check` across all JS source and test files in `server/`.
-- `npm run lint`: Runs root `oxlint --deny-warnings` against `server/` using `../.oxlintrc.json` (requires root `node_modules`).
+- `npm run test:cli`: Runs the CLI receive test suite under `bin/test/` from the repository root (`cd bin && node --test`); requires installed `server/` dependencies (`cd server && npm ci --ignore-scripts`).
 
 ### Extension & Native Host
 

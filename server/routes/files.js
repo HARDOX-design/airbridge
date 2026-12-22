@@ -9,6 +9,7 @@ const multer = require('multer');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
+const { FileDigestCache } = require('../lib/digestCache');
 const {
   normalizeCollisionPolicy,
   placeParallelFileWithPolicy,
@@ -134,6 +135,7 @@ function createFilesRouter(options) {
     isMac,
     isWindows,
     stateStore,
+    digestCache: injectedDigestCache,
   } = options;
 
   const uploadPreflightManager =
@@ -457,6 +459,24 @@ function createFilesRouter(options) {
     })();
     inflightDiskSpacePromise = promise;
     return promise;
+  }
+
+  function getCachedDiskSpaceInfo() {
+    const now = Date.now();
+    if (
+      cachedFreeDiskBytes === null ||
+      now - cachedFreeDiskAt >= DISK_SPACE_CACHE_TTL_MS
+    ) {
+      return null;
+    }
+    return {
+      freeDiskBytes: cachedFreeDiskBytes,
+      minFreeDiskBytes: MIN_FREE_DISK_BYTES,
+      availableUploadBytes: Math.max(
+        0,
+        cachedFreeDiskBytes - MIN_FREE_DISK_BYTES,
+      ),
+    };
   }
 
   async function getDiskSpaceInfo() {
@@ -1207,6 +1227,7 @@ function createFilesRouter(options) {
         expectedSha256s = parsedSha256s;
       }
 
+      const verifiedSha256ByPath = new Map();
       if (expectedSha256s) {
         let checksumFailed = false;
         const fallbackChecks = [];
@@ -1239,6 +1260,10 @@ function createFilesRouter(options) {
               checksumFailed = true;
               break;
             }
+            verifiedSha256ByPath.set(
+              resolvedFilePath,
+              file.sha256.toLowerCase(),
+            );
           } else {
             fallbackChecks.push({
               resolvedFilePath,
@@ -1261,6 +1286,11 @@ function createFilesRouter(options) {
               const actualSha256 = await computeFileSha256(resolvedFilePath);
               if (actualSha256.toLowerCase() !== expected) {
                 checksumFailed = true;
+              } else {
+                verifiedSha256ByPath.set(
+                  resolvedFilePath,
+                  actualSha256.toLowerCase(),
+                );
               }
             },
           );
@@ -1344,6 +1374,24 @@ function createFilesRouter(options) {
           const topFolder = isInsideFolder
             ? relFromUploads.split('/')[0]
             : null;
+
+          const uploadedDigest =
+            verifiedSha256ByPath.get(resolvedFilePath) ||
+            (typeof file.sha256 === 'string' &&
+            /^[a-f0-9]{64}$/i.test(file.sha256)
+              ? file.sha256.toLowerCase()
+              : null);
+          if (
+            uploadedDigest &&
+            fileUploadsRoot === path.resolve(resolveUploadsDir())
+          ) {
+            const uploadedStat = await fs.promises
+              .stat(resolvedFilePath)
+              .catch(() => null);
+            if (uploadedStat && uploadedStat.isFile()) {
+              seedFileSha256Cache(relFromUploads, uploadedStat, uploadedDigest);
+            }
+          }
 
           return {
             skipped: false,
@@ -2823,6 +2871,7 @@ function createFilesRouter(options) {
             }
           }
 
+          let verifiedSha256 = null;
           if (transfer.expectedSha256) {
             const actualSha256 = await computeFileSha256(partPath);
             if (
@@ -2835,6 +2884,7 @@ function createFilesRouter(options) {
                 error: 'Checksum mismatch: file corrupted in transit',
               });
             }
+            verifiedSha256 = actualSha256.toLowerCase();
           }
 
           const placement = await placeParallelFileWithPolicy({
@@ -2912,6 +2962,13 @@ function createFilesRouter(options) {
             ? relFromUploads.split('/')[0]
             : null;
           const storedName = path.basename(finalDest);
+
+          if (
+            verifiedSha256 &&
+            path.resolve(resolveUploadsDir()) === uploadsRoot
+          ) {
+            seedFileSha256Cache(relFromUploads, stats, verifiedSha256);
+          }
 
           if (transfer.targetedMeta && stateStore.setTargetedFile) {
             stateStore.setTargetedFile(relFromUploads, transfer.targetedMeta);
@@ -3624,20 +3681,164 @@ function createFilesRouter(options) {
     };
   }
 
+  const digestCache =
+    injectedDigestCache ||
+    new FileDigestCache({
+      dataDir:
+        stateStore && typeof stateStore.appDataDir === 'string'
+          ? stateStore.appDataDir
+          : null,
+      caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+    });
+  if (stateStore && typeof stateStore.registerFlushHook === 'function') {
+    stateStore.registerFlushHook(() => digestCache.flush());
+  }
   const fileSha256Cache = new Map();
   const inflightFileSha256 = new Map();
 
-  function getCachedFileSha256(filePath, stat) {
-    const cacheKey = `${filePath}\0${stat.size}\0${stat.mtimeMs}`;
-    if (fileSha256Cache.has(cacheKey)) {
-      const cached = fileSha256Cache.get(cacheKey);
-      // Refresh LRU insertion order
-      fileSha256Cache.delete(cacheKey);
-      fileSha256Cache.set(cacheKey, cached);
+  // Hydrate hot in-memory SHA-256 cache from the persisted digest index on startup
+  {
+    const persistedEntries = digestCache.entries();
+    const startIdx = Math.max(
+      0,
+      persistedEntries.length - FILE_SHA256_CACHE_MAX,
+    );
+    for (let i = startIdx; i < persistedEntries.length; i++) {
+      const [relKey, entry] = persistedEntries[i];
+      fileSha256Cache.set(relKey, entry);
+    }
+  }
+
+  function putInMemoryFileSha256(relKey, entry) {
+    if (fileSha256Cache.has(relKey)) {
+      fileSha256Cache.delete(relKey);
+    } else {
+      while (fileSha256Cache.size >= FILE_SHA256_CACHE_MAX) {
+        const oldestKey = fileSha256Cache.keys().next().value;
+        if (oldestKey === undefined) break;
+        fileSha256Cache.delete(oldestKey);
+      }
+    }
+    fileSha256Cache.set(relKey, entry);
+  }
+
+  function lookupCachedFileSha256(relFromUploads, stat) {
+    if (
+      !stat ||
+      typeof stat.size !== 'number' ||
+      typeof stat.mtimeMs !== 'number'
+    ) {
+      return null;
+    }
+    const relKey = digestCache.normalizeKey(relFromUploads);
+    if (!relKey) return null;
+
+    const memEntry = fileSha256Cache.get(relKey);
+    if (memEntry) {
+      if (memEntry.size === stat.size && memEntry.mtimeMs === stat.mtimeMs) {
+        // Refresh LRU insertion order
+        fileSha256Cache.delete(relKey);
+        fileSha256Cache.set(relKey, memEntry);
+        return memEntry.sha256;
+      }
+      // File size or mtimeMs changed: invalidate both in-memory and persisted entries
+      fileSha256Cache.delete(relKey);
+      digestCache.delete(relKey);
+      return null;
+    }
+
+    const persisted = digestCache.get(relKey, stat);
+    if (persisted) {
+      putInMemoryFileSha256(relKey, {
+        sha256: persisted,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+      });
+      return persisted;
+    }
+    return null;
+  }
+
+  function seedFileSha256Cache(relFromUploads, stat, digest) {
+    if (
+      !stat ||
+      typeof stat.size !== 'number' ||
+      typeof stat.mtimeMs !== 'number'
+    ) {
+      return null;
+    }
+    const relKey = digestCache.normalizeKey(relFromUploads);
+    const normalized =
+      typeof digest === 'string' ? digest.trim().toLowerCase() : '';
+    if (!relKey || !/^[a-f0-9]{64}$/.test(normalized)) {
+      return null;
+    }
+    putInMemoryFileSha256(relKey, {
+      sha256: normalized,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+    });
+    digestCache.set(relKey, stat, normalized);
+    return normalized;
+  }
+
+  function removeCachedFileSha256(relPaths) {
+    const list = Array.isArray(relPaths) ? relPaths : [relPaths];
+    const keysToRemove = new Set();
+    for (const relPath of list) {
+      const relKey = digestCache.normalizeKey(relPath);
+      if (relKey) keysToRemove.add(relKey);
+    }
+    if (keysToRemove.size === 0) return;
+
+    for (const key of keysToRemove) {
+      fileSha256Cache.delete(key);
+    }
+    if (fileSha256Cache.size > 0) {
+      for (const existingKey of Array.from(fileSha256Cache.keys())) {
+        let slashIdx = existingKey.indexOf('/');
+        while (slashIdx !== -1) {
+          if (keysToRemove.has(existingKey.slice(0, slashIdx))) {
+            fileSha256Cache.delete(existingKey);
+            break;
+          }
+          slashIdx = existingKey.indexOf('/', slashIdx + 1);
+        }
+      }
+    }
+    digestCache.deletePaths(list);
+  }
+
+  function renameCachedFileSha256(oldRelPath, newRelPath) {
+    const oldKey = digestCache.normalizeKey(oldRelPath);
+    const newKey = digestCache.normalizeKey(newRelPath);
+    if (!oldKey || !newKey || oldKey === newKey) return;
+
+    const direct = fileSha256Cache.get(oldKey);
+    if (direct) {
+      fileSha256Cache.delete(oldKey);
+      putInMemoryFileSha256(newKey, direct);
+    }
+    const oldPrefix = `${oldKey}/`;
+    const newPrefix = `${newKey}/`;
+    for (const [existingKey, entry] of Array.from(fileSha256Cache.entries())) {
+      if (existingKey.startsWith(oldPrefix)) {
+        const migratedKey = `${newPrefix}${existingKey.slice(oldPrefix.length)}`;
+        fileSha256Cache.delete(existingKey);
+        putInMemoryFileSha256(migratedKey, entry);
+      }
+    }
+    digestCache.rename(oldRelPath, newRelPath);
+  }
+
+  function getCachedFileSha256(filePath, relFromUploads, stat) {
+    const cached = lookupCachedFileSha256(relFromUploads, stat);
+    if (cached) {
       return Promise.resolve(cached);
     }
 
-    const existing = inflightFileSha256.get(cacheKey);
+    const inflightKey = `${filePath}\0${stat.size}\0${stat.mtimeMs}`;
+    const existing = inflightFileSha256.get(inflightKey);
     if (existing) {
       return existing;
     }
@@ -3646,25 +3847,16 @@ function createFilesRouter(options) {
       .then(() => computeFileSha256(filePath))
       .then((digest) => {
         const normalized = String(digest).toLowerCase();
-        if (fileSha256Cache.has(cacheKey)) {
-          fileSha256Cache.delete(cacheKey);
-        } else {
-          while (fileSha256Cache.size >= FILE_SHA256_CACHE_MAX) {
-            const oldestKey = fileSha256Cache.keys().next().value;
-            if (oldestKey === undefined) break;
-            fileSha256Cache.delete(oldestKey);
-          }
-        }
-        fileSha256Cache.set(cacheKey, normalized);
+        seedFileSha256Cache(relFromUploads, stat, normalized);
         return normalized;
       })
       .finally(() => {
-        if (inflightFileSha256.get(cacheKey) === promise) {
-          inflightFileSha256.delete(cacheKey);
+        if (inflightFileSha256.get(inflightKey) === promise) {
+          inflightFileSha256.delete(inflightKey);
         }
       });
 
-    inflightFileSha256.set(cacheKey, promise);
+    inflightFileSha256.set(inflightKey, promise);
     return promise;
   }
 
@@ -3678,6 +3870,7 @@ function createFilesRouter(options) {
       excludeAllTargeted = false,
       cacheControl = null,
       onConsumeDownload = null,
+      allowOnDemandSha256 = true,
     } = {},
   ) {
     try {
@@ -3796,10 +3989,25 @@ function createFilesRouter(options) {
         return res.sendFile(filePath);
       }
 
-      const contentSha256 = await getCachedFileSha256(filePath, stat);
-      if (res.headersSent || res.destroyed) return;
+      let contentSha256 = lookupCachedFileSha256(relFromUploads, stat);
+      const wantsOnDemandSha256 =
+        allowOnDemandSha256 &&
+        req.method !== 'HEAD' &&
+        String(
+          (req.headers && req.headers['x-request-content-sha256']) || '',
+        ).trim() === '1';
+      if (!contentSha256 && wantsOnDemandSha256) {
+        contentSha256 = await getCachedFileSha256(
+          filePath,
+          relFromUploads,
+          stat,
+        );
+        if (res.headersSent || res.destroyed) return;
+      }
 
-      res.setHeader('X-Content-SHA256', contentSha256);
+      if (contentSha256) {
+        res.setHeader('X-Content-SHA256', contentSha256);
+      }
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(
@@ -3926,6 +4134,47 @@ function createFilesRouter(options) {
         stream.pipe(compressor).pipe(res);
       } else {
         stream.pipe(res);
+      }
+
+      // Passively seed SHA-256 cache during uncached full GET streams with zero extra disk reads
+      if (!rangeHeader && !contentSha256) {
+        const passiveHash = crypto.createHash('sha256');
+        let passiveBytes = 0;
+        let passiveEnded = false;
+        let passiveAborted = false;
+        const expectedSize = stat.size;
+        const expectedMtimeMs = stat.mtimeMs;
+        stream.on('data', (chunk) => {
+          if (!passiveAborted) {
+            passiveHash.update(chunk);
+            passiveBytes += chunk.length;
+          }
+        });
+        stream.on('error', () => {
+          passiveAborted = true;
+        });
+        res.on('close', () => {
+          if (!passiveEnded) {
+            passiveAborted = true;
+          }
+        });
+        stream.on('end', () => {
+          passiveEnded = true;
+          if (passiveAborted || passiveBytes !== expectedSize) return;
+          const computed = passiveHash.digest('hex');
+          fs.promises
+            .stat(filePath)
+            .then((postStat) => {
+              if (
+                postStat.isFile() &&
+                postStat.size === expectedSize &&
+                postStat.mtimeMs === expectedMtimeMs
+              ) {
+                seedFileSha256Cache(relFromUploads, postStat, computed);
+              }
+            })
+            .catch(() => {});
+        });
       }
     } catch (err) {
       console.error('[File Serve Error]:', err);
@@ -4801,6 +5050,7 @@ function createFilesRouter(options) {
       });
       if (deleted) {
         invalidateCache(topFolder ? [topFolder] : []);
+        removeCachedFileSha256(canonicalRelFromUploads);
         invalidateShareLinksForPath(canonicalRelFromUploads, {
           caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
         });
@@ -5069,6 +5319,7 @@ function createFilesRouter(options) {
     }
 
     if (deletedCanonicalPaths.length > 0) {
+      removeCachedFileSha256(deletedCanonicalPaths);
       invalidateShareLinksForPaths(deletedCanonicalPaths, {
         caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
       });
@@ -5402,6 +5653,7 @@ function createFilesRouter(options) {
         await fs.promises.rename(sourceFullPath, destFullPath);
       }
 
+      renameCachedFileSha256(oldRel, newRel);
       if (typeof stateStore.renameTargetedFile === 'function') {
         const migrated = stateStore.renameTargetedFile(oldRel, newRel);
         if (migrated) {
@@ -5512,6 +5764,7 @@ function createFilesRouter(options) {
       ...options,
       targetRelPath,
       excludeAllTargeted: true,
+      allowOnDemandSha256: false,
       cacheControl: 'no-store, no-cache, must-revalidate, private',
     });
 
@@ -5547,9 +5800,12 @@ function createFilesRouter(options) {
     });
 
   router.getDiskSpaceInfo = getDiskSpaceInfo;
+  router.getCachedDiskSpaceInfo = getCachedDiskSpaceInfo;
   router.hasSufficientDiskSpace = hasSufficientDiskSpace;
   router.invalidateCache = invalidateCache;
   router.parseTargetedOptions = parseTargetedOptions;
+  router.flushDigestCache = () => digestCache.flush();
+  router.digestCache = digestCache;
 
   return router;
 }

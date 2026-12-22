@@ -3,6 +3,84 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { extractZipStream } = require('./zipExtract');
+
+const DEFAULT_CONCURRENCY = 6;
+
+function normalizeConcurrency(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 1) {
+    return DEFAULT_CONCURRENCY;
+  }
+  return Math.max(1, Math.floor(num));
+}
+
+async function ensureDirCached(
+  dirPath,
+  createdDirs = null,
+  inFlightDirs = null,
+) {
+  const resolvedDir = path.resolve(dirPath);
+  if (createdDirs && createdDirs.has(resolvedDir)) {
+    return;
+  }
+  if (inFlightDirs && inFlightDirs.has(resolvedDir)) {
+    await inFlightDirs.get(resolvedDir);
+    return;
+  }
+  const mkdirPromise = fs.promises.mkdir(resolvedDir, { recursive: true });
+  if (inFlightDirs) {
+    inFlightDirs.set(resolvedDir, mkdirPromise);
+  }
+  try {
+    await mkdirPromise;
+    if (createdDirs) {
+      createdDirs.add(resolvedDir);
+    }
+  } finally {
+    if (inFlightDirs) {
+      inFlightDirs.delete(resolvedDir);
+    }
+  }
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return [];
+  }
+  const limit = Math.min(normalizeConcurrency(concurrency), items.length);
+  const results = Array.from({ length: items.length });
+  let nextIndex = 0;
+  let firstError = null;
+
+  async function runWorker() {
+    while (true) {
+      if (firstError) return;
+      const idx = nextIndex;
+      if (idx >= items.length) return;
+      nextIndex += 1;
+      try {
+        results[idx] = await worker(items[idx], idx);
+      } catch (err) {
+        if (!firstError) {
+          firstError = err;
+        }
+        return;
+      }
+    }
+  }
+
+  const workers = [];
+  for (let i = 0; i < limit; i += 1) {
+    workers.push(runWorker());
+  }
+  await Promise.all(workers);
+
+  if (firstError) {
+    throw firstError;
+  }
+  return results;
+}
 
 function normalizeSafeRelativePath(rawPath) {
   if (typeof rawPath !== 'string') {
@@ -262,6 +340,8 @@ async function downloadUrlToFile(options) {
     destPath,
     overwrite = false,
     pin = null,
+    createdDirs = null,
+    inFlightDirs = null,
     fetchImpl = fetch,
   } = options;
 
@@ -274,7 +354,7 @@ async function downloadUrlToFile(options) {
     throw await parseErrorResponse(response, 'Download failed');
   }
 
-  await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+  await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
 
   let createdFile = false;
   let fileStream;
@@ -334,13 +414,92 @@ async function downloadUrlToFile(options) {
   }
 }
 
+async function downloadArchiveToDir(options) {
+  const {
+    url,
+    outDir,
+    overwrite = false,
+    pin = null,
+    createdDirs = null,
+    inFlightDirs = null,
+    fetchImpl = fetch,
+  } = options;
+
+  const response = await fetchImpl(url, {
+    method: 'GET',
+    headers: buildAuthHeaders(pin),
+  });
+
+  if (!response.ok) {
+    const err = await parseErrorResponse(response, 'Archive download failed');
+    if (
+      response.status === 404 ||
+      response.status === 405 ||
+      response.status === 501
+    ) {
+      err.archiveStreamUnsupported = true;
+    }
+    throw err;
+  }
+
+  const contentType =
+    response.headers && typeof response.headers.get === 'function'
+      ? (response.headers.get('content-type') || '').toLowerCase()
+      : '';
+  if (
+    contentType &&
+    !contentType.includes('application/zip') &&
+    !contentType.includes('application/octet-stream') &&
+    !contentType.includes('application/x-zip')
+  ) {
+    if (response.body && typeof response.body.cancel === 'function') {
+      response.body.cancel().catch(() => {});
+    }
+    const err = new Error(
+      `Archive endpoint returned unexpected content-type: ${contentType}`,
+    );
+    err.archiveStreamUnsupported = true;
+    throw err;
+  }
+
+  let stream = response.body;
+  if (!stream) {
+    if (typeof response.arrayBuffer === 'function') {
+      const buf = Buffer.from(await response.arrayBuffer());
+      stream = Readable.from([buf]);
+    } else {
+      throw new Error('Archive response has no readable body.');
+    }
+  }
+
+  try {
+    return await extractZipStream({
+      stream,
+      outDir,
+      overwrite,
+      ensureDir: (dirPath) =>
+        ensureDirCached(dirPath, createdDirs, inFlightDirs),
+      normalizeSafeRelativePath,
+      resolveSafeOutputPath,
+    });
+  } catch (err) {
+    if (response.body && typeof response.body.cancel === 'function') {
+      response.body.cancel().catch(() => {});
+    }
+    throw err;
+  }
+}
+
 async function downloadFolderViaManifest(options) {
   const {
     baseUrl,
     remotePath,
     outDir,
     overwrite = false,
+    concurrency = DEFAULT_CONCURRENCY,
     pin = null,
+    createdDirs = new Set(),
+    inFlightDirs = new Map(),
     fetchImpl = fetch,
   } = options;
 
@@ -354,37 +513,90 @@ async function downloadFolderViaManifest(options) {
   const safeFolderName = normalizeSafeRelativePath(
     manifest.folderName || remotePath,
   );
-  const downloaded = [];
 
-  for (const entry of manifest.files) {
-    const safeEntryRel = normalizeSafeRelativePath(entry && entry.relativePath);
-    const combinedRel =
-      safeEntryRel === safeFolderName ||
-      safeEntryRel.startsWith(`${safeFolderName}/`)
-        ? safeEntryRel
-        : `${safeFolderName}/${safeEntryRel}`;
-    const { destPath } = resolveSafeOutputPath(outDir, combinedRel);
+  const downloaded = await runWithConcurrency(
+    manifest.files,
+    concurrency,
+    async (entry) => {
+      const safeEntryRel = normalizeSafeRelativePath(
+        entry && entry.relativePath,
+      );
+      const combinedRel =
+        safeEntryRel === safeFolderName ||
+        safeEntryRel.startsWith(`${safeFolderName}/`)
+          ? safeEntryRel
+          : `${safeFolderName}/${safeEntryRel}`;
+      const { destPath } = resolveSafeOutputPath(outDir, combinedRel);
 
-    const fileUrl =
-      entry && typeof entry.url === 'string'
-        ? resolveSameOriginApiUrl(baseUrl, entry.url)
-        : `${baseUrl}/api/files/${encodeRemotePath(combinedRel)}`;
+      const fileUrl =
+        entry && typeof entry.url === 'string'
+          ? resolveSameOriginApiUrl(baseUrl, entry.url)
+          : `${baseUrl}/api/files/${encodeRemotePath(combinedRel)}`;
 
-    const res = await downloadUrlToFile({
-      url: fileUrl,
-      destPath,
-      overwrite,
-      pin,
-      fetchImpl,
-    });
-    downloaded.push({
-      remotePath: combinedRel,
-      localPath: res.path,
-      size: res.bytesWritten,
-    });
-  }
+      const res = await downloadUrlToFile({
+        url: fileUrl,
+        destPath,
+        overwrite,
+        pin,
+        createdDirs,
+        inFlightDirs,
+        fetchImpl,
+      });
+      return {
+        remotePath: combinedRel,
+        localPath: res.path,
+        size: res.bytesWritten,
+      };
+    },
+  );
 
   return downloaded;
+}
+
+async function downloadFolder(options) {
+  const {
+    baseUrl,
+    remotePath,
+    outDir,
+    overwrite = false,
+    concurrency = DEFAULT_CONCURRENCY,
+    archiveStream = true,
+    pin = null,
+    createdDirs = new Set(),
+    inFlightDirs = new Map(),
+    fetchImpl = fetch,
+  } = options;
+
+  if (archiveStream) {
+    const archiveUrl = `${baseUrl}/api/download-folder/${encodeRemotePath(remotePath)}?compress=0`;
+    try {
+      return await downloadArchiveToDir({
+        url: archiveUrl,
+        outDir,
+        overwrite,
+        pin,
+        createdDirs,
+        inFlightDirs,
+        fetchImpl,
+      });
+    } catch (err) {
+      if (!err || !err.archiveStreamUnsupported) {
+        throw err;
+      }
+    }
+  }
+
+  return downloadFolderViaManifest({
+    baseUrl,
+    remotePath,
+    outDir,
+    overwrite,
+    concurrency,
+    pin,
+    createdDirs,
+    inFlightDirs,
+    fetchImpl,
+  });
 }
 
 async function downloadTargets(options) {
@@ -396,6 +608,8 @@ async function downloadTargets(options) {
     zip = false,
     all = false,
     overwrite = false,
+    concurrency = DEFAULT_CONCURRENCY,
+    archiveStream = true,
     pin = null,
     stdout = process.stdout,
     fetchImpl = fetch,
@@ -419,6 +633,8 @@ async function downloadTargets(options) {
     throw new Error('Cannot stream --all to stdout without --zip.');
   }
 
+  const createdDirs = new Set();
+  const inFlightDirs = new Map();
   const downloaded = [];
 
   if (all) {
@@ -449,6 +665,8 @@ async function downloadTargets(options) {
         destPath,
         overwrite,
         pin,
+        createdDirs,
+        inFlightDirs,
         fetchImpl,
       });
       downloaded.push({
@@ -464,20 +682,54 @@ async function downloadTargets(options) {
       };
     }
 
-    const { files } = await listRemoteFiles({ baseUrl, pin, fetchImpl });
-    for (const item of files) {
-      const safeName = normalizeSafeRelativePath(item.name);
-      if (item.isDirectory) {
-        const folderFiles = await downloadFolderViaManifest({
-          baseUrl,
-          remotePath: safeName,
+    if (archiveStream) {
+      try {
+        const extracted = await downloadArchiveToDir({
+          url: `${baseUrl}/api/download-zip?compress=0`,
           outDir,
           overwrite,
           pin,
+          createdDirs,
+          inFlightDirs,
           fetchImpl,
         });
-        downloaded.push(...folderFiles);
-      } else {
+        const totalBytes = extracted.reduce(
+          (sum, f) => sum + (Number(f.size) || 0),
+          0,
+        );
+        return {
+          mode: 'files',
+          outDir: path.resolve(outDir),
+          files: extracted,
+          totalBytes,
+        };
+      } catch (err) {
+        if (!err || !err.archiveStreamUnsupported) {
+          throw err;
+        }
+      }
+    }
+
+    const { files } = await listRemoteFiles({ baseUrl, pin, fetchImpl });
+    const perItemResults = await runWithConcurrency(
+      files,
+      concurrency,
+      async (item) => {
+        const safeName = normalizeSafeRelativePath(item.name);
+        if (item.isDirectory) {
+          return downloadFolder({
+            baseUrl,
+            remotePath: safeName,
+            outDir,
+            overwrite,
+            concurrency,
+            archiveStream: false,
+            pin,
+            createdDirs,
+            inFlightDirs,
+            fetchImpl,
+          });
+        }
         const { destPath } = resolveSafeOutputPath(outDir, safeName);
         const url = `${baseUrl}/api/files/${encodeRemotePath(safeName)}`;
         const res = await downloadUrlToFile({
@@ -485,14 +737,18 @@ async function downloadTargets(options) {
           destPath,
           overwrite,
           pin,
+          createdDirs,
+          inFlightDirs,
           fetchImpl,
         });
-        downloaded.push({
-          remotePath: safeName,
-          localPath: res.path,
-          size: res.bytesWritten,
-        });
-      }
+        return [
+          { remotePath: safeName, localPath: res.path, size: res.bytesWritten },
+        ];
+      },
+    );
+
+    for (const batch of perItemResults) {
+      downloaded.push(...batch);
     }
 
     const totalBytes = downloaded.reduce(
@@ -516,163 +772,177 @@ async function downloadTargets(options) {
     topLevelMap = null;
   }
 
-  for (const rawTarget of targets) {
-    const safeTarget = normalizeSafeRelativePath(rawTarget);
+  if (toStdout) {
+    const safeTarget = normalizeSafeRelativePath(targets[0]);
     const encodedTarget = encodeRemotePath(safeTarget);
     const topLevelEntry =
       topLevelMap && !safeTarget.includes('/')
         ? topLevelMap.get(safeTarget)
         : null;
-
     const isKnownDir = Boolean(topLevelEntry && topLevelEntry.isDirectory);
 
+    if (zip) {
+      const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
+      const res = await downloadUrlToStream({
+        url,
+        pin,
+        destinationStream: stdout,
+        fetchImpl,
+      });
+      return {
+        mode: 'stdout',
+        files: [
+          { remotePath: safeTarget, localPath: '-', size: res.bytesWritten },
+        ],
+        totalBytes: res.bytesWritten,
+      };
+    }
+
     if (isKnownDir) {
+      throw new Error(
+        `Cannot stream directory "${safeTarget}" to stdout without --zip.`,
+      );
+    }
+
+    const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
+    try {
+      const res = await downloadUrlToStream({
+        url: fileUrl,
+        pin,
+        destinationStream: stdout,
+        fetchImpl,
+      });
+      return {
+        mode: 'stdout',
+        files: [
+          { remotePath: safeTarget, localPath: '-', size: res.bytesWritten },
+        ],
+        totalBytes: res.bytesWritten,
+      };
+    } catch (err) {
+      if (err && err.statusCode === 400 && /not a file/i.test(err.message)) {
+        throw new Error(
+          `Cannot stream directory "${safeTarget}" to stdout without --zip.`,
+        );
+      }
+      throw err;
+    }
+  }
+
+  const perTargetResults = await runWithConcurrency(
+    targets,
+    concurrency,
+    async (rawTarget) => {
+      const safeTarget = normalizeSafeRelativePath(rawTarget);
+      const encodedTarget = encodeRemotePath(safeTarget);
+      const topLevelEntry =
+        topLevelMap && !safeTarget.includes('/')
+          ? topLevelMap.get(safeTarget)
+          : null;
+
+      const isKnownDir = Boolean(topLevelEntry && topLevelEntry.isDirectory);
+
+      if (isKnownDir) {
+        if (zip) {
+          const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
+          const zipName = `${path.posix.basename(safeTarget)}.zip`;
+          const { destPath } = resolveSafeOutputPath(outDir, zipName);
+          const res = await downloadUrlToFile({
+            url,
+            destPath,
+            overwrite,
+            pin,
+            createdDirs,
+            inFlightDirs,
+            fetchImpl,
+          });
+          return [
+            {
+              remotePath: safeTarget,
+              localPath: res.path,
+              size: res.bytesWritten,
+            },
+          ];
+        }
+
+        return downloadFolder({
+          baseUrl,
+          remotePath: safeTarget,
+          outDir,
+          overwrite,
+          concurrency,
+          archiveStream,
+          pin,
+          createdDirs,
+          inFlightDirs,
+          fetchImpl,
+        });
+      }
+
+      // Target is either a file or a nested path (could be a nested file or nested directory)
       if (zip) {
         const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
         const zipName = `${path.posix.basename(safeTarget)}.zip`;
-        if (toStdout) {
-          const res = await downloadUrlToStream({
-            url,
-            pin,
-            destinationStream: stdout,
-            fetchImpl,
-          });
-          return {
-            mode: 'stdout',
-            files: [
-              {
-                remotePath: safeTarget,
-                localPath: '-',
-                size: res.bytesWritten,
-              },
-            ],
-            totalBytes: res.bytesWritten,
-          };
-        }
         const { destPath } = resolveSafeOutputPath(outDir, zipName);
         const res = await downloadUrlToFile({
           url,
           destPath,
           overwrite,
           pin,
+          createdDirs,
+          inFlightDirs,
           fetchImpl,
         });
-        downloaded.push({
-          remotePath: safeTarget,
-          localPath: res.path,
-          size: res.bytesWritten,
-        });
-        continue;
+        return [
+          {
+            remotePath: safeTarget,
+            localPath: res.path,
+            size: res.bytesWritten,
+          },
+        ];
       }
 
-      if (toStdout) {
-        throw new Error(
-          `Cannot stream directory "${safeTarget}" to stdout without --zip.`,
-        );
-      }
-
-      const folderFiles = await downloadFolderViaManifest({
-        baseUrl,
-        remotePath: safeTarget,
-        outDir,
-        overwrite,
-        pin,
-        fetchImpl,
-      });
-      downloaded.push(...folderFiles);
-      continue;
-    }
-
-    // Target is either a file or a nested path (could be a nested file or nested directory)
-    if (zip) {
-      const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
-      const zipName = `${path.posix.basename(safeTarget)}.zip`;
-      if (toStdout) {
-        const res = await downloadUrlToStream({
-          url,
-          pin,
-          destinationStream: stdout,
-          fetchImpl,
-        });
-        return {
-          mode: 'stdout',
-          files: [
-            { remotePath: safeTarget, localPath: '-', size: res.bytesWritten },
-          ],
-          totalBytes: res.bytesWritten,
-        };
-      }
-      const { destPath } = resolveSafeOutputPath(outDir, zipName);
-      const res = await downloadUrlToFile({
-        url,
-        destPath,
-        overwrite,
-        pin,
-        fetchImpl,
-      });
-      downloaded.push({
-        remotePath: safeTarget,
-        localPath: res.path,
-        size: res.bytesWritten,
-      });
-      continue;
-    }
-
-    const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
-    if (toStdout) {
+      const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
+      const { destPath } = resolveSafeOutputPath(outDir, safeTarget);
       try {
-        const res = await downloadUrlToStream({
+        const res = await downloadUrlToFile({
           url: fileUrl,
+          destPath,
+          overwrite,
           pin,
-          destinationStream: stdout,
+          createdDirs,
+          inFlightDirs,
           fetchImpl,
         });
-        return {
-          mode: 'stdout',
-          files: [
-            { remotePath: safeTarget, localPath: '-', size: res.bytesWritten },
-          ],
-          totalBytes: res.bytesWritten,
-        };
+        return [
+          {
+            remotePath: safeTarget,
+            localPath: res.path,
+            size: res.bytesWritten,
+          },
+        ];
       } catch (err) {
         if (err && err.statusCode === 400 && /not a file/i.test(err.message)) {
-          throw new Error(
-            `Cannot stream directory "${safeTarget}" to stdout without --zip.`,
-          );
+          return downloadFolder({
+            baseUrl,
+            remotePath: safeTarget,
+            outDir,
+            overwrite,
+            concurrency,
+            archiveStream,
+            pin,
+            createdDirs,
+            inFlightDirs,
+            fetchImpl,
+          });
         }
         throw err;
       }
-    }
+    },
+  );
 
-    const { destPath } = resolveSafeOutputPath(outDir, safeTarget);
-    try {
-      const res = await downloadUrlToFile({
-        url: fileUrl,
-        destPath,
-        overwrite,
-        pin,
-        fetchImpl,
-      });
-      downloaded.push({
-        remotePath: safeTarget,
-        localPath: res.path,
-        size: res.bytesWritten,
-      });
-    } catch (err) {
-      if (err && err.statusCode === 400 && /not a file/i.test(err.message)) {
-        const folderFiles = await downloadFolderViaManifest({
-          baseUrl,
-          remotePath: safeTarget,
-          outDir,
-          overwrite,
-          pin,
-          fetchImpl,
-        });
-        downloaded.push(...folderFiles);
-      } else {
-        throw err;
-      }
-    }
+  for (const batch of perTargetResults) {
+    downloaded.push(...batch);
   }
 
   const totalBytes = downloaded.reduce(
@@ -688,12 +958,18 @@ async function downloadTargets(options) {
 }
 
 module.exports = {
+  DEFAULT_CONCURRENCY,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
+  ensureDirCached,
+  runWithConcurrency,
   listRemoteFiles,
   fetchFolderManifest,
   downloadUrlToStream,
   downloadUrlToFile,
+  downloadArchiveToDir,
+  downloadFolderViaManifest,
+  downloadFolder,
   downloadTargets,
 };

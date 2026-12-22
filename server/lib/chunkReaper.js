@@ -139,13 +139,17 @@ function startChunkReaper(
   return timer;
 }
 
+const SHA256_STREAM_HIGH_WATER_MARK = 1024 * 1024; // 1 MB
+
 /**
  * Computes SHA-256 checksum of a file
  */
 function computeFileSha256(filePath) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
+    const stream = fs.createReadStream(filePath, {
+      highWaterMark: SHA256_STREAM_HIGH_WATER_MARK,
+    });
     stream.on('error', reject);
     stream.on('data', (chunk) => hash.update(chunk));
     stream.on('end', () => resolve(hash.digest('hex')));

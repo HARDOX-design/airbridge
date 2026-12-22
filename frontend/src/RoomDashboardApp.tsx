@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
-import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
+import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
@@ -43,6 +43,8 @@ import {
   createPrefetchHandlers,
   preloadTab,
 } from './utils/lazyRegistry';
+
+const loadMotionFeatures = () => import('./motionFeatures').then((mod) => mod.default);
 
 const FirstRunPairingStage = LazyFirstRunPairingStage.Component;
 const OfficeLockModal = LazyOfficeLockModal.Component;
@@ -994,6 +996,7 @@ const RoomDashboardContent: React.FC = () => {
 
   return (
     <MotionConfig reducedMotion="user">
+    <LazyMotion features={loadMotionFeatures} strict>
     <div
       className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
       style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
@@ -1195,7 +1198,7 @@ const RoomDashboardContent: React.FC = () => {
           {serverInfo?.isHost && (serverInfo?.pendingApprovalRequests || []).length > 0 && (() => {
             const firstReq = serverInfo.pendingApprovalRequests![0];
             return (
-              <motion.div
+              <m.div
                 key="host-approval-banner"
                 role="region"
                 aria-label={t('app.hostApprovalRequestAria')}
@@ -1257,7 +1260,7 @@ const RoomDashboardContent: React.FC = () => {
                     <span>Deny</span>
                   </button>
                 </div>
-              </motion.div>
+              </m.div>
             );
           })()}
         </AnimatePresence>
@@ -1268,7 +1271,7 @@ const RoomDashboardContent: React.FC = () => {
             const firstEntry = visiblePendingShareRequests[0];
             const isDecidingCurrent = decidingShareRequestId === firstEntry.request.id;
             return (
-              <motion.div
+              <m.div
                 key="share-approval-banner"
                 role="region"
                 aria-label={t('app.shareApprovalRequestAria')}
@@ -1326,7 +1329,7 @@ const RoomDashboardContent: React.FC = () => {
                     <span>Decline</span>
                   </button>
                 </div>
-              </motion.div>
+              </m.div>
             );
           })()}
         </AnimatePresence>
@@ -1351,7 +1354,7 @@ const RoomDashboardContent: React.FC = () => {
 
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
         {activeTab === 'files' && (
-          <motion.div
+          <m.div
             key="files"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -1587,11 +1590,11 @@ const RoomDashboardContent: React.FC = () => {
               decidingShareRequestId={decidingShareRequestId}
               onActiveShareModalLinkChange={setOpenShareModalLinkId}
             />
-          </motion.div>
+          </m.div>
         )}
 
         {activeTab === 'clipboard' && (
-          <motion.div
+          <m.div
             key="clipboard"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -1623,11 +1626,11 @@ const RoomDashboardContent: React.FC = () => {
                 onConsumeDraft={() => setSharedClipboardDraft('')}
               />
             </Suspense>
-          </motion.div>
+          </m.div>
         )}
 
         {activeTab === 'chat' && (
-          <motion.div
+          <m.div
             key="chat"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -1664,11 +1667,11 @@ const RoomDashboardContent: React.FC = () => {
                 unreadByChannel={unreadByChannel}
               />
             </Suspense>
-          </motion.div>
+          </m.div>
         )}
 
         {activeTab === 'tools' && (
-          <motion.div
+          <m.div
             key="tools"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -1698,7 +1701,7 @@ const RoomDashboardContent: React.FC = () => {
                 showToast={showToast}
               />
             </Suspense>
-          </motion.div>
+          </m.div>
         )}
       </main>
 
@@ -1958,6 +1961,7 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
     </div>
+    </LazyMotion>
     </MotionConfig>
   );
 };

@@ -22,10 +22,13 @@ function makePatternBytes(size: number, seed = 13): Uint8Array {
 describe('Client download SHA-256 verification', () => {
   let vite: ViteDevServer;
   let downloadMod: typeof import('../src/utils/download.ts');
+  let shaMod: typeof import('../src/utils/sha256.ts');
 
   const originalWindow = globalThis.window;
   const originalDocument = globalThis.document;
   const originalFetch = globalThis.fetch;
+  const originalWorker = (globalThis as any).Worker;
+  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 
   before(async () => {
@@ -46,6 +49,7 @@ describe('Client download SHA-256 verification', () => {
       logLevel: 'silent',
     });
     downloadMod = (await vite.ssrLoadModule('/src/utils/download.ts')) as typeof import('../src/utils/download.ts');
+    shaMod = (await vite.ssrLoadModule('/src/utils/sha256.ts')) as typeof import('../src/utils/sha256.ts');
   });
 
   after(async () => {
@@ -68,6 +72,15 @@ describe('Client download SHA-256 verification', () => {
   });
 
   afterEach(() => {
+    shaMod.terminateSha256WorkerPool();
+    if (originalWorker === undefined) {
+      delete (globalThis as any).Worker;
+    } else {
+      (globalThis as any).Worker = originalWorker;
+    }
+    if (originalCryptoDescriptor) {
+      Object.defineProperty(globalThis, 'crypto', originalCryptoDescriptor);
+    }
     (globalThis as any).window = originalWindow;
     (globalThis as any).document = originalDocument;
     globalThis.fetch = originalFetch;
@@ -142,6 +155,11 @@ describe('Client download SHA-256 verification', () => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '');
       assert.ok(match, `Expected Range header, got ${JSON.stringify(headers)}`);
+      assert.equal(
+        headers['X-Request-Content-SHA256'] || headers['x-request-content-sha256'],
+        '1',
+        `Expected X-Request-Content-SHA256: 1 on ranged fetch, got ${JSON.stringify(headers)}`
+      );
       const start = Number(match[1]);
       const end = Number(match[2]);
       const idx = rangeCallIndex++;
@@ -439,7 +457,7 @@ describe('Client download SHA-256 verification', () => {
         showDirectoryPicker: async () => dirHandle,
       });
 
-      globalThis.fetch = (async (input: string | URL | Request) => {
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/office/download-token')) {
           return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
@@ -454,6 +472,12 @@ describe('Client download SHA-256 verification', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
         }
+        const reqHeaders = (init?.headers ?? {}) as Record<string, string>;
+        assert.equal(
+          reqHeaders['X-Request-Content-SHA256'] || reqHeaders['x-request-content-sha256'],
+          '1',
+          `Expected X-Request-Content-SHA256: 1 on folder manifest file fetch, got ${JSON.stringify(reqHeaders)}`
+        );
         const headers = new Headers();
         if (headerHash !== null) {
           headers.set('X-Content-SHA256', headerHash);
@@ -478,5 +502,325 @@ describe('Client download SHA-256 verification', () => {
     assert.equal(badRun.closed, false, 'Corrupted file must not be closed/committed');
     assert.equal(badRun.aborted, true, 'Uncommitted writable must be aborted on checksum mismatch');
     assert.equal(badRun.clickedLinks.length, 0, 'Must not fall back to native ZIP download on checksum mismatch');
+  });
+
+  it('invokes zero main-thread Sha256Hasher.update calls and zero handle.getFile() re-reads across all three verified download paths when Worker is available', async () => {
+    // Plain-HTTP environment where crypto.subtle is unavailable
+    Object.defineProperty(globalThis, 'crypto', {
+      value: {
+        getRandomValues: (arr: Uint8Array) => crypto.randomFillSync(arr),
+        subtle: undefined,
+      },
+      configurable: true,
+    });
+
+    let workerUpdates = 0;
+    let workerDigests = 0;
+    class OffThreadStreamingMockWorker {
+      private listeners = new Map<string, Set<(event: any) => void>>();
+      private hashes = new Map<number, crypto.Hash>();
+
+      addEventListener(type: string, fn: (event: any) => void) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(fn);
+      }
+
+      private emit(msg: any) {
+        for (const fn of this.listeners.get('message') || []) {
+          fn({ data: msg });
+        }
+      }
+
+      postMessage(msg: any) {
+        if (msg.type === 'init') {
+          this.hashes.set(msg.id, crypto.createHash('sha256'));
+          queueMicrotask(() => this.emit({ type: 'ack', id: msg.id, seq: 0 }));
+          return;
+        }
+        if (msg.type === 'update') {
+          workerUpdates++;
+          const h = this.hashes.get(msg.id)!;
+          h.update(new Uint8Array(msg.data, msg.byteOffset ?? 0, msg.byteLength ?? msg.data.byteLength));
+          queueMicrotask(() => this.emit({ type: 'ack', id: msg.id, seq: msg.seq }));
+          return;
+        }
+        if (msg.type === 'digest') {
+          workerDigests++;
+          const h = this.hashes.get(msg.id)!;
+          this.hashes.delete(msg.id);
+          queueMicrotask(() => this.emit({ type: 'result', id: msg.id, digest: h.digest('hex') }));
+          return;
+        }
+        if (msg.type === 'abort') {
+          this.hashes.delete(msg.id);
+        }
+      }
+
+      terminate() {}
+    }
+
+    (globalThis as any).Worker = OffThreadStreamingMockWorker;
+
+    let mainThreadUpdateCalls = 0;
+    const origUpdate = shaMod.Sha256Hasher.prototype.update;
+    shaMod.Sha256Hasher.prototype.update = function (...args: Parameters<typeof origUpdate>) {
+      mainThreadUpdateCalls++;
+      return origUpdate.apply(this, args);
+    };
+
+    try {
+      // 1. downloadParallelToDisk: zero handle.getFile() calls and zero main-thread hashing
+      const diskBytes = makePatternBytes(8 * 1024 * 1024, 61);
+      setupBrowserStubs();
+      mockRangedFetch(diskBytes);
+
+      let getFileCalls = 0;
+      const diskStorage = new Uint8Array(diskBytes.byteLength);
+      let diskClosed = false;
+      let diskAborted = false;
+      const diskHandle = {
+        async createWritable() {
+          return {
+            async write(chunk: { position?: number; data: Uint8Array }) {
+              diskStorage.set(chunk.data, chunk.position ?? 0);
+            },
+            async close() {
+              diskClosed = true;
+            },
+            async abort() {
+              diskAborted = true;
+            },
+          };
+        },
+        async getFile() {
+          getFileCalls++;
+          return new Blob([diskStorage]);
+        },
+      };
+
+      const diskOk = await downloadMod.downloadParallelToDisk(
+        'http://192.168.1.50:5050/api/files/disk-stream.bin',
+        diskHandle,
+        diskBytes.byteLength
+      );
+      assert.equal(diskOk, true);
+      assert.equal(diskClosed, true);
+      assert.equal(diskAborted, false);
+      assert.equal(getFileCalls, 0, 'downloadParallelToDisk must not call handle.getFile() after writable.close()');
+      assert.deepEqual(diskStorage, diskBytes);
+
+      // Corrupted slice in downloadParallelToDisk aborts before writable.close() and never calls handle.getFile()
+      mockRangedFetch(diskBytes, { corruptByteAt: 4 * 1024 * 1024 + 99 });
+      let badClosed = false;
+      let badAborted = false;
+      const badDiskHandle = {
+        async createWritable() {
+          return {
+            async write() {},
+            async close() { badClosed = true; },
+            async abort() { badAborted = true; },
+          };
+        },
+        async getFile() {
+          getFileCalls++;
+          return new Blob([]);
+        },
+      };
+      await assert.rejects(
+        () =>
+          downloadMod.downloadParallelToDisk(
+            'http://192.168.1.50:5050/api/files/disk-bad.bin',
+            badDiskHandle,
+            diskBytes.byteLength
+          ),
+        (err: unknown) => err instanceof downloadMod.DownloadChecksumError
+      );
+      assert.equal(badClosed, false, 'Corrupted disk download must not commit writable.close()');
+      assert.equal(badAborted, true, 'Corrupted disk download must abort uncommitted writable');
+      assert.equal(getFileCalls, 0, 'Corrupted disk download must not call handle.getFile()');
+
+      // 2. downloadParallelViaServiceWorker: zero main-thread hashing
+      let swPort: MessagePort | null = null;
+      let swEnded = false;
+      const controllerStub = {
+        postMessage(msg: any, transfer?: Transferable[]) {
+          swPort = transfer?.[0] as MessagePort;
+          swPort.onmessage = (ev: MessageEvent) => {
+            if (ev.data.type === 'chunk') {
+              swPort?.postMessage({ type: 'pull' });
+            } else if (ev.data.type === 'end') {
+              swEnded = true;
+              swPort?.postMessage({ type: 'done' });
+              swPort?.close();
+            }
+          };
+          queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+        },
+      };
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+          platform: 'MacIntel',
+          maxTouchPoints: 0,
+          serviceWorker: { controller: controllerStub },
+        },
+        configurable: true,
+        writable: true,
+      });
+      setupBrowserStubs();
+      (globalThis as any).document.body.appendChild = (el: { src?: string }) => {
+        if (el.src?.startsWith('/sw-download/')) {
+          queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+        }
+      };
+      mockRangedFetch(diskBytes);
+      const swRes = await downloadMod.downloadParallelViaServiceWorker(
+        'http://192.168.1.50:5050/api/files/sw-worker.bin',
+        'sw-worker.bin',
+        diskBytes.byteLength
+      );
+      assert.equal(swRes.ok, true);
+      assert.equal(swEnded, true);
+
+      // 3. downloadFolderDirect: small (<= 4 MB) via worker pool on plain HTTP + medium (> 4 MB) via streaming worker session
+      const smallBytes = makePatternBytes(64 * 1024, 81);
+      const mediumBytes = makePatternBytes(5 * 1024 * 1024, 83);
+      const dirHandle = {
+        async getDirectoryHandle() { return dirHandle; },
+        async getFileHandle() {
+          return {
+            async createWritable() {
+              const ws = new WritableStream<Uint8Array>({
+                write() {},
+                close() {},
+                abort() {},
+              }) as WritableStream<Uint8Array> & {
+                write: (data: any) => Promise<void>;
+              };
+              ws.write = async () => {};
+              return ws;
+            },
+          };
+        },
+      };
+      setupBrowserStubs({ showDirectoryPicker: async () => dirHandle });
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/office/download-token')) {
+          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        }
+        if (url.includes('/api/folder-manifest/')) {
+          return new Response(
+            JSON.stringify({
+              folderName: 'MixedVerify',
+              totalBytes: smallBytes.byteLength + mediumBytes.byteLength,
+              files: [
+                { relativePath: 'small.bin', size: smallBytes.byteLength, url: '/api/files/small.bin' },
+                { relativePath: 'medium.bin', size: mediumBytes.byteLength, url: '/api/files/medium.bin' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/api/files/small.bin')) {
+          return new Response(smallBytes.buffer as ArrayBuffer, {
+            status: 200,
+            headers: { 'X-Content-SHA256': sha256Hex(smallBytes) },
+          });
+        }
+        // Stream medium file in 1 MB chunks to exercise TransformStream + streaming worker session
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const step = 1024 * 1024;
+            for (let off = 0; off < mediumBytes.byteLength; off += step) {
+              controller.enqueue(mediumBytes.subarray(off, Math.min(mediumBytes.byteLength, off + step)));
+            }
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'X-Content-SHA256': sha256Hex(mediumBytes) },
+        });
+      }) as typeof fetch;
+
+      const folderRes = await downloadMod.downloadFileSafely(
+        '/api/download-folder/MixedVerify',
+        'MixedVerify.zip',
+        smallBytes.byteLength + mediumBytes.byteLength
+      );
+      assert.equal(folderRes.ok, true);
+      assert.equal(folderRes.status, 'saved');
+
+      assert.equal(
+        mainThreadUpdateCalls,
+        0,
+        'Expected zero synchronous main-thread Sha256Hasher.update calls when Worker is available'
+      );
+      assert.ok(workerUpdates >= 10, `Expected worker updates across all paths, got ${workerUpdates}`);
+      assert.ok(workerDigests >= 5, `Expected worker digests across all paths, got ${workerDigests}`);
+    } finally {
+      shaMod.Sha256Hasher.prototype.update = origUpdate;
+    }
+  });
+
+  it('uses crypto.subtle.digest in downloadFolderDirect for <= 4 MB files when WebCrypto is available', async () => {
+    let subtleDigestCalls = 0;
+    Object.defineProperty(globalThis, 'crypto', {
+      value: {
+        getRandomValues: (arr: Uint8Array) => crypto.randomFillSync(arr),
+        subtle: {
+          async digest(algo: string, data: ArrayBuffer) {
+            subtleDigestCalls++;
+            assert.equal(algo, 'SHA-256');
+            const out = crypto.createHash('sha256').update(new Uint8Array(data)).digest();
+            return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+          },
+        },
+      },
+      configurable: true,
+    });
+
+    const payload = makePatternBytes(128 * 1024, 91);
+    const dirHandle = {
+      async getDirectoryHandle() { return dirHandle; },
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return {
+              async write() {},
+              async close() {},
+              async abort() {},
+            };
+          },
+        };
+      },
+    };
+    setupBrowserStubs({ showDirectoryPicker: async () => dirHandle });
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      if (url.includes('/api/folder-manifest/')) {
+        return new Response(
+          JSON.stringify({
+            folderName: 'SecureDocs',
+            totalBytes: payload.byteLength,
+            files: [{ relativePath: 'doc.bin', size: payload.byteLength, url: '/api/files/doc.bin' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(payload.buffer as ArrayBuffer, {
+        status: 200,
+        headers: { 'X-Content-SHA256': sha256Hex(payload) },
+      });
+    }) as typeof fetch;
+
+    const res = await downloadMod.downloadFileSafely('/api/download-folder/SecureDocs', 'SecureDocs.zip', payload.byteLength);
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'saved');
+    assert.equal(subtleDigestCalls, 1, 'Expected <= 4 MB folder file to hash via crypto.subtle.digest');
   });
 });
