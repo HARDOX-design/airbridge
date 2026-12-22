@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "क्लिपबोर्ड खोज साफ़ करें",
   "clipboard.noSearchResults": "आपकी खोज से कोई क्लिपबोर्ड आइटम मेल नहीं खाता",
   "clipboard.deleteItem": "क्लिपबोर्ड आइटम हटाएँ",
-  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया"
+  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया",
+  "commandPalette.back": "वापस",
+  "commandPalette.decryptAndSave": "डिक्रिप्ट करें और सहेजें",
+  "commandPalette.decryptAndSaveDesc": "फ़ाइल अनलॉक और सहेजने के लिए पासफ़्रेज़ दर्ज करें",
+  "commandPalette.downloadRawAbenc": "कच्ची .abenc डाउनलोड करें",
+  "commandPalette.downloadRawAbencDesc": "डिक्रिप्ट किए बिना एन्क्रिप्टेड फ़ाइल सहेजें",
+  "commandPalette.browseFolder": "फ़ोल्डर ब्राउज़ करें",
+  "commandPalette.browseFolderDesc": "साझा वॉल्ट में फ़ोल्डर सामग्री खोलें",
+  "commandPalette.downloadAsZip": ".zip के रूप में डाउनलोड करें",
+  "commandPalette.downloadAsZipDesc": "फ़ोल्डर को संपीड़ित ZIP संग्रह के रूप में डाउनलोड करें",
+  "commandPalette.previewFile": "प्रीव्यू",
+  "commandPalette.previewFileDesc": "साझा वॉल्ट में फ़ाइल प्रीव्यू खोलें",
+  "commandPalette.ringAllMobile": "सभी मोबाइल डिवाइस बजाएं",
+  "commandPalette.ringAllMobileDesc": "कनेक्ट किए गए सभी Android और iOS डिवाइस पर अलर्ट बजाएं",
+  "commandPalette.ringDeviceSubtitle": "केवल इस डिवाइस को बजाएं",
+  "commandPalette.subactionsHint": "क्रिया चुनें",
+  "officeSecurity.hostOnlyNotice": "केवल होस्ट मशीन ही ऑफ़िस सुरक्षा सेटिंग्स बदल सकती है।"
 }

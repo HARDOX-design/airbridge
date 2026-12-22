@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "Effacer la recherche du presse-papiers",
   "clipboard.noSearchResults": "Aucun élément du presse-papiers ne correspond à votre recherche",
   "clipboard.deleteItem": "Supprimer l'élément du presse-papiers",
-  "clipboard.itemDeleted": "Élément du presse-papiers supprimé"
+  "clipboard.itemDeleted": "Élément du presse-papiers supprimé",
+  "commandPalette.back": "Retour",
+  "commandPalette.decryptAndSave": "Déchiffrer et enregistrer",
+  "commandPalette.decryptAndSaveDesc": "Saisissez la phrase secrète pour déverrouiller le fichier",
+  "commandPalette.downloadRawAbenc": "Télécharger le .abenc brut",
+  "commandPalette.downloadRawAbencDesc": "Enregistrer le fichier chiffré sans le déchiffrer",
+  "commandPalette.browseFolder": "Parcourir le dossier",
+  "commandPalette.browseFolderDesc": "Ouvrir le contenu du dossier dans le coffre partagé",
+  "commandPalette.downloadAsZip": "Télécharger en .zip",
+  "commandPalette.downloadAsZipDesc": "Télécharger le dossier sous forme d'archive ZIP",
+  "commandPalette.previewFile": "Aperçu",
+  "commandPalette.previewFileDesc": "Ouvrir l'aperçu du fichier dans le coffre partagé",
+  "commandPalette.ringAllMobile": "Faire sonner tous les mobiles",
+  "commandPalette.ringAllMobileDesc": "Déclencher la sonnerie sur tous les appareils Android et iOS",
+  "commandPalette.ringDeviceSubtitle": "Faire sonner uniquement cet appareil",
+  "commandPalette.subactionsHint": "Choisir une action",
+  "officeSecurity.hostOnlyNotice": "Seul l'ordinateur hôte peut modifier les paramètres de sécurité."
 }

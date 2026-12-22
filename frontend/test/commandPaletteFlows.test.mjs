@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+import { chromium } from 'playwright';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendRoot = path.resolve(__dirname, '..');
+
+const HARNESS_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Command Palette & Security Flows Harness</title>
+  </head>
+  <body class="bg-[#0B0D11] text-white">
+    <div id="root"></div>
+    <script type="module" src="/@command-palette-flows-harness"></script>
+  </body>
+</html>`;
+
+const HARNESS_ENTRY = `
+import React, { useState, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { LazyMotion, domAnimation } from 'framer-motion';
+import '/src/index.css';
+import { I18nProvider } from '/src/i18n/index.ts';
+import { CommandPaletteModal } from '/src/components/CommandPaletteModal.tsx';
+import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
+
+const MOCK_FILES = [
+  { name: 'quarterly-report.pdf.abenc', size: 48200, path: '/api/download/quarterly-report.pdf.abenc', isDirectory: false },
+  { name: 'DesignAssets', size: 128000, path: '/api/download/DesignAssets', isDirectory: true },
+  { name: 'wireframe.png', size: 15400, path: '/api/download/wireframe.png', isDirectory: false },
+];
+
+const MOCK_MOBILE_DEVICES = [
+  { id: 'dev-iphone', name: 'iPhone 16 Pro', os: 'iOS', connectedAt: Date.now() - 30000 },
+  { id: 'dev-pixel', name: 'Pixel 9', os: 'Android', connectedAt: Date.now() - 15000 },
+];
+
+function HarnessApp() {
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get('mode') || 'palette';
+  const isHost = params.get('isHost') !== 'false';
+  const [isOpen, setIsOpen] = useState(true);
+
+  useEffect(() => {
+    document.documentElement.classList.add('dark');
+    window.__EVENTS__ = [];
+    window.__REOPEN__ = () => setIsOpen(true);
+  }, []);
+
+  const record = (event) => {
+    window.__EVENTS__.push(event);
+  };
+
+  if (mode === 'security') {
+    return React.createElement(
+      LazyMotion,
+      { features: domAnimation, strict: true },
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(OfficeSecuritySettingsModal, {
+          isOpen,
+          onClose: () => setIsOpen(false),
+          officeSecurityEnabled: true,
+          officePin: '4821',
+          serverInfo: {
+            primaryIp: '192.168.1.42',
+            port: 5050,
+            httpsPort: 5443,
+            mdnsActive: true,
+            localHostname: 'airbridge.local',
+            os: 'macOS',
+            isMac: true,
+            isWindows: false,
+            isLinux: false,
+            isHost,
+            allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+          },
+          onConfigureSecurity: async () => {
+            record({ type: 'configure-security' });
+            return false;
+          },
+          showToast: (msg) => record({ type: 'toast', msg }),
+        })
+      )
+    );
+  }
+
+  return React.createElement(
+    LazyMotion,
+    { features: domAnimation, strict: true },
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(CommandPaletteModal, {
+        isOpen,
+        onClose: () => {
+          record({ type: 'close' });
+          setIsOpen(false);
+        },
+        theme: 'dark',
+        isHost,
+        files: MOCK_FILES,
+        mobileDevices: MOCK_MOBILE_DEVICES,
+        onNavigate: (tab) => record({ type: 'navigate', tab }),
+        onToggleTheme: () => record({ type: 'toggle-theme' }),
+        onOpenQR: () => record({ type: 'open-qr' }),
+        onOpenSecurity: () => record({ type: 'open-security' }),
+        onRingDevice: (target, targetDeviceId, targetLabel) =>
+          record({ type: 'ring', target, targetDeviceId, targetLabel }),
+        onPingMac: () => record({ type: 'ping-mac' }),
+        onDownloadFile: (file) => record({ type: 'download', name: file.name, isDirectory: Boolean(file.isDirectory) }),
+        onDecryptFile: (file) => record({ type: 'decrypt', name: file.name }),
+        onOpenFolder: (file) => record({ type: 'open-folder', name: file.name }),
+        onPreviewFile: (file) => record({ type: 'preview', name: file.name }),
+      })
+    )
+  );
+}
+
+createRoot(document.getElementById('root')).render(React.createElement(HarnessApp));
+`;
+
+async function main() {
+  const vite = await createServer({
+    root: frontendRoot,
+    logLevel: 'error',
+    server: { port: 0, strictPort: false, hmr: false },
+    plugins: [
+      {
+        name: 'command-palette-flows-harness',
+        resolveId(id) {
+          if (id === '/@command-palette-flows-harness') return '\0command-palette-flows-harness';
+          return null;
+        },
+        load(id) {
+          if (id === '\0command-palette-flows-harness') return HARNESS_ENTRY;
+          return null;
+        },
+        configureServer(server) {
+          server.middlewares.use(async (req, res, next) => {
+            if (req.url && req.url.startsWith('/__harness')) {
+              const html = await server.transformIndexHtml(req.url, HARNESS_HTML);
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'text/html');
+              res.end(html);
+              return;
+            }
+            next();
+          });
+        },
+      },
+    ],
+  });
+
+  await vite.listen();
+  const port = vite.httpServer.address().port;
+  const baseUrl = `http://127.0.0.1:${port}/__harness`;
+
+  const browser = await chromium.launch({
+    executablePath: '/usr/bin/google-chrome',
+    args: ['--no-sandbox'],
+  });
+
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+
+    // 1. Host Command Palette: .abenc sub-menu + Backspace + Decrypt action
+    await page.goto(`${baseUrl}?mode=palette&isHost=true`, { waitUntil: 'networkidle' });
+    const combobox = page.locator('input[role="combobox"]');
+    await combobox.waitFor({ state: 'visible' });
+    await combobox.fill('quarterly-report');
+    await page.keyboard.press('Enter');
+
+    const breadcrumb = page.getByTestId('command-palette-breadcrumb');
+    await breadcrumb.waitFor({ state: 'visible' });
+    assert.ok((await breadcrumb.textContent()).includes('quarterly-report.pdf.abenc'));
+
+    const options = page.locator('[role="option"]');
+    assert.equal(await options.count(), 2);
+    assert.ok((await options.nth(0).textContent()).includes('Decrypt and save'));
+    assert.ok((await options.nth(1).textContent()).includes('Download raw .abenc'));
+
+    // Screenshot: .abenc sub-menu
+    await page.screenshot({ path: '/tmp/command-palette-abenc-submenu.png' });
+
+    // Verify aria-activedescendant updates on ArrowDown
+    const initialActive = await combobox.getAttribute('aria-activedescendant');
+    await page.keyboard.press('ArrowDown');
+    const secondActive = await combobox.getAttribute('aria-activedescendant');
+    assert.notEqual(initialActive, secondActive);
+
+    // Backspace returns to root when query is empty
+    await page.keyboard.press('Backspace');
+    await breadcrumb.waitFor({ state: 'hidden' });
+
+    // 2. Folder sub-menu ("Browse folder" first, "Download as .zip" second)
+    await combobox.fill('DesignAssets');
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'visible' });
+    assert.equal(await options.count(), 2);
+    assert.ok((await options.nth(0).textContent()).includes('Browse folder'));
+    assert.ok((await options.nth(1).textContent()).includes('Download as .zip'));
+    await page.screenshot({ path: '/tmp/command-palette-folder-submenu.png' });
+
+    // Select "Browse folder"
+    await page.keyboard.press('Enter');
+    let events = await page.evaluate(() => window.__EVENTS__);
+    assert.deepEqual(events[0], { type: 'open-folder', name: 'DesignAssets' });
+
+    // 3. Find Phone ring picker (iPhone 16 Pro + Pixel 9 + Ring all mobile devices)
+    await page.evaluate(() => {
+      window.__EVENTS__ = [];
+      window.__REOPEN__();
+    });
+    await combobox.waitFor({ state: 'visible' });
+    await combobox.fill('Find My Phone');
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'visible' });
+    assert.equal(await options.count(), 3);
+    assert.ok((await options.nth(0).textContent()).includes('iPhone 16 Pro'));
+    assert.ok((await options.nth(0).textContent()).includes('iOS'));
+    assert.ok((await options.nth(1).textContent()).includes('Pixel 9'));
+    assert.ok((await options.nth(1).textContent()).includes('Android'));
+    assert.ok((await options.nth(2).textContent()).includes('Ring all mobile devices'));
+    await page.screenshot({ path: '/tmp/command-palette-ring-picker.png' });
+
+    // Select iPhone 16 Pro
+    await page.keyboard.press('Enter');
+    events = await page.evaluate(() => window.__EVENTS__);
+    assert.deepEqual(events[0], {
+      type: 'ring',
+      target: 'ios',
+      targetDeviceId: 'dev-iphone',
+      targetLabel: 'iPhone 16 Pro',
+    });
+
+    // 4. Non-host peer: Office Security command is hidden in Command Palette
+    await page.goto(`${baseUrl}?mode=palette&isHost=false`, { waitUntil: 'networkidle' });
+    await combobox.waitFor({ state: 'visible' });
+    await combobox.fill('Office Security');
+    assert.equal(await options.count(), 0);
+
+    // 5. Non-host peer: OfficeSecuritySettingsModal has disabled toggle + host-only notice
+    await page.goto(`${baseUrl}?mode=security&isHost=false`, { waitUntil: 'networkidle' });
+    const notice = page.getByTestId('office-security-host-only-notice');
+    await notice.waitFor({ state: 'visible' });
+    const protectionSwitch = page.locator('button[role="switch"]').first();
+    assert.equal(await protectionSwitch.isDisabled(), true);
+    await page.screenshot({ path: '/tmp/office-security-non-host.png' });
+
+    console.log('PASS: All Command Palette sub-action, ring picker, and non-host security Playwright checks passed.');
+  } finally {
+    await browser.close();
+    await vite.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

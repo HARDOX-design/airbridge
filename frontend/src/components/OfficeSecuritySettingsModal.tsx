@@ -527,6 +527,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     : '';
 
   const handleToggle = async () => {
+    if (!isHost) return;
     const next = !localEnabled;
     setLocalEnabled(next); // Instant 0ms visual flip
     try {
@@ -542,6 +543,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const handleToggleRequireApproval = async () => {
+    if (!isHost) return;
     const next = !localRequireApproval;
     setLocalRequireApproval(next); // Instant 0ms visual flip
     try {
@@ -1045,10 +1047,21 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               description={t('officeSecurity.enableProtectionDesc')}
               checked={localEnabled}
               onChange={handleToggle}
+              disabled={!isHost}
               activeColor="bg-[#10B981]"
               ariaLabel={t('officeSecurity.enableProtection')}
               className="mb-3"
             />
+
+            {!isHost && (
+              <div
+                data-testid="office-security-host-only-notice"
+                className="mb-3 px-3.5 py-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.08] dark:border-white/[0.08] text-xs text-[#475569] dark:text-[#94A3B8] flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 text-[#64748B] dark:text-[#94A3B8]" aria-hidden="true" />
+                <span>{t('officeSecurity.hostOnlyNotice')}</span>
+              </div>
+            )}
 
             {/* Host Default Save Folder & Per-Transfer Receive Review */}
             {isHost && (onUpdateVaultDestination || onUpdateRoomSettings) && (
@@ -1193,6 +1206,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     icon={<Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />}
                     checked={localRequireApproval}
                     onChange={handleToggleRequireApproval}
+                    disabled={!isHost}
                     activeColor="bg-[#0071E3]"
                     ariaLabel={t('officeSecurity.requireApproval')}
                     className="mb-3"

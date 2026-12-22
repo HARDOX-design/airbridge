@@ -47,7 +47,7 @@ interface AirDropRadarProps {
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   onOpenQR: () => void;
-  onRingDevice: (target: 'android' | 'mac') => void;
+  onRingDevice: (target: 'mobile' | 'android' | 'ios' | 'mac' | 'all', targetDeviceId?: string, targetLabel?: string) => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
   showToast: (message: string) => void;
   onOpenCameraSnap?: () => void;

@@ -1899,12 +1899,20 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         }
 
         case 'ring_device': {
-          broadcast({
+          const targetDeviceId =
+            typeof msg.targetDeviceId === 'string' && msg.targetDeviceId.trim()
+              ? msg.targetDeviceId.trim()
+              : undefined;
+          const payload = {
             type: 'ring_device',
             target: msg.target,
             from: initialDeviceInfo.name,
             timestamp: Date.now(),
-          });
+          };
+          if (targetDeviceId) {
+            payload.targetDeviceId = targetDeviceId;
+          }
+          broadcast(payload);
           break;
         }
 

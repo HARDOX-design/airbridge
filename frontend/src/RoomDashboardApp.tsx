@@ -61,7 +61,9 @@ const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId } from './utils/chatChannels';
-import { useVaultFiles } from './hooks/useVaultFiles';
+import { useVaultFiles, type VaultFileItem } from './hooks/useVaultFiles';
+import { getConnectedMobilePeers } from './utils/ringDevice';
+import { getVaultDownloadFilename } from './utils/commandPalette';
 import {
   useShareLinks,
   collectPendingShareRequests,
@@ -332,6 +334,11 @@ const RoomDashboardContent: React.FC = () => {
   const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
   const [decryptTarget, setDecryptTarget] = useState<TransferEncryptedSource | null>(null);
+  const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
+  const [pendingFolderToOpen, setPendingFolderToOpen] = useState<VaultFileItem | null>(null);
+  const handlePendingFolderConsumed = useCallback(() => {
+    setPendingFolderToOpen(null);
+  }, []);
 
   const {
     jobs: transferJobs,
@@ -1041,7 +1048,7 @@ const RoomDashboardContent: React.FC = () => {
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
-        onRingPhone={() => ringDevice('android')}
+        onRingPhone={() => ringDevice('mobile')}
         onPingMac={pingHost}
         onShowToast={showToast}
       />
@@ -1583,6 +1590,10 @@ const RoomDashboardContent: React.FC = () => {
               showToast={showToast}
               decryptTarget={decryptTarget}
               onDecryptTargetChange={setDecryptTarget}
+              previewFile={previewFile}
+              onPreviewFileChange={setPreviewFile}
+              pendingFolderToOpen={pendingFolderToOpen}
+              onPendingFolderConsumed={handlePendingFolderConsumed}
               shareLinks={shareLinks}
               activeLinkPaths={activeLinkPaths}
               onRevokeShareLink={revokeShareLink}
@@ -1692,7 +1703,7 @@ const RoomDashboardContent: React.FC = () => {
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
-                onRingPhone={() => ringDevice('android')}
+                onRingPhone={() => ringDevice('mobile')}
                 onPingMac={pingMac}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
@@ -1941,21 +1952,40 @@ const RoomDashboardContent: React.FC = () => {
             isOpen={isCommandOpen}
             onClose={() => setIsCommandOpen(false)}
             theme={theme}
+            isHost={Boolean(serverInfo?.isHost)}
             files={vaultFilesList}
+            mobileDevices={getConnectedMobilePeers(cleanDevices, myDeviceId)}
             onNavigate={handleTabChange}
             onToggleTheme={toggleTheme}
             onOpenQR={() => setIsQrOpen(true)}
             onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
-            onRingPhone={() => ringDevice('android')}
+            onRingDevice={ringDevice}
             onPingMac={pingMac}
             onDownloadFile={(f) => {
+              const filename = getVaultDownloadFilename(f);
               enqueueDownload({
                 path: f.path,
-                filename: f.name,
+                filename,
                 fileSize: f.size,
-                trackingKey: f.name,
+                trackingKey: filename,
                 mobileTurboParallel,
               });
+            }}
+            onDecryptFile={(f) => {
+              handleTabChange('files');
+              setDecryptTarget({
+                path: f.path,
+                name: f.name,
+                size: f.size,
+              });
+            }}
+            onOpenFolder={(f) => {
+              handleTabChange('files');
+              setPendingFolderToOpen(f);
+            }}
+            onPreviewFile={(f) => {
+              handleTabChange('files');
+              setPreviewFile(f);
             }}
           />
         </Suspense>

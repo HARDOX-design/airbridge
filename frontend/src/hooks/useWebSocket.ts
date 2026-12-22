@@ -39,8 +39,14 @@ import {
   translatePreflightError,
 } from '../i18n/locale';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
+import {
+  formatRingToastMessage,
+  resolveRingDeviceOs,
+  shouldRingCurrentDevice,
+  type RingTarget,
+} from '../utils/ringDevice';
 
-export type { RoomDirectoryEntry };
+export type { RoomDirectoryEntry, RingTarget };
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
@@ -1066,10 +1072,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'ring_device': {
-              const myOs = isAndroid ? 'android' : isMac ? 'mac' : 'browser';
-              const target = data.target;
-
-              if (target === 'all' || target === myOs) {
+              const myRingOs = resolveRingDeviceOs({ isAndroid, isIOS, isMac });
+              if (
+                shouldRingCurrentDevice({
+                  target: typeof data.target === 'string' ? data.target : null,
+                  targetDeviceId:
+                    typeof data.targetDeviceId === 'string' ? data.targetDeviceId : null,
+                  myDeviceId: myDeviceIdRef.current,
+                  myRingOs,
+                })
+              ) {
                 setIsRinging(true);
                 setRingSource(data.from || 'Remote Device');
                 SoundEffects.startRinging();
@@ -1362,7 +1374,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isMac, myOs, showToast, refreshInfo, applyServerInfo]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -1621,8 +1633,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         showToast(enabled ? 'Office Security & Space Configured' : 'Office Security Disabled');
         return true;
       }
+      const errData = await res.json().catch(() => ({}));
+      const errMessage =
+        typeof errData?.error === 'string' && errData.error.trim()
+          ? errData.error.trim()
+          : `Failed to update office security (${res.status})`;
+      showToast(errMessage, 'error');
       return false;
     } catch {
+      showToast('Failed to update office security', 'error');
       return false;
     }
   }, [showToast]);
@@ -1791,13 +1810,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
-  const ringDevice = useCallback((target: 'android' | 'mac' | 'all') => {
+  const ringDevice = useCallback((target: RingTarget, targetDeviceId?: string, targetLabel?: string) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
+      const payload: { type: 'ring_device'; target: RingTarget; targetDeviceId?: string } = {
         type: 'ring_device',
         target,
-      }));
-      showToast(`Ringing ${target === 'android' ? 'Android Device' : 'Host Device'}...`);
+      };
+      const normalizedDeviceId =
+        typeof targetDeviceId === 'string' ? targetDeviceId.trim() : '';
+      if (normalizedDeviceId) {
+        payload.targetDeviceId = normalizedDeviceId;
+      }
+      wsRef.current.send(JSON.stringify(payload));
+      showToast(formatRingToastMessage(target, targetLabel));
     }
   }, [showToast]);
 

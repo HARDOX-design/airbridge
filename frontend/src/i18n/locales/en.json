@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "Clear clipboard search",
   "clipboard.noSearchResults": "No clipboard items match your search",
   "clipboard.deleteItem": "Delete clipboard item",
-  "clipboard.itemDeleted": "Clipboard item deleted"
+  "clipboard.itemDeleted": "Clipboard item deleted",
+  "commandPalette.back": "Back",
+  "commandPalette.decryptAndSave": "Decrypt and save",
+  "commandPalette.decryptAndSaveDesc": "Enter passphrase to unlock and save file",
+  "commandPalette.downloadRawAbenc": "Download raw .abenc",
+  "commandPalette.downloadRawAbencDesc": "Save encrypted ciphertext without decrypting",
+  "commandPalette.browseFolder": "Browse folder",
+  "commandPalette.browseFolderDesc": "Open folder contents in Shared Vault",
+  "commandPalette.downloadAsZip": "Download as .zip",
+  "commandPalette.downloadAsZipDesc": "Download folder as a compressed ZIP archive",
+  "commandPalette.previewFile": "Preview",
+  "commandPalette.previewFileDesc": "Open file preview in Shared Vault",
+  "commandPalette.ringAllMobile": "Ring all mobile devices",
+  "commandPalette.ringAllMobileDesc": "Trigger ring alert on every connected Android & iOS peer",
+  "commandPalette.ringDeviceSubtitle": "Ring only this device",
+  "commandPalette.subactionsHint": "Choose action",
+  "officeSecurity.hostOnlyNotice": "Only the host machine can change office security settings."
 }
