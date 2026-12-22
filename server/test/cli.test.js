@@ -591,3 +591,107 @@ describe('CLI app-data and host-token helper reuse', () => {
     assert.equal(readHostRuntimeToken(5058, {}, { appDataDir: tokenDir }), null);
   });
 });
+
+describe('CLI streaming ZIP folder pulls and bounded multi-file concurrency', () => {
+  it('pulls folders and --all via single ?compress=0 archive stream and supports --no-archive-stream and --concurrency', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const bundleDir = path.join(uploadsDir, 'bundle');
+    fs.mkdirSync(path.join(bundleDir, 'nested'), { recursive: true });
+    for (let i = 0; i < 10; i += 1) {
+      fs.writeFileSync(path.join(bundleDir, `item_${i}.txt`), `payload-${i}`, 'utf8');
+    }
+    fs.writeFileSync(path.join(bundleDir, 'nested', 'deep.txt'), 'deep-payload', 'utf8');
+    fs.writeFileSync(path.join(uploadsDir, 'top_a.txt'), 'top-a', 'utf8');
+    fs.writeFileSync(path.join(uploadsDir, 'top_b.txt'), 'top-b', 'utf8');
+
+    const folderOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-folder-stream-'));
+    const allOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-all-stream-'));
+    const fallbackOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-folder-fallback-'));
+    const multiOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-multi-conc-'));
+
+    try {
+      // 1. Folder pull uses a single /api/download-folder/bundle?compress=0 archive stream
+      const folderRequests = [];
+      const countingFetch = async (url, init) => {
+        folderRequests.push(String(url));
+        return fetch(url, init);
+      };
+      const fOut = createCaptureStream();
+      const fErr = createCaptureStream();
+      const fCode = await runCli(
+        ['get', 'bundle', '--out', folderOut, '--port', String(port), '--no-autostart', '--json'],
+        { stdout: fOut, stderr: fErr, fetchImpl: countingFetch }
+      );
+      assert.equal(fCode, 0, fErr.getText());
+      const fJson = JSON.parse(fOut.getText());
+      assert.equal(fJson.files.length, 11);
+      assert.equal(
+        folderRequests.filter((u) => u.includes('/api/download-folder/bundle?compress=0')).length,
+        1
+      );
+      assert.equal(
+        folderRequests.filter((u) => u.includes('/api/files/bundle/')).length,
+        0
+      );
+      assert.equal(fs.readFileSync(path.join(folderOut, 'bundle', 'nested', 'deep.txt'), 'utf8'), 'deep-payload');
+
+      // 2. Re-pulling without --overwrite fails cleanly with EEXIST
+      const dupErr = createCaptureStream();
+      const dupCode = await runCli(
+        ['get', 'bundle', '--out', folderOut, '--port', String(port), '--no-autostart'],
+        { stdout: createCaptureStream(), stderr: dupErr }
+      );
+      assert.equal(dupCode, 1);
+      assert.match(dupErr.getText(), /--overwrite/);
+
+      // 3. --all pull uses a single /api/download-zip?compress=0 archive stream
+      const allRequests = [];
+      const allFetch = async (url, init) => {
+        allRequests.push(String(url));
+        return fetch(url, init);
+      };
+      const aCode = await runCli(
+        ['get', '--all', '--out', allOut, '--port', String(port), '--no-autostart'],
+        { stdout: createCaptureStream(), stderr: createCaptureStream(), fetchImpl: allFetch }
+      );
+      assert.equal(aCode, 0);
+      assert.deepEqual(allRequests, [`http://127.0.0.1:${port}/api/download-zip?compress=0`]);
+      assert.equal(fs.readFileSync(path.join(allOut, 'top_a.txt'), 'utf8'), 'top-a');
+      assert.equal(fs.readFileSync(path.join(allOut, 'bundle', 'item_9.txt'), 'utf8'), 'payload-9');
+
+      // 4. --no-archive-stream falls back to manifest + concurrent per-file downloads
+      const fbRequests = [];
+      const fbFetch = async (url, init) => {
+        fbRequests.push(String(url));
+        return fetch(url, init);
+      };
+      const fbCode = await runCli(
+        ['get', 'bundle', '--no-archive-stream', '--concurrency', '4', '--out', fallbackOut, '--port', String(port), '--no-autostart'],
+        { stdout: createCaptureStream(), stderr: createCaptureStream(), fetchImpl: fbFetch }
+      );
+      assert.equal(fbCode, 0);
+      assert.ok(fbRequests.some((u) => u.includes('/api/folder-manifest/bundle')));
+      assert.equal(fs.readFileSync(path.join(fallbackOut, 'bundle', 'item_0.txt'), 'utf8'), 'payload-0');
+
+      // 5. Explicit multi-file pull with --concurrency
+      const mOut = createCaptureStream();
+      const mErr = createCaptureStream();
+      const mCode = await runCli(
+        ['get', 'top_a.txt', 'top_b.txt', '--concurrency=2', '--out', multiOut, '--port', String(port), '--no-autostart', '--json'],
+        { stdout: mOut, stderr: mErr }
+      );
+      assert.equal(mCode, 0, mErr.getText());
+      const mJson = JSON.parse(mOut.getText());
+      assert.deepEqual(mJson.files.map((f) => f.remotePath), ['top_a.txt', 'top_b.txt']);
+      assert.equal(fs.readFileSync(path.join(multiOut, 'top_a.txt'), 'utf8'), 'top-a');
+      assert.equal(fs.readFileSync(path.join(multiOut, 'top_b.txt'), 'utf8'), 'top-b');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});

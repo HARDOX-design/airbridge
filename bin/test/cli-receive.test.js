@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { Writable } = require('node:stream');
+const { Readable, Writable } = require('node:stream');
+const zlib = require('node:zlib');
 
 const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-receive-test-'));
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
@@ -16,11 +17,15 @@ process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 const { parseArgs, getHelpText } = require('../lib/args');
 const { fetchClipboardHistory } = require('../lib/clipboard');
 const {
+  DEFAULT_CONCURRENCY,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
+  ensureDirCached,
   downloadTargets,
 } = require('../lib/receive');
+const { computeCrc32, extractZipStream } = require('../lib/zipExtract');
+const { ZipArchive } = require('../../server/node_modules/archiver');
 const {
   resolveWebSocketCtor,
   buildPeersWsUrl,
@@ -123,6 +128,23 @@ describe('CLI receive & peer discovery argument parsing', () => {
     const devices = parseArgs(['devices', '--json'], {});
     assert.equal(devices.command, 'peers');
     assert.equal(devices.json, true);
+
+    const concDefault = parseArgs(['get', 'a.txt', 'b.txt'], {});
+    assert.equal(concDefault.concurrency, DEFAULT_CONCURRENCY);
+    assert.equal(concDefault.archiveStream, true);
+
+    const concCustom = parseArgs(['get', '--concurrency', '4', '--no-archive-stream', 'a.txt'], {});
+    assert.equal(concCustom.concurrency, 4);
+    assert.equal(concCustom.archiveStream, false);
+
+    const concEq = parseArgs(['get', '--concurrency=12', 'a.txt'], {});
+    assert.equal(concEq.concurrency, 12);
+
+    assert.throws(() => parseArgs(['get', '--concurrency', '0', 'a.txt'], {}), /Invalid concurrency/);
+    assert.throws(() => parseArgs(['get', '--concurrency=-2', 'a.txt'], {}), /Invalid concurrency/);
+    assert.throws(() => parseArgs(['get', '--concurrency=abc', 'a.txt'], {}), /Invalid concurrency/);
+    assert.throws(() => parseArgs(['get', '--concurrency=999', 'a.txt'], {}), /Invalid concurrency/);
+    assert.throws(() => parseArgs(['get', '--concurrency'], {}), /Missing value for --concurrency/);
   });
 
   it('parses clipboard read modes (clipboard --get, bare clipboard, paste) and rejects conflicts', () => {
@@ -214,6 +236,7 @@ describe('Path traversal protection and HTTP receive helpers', () => {
         baseUrl: 'http://127.0.0.1:5050',
         targets: ['evil'],
         outDir,
+        archiveStream: false,
         fetchImpl: traversalFetch,
       }),
       /Unsafe path traversal/
@@ -242,6 +265,7 @@ describe('Path traversal protection and HTTP receive helpers', () => {
         baseUrl: 'http://127.0.0.1:5050',
         targets: ['evil'],
         outDir,
+        archiveStream: false,
         fetchImpl: crossOriginFetch,
       }),
       /Unsafe server download URL/
@@ -270,6 +294,377 @@ describe('Path traversal protection and HTTP receive helpers', () => {
     assert.equal(seenHeaders['X-AirBridge-Pin'], '9876');
     assert.equal(result.items.length, 3);
     assert.equal(result.latest.text, 'latest clip');
+  });
+});
+
+function buildSyntheticZip(entries) {
+  const parts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const rawData = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || '', 'utf8');
+    const method = entry.method ?? 0;
+    const payload = method === 8 ? zlib.deflateRawSync(rawData) : rawData;
+    const crc = computeCrc32(rawData);
+    const useDataDescriptor = Boolean(entry.dataDescriptor);
+    const useZip64 = Boolean(entry.zip64);
+    const zeroHeaderSizes = Boolean(entry.zeroHeaderSizes);
+    const declaredUncomp = entry.declaredUncompressedSize !== undefined ? entry.declaredUncompressedSize : rawData.length;
+    const declaredComp = entry.declaredCompressedSize !== undefined ? entry.declaredCompressedSize : payload.length;
+    const flags = 0x0800 | (useDataDescriptor ? 0x0008 : 0);
+
+    const extraBuf = useZip64 ? Buffer.alloc(20) : Buffer.alloc(0);
+    if (useZip64) {
+      extraBuf.writeUInt16LE(0x0001, 0);
+      extraBuf.writeUInt16LE(16, 2);
+      extraBuf.writeBigUInt64LE(BigInt(declaredUncomp), 4);
+      extraBuf.writeBigUInt64LE(BigInt(declaredComp), 12);
+    }
+
+    const lfh = Buffer.alloc(30 + nameBuf.length + extraBuf.length);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(useZip64 ? 45 : 20, 4);
+    lfh.writeUInt16LE(flags, 6);
+    lfh.writeUInt16LE(method, 8);
+    lfh.writeUInt32LE(useDataDescriptor ? 0 : crc, 14);
+    lfh.writeUInt32LE(zeroHeaderSizes ? 0 : (useZip64 ? 0xffffffff : declaredComp), 18);
+    lfh.writeUInt32LE(zeroHeaderSizes ? 0 : (useZip64 ? 0xffffffff : declaredUncomp), 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(extraBuf.length, 28);
+    nameBuf.copy(lfh, 30);
+    extraBuf.copy(lfh, 30 + nameBuf.length);
+
+    parts.push(lfh, payload);
+
+    let ddLen = 0;
+    if (useDataDescriptor) {
+      const dd = Buffer.alloc(useZip64 ? 24 : 16);
+      dd.writeUInt32LE(0x08074b50, 0);
+      dd.writeUInt32LE(crc, 4);
+      if (useZip64) {
+        dd.writeBigUInt64LE(BigInt(payload.length), 8);
+        dd.writeBigUInt64LE(BigInt(rawData.length), 16);
+      } else {
+        dd.writeUInt32LE(payload.length, 8);
+        dd.writeUInt32LE(rawData.length, 12);
+      }
+      parts.push(dd);
+      ddLen = dd.length;
+    }
+
+    const cd = Buffer.alloc(46 + nameBuf.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE((3 << 8) | (useZip64 ? 45 : 20), 4);
+    cd.writeUInt16LE(useZip64 ? 45 : 20, 6);
+    cd.writeUInt16LE(flags, 8);
+    cd.writeUInt16LE(method, 10);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(payload.length, 20);
+    cd.writeUInt32LE(rawData.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    const mode = entry.symlink ? 0o120777 : 0o100644;
+    cd.writeUInt32LE((mode << 16) >>> 0, 38);
+    cd.writeUInt32LE(offset, 42);
+    nameBuf.copy(cd, 46);
+    cdParts.push(cd);
+
+    offset += lfh.length + payload.length + ddLen;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...parts, cdBuf, eocd]);
+}
+
+function createChunkedStream(buf, chunkSize) {
+  return Readable.from((async function* () {
+    for (let i = 0; i < buf.length; i += chunkSize) {
+      yield buf.subarray(i, Math.min(buf.length, i + chunkSize));
+    }
+  })());
+}
+
+describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
+  it('extracts stored, deflated, data-descriptor, ZIP64, and archiver streams across tiny chunk boundaries', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-extract-unit-'));
+    const createdDirs = new Set();
+    const inFlightDirs = new Map();
+
+    // Include literal 0x08074b50 bytes inside an unknown-length stored entry to verify false-positive safety
+    const trickyBytes = Buffer.concat([
+      Buffer.from('prefix-'),
+      Buffer.from([0x50, 0x4b, 0x07, 0x08, 0x01, 0x02, 0x03, 0x04]),
+      Buffer.from('-suffix'),
+    ]);
+
+    const syntheticZip = buildSyntheticZip([
+      { name: 'dir/stored.txt', data: 'stored plain text', method: 0 },
+      { name: 'dir/stored-dd.txt', data: 'stored with descriptor', method: 0, dataDescriptor: true },
+      { name: 'dir/stored-unknown.bin', data: trickyBytes, method: 0, dataDescriptor: true, zeroHeaderSizes: true },
+      { name: 'dir/empty.txt', data: '', method: 0, dataDescriptor: true, zeroHeaderSizes: true },
+      { name: 'dir/sub/deflate.txt', data: 'compressible '.repeat(500), method: 8 },
+      { name: 'dir/sub/deflate-dd.txt', data: 'streamed deflate '.repeat(300), method: 8, dataDescriptor: true, zeroHeaderSizes: true },
+      { name: 'dir/zip64.txt', data: 'zip64 payload content', method: 0, dataDescriptor: true, zip64: true },
+    ]);
+
+    const extracted = await extractZipStream({
+      stream: createChunkedStream(syntheticZip, 7),
+      outDir,
+      overwrite: false,
+      ensureDir: (d) => ensureDirCached(d, createdDirs, inFlightDirs),
+      normalizeSafeRelativePath,
+      resolveSafeOutputPath,
+    });
+
+    assert.equal(extracted.length, 7);
+    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'stored.txt'), 'utf8'), 'stored plain text');
+    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'stored-dd.txt'), 'utf8'), 'stored with descriptor');
+    assert.deepEqual(fs.readFileSync(path.join(outDir, 'dir', 'stored-unknown.bin')), trickyBytes);
+    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'empty.txt'), 'utf8'), '');
+    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'sub', 'deflate.txt'), 'utf8'), 'compressible '.repeat(500));
+    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'sub', 'deflate-dd.txt'), 'utf8'), 'streamed deflate '.repeat(300));
+    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'zip64.txt'), 'utf8'), 'zip64 payload content');
+
+    // Also test real archiver streaming output (both stored and deflated with Readable inputs)
+    for (const store of [true, false]) {
+      const archOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, `archiver-${store}-`));
+      const archive = new ZipArchive({ store });
+      archive.append(Readable.from([Buffer.from('archiver alpha '), Buffer.from('body')]), { name: 'pkg/a.txt' });
+      archive.append(Readable.from([Buffer.from('archiver beta '.repeat(100))]), { name: 'pkg/nested/b.txt' });
+      archive.finalize();
+
+      const res = await extractZipStream({
+        stream: archive,
+        outDir: archOut,
+        overwrite: false,
+        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+        normalizeSafeRelativePath,
+        resolveSafeOutputPath,
+      });
+      assert.equal(res.length, 2);
+      assert.equal(fs.readFileSync(path.join(archOut, 'pkg', 'a.txt'), 'utf8'), 'archiver alpha body');
+      assert.equal(fs.readFileSync(path.join(archOut, 'pkg', 'nested', 'b.txt'), 'utf8'), 'archiver beta '.repeat(100));
+    }
+  });
+
+  it('rejects Zip Slip traversal, absolute paths, symlinks, size overflow, and enforces --overwrite / EEXIST', async () => {
+    // 1. Zip Slip traversal
+    const slipDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-slip-'));
+    const slipZip = buildSyntheticZip([{ name: '../../escape.txt', data: 'pwned' }]);
+    await assert.rejects(
+      () => extractZipStream({
+        stream: Readable.from([slipZip]),
+        outDir: slipDir,
+        overwrite: false,
+        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+        normalizeSafeRelativePath,
+        resolveSafeOutputPath,
+      }),
+      /Unsafe path traversal/
+    );
+    assert.equal(fs.existsSync(path.resolve(slipDir, '..', '..', 'escape.txt')), false);
+
+    // 2. Absolute path
+    const absZip = buildSyntheticZip([{ name: '/etc/evil.txt', data: 'nope' }]);
+    await assert.rejects(
+      () => extractZipStream({
+        stream: Readable.from([absZip]),
+        outDir: slipDir,
+        overwrite: false,
+        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+        normalizeSafeRelativePath,
+        resolveSafeOutputPath,
+      }),
+      /Unsafe absolute path/
+    );
+
+    // 3. Symlink entry in Central Directory is rejected and cleaned up
+    const symDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-sym-'));
+    const symZip = buildSyntheticZip([{ name: 'link.txt', data: '/etc/passwd', symlink: true }]);
+    await assert.rejects(
+      () => extractZipStream({
+        stream: Readable.from([symZip]),
+        outDir: symDir,
+        overwrite: false,
+        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+        normalizeSafeRelativePath,
+        resolveSafeOutputPath,
+      }),
+      /Unsafe symlink entry/
+    );
+    assert.equal(fs.existsSync(path.join(symDir, 'link.txt')), false);
+
+    // 4. Entry exceeding declared uncompressed size
+    const bombDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-bomb-'));
+    const bombZip = buildSyntheticZip([
+      { name: 'bomb.txt', data: 'A'.repeat(2048), method: 8, declaredUncompressedSize: 16 },
+    ]);
+    await assert.rejects(
+      () => extractZipStream({
+        stream: Readable.from([bombZip]),
+        outDir: bombDir,
+        overwrite: false,
+        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+        normalizeSafeRelativePath,
+        resolveSafeOutputPath,
+      }),
+      /exceeds declared uncompressed size/
+    );
+    assert.equal(fs.existsSync(path.join(bombDir, 'bomb.txt')), false);
+
+    // 5. EEXIST safety when overwrite is false, and replacement when overwrite is true
+    const owDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-ow-'));
+    fs.writeFileSync(path.join(owDir, 'keep.txt'), 'original', 'utf8');
+    const owZip = buildSyntheticZip([{ name: 'keep.txt', data: 'replacement' }]);
+
+    await assert.rejects(
+      () => extractZipStream({
+        stream: Readable.from([owZip]),
+        outDir: owDir,
+        overwrite: false,
+        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+        normalizeSafeRelativePath,
+        resolveSafeOutputPath,
+      }),
+      (err) => err && err.code === 'EEXIST' && /--overwrite/.test(err.message)
+    );
+    assert.equal(fs.readFileSync(path.join(owDir, 'keep.txt'), 'utf8'), 'original');
+
+    await extractZipStream({
+      stream: Readable.from([owZip]),
+      outDir: owDir,
+      overwrite: true,
+      ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+      normalizeSafeRelativePath,
+      resolveSafeOutputPath,
+    });
+    assert.equal(fs.readFileSync(path.join(owDir, 'keep.txt'), 'utf8'), 'replacement');
+  });
+
+  it('downloads explicit multi-file targets with bounded concurrency and deduplicated mkdir calls', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'multi-conc-'));
+    const targets = Array.from({ length: 12 }, (_, idx) => `file_${String(idx).padStart(2, '0')}.txt`);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const mockFetch = async (url) => {
+      if (url.endsWith('/api/files')) {
+        return createFakeResponse(200, {
+          files: targets.map((name) => ({ name, isDirectory: false, size: 10 })),
+        }, { 'content-type': 'application/json' });
+      }
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight -= 1;
+      const name = decodeURIComponent(url.split('/api/files/')[1]);
+      return createFakeResponse(200, `body:${name}`, { 'content-type': 'text/plain' });
+    };
+
+    const origMkdir = fs.promises.mkdir;
+    let mkdirCalls = 0;
+    fs.promises.mkdir = async (...args) => {
+      mkdirCalls += 1;
+      return origMkdir.apply(fs.promises, args);
+    };
+
+    try {
+      const result = await downloadTargets({
+        baseUrl: 'http://127.0.0.1:5050',
+        targets,
+        outDir,
+        concurrency: 4,
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(result.files.length, 12);
+      assert.deepEqual(result.files.map((f) => f.remotePath), targets);
+      assert.ok(maxInFlight > 1 && maxInFlight <= 4, `Expected maxInFlight in 2..4, got ${maxInFlight}`);
+      assert.equal(mkdirCalls, 1, `Expected 1 deduplicated mkdir call, got ${mkdirCalls}`);
+
+      for (const name of targets) {
+        assert.equal(fs.readFileSync(path.join(outDir, name), 'utf8'), `body:${name}`);
+      }
+    } finally {
+      fs.promises.mkdir = origMkdir;
+    }
+  });
+
+  it('uses a single ?compress=0 archive request for folders and --all, and falls back when unsupported or disabled', async () => {
+    const outDir1 = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'folder-stream-'));
+    const outDir2 = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'folder-fallback-'));
+    const folderZip = buildSyntheticZip([
+      { name: 'proj/a.txt', data: 'alpha', method: 0, dataDescriptor: true },
+      { name: 'proj/sub/b.txt', data: 'beta', method: 0, dataDescriptor: true },
+    ]);
+
+    const seenUrls = [];
+    const archiveFetch = async (url) => {
+      seenUrls.push(url);
+      if (url.endsWith('/api/files')) {
+        return createFakeResponse(200, {
+          files: [{ name: 'proj', isDirectory: true, size: 9 }],
+        }, { 'content-type': 'application/json' });
+      }
+      if (url.endsWith('/api/download-folder/proj?compress=0')) {
+        return createFakeResponse(200, folderZip, { 'content-type': 'application/zip' });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const streamRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['proj'],
+      outDir: outDir1,
+      fetchImpl: archiveFetch,
+    });
+    assert.equal(streamRes.files.length, 2);
+    assert.ok(seenUrls.includes('http://127.0.0.1:5050/api/download-folder/proj?compress=0'));
+    assert.equal(fs.readFileSync(path.join(outDir1, 'proj', 'a.txt'), 'utf8'), 'alpha');
+    assert.equal(fs.readFileSync(path.join(outDir1, 'proj', 'sub', 'b.txt'), 'utf8'), 'beta');
+
+    // Fallback on HTTP 501 from archive endpoint
+    const fallbackUrls = [];
+    const fallbackFetch = async (url) => {
+      fallbackUrls.push(url);
+      if (url.endsWith('/api/files')) {
+        return createFakeResponse(200, {
+          files: [{ name: 'proj', isDirectory: true, size: 9 }],
+        }, { 'content-type': 'application/json' });
+      }
+      if (url.endsWith('/api/download-folder/proj?compress=0')) {
+        return createFakeResponse(501, { error: 'Not implemented' }, { 'content-type': 'application/json' });
+      }
+      if (url.endsWith('/api/folder-manifest/proj')) {
+        return createFakeResponse(200, {
+          folderName: 'proj',
+          totalBytes: 5,
+          files: [{ relativePath: 'a.txt', size: 5, url: '/api/files/proj/a.txt' }],
+        }, { 'content-type': 'application/json' });
+      }
+      if (url.endsWith('/api/files/proj/a.txt')) {
+        return createFakeResponse(200, 'alpha', { 'content-type': 'text/plain' });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const fbRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['proj'],
+      outDir: outDir2,
+      fetchImpl: fallbackFetch,
+    });
+    assert.equal(fbRes.files.length, 1);
+    assert.ok(fallbackUrls.includes('http://127.0.0.1:5050/api/folder-manifest/proj'));
+    assert.equal(fs.readFileSync(path.join(outDir2, 'proj', 'a.txt'), 'utf8'), 'alpha');
   });
 });
 
