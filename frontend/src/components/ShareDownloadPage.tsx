@@ -42,14 +42,13 @@ import {
   type GuestUploadProgress,
 } from '../utils/guestShareUpload';
 import {
-  buildHttpsSwitchUrl,
-  decryptBufferAesGcm,
   isEncryptedPayloadFilename,
-  isWebCryptoAvailable,
-  readResponseWithProgress,
   stripEncryptedExtension,
-  type DownloadProgress,
 } from '../utils/e2ee';
+import {
+  DECRYPT_FETCH_ABORT,
+  useEncryptedFileDecrypt,
+} from '../hooks/useEncryptedFileDecrypt';
 
 interface ShareMetaItem {
   index: number;
@@ -137,13 +136,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [verified, setVerified] = useState(false);
   const [downloadStarted, setDownloadStarted] = useState<string | null>(null);
   const [unlockedFilename, setUnlockedFilename] = useState('');
-  const [passphrase, setPassphrase] = useState('');
-  const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
-  const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
-  const [decryptError, setDecryptError] = useState('');
   const [isPreflighting, setIsPreflighting] = useState(false);
   const [downloadError, setDownloadError] = useState('');
-  const cachedCiphertextRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const {
+    passphrase,
+    setPassphrase,
+    decryptStage,
+    decryptProgress,
+    decryptError,
+    setDecryptError,
+    webCryptoReady,
+    httpsSwitchUrl,
+    hasCachedCiphertext,
+    decryptAndSave,
+  } = useEncryptedFileDecrypt({
+    httpsPort: meta?.httpsPort,
+    resetKey: token,
+  });
 
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalState | null>(null);
   const [approvalFeedback, setApprovalFeedback] = useState('');
@@ -166,11 +175,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     selectedFilesRef.current = selectedFiles;
   }, [selectedFiles]);
 
-  const webCryptoReady = isWebCryptoAvailable();
   const isEncrypted = Boolean(
     meta && meta.mode !== 'receive' && !meta.isBundle && !meta.isDirectory && isEncryptedPayloadFilename(meta.name)
   );
-  const httpsSwitchUrl = buildHttpsSwitchUrl(meta?.httpsPort);
 
   const downloadStartedRef = useRef(false);
   useEffect(() => {
@@ -184,10 +191,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setErrorState(null);
     setDownloadStarted(null);
     setUnlockedFilename('');
-    setPassphrase('');
-    setDecryptError('');
-    setDecryptStage('idle');
-    setDecryptProgress(null);
     setDownloadError('');
     setPinError('');
     setAccessToken('');
@@ -203,7 +206,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   }
 
   useEffect(() => {
-    cachedCiphertextRef.current = null;
     return () => {
       activeUploadAbortRef.current?.();
       activeUploadAbortRef.current = null;
@@ -450,27 +452,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const decryptAndSaveWithUrl = useCallback(
     async (activePassphrase: string, approvalToken?: string) => {
       if (!meta) return;
-      if (!isWebCryptoAvailable()) {
-        setDecryptError('Private decryption requires a secure HTTPS connection.');
-        return;
-      }
-      if (!activePassphrase) {
-        setDecryptError('Enter the passphrase to unlock this file.');
-        return;
-      }
 
-      setDecryptError('');
-      try {
-        let cipherBytes = cachedCiphertextRef.current;
-
-        if (!cipherBytes) {
-          setDecryptStage('downloading');
-          setDecryptProgress({
-            loaded: 0,
-            total: meta.size || 0,
-            percent: meta.size > 0 ? 0 : null,
-          });
-
+      await decryptAndSave({
+        cacheKey: token,
+        fallbackName: meta.name,
+        fallbackTotalBytes: meta.size,
+        passphrase: activePassphrase,
+        emptyPassphraseError: 'Enter the passphrase to unlock this file.',
+        fallbackDecryptError: 'Incorrect passphrase. Please try again.',
+        revokeAfterMs: 60_000,
+        fetchCiphertext: async () => {
           const res = await fetch(buildDownloadUrl(null, approvalToken), {
             credentials: 'same-origin',
           });
@@ -478,12 +469,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           if (res.status === 401) {
             setVerified(false);
             setPinError('PIN verification required');
-            return;
+            return DECRYPT_FETCH_ABORT;
           }
 
           if (res.status === 403) {
             setApprovalFeedback('Host approval is required before downloading.');
-            return;
+            return DECRYPT_FETCH_ABORT;
           }
 
           if (res.status === 410 || res.status === 404) {
@@ -493,45 +484,22 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
               message: errBody.error || 'This share link is no longer active',
             });
-            return;
+            return DECRYPT_FETCH_ABORT;
           }
 
           if (!res.ok) {
             throw new Error(`Could not download encrypted file (${res.status})`);
           }
 
-          cipherBytes = await readResponseWithProgress(res, meta.size, (progress) => {
-            setDecryptProgress(progress);
-          });
-          cachedCiphertextRef.current = cipherBytes;
-        }
-
-        setDecryptStage('decrypting');
-        await new Promise((resolve) => setTimeout(resolve, 0));
-
-        const decrypted = await decryptBufferAesGcm(cipherBytes, activePassphrase, meta.name);
-        const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
-        const blobUrl = URL.createObjectURL(blob);
-
-        const linkEl = document.createElement('a');
-        linkEl.href = blobUrl;
-        linkEl.download = decrypted.name;
-        linkEl.style.display = 'none';
-        document.body.appendChild(linkEl);
-        linkEl.click();
-        linkEl.remove();
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-
-        setUnlockedFilename(decrypted.name);
-        setDownloadStarted(decrypted.name);
-        setPassphrase('');
-      } catch (err) {
-        setDecryptError(err instanceof Error ? err.message : 'Incorrect passphrase. Please try again.');
-      } finally {
-        setDecryptStage('idle');
-      }
+          return res;
+        },
+        onSuccess: ({ decrypted }) => {
+          setUnlockedFilename(decrypted.name);
+          setDownloadStarted(decrypted.name);
+        },
+      });
     },
-    [buildDownloadUrl, meta]
+    [buildDownloadUrl, decryptAndSave, meta, token]
   );
 
   const pendingDecryptPassphraseRef = useRef('');
@@ -539,7 +507,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!meta) return;
-    if (!isWebCryptoAvailable()) {
+    if (!webCryptoReady) {
       setDecryptError('Private decryption requires a secure HTTPS connection.');
       return;
     }
@@ -547,7 +515,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       setDecryptError('Enter the passphrase to unlock this file.');
       return;
     }
-    if (!meta.autoAccept && !cachedCiphertextRef.current) {
+    if (!meta.autoAccept && !hasCachedCiphertext(token)) {
       pendingDecryptPassphraseRef.current = passphrase;
       await requestHostApproval({
         action: 'download',
