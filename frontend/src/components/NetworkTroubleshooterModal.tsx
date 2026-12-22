@@ -1,11 +1,14 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Cable,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  ExternalLink,
   Loader2,
   Network,
   Radio,
@@ -22,16 +25,23 @@ import { ScrollableRegion } from './ScrollableRegion';
 import type { ConnectionState, DisconnectInfo, ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
 import {
+  buildDiagnosticReport,
   buildFallbackFirewallCommands,
+  buildProbeLogEntries,
   createInitialProbes,
+  formatDiagnosticLogs,
   runNetworkDiagnostics,
+  type DiagnosticLogEntry,
   type DiagnosticProbeResult,
   type DiagnosticsInterface,
   type FirewallOsKey,
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
+import type { SecurityAuditEvent } from '../utils/securityAuditHelpers';
+import { getAuthHeaders, getHostToken, getOfficePin, getSessionAuthToken } from '../utils/device';
+import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
-import { useTranslation } from '../i18n';
+import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 
 interface NetworkTroubleshooterModalProps {
   isOpen: boolean;
@@ -75,16 +85,23 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   onOpenOnTheGo,
   showToast,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const titleId = useId();
+  const logsPanelId = useId();
   const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() => createInitialProbes());
   const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [durationMs, setDurationMs] = useState<number | null>(null);
+  const [lastCompletedAt, setLastCompletedAt] = useState<number>(() => Date.now());
   const [runNonce, setRunNonce] = useState(0);
   const [selectedOs, setSelectedOs] = useState<FirewallOsKey>(() => inferDefaultOs(serverInfo));
   const [hasUserPickedOs, setHasUserPickedOs] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isOpeningFirewall, setIsOpeningFirewall] = useState(false);
+  const [logsExpanded, setLogsExpanded] = useState(true);
+  const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
+  const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
+  const [auditLogsUnavailable, setAuditLogsUnavailable] = useState(false);
 
   const latestStateRef = useRef({ isConnected, connectionState, lastCloseEvent });
   useEffect(() => {
@@ -121,6 +138,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         setProbes(result.probes);
         setServerDiag(result.serverDiagnostics);
         setDurationMs(result.durationMs);
+        setLastCompletedAt(Date.now());
         setIsRunning(false);
       });
     }, 0);
@@ -131,6 +149,59 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       controller.abort();
     };
   }, [isOpen, runNonce]);
+
+  const isHostSession = Boolean(serverDiag ? serverDiag.isHost : serverInfo?.isHost);
+  const hostOs: FirewallOsKey | null =
+    serverDiag?.firewall?.hostOs ??
+    (serverInfo?.isWindows ? 'windows' : serverInfo?.isMac ? 'macos' : serverInfo?.isLinux ? 'linux' : null);
+  const canOpenFirewallSettings = isHostSession && (hostOs === 'macos' || hostOs === 'windows');
+
+  useEffect(() => {
+    if (!isOpen || !isHostSession) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const timer = window.setTimeout(() => {
+      if (cancelled || controller.signal.aborted) return;
+      setIsLoadingAuditLogs(true);
+      setAuditLogsUnavailable(false);
+
+      void fetch(serverUrl('/api/security-audit?limit=25'), {
+        headers: getAuthHeaders(),
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (cancelled || controller.signal.aborted) return;
+          if (!res.ok) {
+            setAuditEvents([]);
+            setAuditLogsUnavailable(true);
+            return;
+          }
+          const data = (await res.json().catch(() => null)) as { events?: SecurityAuditEvent[] } | null;
+          if (cancelled || controller.signal.aborted) return;
+          setAuditEvents(Array.isArray(data?.events) ? data.events : []);
+          setAuditLogsUnavailable(false);
+        })
+        .catch(() => {
+          if (cancelled || controller.signal.aborted) return;
+          setAuditEvents([]);
+          setAuditLogsUnavailable(true);
+        })
+        .finally(() => {
+          if (!cancelled && !controller.signal.aborted) {
+            setIsLoadingAuditLogs(false);
+          }
+        });
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, isHostSession, runNonce]);
 
   const effectiveOs: FirewallOsKey = hasUserPickedOs
     ? selectedOs
@@ -187,6 +258,84 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       window.setTimeout(() => {
         setCopiedKey((curr) => (curr === key ? null : curr));
       }, 1800);
+    }
+  };
+
+  const getSecretsToRedact = useCallback(
+    () => [getOfficePin(), getHostToken(), getSessionAuthToken()].filter(Boolean),
+    []
+  );
+
+  const recentLogs = useMemo<DiagnosticLogEntry[]>(() => {
+    const secrets = getSecretsToRedact();
+    const probeLogs = buildProbeLogEntries(probes, lastCompletedAt, secrets);
+    const hostAuditLogs: DiagnosticLogEntry[] = isHostSession
+      ? auditEvents.map((evt) => {
+          const eventLabel = translateSecurityAuditEventType(locale, evt.type);
+          const ipPart = evt.ip ? ` (${evt.ip})` : '';
+          return {
+            timestamp: evt.timestamp,
+            level: 'warn',
+            source: 'audit',
+            message: `${eventLabel}${ipPart}`,
+            detail: evt.detail || undefined,
+          };
+        })
+      : [];
+    return [...probeLogs, ...hostAuditLogs];
+  }, [probes, lastCompletedAt, isHostSession, auditEvents, locale, getSecretsToRedact]);
+
+  const handleCopyDiagnosticReport = async () => {
+    const report = buildDiagnosticReport({
+      isConnected,
+      connectionState,
+      lastCloseEvent,
+      isHost: isHostSession,
+      httpPort: activeHttpPort,
+      httpsPort: activeHttpsPort,
+      probes,
+      serverDiagnostics: serverDiag,
+      interfaces,
+      selectedOs: effectiveOs,
+      logs: recentLogs,
+      secretsToRedact: getSecretsToRedact(),
+    });
+    await handleCopy('diagnostic_report', report, t('troubleshooter.reportLabel'));
+  };
+
+  const handleCopyLogs = async () => {
+    const formatted = formatDiagnosticLogs(recentLogs, getSecretsToRedact());
+    if (!formatted) return;
+    await handleCopy('connection_logs', formatted, t('troubleshooter.logsLabel'));
+  };
+
+  const handleOpenFirewallSettings = async () => {
+    if (isOpeningFirewall) return;
+    setIsOpeningFirewall(true);
+    try {
+      const res = await fetch(serverUrl('/api/diagnostics/open-firewall'), {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        supported?: boolean;
+        error?: string;
+      } | null;
+
+      if (!res.ok) {
+        showToast?.(data?.error || t('troubleshooter.firewallOpenFailed'), 'error');
+        return;
+      }
+      if (data?.supported === false) {
+        showToast?.(t('troubleshooter.firewallUnsupported'), 'info');
+        return;
+      }
+      showToast?.(t('troubleshooter.firewallOpened'), 'success');
+    } catch {
+      showToast?.(t('troubleshooter.firewallOpenFailed'), 'error');
+    } finally {
+      setIsOpeningFirewall(false);
     }
   };
 
@@ -343,6 +492,19 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
               <span>{isKicked ? t('app.rejoin') : isRoomFull ? t('common.retry') : t('troubleshooter.reconnect')}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => void handleCopyDiagnosticReport()}
+            className="ab-btn ab-btn-ghost text-xs h-8 px-3"
+          >
+            {copiedKey === 'diagnostic_report' ? (
+              <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{copiedKey === 'diagnostic_report' ? t('common.copied') : t('troubleshooter.copyReport')}</span>
+          </button>
         </div>
 
         {serverDiag && (
@@ -507,28 +669,50 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             <span>Host Firewall Commands</span>
           </h3>
 
-          <div
-            className="inline-flex items-center p-0.5 rounded-lg border text-[11px]"
-            style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
-            {...getFirewallTabListProps()}
-          >
-            {FIREWALL_OS_TABS.map((osTab) => {
-              const active = effectiveOs === osTab.id;
-              return (
-                <button
-                  key={osTab.id}
-                  {...getFirewallTabProps(osTab.id)}
-                  className="px-2.5 py-1 rounded-md font-medium transition-colors"
-                  style={
-                    active
-                      ? { background: 'var(--text-primary)', color: 'var(--surface)' }
-                      : { color: 'var(--text-secondary)' }
-                  }
-                >
-                  {osTab.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            {canOpenFirewallSettings && (
+              <button
+                type="button"
+                onClick={() => void handleOpenFirewallSettings()}
+                disabled={isOpeningFirewall}
+                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px]"
+              >
+                {isOpeningFirewall ? (
+                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                )}
+                <span>
+                  {isOpeningFirewall
+                    ? t('troubleshooter.openingFirewall')
+                    : t('troubleshooter.openFirewallSettings')}
+                </span>
+              </button>
+            )}
+
+            <div
+              className="inline-flex items-center p-0.5 rounded-lg border text-[11px]"
+              style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+              {...getFirewallTabListProps()}
+            >
+              {FIREWALL_OS_TABS.map((osTab) => {
+                const active = effectiveOs === osTab.id;
+                return (
+                  <button
+                    key={osTab.id}
+                    {...getFirewallTabProps(osTab.id)}
+                    className="px-2.5 py-1 rounded-md font-medium transition-colors"
+                    style={
+                      active
+                        ? { background: 'var(--text-primary)', color: 'var(--surface)' }
+                        : { color: 'var(--text-secondary)' }
+                    }
+                  >
+                    {osTab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -575,6 +759,116 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             );
           })}
         </div>
+      </section>
+
+      {/* Collapsible Recent Connection Logs */}
+      <section
+        aria-label={t('troubleshooter.recentLogsAria')}
+        className="ab-card-flush p-3.5 mb-5 space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setLogsExpanded((prev) => !prev)}
+            aria-expanded={logsExpanded}
+            aria-controls={logsPanelId}
+            className="flex items-center gap-1.5 text-start font-display text-xs font-bold transition-opacity hover:opacity-80"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            <Terminal className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+            <span>{t('troubleshooter.recentLogs')}</span>
+            {recentLogs.length > 0 && (
+              <span
+                className="text-[10px] font-mono px-1.5 py-0.5 rounded-full border"
+                style={{
+                  background: 'var(--surface-alt)',
+                  color: 'var(--text-tertiary)',
+                  borderColor: 'var(--border)',
+                }}
+              >
+                {recentLogs.length}
+              </span>
+            )}
+            {logsExpanded ? (
+              <ChevronUp className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyLogs()}
+            disabled={recentLogs.length === 0}
+            className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+          >
+            {copiedKey === 'connection_logs' ? (
+              <Check className="w-3 h-3" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+            ) : (
+              <Copy className="w-3 h-3" aria-hidden="true" />
+            )}
+            <span>{copiedKey === 'connection_logs' ? t('common.copied') : t('troubleshooter.copyLogs')}</span>
+          </button>
+        </div>
+
+        {logsExpanded && (
+          <div id={logsPanelId} className="space-y-2">
+            {isHostSession && isLoadingAuditLogs && (
+              <p className="text-[11px] font-mono flex items-center gap-1.5" style={{ color: 'var(--text-tertiary)' }}>
+                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                <span>{t('troubleshooter.loadingHostLogs')}</span>
+              </p>
+            )}
+
+            {recentLogs.length > 0 ? (
+              <ScrollableRegion
+                as="div"
+                role="region"
+                aria-label={t('troubleshooter.recentLogsAria')}
+                className="max-h-40 overflow-y-auto overflow-x-auto rounded-lg p-2.5 space-y-1 font-mono text-[11px] leading-relaxed"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                {recentLogs.map((entry, idx) => {
+                  const timeDate = new Date(entry.timestamp);
+                  const timeStr = Number.isNaN(timeDate.getTime())
+                    ? entry.timestamp
+                    : `${String(timeDate.getHours()).padStart(2, '0')}:${String(timeDate.getMinutes()).padStart(2, '0')}:${String(timeDate.getSeconds()).padStart(2, '0')}.${String(timeDate.getMilliseconds()).padStart(3, '0')}`;
+                  const levelColor =
+                    entry.level === 'error'
+                      ? 'var(--status-danger-text)'
+                      : entry.level === 'warn'
+                        ? 'var(--status-warning-text)'
+                        : 'var(--status-success-text)';
+                  return (
+                    <p key={`${entry.source}_${idx}_${entry.timestamp}`} className="whitespace-nowrap">
+                      <span style={{ color: 'var(--text-tertiary)' }}>[{timeStr}]</span>{' '}
+                      <span className="font-semibold" style={{ color: levelColor }}>
+                        {entry.level.toUpperCase()}
+                      </span>{' '}
+                      <span style={{ color: 'var(--text-primary)' }}>{entry.message}</span>
+                      {entry.detail && (
+                        <span style={{ color: 'var(--text-secondary)' }}> — {entry.detail}</span>
+                      )}
+                    </p>
+                  );
+                })}
+              </ScrollableRegion>
+            ) : (
+              <p className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                {t('troubleshooter.noLogs')}
+              </p>
+            )}
+
+            {isHostSession && auditLogsUnavailable && !isLoadingAuditLogs && (
+              <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                {t('troubleshooter.hostLogsUnavailable')}
+              </p>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Fallback Connection Modes -> OnTheGoModal */}

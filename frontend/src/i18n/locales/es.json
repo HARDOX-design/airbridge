@@ -641,5 +641,19 @@
   "clipboard.clearSearch": "Borrar búsqueda del portapapeles",
   "clipboard.noSearchResults": "Ningún elemento del portapapeles coincide con tu búsqueda",
   "clipboard.deleteItem": "Eliminar elemento del portapapeles",
-  "clipboard.itemDeleted": "Elemento del portapapeles eliminado"
+  "clipboard.itemDeleted": "Elemento del portapapeles eliminado",
+  "troubleshooter.copyReport": "Copiar informe de diagnóstico",
+  "troubleshooter.reportLabel": "informe de diagnóstico",
+  "troubleshooter.openFirewallSettings": "Abrir ajustes del firewall",
+  "troubleshooter.openingFirewall": "Abriendo...",
+  "troubleshooter.firewallOpened": "Se abrieron los ajustes del firewall del host",
+  "troubleshooter.firewallUnsupported": "El inicio automático del firewall no está disponible en este sistema operativo. Usa los comandos de abajo.",
+  "troubleshooter.firewallOpenFailed": "No se pudieron abrir los ajustes del firewall",
+  "troubleshooter.recentLogs": "Registros de conexión recientes",
+  "troubleshooter.recentLogsAria": "Registros de conexión recientes",
+  "troubleshooter.copyLogs": "Copiar registros",
+  "troubleshooter.logsLabel": "registros de conexión",
+  "troubleshooter.noLogs": "Aún no hay registros de conexión.",
+  "troubleshooter.loadingHostLogs": "Cargando eventos de auditoría del host...",
+  "troubleshooter.hostLogsUnavailable": "Eventos de auditoría de seguridad del host no disponibles"
 }

@@ -641,5 +641,19 @@
   "clipboard.clearSearch": "Clear clipboard search",
   "clipboard.noSearchResults": "No clipboard items match your search",
   "clipboard.deleteItem": "Delete clipboard item",
-  "clipboard.itemDeleted": "Clipboard item deleted"
+  "clipboard.itemDeleted": "Clipboard item deleted",
+  "troubleshooter.copyReport": "Copy Diagnostic Report",
+  "troubleshooter.reportLabel": "diagnostic report",
+  "troubleshooter.openFirewallSettings": "Open Firewall Settings",
+  "troubleshooter.openingFirewall": "Opening...",
+  "troubleshooter.firewallOpened": "Opened host firewall settings",
+  "troubleshooter.firewallUnsupported": "Automatic firewall launch is not available on this OS. Use the commands below.",
+  "troubleshooter.firewallOpenFailed": "Could not open firewall settings",
+  "troubleshooter.recentLogs": "Recent Connection Logs",
+  "troubleshooter.recentLogsAria": "Recent connection logs",
+  "troubleshooter.copyLogs": "Copy Logs",
+  "troubleshooter.logsLabel": "connection logs",
+  "troubleshooter.noLogs": "No connection logs recorded yet.",
+  "troubleshooter.loadingHostLogs": "Loading host audit events...",
+  "troubleshooter.hostLogsUnavailable": "Host security audit events unavailable"
 }

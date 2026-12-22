@@ -641,5 +641,19 @@
   "clipboard.clearSearch": "مسح بحث الحافظة",
   "clipboard.noSearchResults": "لا توجد عناصر في الحافظة تطابق بحثك",
   "clipboard.deleteItem": "حذف عنصر الحافظة",
-  "clipboard.itemDeleted": "تم حذف عنصر الحافظة"
+  "clipboard.itemDeleted": "تم حذف عنصر الحافظة",
+  "troubleshooter.copyReport": "نسخ تقرير التشخيص",
+  "troubleshooter.reportLabel": "تقرير التشخيص",
+  "troubleshooter.openFirewallSettings": "فتح إعدادات جدار الحماية",
+  "troubleshooter.openingFirewall": "جارٍ الفتح...",
+  "troubleshooter.firewallOpened": "تم فتح إعدادات جدار الحماية للمضيف",
+  "troubleshooter.firewallUnsupported": "الفتح التلقائي لجدار الحماية غير متوفر على هذا النظام. استخدم الأوامر أدناه.",
+  "troubleshooter.firewallOpenFailed": "تعذر فتح إعدادات جدار الحماية",
+  "troubleshooter.recentLogs": "سجلات الاتصال الأخيرة",
+  "troubleshooter.recentLogsAria": "سجلات الاتصال الأخيرة",
+  "troubleshooter.copyLogs": "نسخ السجلات",
+  "troubleshooter.logsLabel": "سجلات الاتصال",
+  "troubleshooter.noLogs": "لا توجد سجلات اتصال مسجلة بعد.",
+  "troubleshooter.loadingHostLogs": "جارٍ تحميل أحداث تدقيق المضيف...",
+  "troubleshooter.hostLogsUnavailable": "أحداث التدقيق الأمني للمضيف غير متوفرة"
 }
