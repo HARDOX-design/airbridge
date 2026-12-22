@@ -53,6 +53,7 @@ function createOfficeRouter(options) {
     getUniqueDevices,
     getRoomDirectoryWithStatus,
     broadcastDevicesList,
+    onRoomSettingsUpdated,
   } = options;
   const lastApprovalBroadcastByDeviceId = new Map();
 
@@ -553,6 +554,7 @@ function createOfficeRouter(options) {
     }
 
     await stateStore.save();
+    onRoomSettingsUpdated?.(state.roomSettings);
 
     broadcast({
       type: 'room_settings_updated',

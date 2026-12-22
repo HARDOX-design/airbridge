@@ -403,4 +403,317 @@ describe('OS Clipboard Poller', () => {
     assert.equal(timers.getPendingCount(), 0);
     assert.equal(timers.getClearedIds().length, 1);
   });
+
+  it('starts watcher lazily, records 0 idle spawns over 60s, and stops cleanly with 0 pending timers', async () => {
+    const timers = createFakeTimers();
+    const clients = new Set();
+    let allowClipboard = true;
+    let textReadSpawns = 0;
+    let imageSigSpawns = 0;
+    const broadcasts = [];
+
+    let watcherStarts = 0;
+    let watcherStops = 0;
+    let watcherCallbacks = null;
+    const fakeWatcher = {
+      start(cbs) {
+        watcherStarts++;
+        watcherCallbacks = cbs;
+        return true;
+      },
+      stop() {
+        watcherStops++;
+        watcherCallbacks = null;
+      },
+      isRunning: () => watcherCallbacks !== null,
+    };
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: async () => {
+        textReadSpawns++;
+        return 'new-host-text 😊';
+      },
+      getOsClipboardImageSignature: async () => {
+        imageSigSpawns++;
+        return '';
+      },
+      readOsClipboardImage: async () => null,
+      clipboardImageStore: { saveImage: async () => null, pruneToItems: async () => {} },
+      clipboardWatcher: fakeWatcher,
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard }, clipboardHistory: [] }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: clients,
+      broadcast: (msg) => broadcasts.push(msg),
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      nowFn: timers.getNow,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    // No clients connected yet -> watcher must not start
+    assert.equal(watcherStarts, 0);
+    assert.equal(poller.isWatching(), false);
+    assert.equal(timers.getPendingCount(), 0);
+
+    // Connect a client -> watcher starts lazily
+    clients.add('client-1');
+    poller.refresh();
+    assert.equal(watcherStarts, 1);
+    assert.equal(poller.isWatching(), true);
+    assert.equal(timers.getPendingCount(), 0);
+
+    // Advance 60 seconds with unchanged clipboard -> 0 OS read spawns
+    await timers.advanceBy(60000);
+    assert.equal(textReadSpawns, 0);
+    assert.equal(imageSigSpawns, 0);
+    assert.equal(broadcasts.length, 0);
+
+    // Emit a new sequence number -> triggers one text read & broadcast
+    watcherCallbacks.onChange('42');
+    await timers.flushMicrotasks();
+    assert.equal(textReadSpawns, 1);
+    assert.equal(imageSigSpawns, 0);
+    assert.equal(broadcasts.length, 1);
+    assert.equal(broadcasts[0].payload.text, 'new-host-text 😊');
+
+    // Duplicate sequence number is ignored
+    watcherCallbacks.onChange('42');
+    await timers.flushMicrotasks();
+    assert.equal(textReadSpawns, 1);
+
+    // Disabling allowClipboard stops watcher immediately with 0 pending timers
+    allowClipboard = false;
+    poller.refresh();
+    assert.equal(watcherStops, 1);
+    assert.equal(poller.isWatching(), false);
+    assert.equal(timers.getPendingCount(), 0);
+
+    // Re-enabling allowClipboard restarts watcher
+    allowClipboard = true;
+    poller.refresh();
+    assert.equal(watcherStarts, 2);
+    assert.equal(poller.isWatching(), true);
+
+    // Disconnecting last client stops watcher immediately with 0 pending timers
+    clients.clear();
+    poller.refresh();
+    assert.equal(watcherStops, 2);
+    assert.equal(poller.isWatching(), false);
+    assert.equal(timers.getPendingCount(), 0);
+
+    poller.stop();
+    assert.equal(timers.getPendingCount(), 0);
+  });
+
+  it('serializes rapid watcher change events without overlapping reads and preserves echo suppression', async () => {
+    const timers = createFakeTimers();
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    let lastSyncedOsClip = '';
+    const deferreds = [createDeferred(), createDeferred()];
+    let callIdx = 0;
+    const broadcasts = [];
+    let watcherCallbacks = null;
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: () => {
+        inFlight++;
+        if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+        const d = deferreds[callIdx++];
+        return d.promise.finally(() => {
+          inFlight--;
+        });
+      },
+      clipboardWatcher: {
+        start(cbs) {
+          watcherCallbacks = cbs;
+          return true;
+        },
+        stop() {
+          watcherCallbacks = null;
+        },
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      getLastSyncedOsClip: () => lastSyncedOsClip,
+      setLastSyncedOsClip: (t) => { lastSyncedOsClip = t; },
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      nowFn: timers.getNow,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    // Emit two sequence changes back-to-back while first read is still in flight
+    watcherCallbacks.onChange('10');
+    watcherCallbacks.onChange('11');
+    await timers.flushMicrotasks();
+    assert.equal(callIdx, 1);
+    assert.equal(maxConcurrent, 1);
+
+    // Resolve first read -> second read runs serialized
+    deferreds[0].resolve('first-clip');
+    await timers.flushMicrotasks();
+    assert.equal(callIdx, 2);
+    assert.equal(maxConcurrent, 1);
+    assert.equal(broadcasts.length, 1);
+    assert.equal(broadcasts[0].payload.text, 'first-clip');
+
+    // Simulate echo suppression on second change
+    lastSyncedOsClip = 'remote-echo';
+    deferreds[1].resolve('remote-echo');
+    await timers.flushMicrotasks();
+    assert.equal(broadcasts.length, 1);
+
+    poller.stop();
+  });
+
+  it('preserves Windows OS probe signature instead of overwriting with SHA hash and forwards signature to readOsClipboardImage', async () => {
+    const timers = createFakeTimers();
+    const receivedReadArgs = [];
+    let imageReads = 0;
+    const broadcasts = [];
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: async () => '',
+      getOsClipboardImageSignature: async () => 'WIN:1920x1080:b96b3caa-0728-11d3-9d7b-0000f81ef32e',
+      readOsClipboardImage: async (opts) => {
+        imageReads++;
+        receivedReadArgs.push(opts);
+        return {
+          buffer: Buffer.from('fake-png-bytes'),
+          mimeType: 'image/png',
+          ext: 'png',
+          size: 14,
+          sha256: 'deadbeef',
+          signature: 'SHA:deadbeef',
+        };
+      },
+      clipboardImageStore: {
+        saveImage: async (buf) => ({
+          id: 'clipimg_1',
+          imageId: 'clipimg_1',
+          imageUrl: '/api/clipboard/image/clipimg_1',
+          mimeType: 'image/png',
+          size: buf.length,
+          filename: 'clip.png',
+          sha256: 'deadbeef',
+          timestamp: 1000,
+        }),
+        pruneToItems: async () => {},
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true }, clipboardHistory: [] }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    // First poll reads image and preserves WIN:... probe signature
+    await poller.pollOnce();
+    assert.equal(imageReads, 1);
+    assert.equal(broadcasts.length, 1);
+    assert.deepEqual(receivedReadArgs[0], {
+      signature: 'WIN:1920x1080:b96b3caa-0728-11d3-9d7b-0000f81ef32e',
+    });
+
+    // Second poll sees identical WIN:... probe signature and does NOT call readOsClipboardImage again
+    await poller.pollOnce();
+    assert.equal(imageReads, 1);
+    assert.equal(broadcasts.length, 1);
+
+    poller.stop();
+  });
+
+  it('restarts crashed watcher with bounded exponential backoff and falls back to serialized polling after max retries', async () => {
+    const timers = createFakeTimers();
+    let watcherStarts = 0;
+    let watcherCallbacks = null;
+    let fallbackPollReads = 0;
+
+    const fakeWatcher = {
+      start(cbs) {
+        watcherStarts++;
+        watcherCallbacks = cbs;
+        return true;
+      },
+      stop() {
+        watcherCallbacks = null;
+      },
+    };
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: async () => {
+        fallbackPollReads++;
+        return `fallback-clip-${fallbackPollReads}`;
+      },
+      clipboardWatcher: fakeWatcher,
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: () => {},
+      pollIntervalMs: 900,
+      watcherMaxRestarts: 3,
+      watcherRestartBaseDelayMs: 1000,
+      watcherRestartMaxDelayMs: 3000,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      nowFn: timers.getNow,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    assert.equal(watcherStarts, 1);
+    assert.equal(poller.isUsingFallbackPolling(), false);
+
+    // Crash 1 -> schedules restart after 1000ms
+    watcherCallbacks.onExit({ code: 1, signal: null, error: null });
+    assert.equal(poller.isWatching(), false);
+    assert.equal(timers.getPendingCount(), 1);
+    await timers.advanceBy(999);
+    assert.equal(watcherStarts, 1);
+    await timers.advanceBy(1);
+    assert.equal(watcherStarts, 2);
+
+    // Crash 2 -> schedules restart after 2000ms
+    watcherCallbacks.onExit({ code: 1, signal: null, error: null });
+    await timers.advanceBy(1999);
+    assert.equal(watcherStarts, 2);
+    await timers.advanceBy(1);
+    assert.equal(watcherStarts, 3);
+
+    // Crash 3 -> schedules restart after min(3000, 4000) = 3000ms (bounded!)
+    watcherCallbacks.onExit({ code: 1, signal: null, error: null });
+    await timers.advanceBy(2999);
+    assert.equal(watcherStarts, 3);
+    await timers.advanceBy(1);
+    assert.equal(watcherStarts, 4);
+
+    // Crash 4 -> max retries exceeded, falls back to serialized polling
+    watcherCallbacks.onExit({ code: 1, signal: null, error: null });
+    assert.equal(poller.isUsingFallbackPolling(), true);
+    assert.equal(poller.isWatching(), false);
+    assert.equal(fallbackPollReads, 0);
+
+    await timers.advanceBy(900);
+    assert.equal(fallbackPollReads, 1);
+    assert.equal(watcherStarts, 4);
+
+    poller.stop();
+    assert.equal(timers.getPendingCount(), 0);
+  });
 });
