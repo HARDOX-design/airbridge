@@ -4,6 +4,7 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
 const DEFAULT_CONCURRENCY = 6;
 const MAX_CONCURRENCY = 64;
+const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
 
 const COMMAND_ALIASES = new Map([
   ['send', 'send'],
@@ -57,6 +58,26 @@ function appendRecipients(targetList, rawValue) {
   }
 }
 
+function parseQrPin(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d{4}$/.test(trimmed)) {
+    throw new Error(
+      `Invalid PIN for ${flagName}: expected exactly 4 digits (e.g. 1234)`,
+    );
+  }
+  return trimmed;
+}
+
+function parseQrExpire(value, flagName) {
+  const trimmed = String(value).trim().toLowerCase();
+  if (!VALID_QR_EXPIRE_PRESETS.has(trimmed)) {
+    throw new Error(
+      `Invalid expiry for ${flagName}: ${value} (expected one of: 15m, 1h, 24h)`,
+    );
+  }
+  return trimmed;
+}
+
 function getHelpText() {
   return [
     'Usage:',
@@ -85,6 +106,13 @@ function getHelpText() {
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
+    '  --name <filename>           Filename for piped stdin uploads (use "-" or pipe stdin)',
+    '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
+    '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
+    '  --qr                        Create a share link and print a LAN QR code after sending',
+    '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
+    '  --qr-expire <15m|1h|24h>    Expiry preset for --qr share link (default: 1h)',
+    '  --no-progress               Disable live progress bars on stderr',
     '  --host <host>               AirBridge server host (default: 127.0.0.1)',
     '  -p, --port <port>           AirBridge server port (default: PORT env or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
@@ -123,6 +151,13 @@ function parseArgs(argv, env = process.env) {
     overwrite: false,
     concurrency: DEFAULT_CONCURRENCY,
     archiveStream: true,
+    progress: true,
+    name: null,
+    exclude: [],
+    excludeFiles: [],
+    qr: false,
+    qrPin: null,
+    qrExpire: '1h',
     recipients: [],
     host: DEFAULT_HOST,
     port: defaultPort,
@@ -205,6 +240,104 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-archive-stream') {
       parsed.archiveStream = false;
+      continue;
+    }
+
+    if (arg === '--no-progress') {
+      parsed.progress = false;
+      continue;
+    }
+
+    if (arg === '--qr') {
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--qr-pin') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --qr-pin');
+      }
+      parsed.qrPin = parseQrPin(argv[++i], '--qr-pin');
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg.startsWith('--qr-pin=')) {
+      parsed.qrPin = parseQrPin(arg.slice('--qr-pin='.length), '--qr-pin');
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--qr-expire') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --qr-expire');
+      }
+      parsed.qrExpire = parseQrExpire(argv[++i], '--qr-expire');
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg.startsWith('--qr-expire=')) {
+      parsed.qrExpire = parseQrExpire(
+        arg.slice('--qr-expire='.length),
+        '--qr-expire',
+      );
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--name') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --name');
+      }
+      const nameVal = argv[++i];
+      if (!nameVal || !nameVal.trim()) {
+        throw new Error('Missing value for --name');
+      }
+      parsed.name = nameVal.trim();
+      continue;
+    }
+
+    if (arg.startsWith('--name=')) {
+      const nameVal = arg.slice('--name='.length).trim();
+      if (!nameVal) {
+        throw new Error('Missing value for --name');
+      }
+      parsed.name = nameVal;
+      continue;
+    }
+
+    if (arg === '--exclude') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --exclude');
+      }
+      parsed.exclude.push(argv[++i]);
+      continue;
+    }
+
+    if (arg.startsWith('--exclude=')) {
+      parsed.exclude.push(arg.slice('--exclude='.length));
+      continue;
+    }
+
+    if (arg === '--exclude-file') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --exclude-file');
+      }
+      const fileVal = argv[++i];
+      if (!fileVal || !fileVal.trim()) {
+        throw new Error('Missing value for --exclude-file');
+      }
+      parsed.excludeFiles.push(fileVal);
+      continue;
+    }
+
+    if (arg.startsWith('--exclude-file=')) {
+      const fileVal = arg.slice('--exclude-file='.length);
+      if (!fileVal.trim()) {
+        throw new Error('Missing value for --exclude-file');
+      }
+      parsed.excludeFiles.push(fileVal);
       continue;
     }
 
@@ -436,7 +569,7 @@ function parseArgs(argv, env = process.env) {
       parsed.command = 'clipboard';
     } else if (parsed.get && parsed.paths.length === 0) {
       parsed.command = 'clipboard';
-    } else if (parsed.paths.length > 0) {
+    } else if (parsed.paths.length > 0 || parsed.name !== null) {
       parsed.command = 'send';
     }
   }

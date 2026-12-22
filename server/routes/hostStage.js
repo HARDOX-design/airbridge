@@ -22,6 +22,7 @@ const {
   hasHiddenPathSegment,
 } = require('../lib/uploadPaths');
 const { invalidateShareLinksForPaths } = require('../security/shareLinks');
+const { compileExcludeMatcher } = require('../lib/excludePatterns');
 
 const MAX_STAGE_INPUT_PATHS = 500;
 const MAX_STAGE_FILES = 20000;
@@ -75,6 +76,8 @@ async function walkSourceDirectory(
   realUploadsDir,
   walkState,
   runLimited,
+  excludeMatcher = null,
+  withinRootPrefix = '',
 ) {
   if (walkState.aborted) {
     return { items: [], skippedHidden: [] };
@@ -103,6 +106,23 @@ async function walkSourceDirectory(
 
       const fullPath = path.join(dirPath, entry.name);
       const relPosix = `${prefixPosix}/${entry.name}`;
+      const relWithinRoot = withinRootPrefix
+        ? `${withinRootPrefix}/${entry.name}`
+        : entry.name;
+
+      if (
+        excludeMatcher &&
+        !excludeMatcher.isEmpty &&
+        excludeMatcher.isExcluded(
+          relPosix,
+          entry.name,
+          entry.isDirectory(),
+          relWithinRoot,
+        )
+      ) {
+        walkState.excludedCount += 1;
+        return null;
+      }
 
       try {
         if (entry.isDirectory()) {
@@ -134,6 +154,8 @@ async function walkSourceDirectory(
             realUploadsDir,
             walkState,
             runLimited,
+            excludeMatcher,
+            relWithinRoot,
           );
           return { type: 'dir', sub };
         }
@@ -239,6 +261,14 @@ function createHostStageRouter(options) {
         .json({ error: `Too many paths (maximum ${MAX_STAGE_INPUT_PATHS})` });
     }
 
+    let excludeMatcher;
+    try {
+      excludeMatcher = compileExcludeMatcher(body.excludePatterns);
+    } catch (err) {
+      return res.status(err.httpStatus || 400).json({ error: err.message });
+    }
+    const hasExcludePatterns = !excludeMatcher.isEmpty;
+
     const activeUploadsDir = path.resolve(getUploadsDir());
     await fs.promises.mkdir(activeUploadsDir, { recursive: true });
     let realUploadsDir = activeUploadsDir;
@@ -248,7 +278,12 @@ function createHostStageRouter(options) {
 
     const collectedItems = [];
     const skippedHidden = [];
-    const walkState = { fileCount: 0, aborted: false, error: null };
+    const walkState = {
+      fileCount: 0,
+      excludedCount: 0,
+      aborted: false,
+      error: null,
+    };
     const runLimited = createConcurrencyLimiter(BATCH_FS_CONCURRENCY);
 
     try {
@@ -314,6 +349,19 @@ function createHostStageRouter(options) {
           });
         }
 
+        if (
+          hasExcludePatterns &&
+          excludeMatcher.isExcluded(
+            baseName,
+            baseName,
+            sourceStat.isDirectory(),
+            baseName,
+          )
+        ) {
+          walkState.excludedCount += 1;
+          continue;
+        }
+
         if (sourceStat.isDirectory()) {
           const walked = await walkSourceDirectory(
             resolvedSource,
@@ -321,6 +369,8 @@ function createHostStageRouter(options) {
             realUploadsDir,
             walkState,
             runLimited,
+            excludeMatcher,
+            '',
           );
           if (walkState.aborted) {
             throw walkState.error;
@@ -753,6 +803,12 @@ function createHostStageRouter(options) {
       success: true,
       staged: true,
       files: stagedFiles,
+      ...(hasExcludePatterns
+        ? {
+            excludePatternsApplied: true,
+            excludedCount: walkState.excludedCount,
+          }
+        : {}),
       ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
       ...(skippedHidden.length > 0 ? { skippedHidden } : {}),
     });

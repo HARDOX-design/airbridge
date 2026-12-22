@@ -69,6 +69,7 @@ async function stageLocalPaths(options) {
     paths,
     hostToken,
     recipients = [],
+    excludePatterns = [],
     sender = os.hostname(),
     fetchImpl = fetch,
   } = options;
@@ -80,6 +81,8 @@ async function stageLocalPaths(options) {
     throw new Error('Host runtime token is required for local staging.');
   }
   const stageUrl = resolveLoopbackStageUrl(baseUrl);
+  const hasExcludes =
+    Array.isArray(excludePatterns) && excludePatterns.length > 0;
 
   const body = {
     paths,
@@ -87,6 +90,9 @@ async function stageLocalPaths(options) {
   };
   if (Array.isArray(recipients) && recipients.length > 0) {
     body.recipients = recipients;
+  }
+  if (hasExcludes) {
+    body.excludePatterns = excludePatterns;
   }
 
   const response = await fetchImpl(stageUrl, {
@@ -111,6 +117,28 @@ async function stageLocalPaths(options) {
       `Local staging failed with HTTP ${response.status}`;
     const err = new Error(reason);
     err.statusCode = response.status;
+    if (
+      hasExcludes &&
+      (response.status === 400 ||
+        response.status === 404 ||
+        response.status === 405 ||
+        response.status === 422 ||
+        response.status === 501) &&
+      !/no transferable files/i.test(reason) &&
+      !/path not found/i.test(reason) &&
+      !/too many paths/i.test(reason)
+    ) {
+      err.excludeUnsupported = true;
+    }
+    throw err;
+  }
+
+  if (hasExcludes && !(payload && payload.excludePatternsApplied === true)) {
+    const err = new Error(
+      'Server did not acknowledge excludePatterns during local staging.',
+    );
+    err.statusCode = response.status;
+    err.excludeUnsupported = true;
     throw err;
   }
 
