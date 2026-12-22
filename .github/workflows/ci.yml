@@ -47,6 +47,9 @@ jobs:
         working-directory: server
         run: npm test
 
+      - name: Run CLI receive test suite
+        run: npm run test:cli
+
       - name: Audit server dependencies
         working-directory: server
         run: npm audit --audit-level=high
