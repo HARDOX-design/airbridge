@@ -16,6 +16,40 @@ const APP_CSP =
   "worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; " +
   "form-action 'self'; frame-ancestors 'self'";
 
+const DEFAULT_CORS_ALLOWED_HEADERS = [
+  'Authorization',
+  'Content-Type',
+  'Range',
+  'X-Request-Content-SHA256',
+  'X-AirBridge-Compress',
+  'X-AirBridge-Device-Id',
+  'X-AirBridge-Device-Token',
+  'X-AirBridge-Host-Token',
+  'X-AirBridge-Pin',
+  'X-AirBridge-Share-Access',
+  'X-AirBridge-Share-Approval',
+  'X-AirBridge-Simulated-Peer',
+];
+
+function buildCorsAllowedHeaders(req) {
+  const rawRequested = req?.headers?.['access-control-request-headers'];
+  if (typeof rawRequested !== 'string' || !rawRequested.trim()) {
+    return DEFAULT_CORS_ALLOWED_HEADERS;
+  }
+  const merged = [...DEFAULT_CORS_ALLOWED_HEADERS];
+  const seen = new Set(merged.map((h) => h.toLowerCase()));
+  for (const part of rawRequested.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      merged.push(trimmed);
+    }
+  }
+  return merged;
+}
+
 function createCorsMiddleware(getActiveOriginPorts) {
   return cors((req, callback) => {
     if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req))) {
@@ -25,7 +59,12 @@ function createCorsMiddleware(getActiveOriginPorts) {
       });
       return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
     }
-    callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range', 'X-Content-SHA256'] });
+    callback(null, {
+      origin: true,
+      credentials: true,
+      allowedHeaders: buildCorsAllowedHeaders(req),
+      exposedHeaders: ['Content-Range', 'X-Content-SHA256'],
+    });
   });
 }
 

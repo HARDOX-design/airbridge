@@ -296,6 +296,7 @@ async function fetchRangePartsStreamed(
         headers: {
           ...authHeaders,
           Range: `bytes=${start}-${end}`,
+          'X-Request-Content-SHA256': '1',
         },
         signal,
       });
@@ -930,7 +931,13 @@ async function downloadFolderDirect(
               await transferSemaphore.acquire(signal);
               transferHeld = true;
               try {
-                const resp = await fetch(serverUrl(entry.url), { headers: authHeaders, signal });
+                const resp = await fetch(serverUrl(entry.url), {
+                  headers: {
+                    ...authHeaders,
+                    'X-Request-Content-SHA256': '1',
+                  },
+                  signal,
+                });
                 if (!resp.ok) {
                   if (isTerminalDownloadHttpStatus(resp.status)) {
                     throw new DownloadHttpError(

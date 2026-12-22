@@ -2029,7 +2029,10 @@ function gracefulShutdown(exitCode = 1) {
       removeHostRuntimeToken({ appDataDir: stateStore.appDataDir, port: activeHttpPort, pid: process.pid });
     } catch (_) {}
     Promise.resolve()
-      .then(() => stateStore.flush())
+      .then(() => Promise.all([
+        stateStore.flush(),
+        typeof filesRouter?.flushDigestCache === 'function' ? filesRouter.flushDigestCache() : Promise.resolve(),
+      ]))
       .catch((err) => {
         console.error('[AirBridge Server] Error flushing state store during shutdown:', err && err.message ? err.message : err);
       })
