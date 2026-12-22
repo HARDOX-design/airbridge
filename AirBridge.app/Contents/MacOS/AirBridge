@@ -19,8 +19,27 @@ if [ ! -x "$NODE_BIN" ]; then
     exit 1
 fi
 
+# Resolve persisted HTTP port (or respect explicit PORT env override)
+TARGET_PORT="${PORT:-}"
+if [ -z "$TARGET_PORT" ]; then
+    TARGET_PORT=$("$NODE_BIN" -e '
+        const fs = require("fs");
+        const path = require("path");
+        const { getAppDataDir } = require("./server/lib/stateStore");
+        const { resolveStartupNetworkConfig } = require("./server/lib/networkSettings");
+        const dir = getAppDataDir(process.env);
+        let persisted;
+        try {
+            const raw = JSON.parse(fs.readFileSync(path.join(dir, ".airbridge_state.json"), "utf8"));
+            persisted = raw && raw.networkSettings;
+        } catch {}
+        console.log(resolveStartupNetworkConfig(process.env, persisted).httpPort);
+    ' 2>/dev/null || echo "5050")
+fi
+TARGET_PORT=${TARGET_PORT:-5050}
+
 # Check if server is already running
-if ! curl -s http://localhost:5050/api/info > /dev/null 2>&1; then
+if ! curl -s "http://localhost:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
     # Start server in background
     LOG_DIR="$HOME/Library/Logs/AirBridge"
     mkdir -p "$LOG_DIR"
@@ -28,15 +47,15 @@ if ! curl -s http://localhost:5050/api/info > /dev/null 2>&1; then
     AUTO_OPEN=false "$NODE_BIN" server/index.js > "$LOG_DIR/airbridge.log" 2>&1 &
     
     # Wait up to 5s for server to start
-    for i in {1..20}; do
-        if curl -s http://localhost:5050/api/info > /dev/null 2>&1; then
+    for _ in {1..20}; do
+        if curl -s "http://localhost:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
             break
         fi
         sleep 0.25
     done
 fi
 
-URL="http://localhost:5050"
+URL="http://localhost:${TARGET_PORT}"
 
 # Open as a dedicated standalone App Window (frameless/no URL bar) if Chrome/Brave/Edge is present
 if [ -d "/Applications/Google Chrome.app" ]; then

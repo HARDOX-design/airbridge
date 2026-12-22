@@ -14,8 +14,57 @@ if [ -x "$NODE_BIN" ] && [ -f "$DIR/bin/airbridge.js" ]; then
 fi
 rm -rf "$HOME/Library/Services/Send with AirBridge.workflow"
 
-# Terminate any remaining server process on port 5050
-PIDS=$(lsof -ti :5050 2>/dev/null || true)
+# Resolve persisted port and runtime token PIDs before terminating processes
+TARGET_PORT="${PORT:-}"
+RUNTIME_PIDS=""
+if [ -x "$NODE_BIN" ]; then
+    if [ -z "$TARGET_PORT" ]; then
+        TARGET_PORT=$("$NODE_BIN" -e '
+            const fs = require("fs");
+            const path = require("path");
+            const root = process.argv[1];
+            const { getAppDataDir } = require(path.join(root, "server/lib/stateStore"));
+            const { resolveStartupNetworkConfig } = require(path.join(root, "server/lib/networkSettings"));
+            const dir = getAppDataDir(process.env);
+            let persisted;
+            try {
+                const raw = JSON.parse(fs.readFileSync(path.join(dir, ".airbridge_state.json"), "utf8"));
+                persisted = raw && raw.networkSettings;
+            } catch {}
+            console.log(resolveStartupNetworkConfig(process.env, persisted).httpPort);
+        ' "$DIR" 2>/dev/null || echo "5050")
+    fi
+    RUNTIME_PIDS=$("$NODE_BIN" -e '
+        const fs = require("fs");
+        const path = require("path");
+        const root = process.argv[1];
+        const { getAppDataDir } = require(path.join(root, "server/lib/stateStore"));
+        const dir = getAppDataDir(process.env);
+        try {
+            for (const name of fs.readdirSync(dir)) {
+                if (!/^host-token-\d+\.json$/.test(name)) continue;
+                try {
+                    const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+                    if (parsed && Number.isInteger(parsed.pid) && parsed.pid > 1) {
+                        console.log(parsed.pid);
+                    }
+                } catch {}
+            }
+        } catch {}
+    ' "$DIR" 2>/dev/null || true)
+fi
+TARGET_PORT=${TARGET_PORT:-5050}
+
+# Terminate any remaining server process from runtime metadata or active port
+if [ -n "$RUNTIME_PIDS" ]; then
+    while IFS= read -r pid; do
+        if [ -n "$pid" ]; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done <<< "$RUNTIME_PIDS"
+fi
+
+PIDS=$(lsof -ti ":${TARGET_PORT}" 2>/dev/null || true)
 if [ -n "$PIDS" ]; then
     while IFS= read -r pid; do
         if [ -n "$pid" ]; then

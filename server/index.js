@@ -53,6 +53,7 @@ const {
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
+const { createServerLifecycleManager } = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
   BOOT_HOST_SECRET,
@@ -2275,6 +2276,55 @@ app.use(
   }),
 );
 
+let writtenRuntimeTokenPort = null;
+
+const serverLifecycle = createServerLifecycleManager({
+  app,
+  server,
+  getHttpsServer: () => httpsServer,
+  setHttpsServer: (next) => {
+    httpsServer = next;
+  },
+  getActiveHttpPort: () => activeHttpPort,
+  setActiveHttpPort: (next) => {
+    activeHttpPort = next;
+  },
+  getActiveHttpsPort: () => activeHttpsPort,
+  setActiveHttpsPort: (next) => {
+    activeHttpsPort = next;
+  },
+  getWrittenRuntimeTokenPort: () => writtenRuntimeTokenPort,
+  setWrittenRuntimeTokenPort: (next) => {
+    writtenRuntimeTokenPort = next;
+  },
+  wss,
+  broadcast,
+  mdnsResponder,
+  setAllowedOriginPorts,
+  writeHostRuntimeToken,
+  removeHostRuntimeToken,
+  stateStore,
+  BOOT_HOST_SECRET,
+  getNetworkIps,
+  ensureSelfSignedCert,
+  handleUpgradeRequest,
+  onStop: async () => {
+    if (osClipboardPoller) {
+      try {
+        osClipboardPoller.stop();
+      } catch {}
+    }
+    try {
+      if (typeof filesRouter?.flushDigestCache === 'function') {
+        await filesRouter.flushDigestCache();
+      }
+    } catch {}
+    if (require.main === module) {
+      setImmediate(() => process.exit(0));
+    }
+  },
+});
+
 app.use(
   '/api',
   createNetworkSettingsRouter({
@@ -2283,6 +2333,7 @@ app.use(
     getHttpPort: () => activeHttpPort,
     getHttpsPort: () => activeHttpsPort,
     broadcast,
+    serverLifecycle,
   }),
 );
 
@@ -2509,6 +2560,9 @@ process.on('unhandledRejection', (reason) => {
 });
 
 function failToStart(err) {
+  if (serverLifecycle.isRebinding()) {
+    return;
+  }
   if (err && err.code === 'EADDRINUSE') {
     const req = http.get(`http://localhost:${PORT}/api/info`, (res) => {
       let raw = '';
@@ -2577,8 +2631,6 @@ function failToStart(err) {
   process.exit(1);
 }
 
-let writtenRuntimeTokenPort = null;
-
 server.on('listening', () => {
   const addr = server.address();
   if (addr && typeof addr === 'object' && addr.port) {
@@ -2600,6 +2652,9 @@ server.on('listening', () => {
 });
 
 server.on('close', () => {
+  if (serverLifecycle.isRebinding()) {
+    return;
+  }
   mdnsResponder.stop().catch(() => {});
   if (writtenRuntimeTokenPort !== null) {
     try {

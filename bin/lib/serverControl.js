@@ -7,9 +7,145 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
+const { getAppDataDir } = require('../../server/lib/stateStore');
+const {
+  resolveStartupNetworkConfig,
+} = require('../../server/lib/networkSettings');
+const {
+  getHostTokenFilePath,
+} = require('../../server/security/hostRuntimeToken');
+
 const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
+const DEFAULT_STOP_TIMEOUT_MS = 6000;
 const PROBE_INTERVAL_MS = 200;
+const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function resolveConfiguredPort(options = {}) {
+  const env = options.env || process.env;
+  const appDataDir =
+    options.appDataDir || getAppDataDir(env, options.platform, options.homeDir);
+  let persistedSettings;
+  try {
+    const statePath = path.join(appDataDir, '.airbridge_state.json');
+    const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    persistedSettings = raw && raw.networkSettings;
+  } catch {}
+  return resolveStartupNetworkConfig(env, persistedSettings).httpPort;
+}
+
+function readRuntimeTokenRecord(filePath) {
+  if (!filePath) return null;
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const raw = fs.readFileSync(fd, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const port = Number(parsed.port);
+    const pid = Number.isInteger(parsed.pid) ? parsed.pid : null;
+    const token =
+      typeof parsed.token === 'string' && HEX_TOKEN_RE.test(parsed.token)
+        ? parsed.token
+        : null;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return {
+      port,
+      pid,
+      token,
+      updatedAt: Number(parsed.updatedAt) || 0,
+      filePath,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function findRuntimeTokenMetadata(options = {}) {
+  const env = options.env || process.env;
+  const appDataDir =
+    options.appDataDir || getAppDataDir(env, options.platform, options.homeDir);
+
+  if (options.port) {
+    const exactPath = getHostTokenFilePath(appDataDir, options.port);
+    const exact = readRuntimeTokenRecord(exactPath);
+    if (exact && (exact.pid === null || isProcessAlive(exact.pid))) {
+      return exact;
+    }
+    if (options.portExplicit) {
+      return exact;
+    }
+  }
+
+  let entries = [];
+  try {
+    entries = fs.readdirSync(appDataDir);
+  } catch {
+    return null;
+  }
+
+  const candidates = [];
+  for (const name of entries) {
+    if (!/^host-token-\d+\.json$/.test(name)) continue;
+    const record = readRuntimeTokenRecord(path.join(appDataDir, name));
+    if (record && (record.pid === null || isProcessAlive(record.pid))) {
+      candidates.push(record);
+    }
+  }
+  candidates.sort((a, b) => b.updatedAt - a.updatedAt);
+  return candidates[0] || null;
+}
+
+function formatBaseUrl(host, port) {
+  const formattedHost =
+    host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `http://${formattedHost}:${port}`;
+}
+
+function resolveTargetServerEndpoint(options = {}) {
+  const host = options.host || '127.0.0.1';
+  const portExplicit = Boolean(options.portExplicit);
+
+  if (options.url || portExplicit || !isLoopbackHost(host)) {
+    const port = Number(options.port) || 5050;
+    return {
+      host,
+      port,
+      baseUrl: options.baseUrl || formatBaseUrl(host, port),
+      portExplicit: true,
+      runtime: isLoopbackHost(host)
+        ? findRuntimeTokenMetadata({ ...options, port, portExplicit: true })
+        : null,
+    };
+  }
+
+  const runtime = findRuntimeTokenMetadata({ ...options, portExplicit: false });
+  const configuredPort = resolveConfiguredPort(options);
+  const port = runtime ? runtime.port : configuredPort;
+  return {
+    host,
+    port,
+    baseUrl: formatBaseUrl(host, port),
+    portExplicit: false,
+    runtime,
+  };
+}
 
 function isLoopbackHost(host) {
   if (!host || typeof host !== 'string') return false;
@@ -159,16 +295,22 @@ async function ensureServerRunning(options) {
   let spawnError = null;
   let exitedEarly = null;
 
+  const childEnv = {
+    ...env,
+    AUTO_OPEN: 'false',
+  };
+  if (options.portExplicit !== false && port) {
+    childEnv.PORT = String(port);
+  } else {
+    delete childEnv.PORT;
+  }
+
   const child = spawn(nodePath, [serverEntry], {
     cwd: projectRoot,
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-    env: {
-      ...env,
-      PORT: String(port),
-      AUTO_OPEN: 'false',
-    },
+    env: childEnv,
   });
 
   child.on('error', (err) => {
@@ -215,9 +357,296 @@ async function ensureServerRunning(options) {
   );
 }
 
+async function callHostLifecycleEndpoint(
+  baseUrl,
+  endpointPath,
+  token,
+  fetchImpl = fetch,
+) {
+  const targetUrl = new URL(endpointPath, baseUrl).toString();
+  const response = await fetchImpl(targetUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Host-Token': token,
+    },
+    body: '{}',
+  });
+  const payload = await response.json().catch(() => null);
+  return { ok: response.ok, status: response.status, payload };
+}
+
+async function getServerStatus(options = {}) {
+  const resolved = resolveTargetServerEndpoint(options);
+  const probe = await probeAirBridge(resolved.baseUrl, 1200);
+  const running = probe.status === 'ready';
+  const info = running ? probe.info : null;
+  const httpPort =
+    (info && Number(info.port)) ||
+    (resolved.runtime && resolved.runtime.port) ||
+    resolved.port;
+  const httpsPort =
+    info && typeof info.httpsPort === 'number' ? info.httpsPort : null;
+  const httpsEnabled = Boolean(httpsPort);
+  const primaryIp = (info && info.primaryIp) || null;
+  const localUrl = formatBaseUrl('localhost', httpPort);
+  const url =
+    (info && info.url) ||
+    (primaryIp ? `http://${primaryIp}:${httpPort}` : localUrl);
+  const httpsUrl =
+    (info && info.httpsUrl) ||
+    (httpsPort && primaryIp ? `https://${primaryIp}:${httpsPort}` : null);
+  const runtime =
+    resolved.runtime ||
+    (isLoopbackHost(resolved.host)
+      ? findRuntimeTokenMetadata({
+          ...options,
+          port: httpPort,
+          portExplicit: true,
+        })
+      : null);
+
+  return {
+    running,
+    status: probe.status,
+    pid: running && runtime ? runtime.pid : null,
+    httpPort,
+    httpsPort,
+    httpsEnabled,
+    localUrl,
+    url,
+    httpsUrl,
+    hostname: (info && info.hostname) || null,
+    primaryIp,
+    downloadsDir: (info && info.downloadsDir) || null,
+  };
+}
+
+async function startServer(options = {}) {
+  const resolved = resolveTargetServerEndpoint(options);
+  const result = await ensureServerRunning({
+    ...options,
+    host: resolved.host,
+    port: resolved.port,
+    baseUrl: resolved.baseUrl,
+    portExplicit: resolved.portExplicit,
+    autoStart: true,
+  });
+  const status = await getServerStatus({
+    ...options,
+    host: resolved.host,
+    port: resolved.port,
+    baseUrl: resolved.baseUrl,
+    portExplicit: true,
+  });
+  return {
+    started: result.started,
+    alreadyRunning: !result.started,
+    ...status,
+    pid: result.pid || status.pid || null,
+  };
+}
+
+async function stopServer(options = {}) {
+  const resolved = resolveTargetServerEndpoint(options);
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = options.timeoutMs || DEFAULT_STOP_TIMEOUT_MS;
+  const probe = await probeAirBridge(resolved.baseUrl, 1200);
+  const runtime =
+    resolved.runtime ||
+    (isLoopbackHost(resolved.host)
+      ? findRuntimeTokenMetadata({
+          ...options,
+          port: resolved.port,
+          portExplicit: true,
+        })
+      : null);
+
+  if (probe.status === 'absent') {
+    if (runtime && runtime.pid && isProcessAlive(runtime.pid)) {
+      try {
+        process.kill(runtime.pid, 'SIGTERM');
+      } catch {}
+      return {
+        stopped: true,
+        wasRunning: true,
+        pid: runtime.pid,
+        httpPort: runtime.port,
+      };
+    }
+    return {
+      stopped: false,
+      wasRunning: false,
+      pid: null,
+      httpPort: resolved.port,
+    };
+  }
+
+  if (!isLoopbackHost(resolved.host)) {
+    throw new Error(
+      'Stopping a remote AirBridge server is only supported from the host machine.',
+    );
+  }
+
+  let stoppedViaApi = false;
+  if (runtime && runtime.token) {
+    try {
+      const apiRes = await callHostLifecycleEndpoint(
+        resolved.baseUrl,
+        '/api/network-settings/stop',
+        runtime.token,
+        fetchImpl,
+      );
+      if (apiRes.ok) {
+        stoppedViaApi = true;
+      }
+    } catch {}
+  }
+
+  const waitUntilStopped = async (waitMs) => {
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      const check = await probeAirBridge(resolved.baseUrl, 500);
+      const pidGone = !runtime?.pid || !isProcessAlive(runtime.pid);
+      if (check.status === 'absent' && pidGone) {
+        return true;
+      }
+      await delay(150);
+    }
+    return false;
+  };
+
+  if (stoppedViaApi && (await waitUntilStopped(Math.min(timeoutMs, 3000)))) {
+    return {
+      stopped: true,
+      wasRunning: true,
+      pid: runtime?.pid || null,
+      httpPort: resolved.port,
+    };
+  }
+
+  if (runtime && runtime.pid && isProcessAlive(runtime.pid)) {
+    try {
+      process.kill(runtime.pid, 'SIGTERM');
+    } catch {}
+    if (await waitUntilStopped(timeoutMs)) {
+      return {
+        stopped: true,
+        wasRunning: true,
+        pid: runtime.pid,
+        httpPort: resolved.port,
+      };
+    }
+  }
+
+  const finalProbe = await probeAirBridge(resolved.baseUrl, 500);
+  if (finalProbe.status === 'absent') {
+    return {
+      stopped: true,
+      wasRunning: true,
+      pid: runtime?.pid || null,
+      httpPort: resolved.port,
+    };
+  }
+
+  throw new Error(
+    `Unable to stop AirBridge server at ${resolved.baseUrl}. Host runtime token or PID metadata was unavailable.`,
+  );
+}
+
+async function restartServer(options = {}) {
+  const resolved = resolveTargetServerEndpoint(options);
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = options.timeoutMs || DEFAULT_STARTUP_TIMEOUT_MS;
+  const probe = await probeAirBridge(resolved.baseUrl, 1200);
+
+  if (probe.status === 'absent') {
+    const started = await startServer(options);
+    return {
+      restarted: true,
+      inProcess: false,
+      ...started,
+    };
+  }
+
+  if (!isLoopbackHost(resolved.host)) {
+    throw new Error(
+      'Restarting a remote AirBridge server is only supported from the host machine.',
+    );
+  }
+
+  const runtime =
+    resolved.runtime ||
+    findRuntimeTokenMetadata({
+      ...options,
+      port: resolved.port,
+      portExplicit: true,
+    });
+
+  if (runtime && runtime.token) {
+    const apiRes = await callHostLifecycleEndpoint(
+      resolved.baseUrl,
+      '/api/network-settings/restart',
+      runtime.token,
+      fetchImpl,
+    );
+    if (!apiRes.ok) {
+      const reason =
+        (apiRes.payload && apiRes.payload.error) ||
+        `Server restart failed with HTTP ${apiRes.status}`;
+      throw new Error(reason);
+    }
+
+    const nextPort =
+      Number(apiRes.payload?.targetRuntime?.httpPort) || resolved.port;
+    const nextBaseUrl = formatBaseUrl(resolved.host, nextPort);
+    const deadline = Date.now() + timeoutMs;
+    await delay(100);
+    while (Date.now() < deadline) {
+      const nextProbe = await probeAirBridge(
+        nextBaseUrl,
+        Math.min(1000, Math.max(100, deadline - Date.now())),
+      );
+      if (nextProbe.status === 'ready') {
+        const status = await getServerStatus({
+          ...options,
+          host: resolved.host,
+          port: nextPort,
+          baseUrl: nextBaseUrl,
+          portExplicit: true,
+        });
+        return {
+          restarted: true,
+          inProcess: true,
+          ...status,
+        };
+      }
+      await delay(PROBE_INTERVAL_MS);
+    }
+    throw new Error(
+      `AirBridge server did not come back online at ${nextBaseUrl} within ${Math.round(timeoutMs / 1000)}s.`,
+    );
+  }
+
+  await stopServer(options);
+  const started = await startServer(options);
+  return {
+    restarted: true,
+    inProcess: false,
+    ...started,
+  };
+}
+
 module.exports = {
   isLoopbackHost,
   isAirBridgeInfo,
   probeAirBridge,
   ensureServerRunning,
+  resolveConfiguredPort,
+  findRuntimeTokenMetadata,
+  resolveTargetServerEndpoint,
+  getServerStatus,
+  startServer,
+  stopServer,
+  restartServer,
 };

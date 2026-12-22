@@ -9,11 +9,19 @@ const {
   validateNetworkSettingsPayload,
   isRestartRequired,
 } = require('../lib/networkSettings');
+const defaultAutostart = require('../../bin/lib/autostart');
 
 function createNetworkSettingsRouter(options) {
   const router = express.Router();
-  const { stateStore, getNetworkIps, getHttpPort, getHttpsPort, broadcast } =
-    options;
+  const {
+    stateStore,
+    getNetworkIps,
+    getHttpPort,
+    getHttpsPort,
+    broadcast,
+    serverLifecycle,
+    autostart = defaultAutostart,
+  } = options;
 
   function getActiveRuntime(req) {
     const configuredHttpPort =
@@ -101,6 +109,173 @@ function createNetworkSettingsRouter(options) {
       success: true,
       ...buildPayload(req, validation.settings, net),
     });
+  });
+
+  router.post('/network-settings/restart', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can restart the server' });
+    }
+
+    if (!serverLifecycle || typeof serverLifecycle.rebind !== 'function') {
+      return res
+        .status(503)
+        .json({ error: 'Server lifecycle manager is unavailable' });
+    }
+
+    if (serverLifecycle.isRebinding() || serverLifecycle.isStopping()) {
+      return res.status(409).json({
+        error: 'Server is already restarting or stopping',
+        activeRuntime: getActiveRuntime(req),
+      });
+    }
+
+    const state = stateStore.getState();
+    const settings = normalizeNetworkSettings(state.networkSettings);
+    const activeRuntime = getActiveRuntime(req);
+    const net = getNetworkIps();
+    const remoteIp = getNormalizedRemoteAddress(req);
+
+    if (typeof serverLifecycle.checkPortsAvailable === 'function') {
+      const check = await serverLifecycle.checkPortsAvailable(settings);
+      if (!check.ok) {
+        recordSecurityEvent('server_restart_failed', {
+          ip: remoteIp,
+          detail: `${check.code || 'BIND_FAILED'} on ${check.protocol || 'HTTP'} port ${check.port}: ${check.error}`,
+        });
+        return res.status(check.code === 'EADDRINUSE' ? 409 : 500).json({
+          error: check.error,
+          code: check.code || 'BIND_FAILED',
+          rolledBack: true,
+          activeRuntime,
+        });
+      }
+    }
+
+    const targetRuntime = {
+      httpPort: settings.httpPort,
+      httpsPort: settings.httpsEnabled ? settings.httpsPort : null,
+      httpsEnabled: settings.httpsEnabled,
+    };
+    const redirectUrl = `http://localhost:${settings.httpPort}`;
+    const primaryUrl = `http://${net.primaryIp}:${settings.httpPort}`;
+    const httpsRedirectUrl = settings.httpsEnabled
+      ? `https://localhost:${settings.httpsPort}`
+      : null;
+
+    recordSecurityEvent('server_restarted', {
+      ip: remoteIp,
+      detail: `Rebinding from HTTP ${activeRuntime.httpPort} to HTTP ${settings.httpPort}${settings.httpsEnabled ? ` / HTTPS ${settings.httpsPort}` : ' (HTTPS off)'}`,
+    });
+
+    res.once('finish', () => {
+      const timer = setTimeout(() => {
+        Promise.resolve(serverLifecycle.rebind(settings)).catch(() => {});
+      }, 25);
+      timer.unref?.();
+    });
+
+    return res.json({
+      success: true,
+      restarting: true,
+      activeRuntime,
+      targetRuntime,
+      redirectUrl,
+      primaryUrl,
+      httpsRedirectUrl,
+    });
+  });
+
+  router.post('/network-settings/stop', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can stop the server' });
+    }
+
+    if (!serverLifecycle || typeof serverLifecycle.stop !== 'function') {
+      return res
+        .status(503)
+        .json({ error: 'Server lifecycle manager is unavailable' });
+    }
+
+    const activeRuntime = getActiveRuntime(req);
+    recordSecurityEvent('server_stopped', {
+      ip: getNormalizedRemoteAddress(req),
+      detail: `Host requested server stop on HTTP ${activeRuntime.httpPort}`,
+    });
+
+    res.once('finish', () => {
+      const timer = setTimeout(() => {
+        Promise.resolve(serverLifecycle.stop()).catch(() => {});
+      }, 25);
+      timer.unref?.();
+    });
+
+    return res.json({
+      success: true,
+      stopping: true,
+      activeRuntime,
+    });
+  });
+
+  router.get('/network-settings/autostart', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can view auto-start settings' });
+    }
+
+    try {
+      const status = await autostart.getAutostartStatus();
+      return res.json(status);
+    } catch (err) {
+      return res.status(500).json({
+        error:
+          err && err.message
+            ? err.message
+            : 'Failed to check auto-start status',
+      });
+    }
+  });
+
+  router.post('/network-settings/autostart', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({
+        error: 'Only the host machine can modify auto-start settings',
+      });
+    }
+
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res
+        .status(400)
+        .json({ error: 'Request body must include a boolean "enabled" field' });
+    }
+
+    const enable = req.body.enabled;
+    try {
+      const result = enable
+        ? await autostart.enableAutostart()
+        : await autostart.disableAutostart();
+
+      recordSecurityEvent('autostart_updated', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `${enable ? 'Enabled' : 'Disabled'} launch at startup (${result.platform}/${result.method})`,
+      });
+
+      return res.json({
+        success: true,
+        ...result,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error:
+          err && err.message
+            ? err.message
+            : 'Failed to update auto-start setting',
+      });
+    }
   });
 
   return router;

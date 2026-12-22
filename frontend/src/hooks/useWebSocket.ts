@@ -747,6 +747,25 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'server_restarting': {
+              const nextPort = Number(data.httpPort) || 5050;
+              const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+              showToast(
+                translate(activeLocale, 'networkSettings.wsServerRestarting', { httpPort: nextPort }),
+                'warning'
+              );
+              break;
+            }
+
+            case 'server_stopping': {
+              const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+              showToast(
+                translate(activeLocale, 'networkSettings.wsServerStopping'),
+                'warning'
+              );
+              break;
+            }
+
             case 'room_full': {
               const reason = data.message || 'Room is full';
               lockoutStateRef.current = 'room_full';

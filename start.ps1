@@ -38,7 +38,6 @@ if (-not (Test-Path "$scriptDir\server\public\index.html")) {
     Set-Location $scriptDir
 }
 
-Write-Host "[*] Starting AirBridge on port 5050..." -ForegroundColor Cyan
-$env:PORT = "5050"
+Write-Host "[*] Starting AirBridge..." -ForegroundColor Cyan
 $env:AUTO_OPEN = "true"
 node "$scriptDir\server\index.js"
