@@ -4,6 +4,7 @@ const IV_BYTES = 12;
 const HEADER_BYTES = ABENC_MAGIC.length + SALT_BYTES + IV_BYTES; // 34 bytes
 const GCM_TAG_BYTES = 16;
 const PBKDF2_ITERATIONS = 310000;
+const PROGRESS_THROTTLE_MS = 100;
 
 export interface DownloadProgress {
   loaded: number;
@@ -115,10 +116,15 @@ export async function readResponseWithProgress(
   const chunks: Uint8Array[] = [];
   let loaded = 0;
 
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const initialPercent = total > 0 ? 0 : null;
+  let lastEmitAt = nowMs();
+  let lastEmittedPercent: number | null = initialPercent;
+
   onProgress?.({
     loaded: 0,
     total,
-    percent: total > 0 ? 0 : null,
+    percent: initialPercent,
   });
 
   while (true) {
@@ -127,11 +133,21 @@ export async function readResponseWithProgress(
     if (value && value.byteLength > 0) {
       chunks.push(value);
       loaded += value.byteLength;
-      onProgress?.({
-        loaded,
-        total,
-        percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null,
-      });
+      if (onProgress) {
+        const now = nowMs();
+        if (now - lastEmitAt >= PROGRESS_THROTTLE_MS) {
+          const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
+          if (percent === null || lastEmittedPercent === null || percent !== lastEmittedPercent) {
+            lastEmitAt = now;
+            lastEmittedPercent = percent;
+            onProgress({
+              loaded,
+              total,
+              percent,
+            });
+          }
+        }
+      }
     }
   }
 
