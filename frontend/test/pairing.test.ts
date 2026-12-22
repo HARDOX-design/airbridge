@@ -5,14 +5,17 @@ import {
   DEFAULT_JOIN_TICKET_TTL_MS,
   TICKET_AUTO_REFRESH_LEAD_MS,
   appendJoinTicket,
+  buildJoinPathUrl,
   buildPairingBaseUrl,
   computeAutoRefreshDelayMs,
   computeRemainingSeconds,
   derivePairingTicketStatus,
   formatNetworkIpOptionLabel,
+  formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
   mintJoinTicket,
+  mintPairingCode,
   resolveActiveIp,
   resolveDefaultAddressMode,
   resolvePairingUrl,
@@ -497,6 +500,76 @@ describe('pairing utilities', () => {
         resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: false, ticket: '' }),
         'http://192.168.1.42:5050'
       );
+    });
+  });
+
+  describe('6-digit pairing code helpers', () => {
+    const originalFetch = globalThis.fetch;
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+
+    beforeEach(() => {
+      const ls = createMemoryStorage();
+      const ss = createMemoryStorage();
+      Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'sessionStorage', { value: ss, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'window', {
+        value: { location: { protocol: 'http:', origin: 'http://localhost:5050' } },
+        configurable: true,
+        writable: true,
+      });
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+      if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+      else delete (globalThis as Record<string, unknown>).window;
+      if (originalLocalStorage) Object.defineProperty(globalThis, 'localStorage', originalLocalStorage);
+      else delete (globalThis as Record<string, unknown>).localStorage;
+      if (originalSessionStorage) Object.defineProperty(globalThis, 'sessionStorage', originalSessionStorage);
+      else delete (globalThis as Record<string, unknown>).sessionStorage;
+    });
+
+    it('formats 6-digit pairing codes with a midpoint space and builds /join URLs', () => {
+      assert.equal(formatPairingCode('482917'), '482 917');
+      assert.equal(formatPairingCode('482-917'), '482 917');
+      assert.equal(formatPairingCode('123'), '123');
+      assert.equal(buildJoinPathUrl('https://airbridge.local:5443/'), 'https://airbridge.local:5443/join');
+      assert.equal(buildJoinPathUrl('http://192.168.1.42:5050'), 'http://192.168.1.42:5050/join');
+      assert.equal(buildJoinPathUrl(''), '');
+    });
+
+    it('mints 6-digit pairing codes via POST /api/office/pairing-code and handles errors', async () => {
+      const seenBodies: string[] = [];
+      globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+        seenBodies.push(String(init?.body || ''));
+        return new Response(
+          JSON.stringify({ success: true, code: '482917', expiresInMs: 300000, expiresAt: 1_700_000_300_000 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch;
+
+      const res = await mintPairingCode({ force: true, now: 1_700_000_000_000 });
+      assert.equal(res.ok, true);
+      if (res.ok) {
+        assert.equal(res.code, '482917');
+        assert.equal(res.expiresInMs, 300000);
+        assert.equal(res.expiresAt, 1_700_000_300_000);
+      }
+      assert.equal(seenBodies[0], '{"force":true}');
+
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: 'Host only' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+
+      const failed = await mintPairingCode();
+      assert.equal(failed.ok, false);
+      if (!failed.ok) {
+        assert.equal(failed.error, 'Host only');
+      }
     });
   });
 });

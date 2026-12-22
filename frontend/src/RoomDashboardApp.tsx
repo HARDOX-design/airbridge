@@ -1377,6 +1377,8 @@ const RoomDashboardContent: React.FC = () => {
                   officeSecurityEnabled={officeSecurityEnabled}
                   officePin={officePin}
                   onSkipToDropzone={() => setPairingStageDismissed(true)}
+                  onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+                  onOpenOnTheGo={openOnTheGo}
                   showToast={showToast}
                 />
               </Suspense>
@@ -1795,6 +1797,10 @@ const RoomDashboardContent: React.FC = () => {
             myDeviceId={myDeviceId}
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
+            onOpenDiagnostics={() => {
+              setIsQrOpen(false);
+              setIsDiagnosticsOpen(true);
+            }}
           />
         </Suspense>
       )}

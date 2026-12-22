@@ -36,6 +36,10 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const approvedSessions = new Map();
 // Tracks consumed single-use QR join tickets by jti -> expiration timestamp.
 const consumedTickets = new Map();
+// Tracks active single-use 6-digit pairing codes: id -> { code, authVersion, createdAt, expiresAt }.
+const activePairingCodes = new Map();
+const MAX_ACTIVE_PAIRING_CODES = 16;
+const DEFAULT_PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
 // Tracks per-device session revocation timestamps: deviceId -> revokedAtMs.
 const revokedDevices = new Map();
 let authVersion = 0;
@@ -75,6 +79,7 @@ function rotateSessions() {
   sessionStateVersion++;
   approvedSessions.clear();
   consumedTickets.clear();
+  activePairingCodes.clear();
   revokedDevices.clear();
 }
 
@@ -460,6 +465,127 @@ function consumeJoinTicket(ticket) {
   return payload;
 }
 
+function pruneExpiredPairingCodes(now = Date.now()) {
+  for (const [id, entry] of activePairingCodes.entries()) {
+    if (!entry || entry.expiresAt <= now || entry.authVersion !== authVersion) {
+      activePairingCodes.delete(id);
+    }
+  }
+}
+
+/**
+ * Issues a single-use short-lived 6-digit numeric pairing code (default 5 minutes).
+ */
+function issuePairingCode(ttlMs = DEFAULT_PAIRING_CODE_TTL_MS) {
+  const safeTtl = Math.max(
+    1000,
+    Math.min(30 * 60 * 1000, Number(ttlMs) || DEFAULT_PAIRING_CODE_TTL_MS),
+  );
+  const now = Date.now();
+  pruneExpiredPairingCodes(now);
+
+  let code = '';
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    let collision = false;
+    for (const entry of activePairingCodes.values()) {
+      if (entry.code === candidate) {
+        collision = true;
+        break;
+      }
+    }
+    if (!collision) {
+      code = candidate;
+      break;
+    }
+  }
+  if (!code) {
+    code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  }
+
+  while (activePairingCodes.size >= MAX_ACTIVE_PAIRING_CODES) {
+    const oldest = activePairingCodes.keys().next().value;
+    if (!oldest) break;
+    activePairingCodes.delete(oldest);
+  }
+
+  const id = crypto.randomBytes(8).toString('hex');
+  const expiresAt = now + safeTtl;
+  activePairingCodes.set(id, {
+    code,
+    authVersion,
+    createdAt: now,
+    expiresAt,
+  });
+
+  return {
+    code,
+    expiresInMs: safeTtl,
+    expiresAt,
+  };
+}
+
+/**
+ * Returns the most recently issued unexpired pairing code with at least minRemainingMs left.
+ */
+function getActivePairingCode(minRemainingMs = 30 * 1000) {
+  const now = Date.now();
+  pruneExpiredPairingCodes(now);
+  let latest = null;
+  for (const entry of activePairingCodes.values()) {
+    if (entry.expiresAt - now > minRemainingMs) {
+      latest = entry;
+    }
+  }
+  if (!latest) return null;
+  return {
+    code: latest.code,
+    expiresInMs: Math.max(1000, latest.expiresAt - now),
+    expiresAt: latest.expiresAt,
+  };
+}
+
+/**
+ * Atomically verifies (constant-time) and consumes a single-use 6-digit pairing code.
+ */
+function consumePairingCode(candidateCode) {
+  if (typeof candidateCode !== 'string') return null;
+  const cleanCandidate = candidateCode.replace(/[\s-]+/g, '').trim();
+  if (!/^\d{6}$/.test(cleanCandidate)) {
+    return null;
+  }
+
+  const now = Date.now();
+  pruneExpiredPairingCodes(now);
+
+  const candidateBuf = Buffer.from(cleanCandidate, 'utf8');
+  let matchedId = null;
+  let matchedEntry = null;
+
+  for (const [id, entry] of activePairingCodes.entries()) {
+    const entryBuf = Buffer.from(entry.code, 'utf8');
+    if (
+      entryBuf.length === candidateBuf.length &&
+      crypto.timingSafeEqual(candidateBuf, entryBuf)
+    ) {
+      matchedId = id;
+      matchedEntry = entry;
+    }
+  }
+
+  if (!matchedId || !matchedEntry) {
+    return null;
+  }
+
+  activePairingCodes.delete(matchedId);
+  return {
+    code: matchedEntry.code,
+    authVersion: matchedEntry.authVersion,
+    createdAt: matchedEntry.createdAt,
+    expiresAt: matchedEntry.expiresAt,
+  };
+}
+
 function setSessionApproval(deviceId, sessionId, approved) {
   if (!approved || !sessionId) approvedSessions.delete(deviceId);
   else approvedSessions.set(deviceId, sessionId);
@@ -551,6 +677,9 @@ module.exports = {
   isDownloadTokenAllowedRoute,
   issueJoinTicket,
   consumeJoinTicket,
+  issuePairingCode,
+  getActivePairingCode,
+  consumePairingCode,
   setSessionApproval,
   isSessionApproved,
   isCurrentSession,
