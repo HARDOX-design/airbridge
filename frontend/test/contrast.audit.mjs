@@ -39,6 +39,7 @@ import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
+import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { getOsBadgeTheme } from '/src/utils/deviceOs.ts';
 
 const MOCK_INCOMING_SESSION = {
@@ -133,6 +134,47 @@ const MOCK_STAGING_ITEMS = [
     size: 280 * 1024 * 1024,
     mimeType: 'application/zip',
     kind: 'unknown',
+  },
+];
+
+const MOCK_ROOM_DIRECTORY_ENTRIES = [
+  {
+    deviceId: 'dev-pinned-online',
+    roomAlias: 'Design Mac',
+    isPinned: true,
+    lastKnownName: 'MacBook Pro',
+    os: 'macOS',
+    lastSeenAt: Date.now(),
+    isOnline: true,
+    battery: { level: 92, charging: true },
+  },
+  {
+    deviceId: 'dev-pinned-offline',
+    roomAlias: 'Studio iPad',
+    isPinned: true,
+    lastKnownName: 'iPad Pro',
+    os: 'iPadOS',
+    lastSeenAt: Date.now() - 45 * 60 * 1000,
+    isOnline: false,
+  },
+  {
+    deviceId: 'dev-unpinned-online',
+    roomAlias: null,
+    isPinned: false,
+    lastKnownName: 'Pixel 9 Pro',
+    os: 'Android',
+    lastSeenAt: Date.now(),
+    isOnline: true,
+    battery: { level: 76, charging: false },
+  },
+  {
+    deviceId: 'dev-unpinned-offline',
+    roomAlias: null,
+    isPinned: false,
+    lastKnownName: 'ThinkPad X1',
+    os: 'Linux',
+    lastSeenAt: Date.now() - 3 * 60 * 60 * 1000,
+    isOnline: false,
   },
 ];
 
@@ -236,6 +278,22 @@ function ContrastHarness() {
           onChangeEncryptPassphrase: () => {},
         })
       )
+    );
+  }
+
+  if (mode === 'room-directory-offline') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(RoomDirectoryCard, {
+        entries: MOCK_ROOM_DIRECTORY_ENTRIES,
+        isHost: true,
+        onToggleTargetDevice: () => {},
+        onMessagePeer: () => {},
+        onUpdateEntry: async () => true,
+        onRemoveEntry: async () => true,
+        className: 'max-w-3xl mx-auto',
+      })
     );
   }
 
@@ -901,6 +959,15 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await runProgressBarContrastCheck(page, `${theme}: StagingQueueCard (SC 1.4.11 near-capacity progressbar)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `staging-queue-near-capacity-${theme}.png`) });
+    }
+
+    // RoomDirectoryCard (pinned and unpinned offline + online device rows)
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=room-directory-offline`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Studio iPad', { timeout: 5000 });
+    await page.waitForSelector('text=Offline', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: RoomDirectoryCard (online + offline rows)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `room-directory-offline-${theme}.png`) });
     }
   } finally {
     await harnessContext.close();
