@@ -53,7 +53,7 @@ import {
   getDecryptProgressBarWidth,
 } from '../utils/vaultItemActions';
 
-import { InlineLoadingShell, ModalLoadingShell } from './LoadingShells';
+import { ModalLoadingShell, TabLoadingShell } from './LoadingShells';
 import {
   LazyActiveLinksDrawer,
   LazyFilePreviewModal,
@@ -1115,7 +1115,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {activeOpenedFolder ? (
         <Suspense
           fallback={
-            <InlineLoadingShell
+            <TabLoadingShell
               title={activeOpenedFolder.name}
               onCancel={() => setOpenedFolder(null)}
               cancelLabel={t('folderBrowser.backToVault')}
@@ -1585,6 +1585,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           fallback={
             <ModalLoadingShell
               title={t('shareLink.activeLinks')}
+              variant="drawer"
               onClose={() => setIsActiveLinksOpen(false)}
             />
           }

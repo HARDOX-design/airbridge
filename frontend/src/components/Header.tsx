@@ -1022,7 +1022,11 @@ export const Header: React.FC<HeaderProps> = ({
                                     data-testid="quick-qr-lazy-status"
                                     visualFallback={
                                       <div
-                                        className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
+                                        className="w-[110px] h-[110px] rounded-xl shrink-0 ab-skeleton-pulse"
+                                        style={{
+                                          background: 'var(--surface-alt)',
+                                          border: '1px solid var(--border)',
+                                        }}
                                         aria-hidden="true"
                                       />
                                     }
