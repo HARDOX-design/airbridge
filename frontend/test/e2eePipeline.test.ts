@@ -726,4 +726,69 @@ describe('E2EE zero-copy buffers and pipelined upload slots', () => {
       performance.now = originalPerfNow;
     }
   });
+
+  it('flushes trailing progress when a stream pauses mid-transfer and cancels pending timers on error', async () => {
+    // 1. Stream delivers 50% immediately and pauses before finishing
+    const streamControl: { finish?: () => void } = {};
+    const half = new Uint8Array(32).fill(1);
+    const secondHalf = new Uint8Array(32).fill(2);
+    const pausedResponse = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(half);
+          streamControl.finish = () => {
+            controller.enqueue(secondHalf);
+            controller.close();
+          };
+        },
+      }),
+      { headers: { 'content-length': '64' } }
+    );
+
+    const pausedEvents: Array<{ loaded: number; total: number; percent: number | null }> = [];
+    const readPromise = e2eeMod.readResponseWithProgress(pausedResponse, undefined, (p) => {
+      pausedEvents.push(p);
+    });
+
+    await waitFor(() => pausedEvents.some((e) => e.percent === 50), 1000);
+    assert.deepEqual(pausedEvents, [
+      { loaded: 0, total: 64, percent: 0 },
+      { loaded: 32, total: 64, percent: 50 },
+    ]);
+
+    streamControl.finish?.();
+    const mergedPaused = await readPromise;
+    assert.equal(mergedPaused.byteLength, 64);
+    assert.deepEqual(pausedEvents[pausedEvents.length - 1], { loaded: 64, total: 64, percent: 100 });
+
+    // 2. Stream errors while a trailing timer is pending -> timer must be cleared
+    let chunkDelivered = false;
+    const errorResponse = {
+      headers: new Headers({ 'content-length': '64' }),
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (!chunkDelivered) {
+                chunkDelivered = true;
+                return { done: false, value: half };
+              }
+              throw new Error('Simulated stream abort');
+            },
+          };
+        },
+      },
+    } as unknown as Response;
+
+    const errorEvents: Array<{ loaded: number; total: number; percent: number | null }> = [];
+    await assert.rejects(
+      () =>
+        e2eeMod.readResponseWithProgress(errorResponse, undefined, (p) => {
+          errorEvents.push(p);
+        }),
+      /Simulated stream abort/
+    );
+    await delay(150);
+    assert.deepEqual(errorEvents, [{ loaded: 0, total: 64, percent: 0 }]);
+  });
 });
