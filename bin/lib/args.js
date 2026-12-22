@@ -2,6 +2,8 @@
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
+const DEFAULT_CONCURRENCY = 6;
+const MAX_CONCURRENCY = 64;
 
 const COMMAND_ALIASES = new Map([
   ['send', 'send'],
@@ -23,6 +25,18 @@ function parsePort(value, flagName) {
   const num = Number(value);
   if (!Number.isInteger(num) || num < 1 || num > 65535) {
     throw new Error(`Invalid port for ${flagName}: ${value}`);
+  }
+  return num;
+}
+
+function parseConcurrency(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid concurrency for ${flagName}: ${value} (expected integer 1-${MAX_CONCURRENCY})`);
+  }
+  const num = Number(trimmed);
+  if (!Number.isInteger(num) || num < 1 || num > MAX_CONCURRENCY) {
+    throw new Error(`Invalid concurrency for ${flagName}: ${value} (expected integer 1-${MAX_CONCURRENCY})`);
   }
   return num;
 }
@@ -63,6 +77,8 @@ function getHelpText() {
     '  --zip                       Download folder or --all as a ZIP archive',
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
+    `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
+    '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
     '  --host <host>               AirBridge server host (default: 127.0.0.1)',
@@ -100,6 +116,8 @@ function parseArgs(argv, env = process.env) {
     zip: false,
     all: false,
     overwrite: false,
+    concurrency: DEFAULT_CONCURRENCY,
+    archiveStream: true,
     recipients: [],
     host: DEFAULT_HOST,
     port: defaultPort,
@@ -177,6 +195,24 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--overwrite') {
       parsed.overwrite = true;
+      continue;
+    }
+
+    if (arg === '--no-archive-stream') {
+      parsed.archiveStream = false;
+      continue;
+    }
+
+    if (arg === '--concurrency') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --concurrency');
+      }
+      parsed.concurrency = parseConcurrency(argv[++i], '--concurrency');
+      continue;
+    }
+
+    if (arg.startsWith('--concurrency=')) {
+      parsed.concurrency = parseConcurrency(arg.slice('--concurrency='.length), '--concurrency');
       continue;
     }
 
@@ -414,6 +450,7 @@ function parseArgs(argv, env = process.env) {
 module.exports = {
   DEFAULT_HOST,
   DEFAULT_PORT,
+  DEFAULT_CONCURRENCY,
   parseArgs,
   getHelpText,
 };
