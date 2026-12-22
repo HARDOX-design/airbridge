@@ -11,8 +11,10 @@ const {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  normalizeManifestRelativePath,
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
+const vaultPaths = require('../security/vaultPaths');
 
 const VAULT = path.resolve('/tmp/airbridge-test-vault');
 
@@ -420,6 +422,119 @@ describe('hasHiddenPathSegment', () => {
     assert.equal(hasHiddenPathSegment(''), false);
     assert.equal(hasHiddenPathSegment(null), false);
     assert.equal(hasHiddenPathSegment(undefined), false);
+  });
+});
+
+describe('normalizeManifestRelativePath', () => {
+  it('is re-exported from vaultPaths while keeping stripLeadingAndTrailingSlashes private', () => {
+    assert.strictEqual(
+      normalizeManifestRelativePath,
+      vaultPaths.normalizeManifestRelativePath,
+    );
+    assert.equal(vaultPaths.stripLeadingAndTrailingSlashes, undefined);
+  });
+
+  it('trims surrounding whitespace, normalizes backslashes, and strips redundant or trailing slashes', () => {
+    assert.equal(normalizeManifestRelativePath('notes.txt'), 'notes.txt');
+    assert.equal(
+      normalizeManifestRelativePath('  folder/sub/report.pdf  '),
+      'folder/sub/report.pdf',
+    );
+    assert.equal(
+      normalizeManifestRelativePath('project\\src\\app.ts'),
+      'project/src/app.ts',
+    );
+    assert.equal(
+      normalizeManifestRelativePath('folder//sub///file.txt'),
+      'folder/sub/file.txt',
+    );
+    assert.equal(normalizeManifestRelativePath('folder/sub/'), 'folder/sub');
+    assert.equal(normalizeManifestRelativePath('folder/sub///'), 'folder/sub');
+    assert.equal(normalizeManifestRelativePath('a/b/../c.txt'), 'a/c.txt');
+    assert.equal(
+      normalizeManifestRelativePath('archive.tar.gz'),
+      'archive.tar.gz',
+    );
+  });
+
+  it('rejects non-string, empty, whitespace-only, and null-byte inputs', () => {
+    for (const bad of [
+      null,
+      undefined,
+      123,
+      {},
+      [],
+      '',
+      '   ',
+      '\t\n',
+      'file\0.txt',
+      'folder/bad\0name.txt',
+    ]) {
+      assert.equal(
+        normalizeManifestRelativePath(bad),
+        '',
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
+    }
+  });
+
+  it('rejects absolute paths and Windows drive prefixes', () => {
+    for (const bad of [
+      '/',
+      '/etc/passwd',
+      '///leading/slashes.txt',
+      '\\windows\\system32\\cmd.exe',
+      '\\\\server\\share\\file.txt',
+      'C:/Users/alice/file.txt',
+      'c:\\Users\\alice\\file.txt',
+      'D:relative-on-drive.txt',
+      '  /trimmed/abs.txt  ',
+      '  C:\\trimmed\\drive.txt  ',
+    ]) {
+      assert.equal(
+        normalizeManifestRelativePath(bad),
+        '',
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
+    }
+  });
+
+  it('rejects parent traversal and current-directory-only paths', () => {
+    for (const bad of [
+      '.',
+      './',
+      '..',
+      '../',
+      '../secret.txt',
+      '..\\secret.txt',
+      'a/../../secret.txt',
+      'a/b/../../../escape.txt',
+      'a/..',
+      'a/b/../..',
+    ]) {
+      assert.equal(
+        normalizeManifestRelativePath(bad),
+        '',
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
+    }
+  });
+
+  it('rejects hidden dot-prefixed segments', () => {
+    for (const bad of [
+      '.env',
+      '.git/config',
+      'folder/.secret.txt',
+      'project/.hidden/nested/file.txt',
+      'project\\.hidden\\file.txt',
+      'folder/ .leading-space-dot.txt',
+    ]) {
+      assert.equal(
+        normalizeManifestRelativePath(bad),
+        '',
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
+    }
   });
 });
 
