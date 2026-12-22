@@ -641,5 +641,16 @@
   "clipboard.clearSearch": "Borrar búsqueda del portapapeles",
   "clipboard.noSearchResults": "Ningún elemento del portapapeles coincide con tu búsqueda",
   "clipboard.deleteItem": "Eliminar elemento del portapapeles",
-  "clipboard.itemDeleted": "Elemento del portapapeles eliminado"
+  "clipboard.itemDeleted": "Elemento del portapapeles eliminado",
+  "peerPrefs.connectedPeersCount": "Dispositivos conectados ({count})",
+  "peerPrefs.privateHint": "Favoritos y apodos privados",
+  "peerPrefs.offlineFavoritesCount": "Favoritos sin conexión ({count})",
+  "peerPrefs.renamePeer": "Renombrar dispositivo",
+  "peerPrefs.renamePeerAria": "Renombrar {name}",
+  "peerPrefs.originalNameHint": "Nombre original: {name} (guardado solo en este dispositivo)",
+  "peerPrefs.resetName": "Restablecer",
+  "peerPrefs.favoritePeerAria": "Marcar {name} como favorito",
+  "peerPrefs.unfavoritePeerAria": "Quitar {name} de favoritos",
+  "peerPrefs.nicknamePlaceholder": "Introduce un apodo local...",
+  "peerPrefs.offlineLastSeen": "Sin conexión · Visto {time}"
 }

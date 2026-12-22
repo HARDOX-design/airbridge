@@ -641,5 +641,16 @@
   "clipboard.clearSearch": "清除剪贴板搜索",
   "clipboard.noSearchResults": "没有与搜索匹配的剪贴板条目",
   "clipboard.deleteItem": "删除剪贴板条目",
-  "clipboard.itemDeleted": "已删除剪贴板条目"
+  "clipboard.itemDeleted": "已删除剪贴板条目",
+  "peerPrefs.connectedPeersCount": "已连接设备 ({count})",
+  "peerPrefs.privateHint": "私人收藏与本地昵称",
+  "peerPrefs.offlineFavoritesCount": "离线收藏 ({count})",
+  "peerPrefs.renamePeer": "重命名设备",
+  "peerPrefs.renamePeerAria": "重命名 {name}",
+  "peerPrefs.originalNameHint": "原始名称：{name}（仅保存在此设备）",
+  "peerPrefs.resetName": "重置",
+  "peerPrefs.favoritePeerAria": "收藏 {name}",
+  "peerPrefs.unfavoritePeerAria": "取消收藏 {name}",
+  "peerPrefs.nicknamePlaceholder": "输入本地昵称...",
+  "peerPrefs.offlineLastSeen": "离线 · 上次在线 {time}"
 }

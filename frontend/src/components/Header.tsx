@@ -24,11 +24,19 @@ import {
   Activity,
   Plane,
   Pin,
+  Star,
   RefreshCw,
   Globe,
 } from 'lucide-react';
 import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ToastInfo } from '../hooks/useWebSocket';
-import { getResolvedDeviceName } from '../utils/roomDirectory';
+import {
+  resolvePeerLabel,
+  sortPeersWithFavorites,
+  type PeerPreference,
+} from '../utils/peerPreferences';
+import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
+import { PeerRenamePopover } from './PeerRenamePopover';
+import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTabList } from '../hooks/useTabList';
 import {
   M3AirDropIcon,
@@ -92,6 +100,9 @@ interface HeaderProps {
   onUpdateUiPrefs: (patch: Partial<UiPreferences>) => void;
   onUpdateRoomSettings: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onKickDevice?: (deviceId: string) => Promise<boolean>;
+  peerPreferences?: Record<string, PeerPreference>;
+  onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   theme: 'dark' | 'light';
   activeTab?: TabType;
   onTabChange?: (tab: TabType) => void;
@@ -135,6 +146,9 @@ export const Header: React.FC<HeaderProps> = ({
   onUpdateUiPrefs,
   onUpdateRoomSettings,
   onKickDevice,
+  peerPreferences = {},
+  onToggleFavoritePeer,
+  onSetPeerNickname,
   activeTab = 'files',
   onTabChange,
   chatCount = 0,
@@ -161,6 +175,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [isExpanded, setIsExpanded] = useState(false);
   const [islandTab, setIslandTab] = useState<IslandTabId>('overview');
   const [isEditingName, setIsEditingName] = useState(false);
+  const [renamingPeerId, setRenamingPeerId] = useState<string | null>(null);
   const [tempName, setTempName] = useState(deviceName);
   const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
   const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
@@ -222,7 +237,10 @@ export const Header: React.FC<HeaderProps> = ({
     resetKey: officePin,
   });
   const hostLabel = getHostLabel(serverInfo);
-  const otherDevices = devices.filter((d) => d.id !== myDeviceId);
+  const otherDevices = sortPeersWithFavorites(
+    devices.filter((d) => d.id !== myDeviceId),
+    peerPreferences
+  );
   const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
   const maxLimit = Number(roomSettings?.maxParticipants) || 0;
 
@@ -921,50 +939,127 @@ export const Header: React.FC<HeaderProps> = ({
                         </div>
 
                         {otherDevices.length > 0 ? (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pe-0.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pe-0.5 items-start">
                             {otherDevices.map((dev) => {
-                              const resolvedName = getResolvedDeviceName(dev);
-                              const hasAlias = Boolean(dev.roomAlias && dev.roomAlias.trim() && dev.roomAlias.trim() !== dev.name);
+                              const pref = peerPreferences[dev.id];
+                              const isFavorite = Boolean(pref?.isFavorite);
+                              const resolved = resolvePeerLabel(dev, pref);
+                              const resolvedName = resolved.displayName;
+                              const hasAlias = resolved.isOverridden;
+                              const isRenaming = renamingPeerId === dev.id;
                               return (
-                                <div
-                                  key={dev.id}
-                                  className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border ${islandCard}`}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-1 min-w-0">
-                                        <p className="text-xs font-semibold truncate">{resolvedName}</p>
-                                        {dev.isPinned && (
-                                          <span
-                                            className="inline-flex items-center shrink-0"
-                                            style={{ color: 'var(--status-warning-text)' }}
-                                            title={t('roomDirectory.pinnedBadge')}
-                                            aria-label={t('roomDirectory.pinnedBadge')}
-                                          >
-                                            <Pin className="w-3 h-3" fill="currentColor" aria-hidden="true" />
-                                          </span>
-                                        )}
+                                <div key={dev.id} className="flex flex-col">
+                                  <div
+                                    className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border ${islandCard}`}
+                                    style={
+                                      isFavorite
+                                        ? { borderColor: 'rgba(245, 158, 11, 0.45)' }
+                                        : undefined
+                                    }
+                                  >
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      {onToggleFavoritePeer && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void onToggleFavoritePeer({
+                                              deviceId: dev.id,
+                                              name: dev.name,
+                                              os: dev.os,
+                                              lastSeenAt: Date.now(),
+                                            })
+                                          }
+                                          aria-pressed={isFavorite}
+                                          title={
+                                            isFavorite
+                                              ? t('peerPrefs.unfavoritePeerAria', { name: resolvedName })
+                                              : t('peerPrefs.favoritePeerAria', { name: resolvedName })
+                                          }
+                                          aria-label={
+                                            isFavorite
+                                              ? t('peerPrefs.unfavoritePeerAria', { name: resolvedName })
+                                              : t('peerPrefs.favoritePeerAria', { name: resolvedName })
+                                          }
+                                          className={`min-w-7 min-h-7 w-7 h-7 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandHoverBg} ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                          style={{
+                                            color: isFavorite ? 'var(--status-warning-text)' : undefined,
+                                          }}
+                                        >
+                                          <Star
+                                            className={`w-3.5 h-3.5 ${!isFavorite ? islandMuted : ''}`}
+                                            fill={isFavorite ? 'currentColor' : 'none'}
+                                            aria-hidden="true"
+                                          />
+                                        </button>
+                                      )}
+                                      <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1 min-w-0">
+                                          <p className="text-xs font-semibold truncate">{resolvedName}</p>
+                                          {dev.isPinned && (
+                                            <span
+                                              className="inline-flex items-center shrink-0"
+                                              style={{ color: 'var(--status-warning-text)' }}
+                                              title={t('roomDirectory.pinnedBadge')}
+                                              aria-label={t('roomDirectory.pinnedBadge')}
+                                            >
+                                              <Pin className="w-3 h-3" fill="currentColor" aria-hidden="true" />
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className={`text-[10px] font-mono truncate ${islandMuted}`}>
+                                          {hasAlias ? `${resolved.rawName} · ${dev.os}` : dev.os}
+                                        </p>
                                       </div>
-                                      <p className={`text-[10px] font-mono truncate ${islandMuted}`}>
-                                        {hasAlias ? `${dev.name} · ${dev.os}` : dev.os}
-                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} />}
+                                      {onSetPeerNickname && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setRenamingPeerId((curr) => (curr === dev.id ? null : dev.id))
+                                          }
+                                          aria-expanded={isRenaming}
+                                          title={t('peerPrefs.renamePeerAria', { name: resolvedName })}
+                                          aria-label={t('peerPrefs.renamePeerAria', { name: resolvedName })}
+                                          className={`min-w-7 min-h-7 w-7 h-7 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandMuted} ${islandHoverBg} ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                        >
+                                          <Pencil className="w-3 h-3" aria-hidden="true" />
+                                        </button>
+                                      )}
+                                      {isHost && onKickDevice && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onKickDevice(dev.id)}
+                                          className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
+                                          title={t('header.kickDevice')}
+                                          aria-label={t('header.kickDevice')}
+                                        >
+                                          <UserMinus className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
                                     </div>
                                   </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} />}
-                                    {isHost && onKickDevice && (
-                                      <button
-                                        type="button"
-                                        onClick={() => onKickDevice(dev.id)}
-                                        className={`min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
-                                        title={t('header.kickDevice')}
-                                        aria-label={t('header.kickDevice')}
-                                      >
-                                        <UserMinus className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
+                                  {isRenaming && onSetPeerNickname && (
+                                    <PeerRenamePopover
+                                      rawName={resolved.rawName}
+                                      currentNickname={pref?.nickname ?? null}
+                                      onSave={async (nextNickname) => {
+                                        await onSetPeerNickname(
+                                          {
+                                            deviceId: dev.id,
+                                            name: dev.name,
+                                            os: dev.os,
+                                            lastSeenAt: Date.now(),
+                                          },
+                                          nextNickname
+                                        );
+                                        setRenamingPeerId(null);
+                                      }}
+                                      onCancel={() => setRenamingPeerId(null)}
+                                    />
+                                  )}
                                 </div>
                               );
                             })}

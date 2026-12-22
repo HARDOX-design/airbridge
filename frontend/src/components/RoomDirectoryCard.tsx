@@ -1,20 +1,27 @@
 import React, { useState } from 'react';
-import { Check, MessageSquare, Pencil, Pin, X } from 'lucide-react';
+import { Check, MessageSquare, Pencil, Pin, Star, X } from 'lucide-react';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
   MAX_ROOM_ALIAS_LENGTH,
   formatLastSeen,
-  getResolvedDeviceName,
   partitionRoomDirectory,
   sanitizeAliasInput,
 } from '../utils/roomDirectory';
+import {
+  resolvePeerLabel,
+  sortPeersWithFavorites,
+  type PeerPreference,
+} from '../utils/peerPreferences';
+import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { PeerRenamePopover } from './PeerRenamePopover';
 import { useTranslation } from '../i18n';
 
 export interface RoomDirectoryCardProps {
   entries: RoomDirectoryEntry[];
   isHost: boolean;
+  myDeviceId?: string;
   excludeDeviceId?: string;
   selectedTargetIds?: string[];
   hoveredTargetPeerId?: string | null;
@@ -29,12 +36,16 @@ export interface RoomDirectoryCardProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean> | void;
   onRemoveEntry?: (deviceId: string) => Promise<boolean> | void;
+  peerPreferences?: Record<string, PeerPreference>;
+  onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   className?: string;
 }
 
 export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   entries,
   isHost,
+  myDeviceId,
   excludeDeviceId,
   selectedTargetIds = [],
   hoveredTargetPeerId = null,
@@ -46,17 +57,43 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onPeerDrop,
   onUpdateEntry,
   onRemoveEntry,
+  peerPreferences = {},
+  onToggleFavoritePeer,
+  onSetPeerNickname,
   className = '',
 }) => {
   const { t } = useTranslation();
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [renamingLocalDeviceId, setRenamingLocalDeviceId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
 
-  const { pinned, others, onlineCount, offlineCount, totalCount } = partitionRoomDirectory(
-    entries,
-    { excludeDeviceId }
-  );
+  // Merge offline favorites from local peerPreferences if not already in entries
+  const existingIds = new Set(entries.map((e) => e.deviceId));
+  const mergedEntries: RoomDirectoryEntry[] = [...entries];
+  for (const pref of Object.values(peerPreferences)) {
+    if (pref.isFavorite && pref.deviceId !== myDeviceId && !existingIds.has(pref.deviceId)) {
+      mergedEntries.push({
+        deviceId: pref.deviceId,
+        roomAlias: null,
+        isPinned: false,
+        lastKnownName: pref.lastKnownName,
+        os: pref.lastKnownOs,
+        lastSeenAt: pref.lastSeenAt,
+        isOnline: false,
+        battery: null,
+      });
+    }
+  }
+
+  const { pinned: rawPinned, others: rawOthers, onlineCount, offlineCount, totalCount } =
+    partitionRoomDirectory(mergedEntries, { excludeDeviceId });
+
+  // Locally favorited peers are promoted into the pinned section and sorted first
+  const localFavOthers = rawOthers.filter((entry) => Boolean(peerPreferences[entry.deviceId]?.isFavorite));
+  const nonFavOthers = rawOthers.filter((entry) => !peerPreferences[entry.deviceId]?.isFavorite);
+  const pinned = sortPeersWithFavorites([...rawPinned, ...localFavOthers], peerPreferences);
+  const others = sortPeersWithFavorites(nonFavOthers, peerPreferences);
 
   if (totalCount === 0) {
     return null;
@@ -110,11 +147,16 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   };
 
   const renderDeviceRow = (entry: RoomDirectoryEntry) => {
-    const resolvedName = getResolvedDeviceName(entry);
-    const hasCustomAlias = Boolean(entry.roomAlias && entry.roomAlias.trim() && entry.roomAlias.trim() !== entry.lastKnownName);
+    const pref = peerPreferences[entry.deviceId];
+    const isFavorite = Boolean(pref?.isFavorite);
+    const isRemotePeer = !myDeviceId || entry.deviceId !== myDeviceId;
+    const resolved = resolvePeerLabel(entry, pref);
+    const resolvedName = resolved.displayName;
+    const hasCustomAlias = resolved.isOverridden;
     const isTargeted = entry.isOnline && selectedTargetIds.includes(entry.deviceId);
     const isDropHover = entry.isOnline && hoveredTargetPeerId === entry.deviceId;
     const isEditing = editingDeviceId === entry.deviceId;
+    const isRenamingLocal = renamingLocalDeviceId === entry.deviceId;
     const isBusy = busyDeviceId === entry.deviceId;
     const canTarget = Boolean(entry.isOnline && onToggleTargetDevice);
 
@@ -122,11 +164,13 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       ? isDropHover
         ? 'Drop files to send directly'
         : hasCustomAlias
-          ? `Original: ${entry.lastKnownName} · ${entry.battery ? `${entry.battery.level}%` : 'Online'}`
+          ? `${resolved.rawName} · ${entry.os}${entry.battery ? ` · ${entry.battery.level}%` : ''}`
           : entry.battery
             ? `${entry.os} · ${entry.battery.level}%`
-            : 'Online'
-      : `Offline · Last seen ${formatLastSeen(entry.lastSeenAt)}`;
+            : entry.os
+      : hasCustomAlias
+        ? `${resolved.rawName} · ${t('peerPrefs.offlineLastSeen', { time: formatLastSeen(entry.lastSeenAt) })}`
+        : t('peerPrefs.offlineLastSeen', { time: formatLastSeen(entry.lastSeenAt) });
 
     const rowBg = isDropHover || isTargeted
       ? 'var(--accent-soft)'
@@ -136,7 +180,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
     const rowBorder = isDropHover || isTargeted
       ? 'var(--accent)'
-      : 'var(--border)';
+      : isFavorite
+        ? 'rgba(245, 158, 11, 0.4)'
+        : 'var(--border)';
 
     const mainContent = (
       <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -218,6 +264,68 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           )}
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {isRemotePeer && onToggleFavoritePeer && (
+              <button
+                type="button"
+                onClick={() =>
+                  void onToggleFavoritePeer({
+                    deviceId: entry.deviceId,
+                    name: entry.lastKnownName,
+                    os: entry.os,
+                    lastSeenAt: entry.lastSeenAt || Date.now(),
+                  })
+                }
+                aria-pressed={isFavorite}
+                title={
+                  isFavorite
+                    ? t('peerPrefs.unfavoritePeerAria', { name: resolvedName })
+                    : t('peerPrefs.favoritePeerAria', { name: resolvedName })
+                }
+                aria-label={
+                  isFavorite
+                    ? t('peerPrefs.unfavoritePeerAria', { name: resolvedName })
+                    : t('peerPrefs.favoritePeerAria', { name: resolvedName })
+                }
+                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={
+                  isFavorite
+                    ? {
+                        background: 'rgba(245, 158, 11, 0.14)',
+                        borderColor: 'rgba(245, 158, 11, 0.35)',
+                        color: 'var(--status-warning-text)',
+                      }
+                    : {
+                        background: 'var(--surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-secondary)',
+                      }
+                }
+              >
+                <Star className="w-3.5 h-3.5" fill={isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
+              </button>
+            )}
+
+            {isRemotePeer && onSetPeerNickname && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingDeviceId(null);
+                  setRenamingLocalDeviceId((curr) => (curr === entry.deviceId ? null : entry.deviceId));
+                }}
+                aria-expanded={isRenamingLocal}
+                title={t('peerPrefs.renamePeerAria', { name: resolvedName })}
+                aria-label={t('peerPrefs.renamePeerAria', { name: resolvedName })}
+                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{
+                  background: isRenamingLocal ? 'var(--accent-soft)' : 'var(--surface)',
+                  borderColor: isRenamingLocal ? 'var(--accent)' : 'var(--border)',
+                  color: isRenamingLocal ? 'var(--accent)' : 'var(--text-secondary)',
+                }}
+              >
+                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
             {entry.isOnline && onMessagePeer && (
               <button
                 type="button"
@@ -311,6 +419,26 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             )}
           </div>
         </div>
+
+        {isRemotePeer && isRenamingLocal && onSetPeerNickname && (
+          <PeerRenamePopover
+            rawName={resolved.rawName}
+            currentNickname={pref?.nickname ?? null}
+            onSave={async (nextNickname) => {
+              await onSetPeerNickname(
+                {
+                  deviceId: entry.deviceId,
+                  name: entry.lastKnownName,
+                  os: entry.os,
+                  lastSeenAt: entry.lastSeenAt || Date.now(),
+                },
+                nextNickname
+              );
+              setRenamingLocalDeviceId(null);
+            }}
+            onCancel={() => setRenamingLocalDeviceId(null)}
+          />
+        )}
 
         {isHost && isEditing && (
           <form

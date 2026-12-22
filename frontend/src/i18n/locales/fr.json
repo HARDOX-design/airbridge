@@ -641,5 +641,16 @@
   "clipboard.clearSearch": "Effacer la recherche du presse-papiers",
   "clipboard.noSearchResults": "Aucun élément du presse-papiers ne correspond à votre recherche",
   "clipboard.deleteItem": "Supprimer l'élément du presse-papiers",
-  "clipboard.itemDeleted": "Élément du presse-papiers supprimé"
+  "clipboard.itemDeleted": "Élément du presse-papiers supprimé",
+  "peerPrefs.connectedPeersCount": "Pairs connectés ({count})",
+  "peerPrefs.privateHint": "Favoris et surnoms privés",
+  "peerPrefs.offlineFavoritesCount": "Favoris hors ligne ({count})",
+  "peerPrefs.renamePeer": "Renommer le pair",
+  "peerPrefs.renamePeerAria": "Renommer {name}",
+  "peerPrefs.originalNameHint": "Nom d’origine : {name} (enregistré uniquement sur cet appareil)",
+  "peerPrefs.resetName": "Réinitialiser",
+  "peerPrefs.favoritePeerAria": "Ajouter {name} aux favoris",
+  "peerPrefs.unfavoritePeerAria": "Retirer {name} des favoris",
+  "peerPrefs.nicknamePlaceholder": "Saisir un surnom local...",
+  "peerPrefs.offlineLastSeen": "Hors ligne · Vu {time}"
 }

@@ -641,5 +641,16 @@
   "clipboard.clearSearch": "Clear clipboard search",
   "clipboard.noSearchResults": "No clipboard items match your search",
   "clipboard.deleteItem": "Delete clipboard item",
-  "clipboard.itemDeleted": "Clipboard item deleted"
+  "clipboard.itemDeleted": "Clipboard item deleted",
+  "peerPrefs.connectedPeersCount": "Connected Peers ({count})",
+  "peerPrefs.privateHint": "Private favorites & nicknames",
+  "peerPrefs.offlineFavoritesCount": "Offline Favorites ({count})",
+  "peerPrefs.renamePeer": "Rename peer",
+  "peerPrefs.renamePeerAria": "Rename {name}",
+  "peerPrefs.originalNameHint": "Original name: {name} (saved on this device only)",
+  "peerPrefs.resetName": "Reset",
+  "peerPrefs.favoritePeerAria": "Favorite {name}",
+  "peerPrefs.unfavoritePeerAria": "Remove {name} from favorites",
+  "peerPrefs.nicknamePlaceholder": "Enter local nickname...",
+  "peerPrefs.offlineLastSeen": "Offline · Last seen {time}"
 }

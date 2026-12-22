@@ -641,5 +641,16 @@
   "clipboard.clearSearch": "Zwischenablage-Suche löschen",
   "clipboard.noSearchResults": "Keine Einträge in der Zwischenablage entsprechen deiner Suche",
   "clipboard.deleteItem": "Zwischenablage-Eintrag löschen",
-  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht"
+  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht",
+  "peerPrefs.connectedPeersCount": "Verbundene Geräte ({count})",
+  "peerPrefs.privateHint": "Private Favoriten & Spitznamen",
+  "peerPrefs.offlineFavoritesCount": "Offline-Favoriten ({count})",
+  "peerPrefs.renamePeer": "Gerät umbenennen",
+  "peerPrefs.renamePeerAria": "{name} umbenennen",
+  "peerPrefs.originalNameHint": "Originalname: {name} (nur auf diesem Gerät gespeichert)",
+  "peerPrefs.resetName": "Zurücksetzen",
+  "peerPrefs.favoritePeerAria": "{name} als Favorit markieren",
+  "peerPrefs.unfavoritePeerAria": "{name} aus Favoriten entfernen",
+  "peerPrefs.nicknamePlaceholder": "Lokalen Spitznamen eingeben...",
+  "peerPrefs.offlineLastSeen": "Offline · Zuletzt gesehen {time}"
 }

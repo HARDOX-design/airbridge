@@ -641,5 +641,16 @@
   "clipboard.clearSearch": "क्लिपबोर्ड खोज साफ़ करें",
   "clipboard.noSearchResults": "आपकी खोज से कोई क्लिपबोर्ड आइटम मेल नहीं खाता",
   "clipboard.deleteItem": "क्लिपबोर्ड आइटम हटाएँ",
-  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया"
+  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया",
+  "peerPrefs.connectedPeersCount": "जुड़े हुए डिवाइस ({count})",
+  "peerPrefs.privateHint": "निजी पसंदीदा और उपनाम",
+  "peerPrefs.offlineFavoritesCount": "ऑफ़लाइन पसंदीदा ({count})",
+  "peerPrefs.renamePeer": "डिवाइस का नाम बदलें",
+  "peerPrefs.renamePeerAria": "{name} का नाम बदलें",
+  "peerPrefs.originalNameHint": "मूल नाम: {name} (केवल इस डिवाइस पर सहेजा गया)",
+  "peerPrefs.resetName": "रीसेट करें",
+  "peerPrefs.favoritePeerAria": "{name} को पसंदीदा बनाएं",
+  "peerPrefs.unfavoritePeerAria": "{name} को पसंदीदा से हटाएं",
+  "peerPrefs.nicknamePlaceholder": "स्थानीय उपनाम दर्ज करें...",
+  "peerPrefs.offlineLastSeen": "ऑफ़लाइन · अंतिम बार देखा गया {time}"
 }

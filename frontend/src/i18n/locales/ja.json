@@ -641,5 +641,16 @@
   "clipboard.clearSearch": "クリップボード検索をクリア",
   "clipboard.noSearchResults": "検索に一致するクリップボード項目がありません",
   "clipboard.deleteItem": "クリップボード項目を削除",
-  "clipboard.itemDeleted": "クリップボード項目を削除しました"
+  "clipboard.itemDeleted": "クリップボード項目を削除しました",
+  "peerPrefs.connectedPeersCount": "接続中のデバイス ({count})",
+  "peerPrefs.privateHint": "プライベートお気に入り・ニックネーム",
+  "peerPrefs.offlineFavoritesCount": "オフラインのお気に入り ({count})",
+  "peerPrefs.renamePeer": "デバイス名を変更",
+  "peerPrefs.renamePeerAria": "{name} の名前を変更",
+  "peerPrefs.originalNameHint": "元の名前: {name}（このデバイスのみに保存）",
+  "peerPrefs.resetName": "リセット",
+  "peerPrefs.favoritePeerAria": "{name} をお気に入りに追加",
+  "peerPrefs.unfavoritePeerAria": "{name} をお気に入りから削除",
+  "peerPrefs.nicknamePlaceholder": "ローカルニックネームを入力...",
+  "peerPrefs.offlineLastSeen": "オフライン · 最終接続 {time}"
 }

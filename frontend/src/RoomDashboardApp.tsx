@@ -60,6 +60,8 @@ const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import { usePeerPreferences } from './hooks/usePeerPreferences';
+import { getOfflineFavorites } from './utils/peerPreferences';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId } from './utils/chatChannels';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
@@ -844,12 +846,22 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
+  const { peerPreferences, toggleFavoritePeer, setPeerNickname } = usePeerPreferences(cleanDevices);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
+  const offlineFavorites = getOfflineFavorites(
+    new Set(remoteDevices.map((d) => d.id)),
+    peerPreferences,
+    myDeviceId
+  );
   const isUploading = transferJobs.some(
     (job) => job.kind === 'upload' && (job.status === 'queued' || job.status === 'active')
   );
   const showFirstRunPairingStage =
-    remoteDevices.length === 0 && !pairingStageDismissed && !isUploading && stagedItems.length === 0;
+    remoteDevices.length === 0 &&
+    offlineFavorites.length === 0 &&
+    !pairingStageDismissed &&
+    !isUploading &&
+    stagedItems.length === 0;
 
   const wasWaitingForFirstPeerRef = useRef(false);
   useEffect(() => {
@@ -1021,6 +1033,9 @@ const RoomDashboardContent: React.FC = () => {
         onUpdateUiPrefs={updateUiPrefs}
         onUpdateRoomSettings={updateRoomSettings}
         onKickDevice={kickDevice}
+        peerPreferences={peerPreferences}
+        onToggleFavoritePeer={toggleFavoritePeer}
+        onSetPeerNickname={setPeerNickname}
         theme={theme}
         activeTab={activeTab}
         onTabChange={handleTabChange}
@@ -1395,6 +1410,9 @@ const RoomDashboardContent: React.FC = () => {
                 onMessagePeer={handleMessagePeer}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                peerPreferences={peerPreferences}
+                onToggleFavoritePeer={toggleFavoritePeer}
+                onSetPeerNickname={setPeerNickname}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
@@ -1696,6 +1714,9 @@ const RoomDashboardContent: React.FC = () => {
                 onPingMac={pingMac}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                peerPreferences={peerPreferences}
+                onToggleFavoritePeer={toggleFavoritePeer}
+                onSetPeerNickname={setPeerNickname}
                 onOpenPairing={handleReopenPairingStage}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}
