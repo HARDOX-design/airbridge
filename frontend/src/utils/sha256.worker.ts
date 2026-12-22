@@ -8,11 +8,32 @@ export type Sha256WorkerRequest =
       chunkSize?: number;
     }
   | {
+      type: 'init';
+      id: number;
+    }
+  | {
+      type: 'update';
+      id: number;
+      seq: number;
+      data: ArrayBuffer;
+      byteOffset?: number;
+      byteLength?: number;
+    }
+  | {
+      type: 'digest';
+      id: number;
+    }
+  | {
       type: 'abort';
       id: number;
     };
 
 export type Sha256WorkerResponse =
+  | {
+      type: 'ack';
+      id: number;
+      seq: number;
+    }
   | {
       type: 'result';
       id: number;
@@ -33,6 +54,7 @@ interface WorkerGlobalLike {
 
 const workerScope = self as unknown as WorkerGlobalLike;
 const abortedIds = new Set<number>();
+const streamingSessions = new Map<number, Sha256Hasher>();
 let activeTaskId: number | null = null;
 
 async function handleHashRequest(id: number, file: Blob, rawChunkSize?: number): Promise<void> {
@@ -104,8 +126,86 @@ workerScope.addEventListener('message', (event: MessageEvent<Sha256WorkerRequest
   if (!data) return;
 
   if (data.type === 'abort') {
+    streamingSessions.delete(data.id);
     if (activeTaskId === data.id) {
       abortedIds.add(data.id);
+    }
+    return;
+  }
+
+  if (data.type === 'init') {
+    streamingSessions.set(data.id, new Sha256Hasher());
+    workerScope.postMessage({
+      type: 'ack',
+      id: data.id,
+      seq: 0,
+    });
+    return;
+  }
+
+  if (data.type === 'update') {
+    const hasher = streamingSessions.get(data.id);
+    if (!hasher) {
+      workerScope.postMessage({
+        type: 'error',
+        id: data.id,
+        name: 'Error',
+        message: 'Unknown SHA-256 streaming session',
+      });
+      return;
+    }
+    try {
+      const byteOffset = data.byteOffset ?? 0;
+      const byteLength = data.byteLength ?? data.data.byteLength - byteOffset;
+      if (byteLength > 0) {
+        hasher.update(new Uint8Array(data.data, byteOffset, byteLength));
+      }
+      workerScope.postMessage({
+        type: 'ack',
+        id: data.id,
+        seq: data.seq,
+      });
+    } catch (err) {
+      streamingSessions.delete(data.id);
+      const name = err instanceof Error ? err.name : 'Error';
+      const message = err instanceof Error ? err.message : String(err);
+      workerScope.postMessage({
+        type: 'error',
+        id: data.id,
+        name,
+        message,
+      });
+    }
+    return;
+  }
+
+  if (data.type === 'digest') {
+    const hasher = streamingSessions.get(data.id);
+    if (!hasher) {
+      workerScope.postMessage({
+        type: 'error',
+        id: data.id,
+        name: 'Error',
+        message: 'Unknown SHA-256 streaming session',
+      });
+      return;
+    }
+    streamingSessions.delete(data.id);
+    try {
+      workerScope.postMessage({
+        type: 'result',
+        id: data.id,
+        digest: hasher.digestHex(),
+      });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : 'Error';
+      const message = err instanceof Error ? err.message : String(err);
+      workerScope.postMessage({
+        type: 'error',
+        id: data.id,
+        name,
+        message,
+      });
     }
     return;
   }
