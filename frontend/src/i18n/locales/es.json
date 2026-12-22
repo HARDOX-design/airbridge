@@ -450,6 +450,7 @@
   "transferTray.pausedOffline": "Pausado (sin conexión)",
   "transferTray.pausedPercent": "Pausado · {percent}%",
   "transferTray.savedOnHost": "{size} guardados en el host",
+  "transferTray.downloadedBytes": "{size} descargados",
   "transferTray.waitingForSlot": "Esperando turno de transferencia...",
   "transferTray.etaLeft": "~{eta} restantes",
   "transferTray.headlineActiveAndPaused": "{total} transferencias · {paused} en pausa",

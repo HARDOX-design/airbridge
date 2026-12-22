@@ -1,11 +1,29 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { extractZipStream } = require('./zipExtract');
 
 const DEFAULT_CONCURRENCY = 6;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+function normalizeSha256Header(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return SHA256_HEX_RE.test(trimmed) ? trimmed : null;
+}
+
+function computeLocalFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
 
 function normalizeConcurrency(value) {
   const num = Number(value);
@@ -339,19 +357,100 @@ async function downloadUrlToFile(options) {
     url,
     destPath,
     overwrite = false,
+    resume = false,
     pin = null,
+    resumeToken = null,
     createdDirs = null,
     inFlightDirs = null,
     fetchImpl = fetch,
   } = options;
 
+  let existingSize = 0;
+  if (resume) {
+    try {
+      const st = await fs.promises.stat(destPath);
+      if (st.isFile() && st.size > 0) {
+        existingSize = st.size;
+      }
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  }
+
+  const extraHeaders = {};
+  if (resume) {
+    extraHeaders['X-Request-Content-SHA256'] = '1';
+    if (existingSize > 0) {
+      extraHeaders.Range = `bytes=${existingSize}-`;
+    }
+    if (typeof resumeToken === 'string' && resumeToken.trim()) {
+      extraHeaders['X-AirBridge-Resume-Token'] = resumeToken.trim();
+    }
+  }
+
   const response = await fetchImpl(url, {
     method: 'GET',
-    headers: buildAuthHeaders(pin),
+    headers: buildAuthHeaders(pin, extraHeaders),
   });
+
+  const getHeader = (name) =>
+    response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get(name)
+      : null;
+
+  const serverSha256 = normalizeSha256Header(getHeader('x-content-sha256'));
+
+  if (resume && existingSize > 0 && response.status === 416) {
+    const contentRange = getHeader('content-range') || '';
+    const match = /^bytes \*\/(\d+)$/i.exec(contentRange.trim());
+    if (match && Number(match[1]) === existingSize) {
+      if (serverSha256) {
+        const localSha256 = await computeLocalFileSha256(destPath);
+        if (localSha256 !== serverSha256) {
+          try {
+            await fs.promises.unlink(destPath);
+          } catch {
+            // Ignore cleanup failures
+          }
+          const checksumErr = new Error(
+            'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
+          );
+          checksumErr.code = 'ECHECKSUM';
+          throw checksumErr;
+        }
+      }
+      return {
+        path: destPath,
+        bytesWritten: existingSize,
+        resumed: true,
+        alreadyComplete: true,
+      };
+    }
+    const rangeErr = new Error(
+      `Local partial file (${existingSize} bytes) does not match remote file; source file may have changed. Restart from 0% with --overwrite.`,
+    );
+    rangeErr.statusCode = 416;
+    throw rangeErr;
+  }
 
   if (!response.ok) {
     throw await parseErrorResponse(response, 'Download failed');
+  }
+
+  const isPartialAppend = resume && existingSize > 0 && response.status === 206;
+
+  if (isPartialAppend) {
+    const contentRange = getHeader('content-range') || '';
+    const rangeMatch = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(
+      contentRange.trim(),
+    );
+    if (!rangeMatch || Number(rangeMatch[1]) !== existingSize) {
+      throw new Error(
+        `Server returned unexpected Content-Range "${contentRange}" for resume offset ${existingSize}.`,
+      );
+    }
   }
 
   await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
@@ -359,13 +458,12 @@ async function downloadUrlToFile(options) {
   let createdFile = false;
   let fileStream;
   try {
-    fileStream = fs.createWriteStream(destPath, {
-      flags: overwrite ? 'w' : 'wx',
-    });
+    const flags = isPartialAppend ? 'a' : resume || overwrite ? 'w' : 'wx';
+    fileStream = fs.createWriteStream(destPath, { flags });
 
     await new Promise((resolve, reject) => {
       const onOpen = () => {
-        createdFile = true;
+        createdFile = !isPartialAppend;
         cleanup();
         resolve();
       };
@@ -388,15 +486,48 @@ async function downloadUrlToFile(options) {
       fileStream.end(() => resolve());
     });
 
+    if (resume && serverSha256) {
+      const localSha256 = await computeLocalFileSha256(destPath);
+      if (localSha256 !== serverSha256) {
+        try {
+          await fs.promises.unlink(destPath);
+        } catch {
+          // Ignore cleanup failures
+        }
+        const checksumErr = new Error(
+          'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
+        );
+        checksumErr.code = 'ECHECKSUM';
+        throw checksumErr;
+      }
+    }
+
     return {
       path: destPath,
-      bytesWritten,
+      bytesWritten: isPartialAppend
+        ? existingSize + bytesWritten
+        : bytesWritten,
+      ...(isPartialAppend ? { resumed: true } : {}),
     };
   } catch (err) {
     if (fileStream && !fileStream.destroyed) {
-      fileStream.destroy();
+      if (resume && !fileStream.writableEnded && !fileStream.errored) {
+        await new Promise((resolve) => {
+          const done = () => resolve();
+          fileStream.once('finish', done);
+          fileStream.once('close', done);
+          fileStream.once('error', done);
+          try {
+            fileStream.end();
+          } catch {
+            done();
+          }
+        });
+      } else {
+        fileStream.destroy();
+      }
     }
-    if (createdFile && !overwrite) {
+    if (createdFile && !overwrite && !resume) {
       try {
         await fs.promises.unlink(destPath);
       } catch {
@@ -496,6 +627,7 @@ async function downloadFolderViaManifest(options) {
     remotePath,
     outDir,
     overwrite = false,
+    resume = false,
     concurrency = DEFAULT_CONCURRENCY,
     pin = null,
     createdDirs = new Set(),
@@ -537,6 +669,7 @@ async function downloadFolderViaManifest(options) {
         url: fileUrl,
         destPath,
         overwrite,
+        resume,
         pin,
         createdDirs,
         inFlightDirs,
@@ -559,6 +692,7 @@ async function downloadFolder(options) {
     remotePath,
     outDir,
     overwrite = false,
+    resume = false,
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
     pin = null,
@@ -567,7 +701,7 @@ async function downloadFolder(options) {
     fetchImpl = fetch,
   } = options;
 
-  if (archiveStream) {
+  if (archiveStream && !resume) {
     const archiveUrl = `${baseUrl}/api/download-folder/${encodeRemotePath(remotePath)}?compress=0`;
     try {
       return await downloadArchiveToDir({
@@ -591,6 +725,7 @@ async function downloadFolder(options) {
     remotePath,
     outDir,
     overwrite,
+    resume,
     concurrency,
     pin,
     createdDirs,
@@ -608,6 +743,7 @@ async function downloadTargets(options) {
     zip = false,
     all = false,
     overwrite = false,
+    resume = false,
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
     pin = null,
@@ -664,6 +800,7 @@ async function downloadTargets(options) {
         url,
         destPath,
         overwrite,
+        resume,
         pin,
         createdDirs,
         inFlightDirs,
@@ -682,7 +819,7 @@ async function downloadTargets(options) {
       };
     }
 
-    if (archiveStream) {
+    if (archiveStream && !resume) {
       try {
         const extracted = await downloadArchiveToDir({
           url: `${baseUrl}/api/download-zip?compress=0`,
@@ -722,6 +859,7 @@ async function downloadTargets(options) {
             remotePath: safeName,
             outDir,
             overwrite,
+            resume,
             concurrency,
             archiveStream: false,
             pin,
@@ -736,6 +874,7 @@ async function downloadTargets(options) {
           url,
           destPath,
           overwrite,
+          resume,
           pin,
           createdDirs,
           inFlightDirs,
@@ -851,6 +990,7 @@ async function downloadTargets(options) {
             url,
             destPath,
             overwrite,
+            resume,
             pin,
             createdDirs,
             inFlightDirs,
@@ -870,6 +1010,7 @@ async function downloadTargets(options) {
           remotePath: safeTarget,
           outDir,
           overwrite,
+          resume,
           concurrency,
           archiveStream,
           pin,
@@ -888,6 +1029,7 @@ async function downloadTargets(options) {
           url,
           destPath,
           overwrite,
+          resume,
           pin,
           createdDirs,
           inFlightDirs,
@@ -909,6 +1051,7 @@ async function downloadTargets(options) {
           url: fileUrl,
           destPath,
           overwrite,
+          resume,
           pin,
           createdDirs,
           inFlightDirs,
@@ -928,6 +1071,7 @@ async function downloadTargets(options) {
             remotePath: safeTarget,
             outDir,
             overwrite,
+            resume,
             concurrency,
             archiveStream,
             pin,

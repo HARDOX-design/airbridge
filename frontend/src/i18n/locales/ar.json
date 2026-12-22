@@ -450,6 +450,7 @@
   "transferTray.pausedOffline": "متوقف مؤقتاً (دون اتصال)",
   "transferTray.pausedPercent": "متوقف مؤقتاً · {percent}%",
   "transferTray.savedOnHost": "تم حفظ {size} على المضيف",
+  "transferTray.downloadedBytes": "تم تنزيل {size}",
   "transferTray.waitingForSlot": "بانتظار دور النقل...",
   "transferTray.etaLeft": "متبقي ~{eta}",
   "transferTray.headlineActiveAndPaused": "{total} عمليات نقل · {paused} متوقفة مؤقتاً",

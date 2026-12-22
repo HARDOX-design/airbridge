@@ -81,6 +81,7 @@ function getHelpText() {
     '  --zip                       Download folder or --all as a ZIP archive',
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
+    '  --resume                    Resume partially downloaded files when possible',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --to, --target, --device <ids>',
@@ -121,6 +122,7 @@ function parseArgs(argv, env = process.env) {
     zip: false,
     all: false,
     overwrite: false,
+    resume: false,
     concurrency: DEFAULT_CONCURRENCY,
     archiveStream: true,
     recipients: [],
@@ -200,6 +202,11 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--overwrite') {
       parsed.overwrite = true;
+      continue;
+    }
+
+    if (arg === '--resume') {
+      parsed.resume = true;
       continue;
     }
 
