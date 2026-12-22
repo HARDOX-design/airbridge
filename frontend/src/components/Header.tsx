@@ -940,9 +940,9 @@ export const Header: React.FC<HeaderProps> = ({
                                             className="inline-flex items-center shrink-0"
                                             style={{ color: 'var(--status-warning-text)' }}
                                             title={t('roomDirectory.pinnedBadge')}
-                                            aria-label={t('roomDirectory.pinnedBadge')}
                                           >
                                             <Pin className="w-3 h-3" fill="currentColor" aria-hidden="true" />
+                                            <span className="sr-only">{t('roomDirectory.pinnedBadge')}</span>
                                           </span>
                                         )}
                                       </div>
