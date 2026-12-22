@@ -1,7 +1,100 @@
 import type { ShareLinkRecord } from '../hooks/useShareLinks.ts';
+import { isEncryptedPayloadFilename } from './e2ee.ts';
+import { isPreviewableFile } from './filePreview.ts';
 
 export const SHARE_LINK_UPDATED_EVENT = 'airbridge_share_links_updated';
 export const SHARE_LINK_FALLBACK_POLL_MS = 15_000;
+
+export interface BuildShareQrUrlOptions {
+  requirePin: boolean;
+  pin?: string | null;
+  embedPin: boolean;
+}
+
+export interface ExtractedSharePinUrl {
+  pin: string | null;
+  cleanPath: string;
+}
+
+export interface ShareItemPreviewEligibility {
+  mode: 'send' | 'receive';
+  verified: boolean;
+  autoAccept: boolean;
+  singleUse: boolean;
+  isDirectory: boolean;
+  name: string;
+}
+
+/**
+ * Appends `?pin=` to a share URL for QR scanning when PIN protection and
+ * embedding are enabled, while leaving the plain share URL untouched.
+ */
+export function buildShareQrUrl(
+  shareUrl: string,
+  { requirePin, pin, embedPin }: BuildShareQrUrlOptions
+): string {
+  const trimmedUrl = shareUrl.trim();
+  const trimmedPin = typeof pin === 'string' ? pin.trim() : '';
+  if (!trimmedUrl || !embedPin || !requirePin || !trimmedPin) {
+    return shareUrl;
+  }
+  try {
+    const parsed = new URL(trimmedUrl);
+    parsed.searchParams.set('pin', trimmedPin);
+    return parsed.toString();
+  } catch {
+    const hashIdx = trimmedUrl.indexOf('#');
+    const base = hashIdx >= 0 ? trimmedUrl.slice(0, hashIdx) : trimmedUrl;
+    const hash = hashIdx >= 0 ? trimmedUrl.slice(hashIdx) : '';
+    const separator = base.includes('?') ? '&' : '?';
+    return `${base}${separator}pin=${encodeURIComponent(trimmedPin)}${hash}`;
+  }
+}
+
+/**
+ * Extracts `?pin=` from a full URL or relative path+search string and returns
+ * a cleaned path+search+hash suitable for `window.history.replaceState`.
+ */
+export function extractAndStripSharePinFromUrl(urlOrPath: string): ExtractedSharePinUrl {
+  try {
+    const parsed = new URL(urlOrPath, 'http://airbridge.local');
+    const rawPin = parsed.searchParams.get('pin');
+    const cleanedPin = rawPin !== null ? rawPin.trim() : '';
+    if (parsed.searchParams.has('pin')) {
+      parsed.searchParams.delete('pin');
+    }
+    const nextSearch = parsed.searchParams.toString();
+    const cleanPath = `${parsed.pathname}${nextSearch ? `?${nextSearch}` : ''}${parsed.hash}`;
+    return {
+      pin: cleanedPin.length > 0 ? cleanedPin : null,
+      cleanPath,
+    };
+  } catch {
+    return { pin: null, cleanPath: urlOrPath };
+  }
+}
+
+/**
+ * Returns true only when a shared item can be safely previewed inline via
+ * `/api/share/:token/preview` without bypassing PIN, approval, E2EE, or
+ * single-use protections.
+ */
+export function canPreviewSharedItem({
+  mode,
+  verified,
+  autoAccept,
+  singleUse,
+  isDirectory,
+  name,
+}: ShareItemPreviewEligibility): boolean {
+  if (mode !== 'send' || !verified || !autoAccept || singleUse || isDirectory) {
+    return false;
+  }
+  if (isEncryptedPayloadFilename(name)) {
+    return false;
+  }
+  return isPreviewableFile(name, false);
+}
 
 export interface ShareLinksUpdatedEventDetail {
   action?: string;

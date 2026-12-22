@@ -641,5 +641,8 @@
   "clipboard.clearSearch": "Zwischenablage-Suche löschen",
   "clipboard.noSearchResults": "Keine Einträge in der Zwischenablage entsprechen deiner Suche",
   "clipboard.deleteItem": "Zwischenablage-Eintrag löschen",
-  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht"
+  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht",
+  "shareLink.embedPinInQr": "PIN in QR-Code einbetten",
+  "shareLink.zoomQr": "QR vergrößern",
+  "shareLink.zoomQrTitle": "QR-Code scannen"
 }

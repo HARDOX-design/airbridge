@@ -641,5 +641,8 @@
   "clipboard.clearSearch": "Clear clipboard search",
   "clipboard.noSearchResults": "No clipboard items match your search",
   "clipboard.deleteItem": "Delete clipboard item",
-  "clipboard.itemDeleted": "Clipboard item deleted"
+  "clipboard.itemDeleted": "Clipboard item deleted",
+  "shareLink.embedPinInQr": "Embed PIN in QR code",
+  "shareLink.zoomQr": "Zoom QR",
+  "shareLink.zoomQrTitle": "Scan QR Code"
 }

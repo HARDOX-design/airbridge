@@ -641,5 +641,8 @@
   "clipboard.clearSearch": "مسح بحث الحافظة",
   "clipboard.noSearchResults": "لا توجد عناصر في الحافظة تطابق بحثك",
   "clipboard.deleteItem": "حذف عنصر الحافظة",
-  "clipboard.itemDeleted": "تم حذف عنصر الحافظة"
+  "clipboard.itemDeleted": "تم حذف عنصر الحافظة",
+  "shareLink.embedPinInQr": "تضمين رمز PIN في رمز QR",
+  "shareLink.zoomQr": "تكبير QR",
+  "shareLink.zoomQrTitle": "مسح رمز QR"
 }

@@ -641,5 +641,8 @@
   "clipboard.clearSearch": "清除剪贴板搜索",
   "clipboard.noSearchResults": "没有与搜索匹配的剪贴板条目",
   "clipboard.deleteItem": "删除剪贴板条目",
-  "clipboard.itemDeleted": "已删除剪贴板条目"
+  "clipboard.itemDeleted": "已删除剪贴板条目",
+  "shareLink.embedPinInQr": "在二维码中嵌入 PIN",
+  "shareLink.zoomQr": "放大二维码",
+  "shareLink.zoomQrTitle": "扫描二维码"
 }

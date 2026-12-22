@@ -2047,6 +2047,108 @@ function createShareLinksPublicRouter({
   router.get('/:token/download', handleScopedDownload);
   router.head('/:token/download', handleScopedDownload);
 
+  // Public sandboxed inline preview endpoint (verified, auto-accepted, non-single-use, non-encrypted files only)
+  const handleScopedPreview = async (req, res) => {
+    const onPreviewGuardError = (err) => {
+      setNoStoreHeaders(res);
+      return sendJsonShareError(res, err);
+    };
+    const link = resolveShareLinkOrRespond(req, res, {
+      onError: onPreviewGuardError,
+    });
+    if (!link) return;
+
+    if (link.mode === 'receive') {
+      setNoStoreHeaders(res);
+      return res
+        .status(400)
+        .json({ error: 'This link is configured for receiving uploads only' });
+    }
+
+    const live = await validateLiveTargetOrRespond(req, res, link, {
+      onError: onPreviewGuardError,
+    });
+    if (!live) return;
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    if (
+      !verifySharePinOrRespond(req, res, link, clientIp, {
+        onError: onPreviewGuardError,
+      })
+    ) {
+      return;
+    }
+
+    if (link.singleUse) {
+      setNoStoreHeaders(res);
+      return res.status(403).json({
+        status: 'preview_disabled',
+        error: 'Inline preview is disabled for single-use share links',
+      });
+    }
+
+    if (!link.autoAccept) {
+      setNoStoreHeaders(res);
+      return res.status(403).json({
+        status: 'approval_required',
+        error: 'Host approval is required before previewing',
+      });
+    }
+
+    let selected = null;
+    if (req.query && req.query.item !== undefined && req.query.item !== '') {
+      const parsed = Number(req.query.item);
+      if (
+        !Number.isInteger(parsed) ||
+        parsed < 0 ||
+        parsed >= live.items.length
+      ) {
+        setNoStoreHeaders(res);
+        return res.status(400).json({
+          status: 'bad_request',
+          error: 'Invalid item index',
+        });
+      }
+      selected = live.items[parsed];
+    } else if (link.isBundle && live.items.length > 1) {
+      setNoStoreHeaders(res);
+      return res.status(400).json({
+        status: 'bad_request',
+        error: 'Specify an item index to preview a file in a bundle',
+      });
+    } else {
+      selected = live.items[0];
+    }
+
+    if (!selected || selected.item.isDirectory) {
+      setNoStoreHeaders(res);
+      return res.status(400).json({
+        status: 'bad_request',
+        error: 'Folders cannot be previewed inline',
+      });
+    }
+
+    if (
+      String(selected.item.name || '')
+        .trim()
+        .toLowerCase()
+        .endsWith('.abenc')
+    ) {
+      setNoStoreHeaders(res);
+      return res.status(403).json({
+        status: 'preview_disabled',
+        error: 'Encrypted files cannot be previewed inline',
+      });
+    }
+
+    return serveScopedFile(req, res, selected.item.relPath, {
+      inlineSafe: true,
+    });
+  };
+
+  router.get('/:token/preview', handleScopedPreview);
+  router.head('/:token/preview', handleScopedPreview);
+
   async function cleanupShareUploadFiles(files, ROOT, ctx) {
     if (Array.isArray(files) && files.length > 0) {
       await Promise.all(

@@ -641,5 +641,8 @@
   "clipboard.clearSearch": "Borrar búsqueda del portapapeles",
   "clipboard.noSearchResults": "Ningún elemento del portapapeles coincide con tu búsqueda",
   "clipboard.deleteItem": "Eliminar elemento del portapapeles",
-  "clipboard.itemDeleted": "Elemento del portapapeles eliminado"
+  "clipboard.itemDeleted": "Elemento del portapapeles eliminado",
+  "shareLink.embedPinInQr": "Incluir PIN en el código QR",
+  "shareLink.zoomQr": "Ampliar QR",
+  "shareLink.zoomQrTitle": "Escanear código QR"
 }

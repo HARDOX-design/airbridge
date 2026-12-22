@@ -641,5 +641,8 @@
   "clipboard.clearSearch": "クリップボード検索をクリア",
   "clipboard.noSearchResults": "検索に一致するクリップボード項目がありません",
   "clipboard.deleteItem": "クリップボード項目を削除",
-  "clipboard.itemDeleted": "クリップボード項目を削除しました"
+  "clipboard.itemDeleted": "クリップボード項目を削除しました",
+  "shareLink.embedPinInQr": "QR コードに PIN を埋め込む",
+  "shareLink.zoomQr": "QR を拡大",
+  "shareLink.zoomQrTitle": "QR コードをスキャン"
 }

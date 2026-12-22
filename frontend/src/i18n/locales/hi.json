@@ -641,5 +641,8 @@
   "clipboard.clearSearch": "क्लिपबोर्ड खोज साफ़ करें",
   "clipboard.noSearchResults": "आपकी खोज से कोई क्लिपबोर्ड आइटम मेल नहीं खाता",
   "clipboard.deleteItem": "क्लिपबोर्ड आइटम हटाएँ",
-  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया"
+  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया",
+  "shareLink.embedPinInQr": "QR कोड में PIN शामिल करें",
+  "shareLink.zoomQr": "QR ज़ूम करें",
+  "shareLink.zoomQrTitle": "QR कोड स्कैन करें"
 }

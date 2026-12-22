@@ -5179,4 +5179,237 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
     });
   });
+
+  it('serves sandboxed inline previews with PIN enforcement, unsafe extension fallback, bundle indexing, and strict rejections', async () => {
+    await withServer(async (url) => {
+      const pngBytes = Buffer.from(
+        '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+        'hex',
+      );
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'sample.png'), pngBytes);
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'notes.txt'),
+        'Hello preview world',
+      );
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'unsafe.html'),
+        '<script>alert(1)</script>',
+      );
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'secret.txt.abenc'),
+        'ABENC1encryptedpayload',
+      );
+      const subDir = path.join(UPLOADS_DIR, 'PreviewFolder');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.writeFileSync(path.join(subDir, 'inside.txt'), 'nested');
+
+      const hostJsonHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerHeaders = { 'x-airbridge-simulated-peer': 'true' };
+
+      // 1. PIN-protected autoAccept file: 401 before verify, 200 GET & HEAD after verify with sandboxed CSP, downloadCount unchanged
+      const pinLinkRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'sample.png',
+          expiresIn: '1h',
+          requirePin: true,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(pinLinkRes.status, 201);
+      const pinLink = await pinLinkRes.json();
+
+      const unverifiedPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(pinLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(unverifiedPreview.status, 401);
+
+      const verifyRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(pinLink.token)}/verify`,
+        {
+          method: 'POST',
+          headers: { ...peerHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: pinLink.pin }),
+        },
+      );
+      assert.equal(verifyRes.status, 200);
+      const { accessToken } = await verifyRes.json();
+      assert.ok(accessToken);
+
+      const headPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(pinLink.token)}/preview?access=${encodeURIComponent(accessToken)}`,
+        { method: 'HEAD', headers: peerHeaders },
+      );
+      assert.equal(headPreview.status, 200);
+      assert.match(
+        headPreview.headers.get('content-security-policy') || '',
+        /^sandbox;\s+default-src 'none';/,
+      );
+      assert.equal(
+        headPreview.headers.get('x-content-type-options'),
+        'nosniff',
+      );
+
+      const getPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(pinLink.token)}/preview?access=${encodeURIComponent(accessToken)}`,
+        { headers: peerHeaders },
+      );
+      assert.equal(getPreview.status, 200);
+      assert.match(
+        getPreview.headers.get('content-security-policy') || '',
+        /^sandbox;\s+default-src 'none';/,
+      );
+      assert.equal(getPreview.headers.get('content-disposition'), null);
+      assert.deepEqual(Buffer.from(await getPreview.arrayBuffer()), pngBytes);
+      assert.equal(getShareLinkById(pinLink.id).downloadCount, 0);
+
+      // 2. Unsafe extension (.html) forces attachment + application/octet-stream + sandboxed CSP
+      const htmlLinkRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'unsafe.html',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(htmlLinkRes.status, 201);
+      const htmlLink = await htmlLinkRes.json();
+
+      const htmlPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(htmlLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(htmlPreview.status, 200);
+      assert.equal(
+        htmlPreview.headers.get('content-type'),
+        'application/octet-stream',
+      );
+      assert.match(
+        htmlPreview.headers.get('content-disposition') || '',
+        /^attachment;/,
+      );
+      assert.match(
+        htmlPreview.headers.get('content-security-policy') || '',
+        /^sandbox;\s+default-src 'none';/,
+      );
+
+      // 3. Bundle indexing: requires ?item=, previews file item, rejects folder/encrypted/out-of-range
+      const bundleRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          paths: ['notes.txt', 'PreviewFolder', 'secret.txt.abenc'],
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(bundleRes.status, 201);
+      const bundleLink = await bundleRes.json();
+
+      const bundleNoIdx = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundleLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(bundleNoIdx.status, 400);
+
+      const bundleFile = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundleLink.token)}/preview?item=0`,
+        { headers: peerHeaders },
+      );
+      assert.equal(bundleFile.status, 200);
+      assert.equal(await bundleFile.text(), 'Hello preview world');
+
+      const bundleFolder = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundleLink.token)}/preview?item=1`,
+        { headers: peerHeaders },
+      );
+      assert.equal(bundleFolder.status, 400);
+
+      const bundleEncrypted = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundleLink.token)}/preview?item=2`,
+        { headers: peerHeaders },
+      );
+      assert.equal(bundleEncrypted.status, 403);
+
+      const bundleOutOfRange = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundleLink.token)}/preview?item=99`,
+        { headers: peerHeaders },
+      );
+      assert.equal(bundleOutOfRange.status, 400);
+
+      // 4. Single-use link rejects /preview with 403
+      const singleUseRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'notes.txt',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: true,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(singleUseRes.status, 201);
+      const singleUseLink = await singleUseRes.json();
+
+      const singleUsePreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(singleUseLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(singleUsePreview.status, 403);
+
+      // 5. Approval-gated (autoAccept: false) link rejects /preview with 403
+      const approvalRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'sample.png',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: false,
+        }),
+      });
+      assert.equal(approvalRes.status, 201);
+      const approvalLink = await approvalRes.json();
+
+      const approvalPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(approvalLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(approvalPreview.status, 403);
+
+      // 6. Receive-mode link rejects /preview with 400
+      const receiveRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          mode: 'receive',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(receiveRes.status, 201);
+      const receiveLink = await receiveRes.json();
+
+      const receivePreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(receiveLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(receivePreview.status, 400);
+    });
+  });
 });

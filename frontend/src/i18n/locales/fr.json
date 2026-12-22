@@ -641,5 +641,8 @@
   "clipboard.clearSearch": "Effacer la recherche du presse-papiers",
   "clipboard.noSearchResults": "Aucun élément du presse-papiers ne correspond à votre recherche",
   "clipboard.deleteItem": "Supprimer l'élément du presse-papiers",
-  "clipboard.itemDeleted": "Élément du presse-papiers supprimé"
+  "clipboard.itemDeleted": "Élément du presse-papiers supprimé",
+  "shareLink.embedPinInQr": "Intégrer le code PIN dans le QR",
+  "shareLink.zoomQr": "Agrandir le QR",
+  "shareLink.zoomQrTitle": "Scanner le code QR"
 }
