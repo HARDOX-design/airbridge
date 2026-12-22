@@ -4,15 +4,22 @@
 
 <img src="docs/screenshots/app-icon.png" width="128" height="128" alt="AirBridge Open-Source AirDrop Alternative App Icon" style="border-radius: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.4);" />
 
-### High-Speed Local Wi-Fi File Transfer & Clipboard Sync for Windows, macOS, Android, iOS, and Linux
+### High-Speed Offline Local Wi-Fi File Transfer, Folder Beaming & Live Clipboard Sync for Windows, macOS, Android, iOS, and Linux
 
-*Zero client app installation • Direct gigabit LAN file transfer (10GB+) • Office Wi-Fi PIN security • Live clipboard sync • Cross-platform AirDrop alternative*
+*Open-source AirDrop, LocalSend, and PairDrop alternative • Zero client app installs • 10GB+ folder beaming • Text & image clipboard sync • AES-256-GCM E2EE • 8 languages (incl. RTL)*
 
+[![CI](https://github.com/ursishant/airbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/ursishant/airbridge/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/ursishant/airbridge?label=Release)](https://github.com/ursishant/airbridge/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-black.svg)](#)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-black.svg)](#getting-started)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=black)](https://react.dev/)
 [![TailwindCSS](https://img.shields.io/badge/Tailwind-CSS-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
+
+<br />
+
+[Overview](#overview) • [Capabilities](#core-capabilities) • [Getting Started](#getting-started) • [Chrome Extension](#chrome-extension-on-one-host-mac) • [CLI](#command-line-interface-cli) • [Comparison](#comparison-airbridge-vs-airdrop-localsend-pairdrop--cloud-storage) • [FAQ](#frequently-asked-questions-faq) • [Security](#security-model)
 
 <br />
 
@@ -75,15 +82,18 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 - **Host Approval Whitelist & Targeted Peer Sharing**: Restrict access to manually approved colleagues, isolate individual file transfers to selected peers with download quotas/expiry, and prevent device-ID spoofing across LAN IPs.
 - **Progressive Brute-Force Rate Limiting**: Exponential lockout on PIN and WebSocket upgrade endpoints mitigates automated subnet probing.
 
-### 4. Universal Live Clipboard, Peer Chat & Quick Look
-- **Instant Clipboard Sync**: Text, URLs, code snippets, or tokens copied on any connected device sync immediately via WebSockets.
-- **Direct LAN Peer Chat**: Focused messaging stream with peer online status, Ring/Ping controls, copyable snippets, and remote URL link cards.
+### 4. Universal Live Clipboard (Text & Images), Peer Chat & Quick Look
+- **Instant Text & Image Clipboard Sync**: Text, URLs, code snippets, and screenshots (PNG, JPEG, WebP, GIF) copied on any connected device sync over WebSockets with UTF-8 fidelity, one-tap paste, per-item delete, and history search.
+- **Direct LAN Peer Chat**: Switch between Room Broadcast and private 1:1 direct message channels with unread counts, Ring/Ping controls, copyable snippets, and remote URL link cards.
 - **Quick Look Previews**: In-browser preview modal for images (with zoom), video, audio, PDFs, and source code/text files, plus sandboxed raw file headers (`nosniff`, `sandbox` CSP for HTML/SVG).
+- **8-Language UI with RTL Support**: Localized in English, Spanish, French, German, Hindi, Japanese, Simplified Chinese, and Arabic (RTL).
 
-### 5. Hardware Remote Tools
-- **Find My Phone**: Trigger haptic vibration patterns on connected Android devices.
-- **Host Ping Alert**: Send an acoustic chime to your host computer (using Windows console tone or macOS alert).
-- **Battery Telemetry**: Real-time host battery reporting via Windows CIM (`Win32_Battery`) and macOS `pmset`.
+### 5. Share Links, Guest Uploads, E2EE & Hardware Remote Tools
+- **Optional End-to-End Encryption (E2EE)**: Encrypt payloads locally in the browser with `PBKDF2-SHA256` (310,000 iterations) and `AES-256-GCM` before transfer.
+- **Integrity-Checked Transfers**: Opt-in `SHA-256` download verification powered by a streaming Web Worker pool and persistent digest cache.
+- **Share Links & Guest Upload Dropbox**: Create expiring, PIN-protected share links with download quotas and manifest-bound single-use guest upload approvals.
+- **Room Directory, mDNS & HTTPS**: Server-persisted room device directory with shared aliases, `.local` mDNS discovery, and optional self-signed HTTPS/TLS mode.
+- **Find My Phone & Battery Telemetry**: Trigger haptic vibration patterns on connected Android devices, ping the host computer, and view real-time host battery status via Windows CIM (`Win32_Battery`) and macOS `pmset`.
 
 ---
 
@@ -93,7 +103,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 | Mobile Dark Mode | Mobile Light Mode |
 |:---:|:---:|
-| <img src="docs/screenshots/mobile-dark.png" width="280" alt="Mobile Dark View" /> | <img src="docs/screenshots/mobile-light.png" width="280" alt="Mobile Light View" /> |
+| <img src="docs/screenshots/mobile-dark.png" width="280" alt="AirBridge mobile dark mode interface on Android and iOS for local Wi-Fi file sharing" /> | <img src="docs/screenshots/mobile-light.png" width="280" alt="AirBridge mobile light mode interface on Android and iOS with QR pairing and clipboard sync" /> |
 
 </div>
 
@@ -315,33 +325,41 @@ If you ever wish to stop or completely remove AirBridge from your system:
 
 ---
 
-## Comparison: AirBridge vs. AirDrop vs. Cloud Storage
+## Comparison: AirBridge vs. AirDrop, LocalSend, PairDrop & Cloud Storage
 
-| Feature | AirBridge (Self-Hosted) | Apple AirDrop | Cloud Storage (Drive / Dropbox) |
-|:---|:---|:---|:---|
-| **Cross-Platform Support** | Windows, macOS, Android, iOS, Linux | Apple devices only | All platforms |
-| **Client App Required** | None (instant browser & QR code) | Built-in (Apple only) | App or login required |
-| **Works Offline (No Internet)** | Yes (100% local Wi-Fi / LAN) | Yes (peer-to-peer) | No (requires internet upload) |
-| **Transfer Speed** | Gigabit LAN speed (50 to 100+ MB/s) | Fast Wi-Fi Direct | Limited by internet upload speed |
-| **Folder Hierarchy Preservation** | Yes (1,000+ nested files) | Flattened or zipped | Yes (after cloud sync) |
-| **Shared Office Wi-Fi PIN Lock** | Yes (4-digit PIN + Host Approval) | Contacts / Everyone only | Account-based |
-| **Live Clipboard Sync & Peer Chat** | Yes (real-time WebSocket) | Universal Clipboard (Apple only) | No |
+| Feature | AirBridge (Self-Hosted) | Apple AirDrop | LocalSend | PairDrop / Snapdrop | Cloud Storage (Drive / Dropbox) |
+|:---|:---|:---|:---|:---|:---|
+| **Cross-Platform Support** | Windows, macOS, Android, iOS, Linux | Apple devices only | Windows, macOS, Android, iOS, Linux | Browser on all OS | All platforms |
+| **Client App Required** | None (browser & QR code; optional Chrome extension & CLI) | Built-in (Apple only) | Native app on every device | None (browser) | App or login required |
+| **Works Offline (No Internet)** | Yes (100% local Wi-Fi / LAN) | Yes (peer-to-peer) | Yes (local LAN) | Requires self-hosting for offline | No (requires internet upload) |
+| **Folder Hierarchy Preservation** | Yes (1,000+ nested files, streaming ZIP) | Flattened or zipped | Yes | Limited by browser | Yes (after cloud sync) |
+| **Shared Office Wi-Fi PIN & Approval** | Yes (4-digit PIN + Host Approval) | Contacts / Everyone only | Optional PIN | Pair rooms | Account-based |
+| **Live Text & Image Clipboard Sync** | Yes (real-time WebSocket + search) | Universal Clipboard (Apple only) | Text only | No | No |
+| **Peer Chat (Broadcast & 1:1 DM)** | Yes | No | No | No | No |
+| **Guest Share Links & Upload Dropbox** | Yes (PIN, quota, expiry) | No | Link share mode | No | Yes |
+| **Browser E2EE (AES-256-GCM)** | Yes (optional) | TLS/BLE | TLS | WebRTC DTLS | Vendor-dependent |
 
 ---
 
 ## Frequently Asked Questions (FAQ)
 
-### How do I transfer files between MacBook, Windows, and Android without cables?
-Start AirBridge on your Mac, Windows PC, or Linux host (`npm start`), then scan the displayed QR code with your Android phone, iPhone, or open the local LAN URL in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi.
+### How do I transfer files between MacBook, Windows, Android, iPhone, and Linux without cables?
+Start AirBridge on your Mac, Windows PC, or Linux host (`npm start`), then scan the displayed QR code with your Android phone, iPhone, or open the local LAN URL in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi with no client app install.
+
+### How is AirBridge different from LocalSend, Snapdrop, or PairDrop?
+Unlike LocalSend, receiving phones and laptops do not need a native app installed: any browser joins instantly via QR code. Unlike hosted Snapdrop or PairDrop instances, AirBridge runs 100% offline on your own host machine and adds recursive 10GB+ folder beaming, live text and image clipboard sync, broadcast and 1:1 peer chat, Office Room PIN protection, guest share links, a terminal CLI, and a Chrome extension.
 
 ### Does AirBridge work without an internet connection?
 Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or mobile hotspot. No files ever leave your local network or touch external cloud servers.
+
+### Can I sync screenshots and images across my clipboard?
+Yes. AirBridge syncs both UTF-8 text and clipboard images (PNG, JPEG, WebP, GIF) in real time with history search, preview lightbox, and per-item deletion.
 
 ### What is the maximum file size AirBridge supports?
 AirBridge uses a resumable parallel chunked streaming pipeline supporting individual files and nested directories up to 10GB+ without browser memory crashes.
 
 ### Is AirBridge safe to use on shared office or co-working Wi-Fi?
-Yes. Enable **Office Room Protection** from the Dynamic Island header to require a 4-digit Room PIN and optional **Host Approval** before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history.
+Yes. Enable **Office Room Protection** from the Dynamic Island header to require a 4-digit Room PIN and optional **Host Approval** before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history. For sensitive transfers, enable optional browser-side `AES-256-GCM` encryption (`PBKDF2-SHA256`, 310,000 iterations).
 
 ---
 
@@ -355,6 +373,14 @@ Yes. Enable **Office Room Protection** from the Dynamic Island header to require
 | `Ctrl + Enter` / `Cmd + Enter` | Sync clipboard text |
 
 ---
+
+## Documentation & Community
+
+- [Security Policy](SECURITY.md) for vulnerability reporting and security architecture notes
+- [Accessibility Statement](ACCESSIBILITY.md) covering WCAG 2.2 AA contrast, keyboard navigation, and RTL support
+- [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Chrome Extension Privacy Policy](store/chrome-web-store/PRIVACY.md)
+- [GitHub Releases](https://github.com/ursishant/airbridge/releases/latest) for verified extension packages and checksums
 
 ## Contributing
 
