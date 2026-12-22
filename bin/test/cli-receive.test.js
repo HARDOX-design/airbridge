@@ -10,7 +10,9 @@ const path = require('node:path');
 const { Readable, Writable } = require('node:stream');
 const zlib = require('node:zlib');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-receive-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-cli-receive-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -32,12 +34,19 @@ const {
   fetchPeers,
 } = require('../lib/wsPeers');
 const { runCli } = require('../airbridge');
-const { WebSocket: WsPackageWebSocket, WebSocketServer } = require('../../server/node_modules/ws');
+const {
+  WebSocket: WsPackageWebSocket,
+  WebSocketServer,
+} = require('../../server/node_modules/ws');
 const { server, stateStore } = require('../../server/index');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function createCaptureStream() {
@@ -55,11 +64,14 @@ function createCaptureStream() {
 
 function createFakeResponse(status, body, headers = {}) {
   const normalizedHeaders = new Map(
-    Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])
+    Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]),
   );
   const buf = Buffer.isBuffer(body)
     ? body
-    : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8');
+    : Buffer.from(
+        typeof body === 'string' ? body : JSON.stringify(body),
+        'utf8',
+      );
 
   return {
     ok: status >= 200 && status < 300,
@@ -88,13 +100,19 @@ function createFakeResponse(status, body, headers = {}) {
 
 describe('CLI receive & peer discovery argument parsing', () => {
   it('parses ls, get/pull, peers/devices, and receive flags', () => {
-    const ls = parseArgs(['ls', '--url', 'http://192.168.1.50:5050', '--pin', '4242', '--json'], {});
+    const ls = parseArgs(
+      ['ls', '--url', 'http://192.168.1.50:5050', '--pin', '4242', '--json'],
+      {},
+    );
     assert.equal(ls.command, 'ls');
     assert.equal(ls.baseUrl, 'http://192.168.1.50:5050');
     assert.equal(ls.pin, '4242');
     assert.equal(ls.json, true);
 
-    const getOut = parseArgs(['get', 'report.csv', '-o', './downloads', '--overwrite'], {});
+    const getOut = parseArgs(
+      ['get', 'report.csv', '-o', './downloads', '--overwrite'],
+      {},
+    );
     assert.equal(getOut.command, 'get');
     assert.deepEqual(getOut.paths, ['report.csv']);
     assert.equal(getOut.out, './downloads');
@@ -133,18 +151,36 @@ describe('CLI receive & peer discovery argument parsing', () => {
     assert.equal(concDefault.concurrency, DEFAULT_CONCURRENCY);
     assert.equal(concDefault.archiveStream, true);
 
-    const concCustom = parseArgs(['get', '--concurrency', '4', '--no-archive-stream', 'a.txt'], {});
+    const concCustom = parseArgs(
+      ['get', '--concurrency', '4', '--no-archive-stream', 'a.txt'],
+      {},
+    );
     assert.equal(concCustom.concurrency, 4);
     assert.equal(concCustom.archiveStream, false);
 
     const concEq = parseArgs(['get', '--concurrency=12', 'a.txt'], {});
     assert.equal(concEq.concurrency, 12);
 
-    assert.throws(() => parseArgs(['get', '--concurrency', '0', 'a.txt'], {}), /Invalid concurrency/);
-    assert.throws(() => parseArgs(['get', '--concurrency=-2', 'a.txt'], {}), /Invalid concurrency/);
-    assert.throws(() => parseArgs(['get', '--concurrency=abc', 'a.txt'], {}), /Invalid concurrency/);
-    assert.throws(() => parseArgs(['get', '--concurrency=999', 'a.txt'], {}), /Invalid concurrency/);
-    assert.throws(() => parseArgs(['get', '--concurrency'], {}), /Missing value for --concurrency/);
+    assert.throws(
+      () => parseArgs(['get', '--concurrency', '0', 'a.txt'], {}),
+      /Invalid concurrency/,
+    );
+    assert.throws(
+      () => parseArgs(['get', '--concurrency=-2', 'a.txt'], {}),
+      /Invalid concurrency/,
+    );
+    assert.throws(
+      () => parseArgs(['get', '--concurrency=abc', 'a.txt'], {}),
+      /Invalid concurrency/,
+    );
+    assert.throws(
+      () => parseArgs(['get', '--concurrency=999', 'a.txt'], {}),
+      /Invalid concurrency/,
+    );
+    assert.throws(
+      () => parseArgs(['get', '--concurrency'], {}),
+      /Missing value for --concurrency/,
+    );
   });
 
   it('parses clipboard read modes (clipboard --get, bare clipboard, paste) and rejects conflicts', () => {
@@ -166,10 +202,22 @@ describe('CLI receive & peer discovery argument parsing', () => {
     assert.equal(push.get, false);
     assert.equal(push.text, 'hello world');
 
-    assert.throws(() => parseArgs(['clipboard', '--get', '-t', 'nope'], {}), /Cannot combine/);
-    assert.throws(() => parseArgs(['paste', '-t', 'nope'], {}), /Cannot combine/);
-    assert.throws(() => parseArgs(['get', 'a.txt', '--stdout', '--json'], {}), /Cannot combine --stdout with --json/);
-    assert.throws(() => parseArgs(['get', 'a.txt', '-o'], {}), /Missing value for -o/);
+    assert.throws(
+      () => parseArgs(['clipboard', '--get', '-t', 'nope'], {}),
+      /Cannot combine/,
+    );
+    assert.throws(
+      () => parseArgs(['paste', '-t', 'nope'], {}),
+      /Cannot combine/,
+    );
+    assert.throws(
+      () => parseArgs(['get', 'a.txt', '--stdout', '--json'], {}),
+      /Cannot combine --stdout with --json/,
+    );
+    assert.throws(
+      () => parseArgs(['get', 'a.txt', '-o'], {}),
+      /Missing value for -o/,
+    );
   });
 
   it('documents ephemeral WebSocket peer query behavior in help text', () => {
@@ -184,9 +232,18 @@ describe('CLI receive & peer discovery argument parsing', () => {
 
 describe('Path traversal protection and HTTP receive helpers', () => {
   it('normalizes safe relative paths and rejects traversal, absolute, drive, and null-byte paths', () => {
-    assert.equal(normalizeSafeRelativePath('project/sub/report.csv'), 'project/sub/report.csv');
-    assert.equal(normalizeSafeRelativePath('project\\sub\\report.csv'), 'project/sub/report.csv');
-    assert.equal(encodeRemotePath('folder name/my file.txt'), 'folder%20name/my%20file.txt');
+    assert.equal(
+      normalizeSafeRelativePath('project/sub/report.csv'),
+      'project/sub/report.csv',
+    );
+    assert.equal(
+      normalizeSafeRelativePath('project\\sub\\report.csv'),
+      'project/sub/report.csv',
+    );
+    assert.equal(
+      encodeRemotePath('folder name/my file.txt'),
+      'folder%20name/my%20file.txt',
+    );
 
     const unsafePaths = [
       '',
@@ -207,7 +264,10 @@ describe('Path traversal protection and HTTP receive helpers', () => {
     const outDir = path.join(TEST_ROOT_DIR, 'safe-out');
     const resolved = resolveSafeOutputPath(outDir, 'nested/file.txt');
     assert.equal(resolved.destPath, path.resolve(outDir, 'nested', 'file.txt'));
-    assert.throws(() => resolveSafeOutputPath(outDir, '../escape.txt'), /Unsafe/);
+    assert.throws(
+      () => resolveSafeOutputPath(outDir, '../escape.txt'),
+      /Unsafe/,
+    );
   });
 
   it('rejects malicious server folder manifest entries that attempt path traversal or cross-origin URLs', async () => {
@@ -215,60 +275,86 @@ describe('Path traversal protection and HTTP receive helpers', () => {
 
     const traversalFetch = async (url) => {
       if (url.endsWith('/api/files')) {
-        return createFakeResponse(200, {
-          files: [{ name: 'evil', isDirectory: true, size: 10 }],
-        }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          200,
+          {
+            files: [{ name: 'evil', isDirectory: true, size: 10 }],
+          },
+          { 'content-type': 'application/json' },
+        );
       }
       if (url.includes('/api/folder-manifest/evil')) {
-        return createFakeResponse(200, {
-          folderName: 'evil',
-          totalBytes: 10,
-          files: [
-            { relativePath: '../../pwned.txt', size: 10, url: '/api/files/evil/pwned.txt' },
-          ],
-        }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          200,
+          {
+            folderName: 'evil',
+            totalBytes: 10,
+            files: [
+              {
+                relativePath: '../../pwned.txt',
+                size: 10,
+                url: '/api/files/evil/pwned.txt',
+              },
+            ],
+          },
+          { 'content-type': 'application/json' },
+        );
       }
       throw new Error(`Unexpected fetch: ${url}`);
     };
 
     await assert.rejects(
-      () => downloadTargets({
-        baseUrl: 'http://127.0.0.1:5050',
-        targets: ['evil'],
-        outDir,
-        archiveStream: false,
-        fetchImpl: traversalFetch,
-      }),
-      /Unsafe path traversal/
+      () =>
+        downloadTargets({
+          baseUrl: 'http://127.0.0.1:5050',
+          targets: ['evil'],
+          outDir,
+          archiveStream: false,
+          fetchImpl: traversalFetch,
+        }),
+      /Unsafe path traversal/,
     );
 
     const crossOriginFetch = async (url) => {
       if (url.endsWith('/api/files')) {
-        return createFakeResponse(200, {
-          files: [{ name: 'evil', isDirectory: true, size: 10 }],
-        }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          200,
+          {
+            files: [{ name: 'evil', isDirectory: true, size: 10 }],
+          },
+          { 'content-type': 'application/json' },
+        );
       }
       if (url.includes('/api/folder-manifest/evil')) {
-        return createFakeResponse(200, {
-          folderName: 'evil',
-          totalBytes: 10,
-          files: [
-            { relativePath: 'ok.txt', size: 10, url: 'https://attacker.example/steal' },
-          ],
-        }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          200,
+          {
+            folderName: 'evil',
+            totalBytes: 10,
+            files: [
+              {
+                relativePath: 'ok.txt',
+                size: 10,
+                url: 'https://attacker.example/steal',
+              },
+            ],
+          },
+          { 'content-type': 'application/json' },
+        );
       }
       throw new Error(`Unexpected fetch: ${url}`);
     };
 
     await assert.rejects(
-      () => downloadTargets({
-        baseUrl: 'http://127.0.0.1:5050',
-        targets: ['evil'],
-        outDir,
-        archiveStream: false,
-        fetchImpl: crossOriginFetch,
-      }),
-      /Unsafe server download URL/
+      () =>
+        downloadTargets({
+          baseUrl: 'http://127.0.0.1:5050',
+          targets: ['evil'],
+          outDir,
+          archiveStream: false,
+          fetchImpl: crossOriginFetch,
+        }),
+      /Unsafe server download URL/,
     );
   });
 
@@ -276,13 +362,29 @@ describe('Path traversal protection and HTTP receive helpers', () => {
     let seenHeaders = null;
     const mockFetch = async (_url, init) => {
       seenHeaders = init.headers;
-      return createFakeResponse(200, {
-        items: [
-          { id: 'img_1', kind: 'image', from: 'Phone', timestamp: 300 },
-          { id: 'txt_2', kind: 'text', text: 'latest clip', from: 'Mac', timestamp: 200 },
-          { id: 'txt_1', kind: 'text', text: 'older clip', from: 'Mac', timestamp: 100 },
-        ],
-      }, { 'content-type': 'application/json' });
+      return createFakeResponse(
+        200,
+        {
+          items: [
+            { id: 'img_1', kind: 'image', from: 'Phone', timestamp: 300 },
+            {
+              id: 'txt_2',
+              kind: 'text',
+              text: 'latest clip',
+              from: 'Mac',
+              timestamp: 200,
+            },
+            {
+              id: 'txt_1',
+              kind: 'text',
+              text: 'older clip',
+              from: 'Mac',
+              timestamp: 100,
+            },
+          ],
+        },
+        { 'content-type': 'application/json' },
+      );
     };
 
     const result = await fetchClipboardHistory({
@@ -304,15 +406,23 @@ function buildSyntheticZip(entries) {
 
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name, 'utf8');
-    const rawData = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || '', 'utf8');
+    const rawData = Buffer.isBuffer(entry.data)
+      ? entry.data
+      : Buffer.from(entry.data || '', 'utf8');
     const method = entry.method ?? 0;
     const payload = method === 8 ? zlib.deflateRawSync(rawData) : rawData;
     const crc = computeCrc32(rawData);
     const useDataDescriptor = Boolean(entry.dataDescriptor);
     const useZip64 = Boolean(entry.zip64);
     const zeroHeaderSizes = Boolean(entry.zeroHeaderSizes);
-    const declaredUncomp = entry.declaredUncompressedSize !== undefined ? entry.declaredUncompressedSize : rawData.length;
-    const declaredComp = entry.declaredCompressedSize !== undefined ? entry.declaredCompressedSize : payload.length;
+    const declaredUncomp =
+      entry.declaredUncompressedSize !== undefined
+        ? entry.declaredUncompressedSize
+        : rawData.length;
+    const declaredComp =
+      entry.declaredCompressedSize !== undefined
+        ? entry.declaredCompressedSize
+        : payload.length;
     const flags = 0x0800 | (useDataDescriptor ? 0x0008 : 0);
 
     const extraBuf = useZip64 ? Buffer.alloc(20) : Buffer.alloc(0);
@@ -329,8 +439,14 @@ function buildSyntheticZip(entries) {
     lfh.writeUInt16LE(flags, 6);
     lfh.writeUInt16LE(method, 8);
     lfh.writeUInt32LE(useDataDescriptor ? 0 : crc, 14);
-    lfh.writeUInt32LE(zeroHeaderSizes ? 0 : (useZip64 ? 0xffffffff : declaredComp), 18);
-    lfh.writeUInt32LE(zeroHeaderSizes ? 0 : (useZip64 ? 0xffffffff : declaredUncomp), 22);
+    lfh.writeUInt32LE(
+      zeroHeaderSizes ? 0 : useZip64 ? 0xffffffff : declaredComp,
+      18,
+    );
+    lfh.writeUInt32LE(
+      zeroHeaderSizes ? 0 : useZip64 ? 0xffffffff : declaredUncomp,
+      22,
+    );
     lfh.writeUInt16LE(nameBuf.length, 26);
     lfh.writeUInt16LE(extraBuf.length, 28);
     nameBuf.copy(lfh, 30);
@@ -385,16 +501,20 @@ function buildSyntheticZip(entries) {
 }
 
 function createChunkedStream(buf, chunkSize) {
-  return Readable.from((async function* () {
-    for (let i = 0; i < buf.length; i += chunkSize) {
-      yield buf.subarray(i, Math.min(buf.length, i + chunkSize));
-    }
-  })());
+  return Readable.from(
+    (async function* () {
+      for (let i = 0; i < buf.length; i += chunkSize) {
+        yield buf.subarray(i, Math.min(buf.length, i + chunkSize));
+      }
+    })(),
+  );
 }
 
 describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
   it('extracts stored, deflated, data-descriptor, ZIP64, and archiver streams across tiny chunk boundaries', async () => {
-    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-extract-unit-'));
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'zip-extract-unit-'),
+    );
     const createdDirs = new Set();
     const inFlightDirs = new Map();
 
@@ -407,12 +527,45 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
 
     const syntheticZip = buildSyntheticZip([
       { name: 'dir/stored.txt', data: 'stored plain text', method: 0 },
-      { name: 'dir/stored-dd.txt', data: 'stored with descriptor', method: 0, dataDescriptor: true },
-      { name: 'dir/stored-unknown.bin', data: trickyBytes, method: 0, dataDescriptor: true, zeroHeaderSizes: true },
-      { name: 'dir/empty.txt', data: '', method: 0, dataDescriptor: true, zeroHeaderSizes: true },
-      { name: 'dir/sub/deflate.txt', data: 'compressible '.repeat(500), method: 8 },
-      { name: 'dir/sub/deflate-dd.txt', data: 'streamed deflate '.repeat(300), method: 8, dataDescriptor: true, zeroHeaderSizes: true },
-      { name: 'dir/zip64.txt', data: 'zip64 payload content', method: 0, dataDescriptor: true, zip64: true },
+      {
+        name: 'dir/stored-dd.txt',
+        data: 'stored with descriptor',
+        method: 0,
+        dataDescriptor: true,
+      },
+      {
+        name: 'dir/stored-unknown.bin',
+        data: trickyBytes,
+        method: 0,
+        dataDescriptor: true,
+        zeroHeaderSizes: true,
+      },
+      {
+        name: 'dir/empty.txt',
+        data: '',
+        method: 0,
+        dataDescriptor: true,
+        zeroHeaderSizes: true,
+      },
+      {
+        name: 'dir/sub/deflate.txt',
+        data: 'compressible '.repeat(500),
+        method: 8,
+      },
+      {
+        name: 'dir/sub/deflate-dd.txt',
+        data: 'streamed deflate '.repeat(300),
+        method: 8,
+        dataDescriptor: true,
+        zeroHeaderSizes: true,
+      },
+      {
+        name: 'dir/zip64.txt',
+        data: 'zip64 payload content',
+        method: 0,
+        dataDescriptor: true,
+        zip64: true,
+      },
     ]);
 
     const extracted = await extractZipStream({
@@ -425,20 +578,52 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
     });
 
     assert.equal(extracted.length, 7);
-    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'stored.txt'), 'utf8'), 'stored plain text');
-    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'stored-dd.txt'), 'utf8'), 'stored with descriptor');
-    assert.deepEqual(fs.readFileSync(path.join(outDir, 'dir', 'stored-unknown.bin')), trickyBytes);
-    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'empty.txt'), 'utf8'), '');
-    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'sub', 'deflate.txt'), 'utf8'), 'compressible '.repeat(500));
-    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'sub', 'deflate-dd.txt'), 'utf8'), 'streamed deflate '.repeat(300));
-    assert.equal(fs.readFileSync(path.join(outDir, 'dir', 'zip64.txt'), 'utf8'), 'zip64 payload content');
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'dir', 'stored.txt'), 'utf8'),
+      'stored plain text',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'dir', 'stored-dd.txt'), 'utf8'),
+      'stored with descriptor',
+    );
+    assert.deepEqual(
+      fs.readFileSync(path.join(outDir, 'dir', 'stored-unknown.bin')),
+      trickyBytes,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'dir', 'empty.txt'), 'utf8'),
+      '',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'dir', 'sub', 'deflate.txt'), 'utf8'),
+      'compressible '.repeat(500),
+    );
+    assert.equal(
+      fs.readFileSync(
+        path.join(outDir, 'dir', 'sub', 'deflate-dd.txt'),
+        'utf8',
+      ),
+      'streamed deflate '.repeat(300),
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'dir', 'zip64.txt'), 'utf8'),
+      'zip64 payload content',
+    );
 
     // Also test real archiver streaming output (both stored and deflated with Readable inputs)
     for (const store of [true, false]) {
-      const archOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, `archiver-${store}-`));
+      const archOut = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, `archiver-${store}-`),
+      );
       const archive = new ZipArchive({ store });
-      archive.append(Readable.from([Buffer.from('archiver alpha '), Buffer.from('body')]), { name: 'pkg/a.txt' });
-      archive.append(Readable.from([Buffer.from('archiver beta '.repeat(100))]), { name: 'pkg/nested/b.txt' });
+      archive.append(
+        Readable.from([Buffer.from('archiver alpha '), Buffer.from('body')]),
+        { name: 'pkg/a.txt' },
+      );
+      archive.append(
+        Readable.from([Buffer.from('archiver beta '.repeat(100))]),
+        { name: 'pkg/nested/b.txt' },
+      );
       archive.finalize();
 
       const res = await extractZipStream({
@@ -450,93 +635,121 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
         resolveSafeOutputPath,
       });
       assert.equal(res.length, 2);
-      assert.equal(fs.readFileSync(path.join(archOut, 'pkg', 'a.txt'), 'utf8'), 'archiver alpha body');
-      assert.equal(fs.readFileSync(path.join(archOut, 'pkg', 'nested', 'b.txt'), 'utf8'), 'archiver beta '.repeat(100));
+      assert.equal(
+        fs.readFileSync(path.join(archOut, 'pkg', 'a.txt'), 'utf8'),
+        'archiver alpha body',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(archOut, 'pkg', 'nested', 'b.txt'), 'utf8'),
+        'archiver beta '.repeat(100),
+      );
     }
   });
 
   it('rejects Zip Slip traversal, absolute paths, symlinks, size overflow, and enforces --overwrite / EEXIST', async () => {
     // 1. Zip Slip traversal
     const slipDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-slip-'));
-    const slipZip = buildSyntheticZip([{ name: '../../escape.txt', data: 'pwned' }]);
+    const slipZip = buildSyntheticZip([
+      { name: '../../escape.txt', data: 'pwned' },
+    ]);
     await assert.rejects(
-      () => extractZipStream({
-        stream: Readable.from([slipZip]),
-        outDir: slipDir,
-        overwrite: false,
-        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
-        normalizeSafeRelativePath,
-        resolveSafeOutputPath,
-      }),
-      /Unsafe path traversal/
+      () =>
+        extractZipStream({
+          stream: Readable.from([slipZip]),
+          outDir: slipDir,
+          overwrite: false,
+          ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+          normalizeSafeRelativePath,
+          resolveSafeOutputPath,
+        }),
+      /Unsafe path traversal/,
     );
-    assert.equal(fs.existsSync(path.resolve(slipDir, '..', '..', 'escape.txt')), false);
+    assert.equal(
+      fs.existsSync(path.resolve(slipDir, '..', '..', 'escape.txt')),
+      false,
+    );
 
     // 2. Absolute path
     const absZip = buildSyntheticZip([{ name: '/etc/evil.txt', data: 'nope' }]);
     await assert.rejects(
-      () => extractZipStream({
-        stream: Readable.from([absZip]),
-        outDir: slipDir,
-        overwrite: false,
-        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
-        normalizeSafeRelativePath,
-        resolveSafeOutputPath,
-      }),
-      /Unsafe absolute path/
+      () =>
+        extractZipStream({
+          stream: Readable.from([absZip]),
+          outDir: slipDir,
+          overwrite: false,
+          ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+          normalizeSafeRelativePath,
+          resolveSafeOutputPath,
+        }),
+      /Unsafe absolute path/,
     );
 
     // 3. Symlink entry in Central Directory is rejected and cleaned up
     const symDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-sym-'));
-    const symZip = buildSyntheticZip([{ name: 'link.txt', data: '/etc/passwd', symlink: true }]);
+    const symZip = buildSyntheticZip([
+      { name: 'link.txt', data: '/etc/passwd', symlink: true },
+    ]);
     await assert.rejects(
-      () => extractZipStream({
-        stream: Readable.from([symZip]),
-        outDir: symDir,
-        overwrite: false,
-        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
-        normalizeSafeRelativePath,
-        resolveSafeOutputPath,
-      }),
-      /Unsafe symlink entry/
+      () =>
+        extractZipStream({
+          stream: Readable.from([symZip]),
+          outDir: symDir,
+          overwrite: false,
+          ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+          normalizeSafeRelativePath,
+          resolveSafeOutputPath,
+        }),
+      /Unsafe symlink entry/,
     );
     assert.equal(fs.existsSync(path.join(symDir, 'link.txt')), false);
 
     // 4. Entry exceeding declared uncompressed size
     const bombDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-bomb-'));
     const bombZip = buildSyntheticZip([
-      { name: 'bomb.txt', data: 'A'.repeat(2048), method: 8, declaredUncompressedSize: 16 },
+      {
+        name: 'bomb.txt',
+        data: 'A'.repeat(2048),
+        method: 8,
+        declaredUncompressedSize: 16,
+      },
     ]);
     await assert.rejects(
-      () => extractZipStream({
-        stream: Readable.from([bombZip]),
-        outDir: bombDir,
-        overwrite: false,
-        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
-        normalizeSafeRelativePath,
-        resolveSafeOutputPath,
-      }),
-      /exceeds declared uncompressed size/
+      () =>
+        extractZipStream({
+          stream: Readable.from([bombZip]),
+          outDir: bombDir,
+          overwrite: false,
+          ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+          normalizeSafeRelativePath,
+          resolveSafeOutputPath,
+        }),
+      /exceeds declared uncompressed size/,
     );
     assert.equal(fs.existsSync(path.join(bombDir, 'bomb.txt')), false);
 
     // 5. EEXIST safety when overwrite is false, and replacement when overwrite is true
     const owDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'zip-ow-'));
     fs.writeFileSync(path.join(owDir, 'keep.txt'), 'original', 'utf8');
-    const owZip = buildSyntheticZip([{ name: 'keep.txt', data: 'replacement' }]);
+    const owZip = buildSyntheticZip([
+      { name: 'keep.txt', data: 'replacement' },
+    ]);
 
     await assert.rejects(
-      () => extractZipStream({
-        stream: Readable.from([owZip]),
-        outDir: owDir,
-        overwrite: false,
-        ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
-        normalizeSafeRelativePath,
-        resolveSafeOutputPath,
-      }),
-      (err) => err && err.code === 'EEXIST' && /--overwrite/.test(err.message)
+      () =>
+        extractZipStream({
+          stream: Readable.from([owZip]),
+          outDir: owDir,
+          overwrite: false,
+          ensureDir: (d) => ensureDirCached(d, new Set(), new Map()),
+          normalizeSafeRelativePath,
+          resolveSafeOutputPath,
+        }),
+      (err) => err && err.code === 'EEXIST' && /--overwrite/.test(err.message),
     );
-    assert.equal(fs.readFileSync(path.join(owDir, 'keep.txt'), 'utf8'), 'original');
+    assert.equal(
+      fs.readFileSync(path.join(owDir, 'keep.txt'), 'utf8'),
+      'original',
+    );
 
     await extractZipStream({
       stream: Readable.from([owZip]),
@@ -546,27 +759,43 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
       normalizeSafeRelativePath,
       resolveSafeOutputPath,
     });
-    assert.equal(fs.readFileSync(path.join(owDir, 'keep.txt'), 'utf8'), 'replacement');
+    assert.equal(
+      fs.readFileSync(path.join(owDir, 'keep.txt'), 'utf8'),
+      'replacement',
+    );
   });
 
   it('downloads explicit multi-file targets with bounded concurrency and deduplicated mkdir calls', async () => {
     const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'multi-conc-'));
-    const targets = Array.from({ length: 12 }, (_, idx) => `file_${String(idx).padStart(2, '0')}.txt`);
+    const targets = Array.from(
+      { length: 12 },
+      (_, idx) => `file_${String(idx).padStart(2, '0')}.txt`,
+    );
 
     let inFlight = 0;
     let maxInFlight = 0;
     const mockFetch = async (url) => {
       if (url.endsWith('/api/files')) {
-        return createFakeResponse(200, {
-          files: targets.map((name) => ({ name, isDirectory: false, size: 10 })),
-        }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          200,
+          {
+            files: targets.map((name) => ({
+              name,
+              isDirectory: false,
+              size: 10,
+            })),
+          },
+          { 'content-type': 'application/json' },
+        );
       }
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((resolve) => setTimeout(resolve, 20));
       inFlight -= 1;
       const name = decodeURIComponent(url.split('/api/files/')[1]);
-      return createFakeResponse(200, `body:${name}`, { 'content-type': 'text/plain' });
+      return createFakeResponse(200, `body:${name}`, {
+        'content-type': 'text/plain',
+      });
     };
 
     const origMkdir = fs.promises.mkdir;
@@ -586,12 +815,25 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
       });
 
       assert.equal(result.files.length, 12);
-      assert.deepEqual(result.files.map((f) => f.remotePath), targets);
-      assert.ok(maxInFlight > 1 && maxInFlight <= 4, `Expected maxInFlight in 2..4, got ${maxInFlight}`);
-      assert.equal(mkdirCalls, 1, `Expected 1 deduplicated mkdir call, got ${mkdirCalls}`);
+      assert.deepEqual(
+        result.files.map((f) => f.remotePath),
+        targets,
+      );
+      assert.ok(
+        maxInFlight > 1 && maxInFlight <= 4,
+        `Expected maxInFlight in 2..4, got ${maxInFlight}`,
+      );
+      assert.equal(
+        mkdirCalls,
+        1,
+        `Expected 1 deduplicated mkdir call, got ${mkdirCalls}`,
+      );
 
       for (const name of targets) {
-        assert.equal(fs.readFileSync(path.join(outDir, name), 'utf8'), `body:${name}`);
+        assert.equal(
+          fs.readFileSync(path.join(outDir, name), 'utf8'),
+          `body:${name}`,
+        );
       }
     } finally {
       fs.promises.mkdir = origMkdir;
@@ -600,7 +842,9 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
 
   it('uses a single ?compress=0 archive request for folders and --all, and falls back when unsupported or disabled', async () => {
     const outDir1 = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'folder-stream-'));
-    const outDir2 = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'folder-fallback-'));
+    const outDir2 = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'folder-fallback-'),
+    );
     const folderZip = buildSyntheticZip([
       { name: 'proj/a.txt', data: 'alpha', method: 0, dataDescriptor: true },
       { name: 'proj/sub/b.txt', data: 'beta', method: 0, dataDescriptor: true },
@@ -610,12 +854,18 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
     const archiveFetch = async (url) => {
       seenUrls.push(url);
       if (url.endsWith('/api/files')) {
-        return createFakeResponse(200, {
-          files: [{ name: 'proj', isDirectory: true, size: 9 }],
-        }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          200,
+          {
+            files: [{ name: 'proj', isDirectory: true, size: 9 }],
+          },
+          { 'content-type': 'application/json' },
+        );
       }
       if (url.endsWith('/api/download-folder/proj?compress=0')) {
-        return createFakeResponse(200, folderZip, { 'content-type': 'application/zip' });
+        return createFakeResponse(200, folderZip, {
+          'content-type': 'application/zip',
+        });
       }
       throw new Error(`Unexpected URL: ${url}`);
     };
@@ -627,31 +877,57 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
       fetchImpl: archiveFetch,
     });
     assert.equal(streamRes.files.length, 2);
-    assert.ok(seenUrls.includes('http://127.0.0.1:5050/api/download-folder/proj?compress=0'));
-    assert.equal(fs.readFileSync(path.join(outDir1, 'proj', 'a.txt'), 'utf8'), 'alpha');
-    assert.equal(fs.readFileSync(path.join(outDir1, 'proj', 'sub', 'b.txt'), 'utf8'), 'beta');
+    assert.ok(
+      seenUrls.includes(
+        'http://127.0.0.1:5050/api/download-folder/proj?compress=0',
+      ),
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir1, 'proj', 'a.txt'), 'utf8'),
+      'alpha',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir1, 'proj', 'sub', 'b.txt'), 'utf8'),
+      'beta',
+    );
 
     // Fallback on HTTP 501 from archive endpoint
     const fallbackUrls = [];
     const fallbackFetch = async (url) => {
       fallbackUrls.push(url);
       if (url.endsWith('/api/files')) {
-        return createFakeResponse(200, {
-          files: [{ name: 'proj', isDirectory: true, size: 9 }],
-        }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          200,
+          {
+            files: [{ name: 'proj', isDirectory: true, size: 9 }],
+          },
+          { 'content-type': 'application/json' },
+        );
       }
       if (url.endsWith('/api/download-folder/proj?compress=0')) {
-        return createFakeResponse(501, { error: 'Not implemented' }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          501,
+          { error: 'Not implemented' },
+          { 'content-type': 'application/json' },
+        );
       }
       if (url.endsWith('/api/folder-manifest/proj')) {
-        return createFakeResponse(200, {
-          folderName: 'proj',
-          totalBytes: 5,
-          files: [{ relativePath: 'a.txt', size: 5, url: '/api/files/proj/a.txt' }],
-        }, { 'content-type': 'application/json' });
+        return createFakeResponse(
+          200,
+          {
+            folderName: 'proj',
+            totalBytes: 5,
+            files: [
+              { relativePath: 'a.txt', size: 5, url: '/api/files/proj/a.txt' },
+            ],
+          },
+          { 'content-type': 'application/json' },
+        );
       }
       if (url.endsWith('/api/files/proj/a.txt')) {
-        return createFakeResponse(200, 'alpha', { 'content-type': 'text/plain' });
+        return createFakeResponse(200, 'alpha', {
+          'content-type': 'text/plain',
+        });
       }
       throw new Error(`Unexpected URL: ${url}`);
     };
@@ -663,15 +939,23 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
       fetchImpl: fallbackFetch,
     });
     assert.equal(fbRes.files.length, 1);
-    assert.ok(fallbackUrls.includes('http://127.0.0.1:5050/api/folder-manifest/proj'));
-    assert.equal(fs.readFileSync(path.join(outDir2, 'proj', 'a.txt'), 'utf8'), 'alpha');
+    assert.ok(
+      fallbackUrls.includes('http://127.0.0.1:5050/api/folder-manifest/proj'),
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir2, 'proj', 'a.txt'), 'utf8'),
+      'alpha',
+    );
   });
 });
 
 describe('WebSocket peer discovery unit tests', () => {
   it('prefers global WebSocket, falls back to server/node_modules/ws, and errors cleanly when unavailable', () => {
     class FakeGlobalWs {}
-    assert.equal(resolveWebSocketCtor({ globalWebSocket: FakeGlobalWs }), FakeGlobalWs);
+    assert.equal(
+      resolveWebSocketCtor({ globalWebSocket: FakeGlobalWs }),
+      FakeGlobalWs,
+    );
 
     class FakeFallbackWs {}
     const fromFallback = resolveWebSocketCtor({
@@ -681,21 +965,27 @@ describe('WebSocket peer discovery unit tests', () => {
     assert.equal(fromFallback, FakeFallbackWs);
 
     assert.throws(
-      () => resolveWebSocketCtor({
-        globalWebSocket: undefined,
-        requireFn: () => {
-          throw new Error('Cannot find module ws');
-        },
-      }),
-      /Node\.js 22\+/
+      () =>
+        resolveWebSocketCtor({
+          globalWebSocket: undefined,
+          requireFn: () => {
+            throw new Error('Cannot find module ws');
+          },
+        }),
+      /Node\.js 22\+/,
     );
   });
 
   it('builds ws/wss URLs with optional pin query param', () => {
-    const httpUrl = buildPeersWsUrl('http://192.168.1.20:5050', { pin: '1234', name: 'CLI' });
+    const httpUrl = buildPeersWsUrl('http://192.168.1.20:5050', {
+      pin: '1234',
+      name: 'CLI',
+    });
     assert.equal(httpUrl, 'ws://192.168.1.20:5050/ws?name=CLI&pin=1234');
 
-    const httpsUrl = buildPeersWsUrl('https://airbridge.local:8443', { name: 'CLI' });
+    const httpsUrl = buildPeersWsUrl('https://airbridge.local:8443', {
+      name: 'CLI',
+    });
     assert.equal(httpsUrl, 'wss://airbridge.local:8443/ws?name=CLI');
   });
 
@@ -725,14 +1015,17 @@ describe('WebSocket peer discovery unit tests', () => {
       WebSocketImpl: MockWs,
       timeoutMs: 1000,
     });
-    MockWs.lastInstance.emit('message', JSON.stringify({
-      type: 'init',
-      clientId: 'cli_self',
-      devices: [
-        { id: 'cli_self', name: 'AirBridge CLI', os: 'Linux' },
-        { id: 'peer_1', name: 'Pixel', os: 'Android', ip: '192.168.1.25' },
-      ],
-    }));
+    MockWs.lastInstance.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        clientId: 'cli_self',
+        devices: [
+          { id: 'cli_self', name: 'AirBridge CLI', os: 'Linux' },
+          { id: 'peer_1', name: 'Pixel', os: 'Android', ip: '192.168.1.25' },
+        ],
+      }),
+    );
     const initRes = await initPromise;
     assert.equal(initRes.clientId, 'cli_self');
     assert.equal(initRes.peers.length, 1);
@@ -745,12 +1038,15 @@ describe('WebSocket peer discovery unit tests', () => {
       WebSocketImpl: MockWs,
       timeoutMs: 1000,
     });
-    MockWs.lastInstance.emit('message', JSON.stringify({
-      type: 'room_full',
-      currentCount: 2,
-      maxParticipants: 2,
-      message: 'Room is full (2/2 people joined)',
-    }));
+    MockWs.lastInstance.emit(
+      'message',
+      JSON.stringify({
+        type: 'room_full',
+        currentCount: 2,
+        maxParticipants: 2,
+        message: 'Room is full (2/2 people joined)',
+      }),
+    );
     await assert.rejects(() => fullPromise, /Room is full/);
     assert.equal(MockWs.lastInstance.closed, true);
 
@@ -760,11 +1056,14 @@ describe('WebSocket peer discovery unit tests', () => {
       WebSocketImpl: MockWs,
       timeoutMs: 1000,
     });
-    MockWs.lastInstance.emit('message', JSON.stringify({
-      type: 'auth_required',
-      officeSecurity: true,
-      requiresApproval: false,
-    }));
+    MockWs.lastInstance.emit(
+      'message',
+      JSON.stringify({
+        type: 'auth_required',
+        officeSecurity: true,
+        requiresApproval: false,
+      }),
+    );
     await assert.rejects(() => authPromise, /--pin/);
     assert.equal(MockWs.lastInstance.closed, true);
 
@@ -788,20 +1087,38 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
     const port = server.address().port;
     const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
     fs.mkdirSync(path.join(uploadsDir, 'docs', 'nested'), { recursive: true });
-    fs.writeFileSync(path.join(uploadsDir, 'report.csv'), 'id,value\n1,alpha\n2,beta\n', 'utf8');
-    fs.writeFileSync(path.join(uploadsDir, 'docs', 'readme.txt'), 'folder root doc', 'utf8');
-    fs.writeFileSync(path.join(uploadsDir, 'docs', 'nested', 'spec.txt'), 'nested spec doc', 'utf8');
+    fs.writeFileSync(
+      path.join(uploadsDir, 'report.csv'),
+      'id,value\n1,alpha\n2,beta\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(uploadsDir, 'docs', 'readme.txt'),
+      'folder root doc',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(uploadsDir, 'docs', 'nested', 'spec.txt'),
+      'nested spec doc',
+      'utf8',
+    );
 
     const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'downloads-'));
-    const allOutDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'downloads-all-'));
-    const zipOutDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'downloads-zip-'));
+    const allOutDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'downloads-all-'),
+    );
+    const zipOutDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'downloads-zip-'),
+    );
 
     let peerWs = null;
     let peerClientId = null;
 
     try {
       // Connect a simulated peer so `airbridge peers` has a peer to discover
-      peerWs = new WsPackageWebSocket(`ws://127.0.0.1:${port}/ws?id=peer_android_1&name=Pixel%209&simulatePeer=1`);
+      peerWs = new WsPackageWebSocket(
+        `ws://127.0.0.1:${port}/ws?id=peer_android_1&name=Pixel%209&simulatePeer=1`,
+      );
       peerClientId = await new Promise((resolve, reject) => {
         peerWs.once('message', (raw) => {
           const msg = JSON.parse(raw.toString('utf8'));
@@ -815,7 +1132,7 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const lsErr = createCaptureStream();
       const lsCode = await runCli(
         ['ls', '--port', String(port), '--no-autostart', '--json'],
-        { stdout: lsOut, stderr: lsErr }
+        { stdout: lsOut, stderr: lsErr },
       );
       assert.equal(lsCode, 0, lsErr.getText());
       const lsJson = JSON.parse(lsOut.getText());
@@ -826,18 +1143,37 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const getOut = createCaptureStream();
       const getErr = createCaptureStream();
       const getCode = await runCli(
-        ['get', 'report.csv', '--out', outDir, '--port', String(port), '--no-autostart'],
-        { stdout: getOut, stderr: getErr }
+        [
+          'get',
+          'report.csv',
+          '--out',
+          outDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: getOut, stderr: getErr },
       );
       assert.equal(getCode, 0, getErr.getText());
-      assert.equal(fs.readFileSync(path.join(outDir, 'report.csv'), 'utf8'), 'id,value\n1,alpha\n2,beta\n');
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'report.csv'), 'utf8'),
+        'id,value\n1,alpha\n2,beta\n',
+      );
 
       // 2b. Re-downloading without --overwrite fails cleanly; with --overwrite succeeds
       const dupOut = createCaptureStream();
       const dupErr = createCaptureStream();
       const dupCode = await runCli(
-        ['get', 'report.csv', '--out', outDir, '--port', String(port), '--no-autostart'],
-        { stdout: dupOut, stderr: dupErr }
+        [
+          'get',
+          'report.csv',
+          '--out',
+          outDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: dupOut, stderr: dupErr },
       );
       assert.equal(dupCode, 1);
       assert.match(dupErr.getText(), /--overwrite/);
@@ -845,8 +1181,17 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const owOut = createCaptureStream();
       const owErr = createCaptureStream();
       const owCode = await runCli(
-        ['get', 'report.csv', '--out', outDir, '--overwrite', '--port', String(port), '--no-autostart'],
-        { stdout: owOut, stderr: owErr }
+        [
+          'get',
+          'report.csv',
+          '--out',
+          outDir,
+          '--overwrite',
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: owOut, stderr: owErr },
       );
       assert.equal(owCode, 0, owErr.getText());
 
@@ -854,8 +1199,15 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const rawOut = createCaptureStream();
       const rawErr = createCaptureStream();
       const rawCode = await runCli(
-        ['get', 'report.csv', '--stdout', '--port', String(port), '--no-autostart'],
-        { stdout: rawOut, stderr: rawErr }
+        [
+          'get',
+          'report.csv',
+          '--stdout',
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: rawOut, stderr: rawErr },
       );
       assert.equal(rawCode, 0, rawErr.getText());
       assert.equal(rawOut.getText(), 'id,value\n1,alpha\n2,beta\n');
@@ -864,8 +1216,16 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const dashOut = createCaptureStream();
       const dashErr = createCaptureStream();
       const dashCode = await runCli(
-        ['pull', 'report.csv', '-o', '-', '--port', String(port), '--no-autostart'],
-        { stdout: dashOut, stderr: dashErr }
+        [
+          'pull',
+          'report.csv',
+          '-o',
+          '-',
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: dashOut, stderr: dashErr },
       );
       assert.equal(dashCode, 0, dashErr.getText());
       assert.equal(dashOut.getText(), 'id,value\n1,alpha\n2,beta\n');
@@ -874,17 +1234,43 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const dirOut = createCaptureStream();
       const dirErr = createCaptureStream();
       const dirCode = await runCli(
-        ['get', 'docs', '--out', outDir, '--port', String(port), '--no-autostart'],
-        { stdout: dirOut, stderr: dirErr }
+        [
+          'get',
+          'docs',
+          '--out',
+          outDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: dirOut, stderr: dirErr },
       );
       assert.equal(dirCode, 0, dirErr.getText());
-      assert.equal(fs.readFileSync(path.join(outDir, 'docs', 'readme.txt'), 'utf8'), 'folder root doc');
-      assert.equal(fs.readFileSync(path.join(outDir, 'docs', 'nested', 'spec.txt'), 'utf8'), 'nested spec doc');
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'docs', 'readme.txt'), 'utf8'),
+        'folder root doc',
+      );
+      assert.equal(
+        fs.readFileSync(
+          path.join(outDir, 'docs', 'nested', 'spec.txt'),
+          'utf8',
+        ),
+        'nested spec doc',
+      );
 
       // 5. `airbridge get docs --zip --out <zipOutDir>` and `airbridge get --all --zip --out <zipOutDir>`
       const zipDirCode = await runCli(
-        ['get', 'docs', '--zip', '--out', zipOutDir, '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: createCaptureStream() }
+        [
+          'get',
+          'docs',
+          '--zip',
+          '--out',
+          zipOutDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: createCaptureStream(), stderr: createCaptureStream() },
       );
       assert.equal(zipDirCode, 0);
       const docsZipBytes = fs.readFileSync(path.join(zipOutDir, 'docs.zip'));
@@ -892,27 +1278,61 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       assert.equal(docsZipBytes[1], 0x4b); // 'K'
 
       const allZipCode = await runCli(
-        ['get', '--all', '--zip', '--out', zipOutDir, '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: createCaptureStream() }
+        [
+          'get',
+          '--all',
+          '--zip',
+          '--out',
+          zipOutDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: createCaptureStream(), stderr: createCaptureStream() },
       );
       assert.equal(allZipCode, 0);
-      const allZipBytes = fs.readFileSync(path.join(zipOutDir, 'AirBridge_Files.zip'));
+      const allZipBytes = fs.readFileSync(
+        path.join(zipOutDir, 'AirBridge_Files.zip'),
+      );
       assert.equal(allZipBytes[0], 0x50);
       assert.equal(allZipBytes[1], 0x4b);
 
       // 6. `airbridge get --all --out <allOutDir>`
       const allCode = await runCli(
-        ['get', '--all', '--out', allOutDir, '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: createCaptureStream() }
+        [
+          'get',
+          '--all',
+          '--out',
+          allOutDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: createCaptureStream(), stderr: createCaptureStream() },
       );
       assert.equal(allCode, 0);
-      assert.equal(fs.readFileSync(path.join(allOutDir, 'report.csv'), 'utf8'), 'id,value\n1,alpha\n2,beta\n');
-      assert.equal(fs.readFileSync(path.join(allOutDir, 'docs', 'nested', 'spec.txt'), 'utf8'), 'nested spec doc');
+      assert.equal(
+        fs.readFileSync(path.join(allOutDir, 'report.csv'), 'utf8'),
+        'id,value\n1,alpha\n2,beta\n',
+      );
+      assert.equal(
+        fs.readFileSync(
+          path.join(allOutDir, 'docs', 'nested', 'spec.txt'),
+          'utf8',
+        ),
+        'nested spec doc',
+      );
 
       // 7. Clipboard push + read via `clipboard --get`, bare `clipboard`, `paste`, and `--json`
       const pushCode = await runCli(
-        ['clipboard', 'secret-token-42', '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: createCaptureStream() }
+        [
+          'clipboard',
+          'secret-token-42',
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: createCaptureStream(), stderr: createCaptureStream() },
       );
       assert.equal(pushCode, 0);
 
@@ -931,8 +1351,15 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
 
       const clipJsonOut = createCaptureStream();
       const clipJsonCode = await runCli(
-        ['clipboard', '--get', '--json', '--port', String(port), '--no-autostart'],
-        { stdout: clipJsonOut, stderr: createCaptureStream() }
+        [
+          'clipboard',
+          '--get',
+          '--json',
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: clipJsonOut, stderr: createCaptureStream() },
       );
       assert.equal(clipJsonCode, 0);
       const clipJson = JSON.parse(clipJsonOut.getText());
@@ -943,13 +1370,20 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const peersErr = createCaptureStream();
       const peersCode = await runCli(
         ['peers', '--port', String(port), '--no-autostart', '--json'],
-        { stdout: peersOut, stderr: peersErr }
+        { stdout: peersOut, stderr: peersErr },
       );
       assert.equal(peersCode, 0, peersErr.getText());
       const peersJson = JSON.parse(peersOut.getText());
       assert.ok(peersJson.clientId);
-      assert.ok(peersJson.peers.some((p) => p.id === peerClientId && p.name === 'Pixel 9'));
-      assert.equal(peersJson.peers.some((p) => p.id === peersJson.clientId), false);
+      assert.ok(
+        peersJson.peers.some(
+          (p) => p.id === peerClientId && p.name === 'Pixel 9',
+        ),
+      );
+      assert.equal(
+        peersJson.peers.some((p) => p.id === peersJson.clientId),
+        false,
+      );
 
       // 8b. Also verify fallback `ws` package constructor works against the live server
       const wsPkgResult = await fetchPeers({
@@ -957,7 +1391,10 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
         WebSocketImpl: WsPackageWebSocket,
       });
       assert.ok(wsPkgResult.peers.some((p) => p.id === peerClientId));
-      assert.equal(wsPkgResult.peers.some((p) => p.id === wsPkgResult.clientId), false);
+      assert.equal(
+        wsPkgResult.peers.some((p) => p.id === wsPkgResult.clientId),
+        false,
+      );
     } finally {
       if (peerWs && peerWs.readyState === WsPackageWebSocket.OPEN) {
         peerWs.close();
@@ -970,32 +1407,38 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
     let mode = 'room_full';
     const httpSrv = http.createServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        hostname: 'mock-host',
-        primaryIp: '127.0.0.1',
-        allIps: ['127.0.0.1'],
-        platform: process.platform,
-        officeSecurity: { enabled: true },
-        roomSettings: { roomName: 'Test Room' },
-      }));
+      res.end(
+        JSON.stringify({
+          hostname: 'mock-host',
+          primaryIp: '127.0.0.1',
+          allIps: ['127.0.0.1'],
+          platform: process.platform,
+          officeSecurity: { enabled: true },
+          roomSettings: { roomName: 'Test Room' },
+        }),
+      );
     });
     const wss = new WebSocketServer({ server: httpSrv });
     wss.on('connection', (ws) => {
       if (mode === 'room_full') {
-        ws.send(JSON.stringify({
-          type: 'room_full',
-          maxParticipants: 1,
-          currentCount: 1,
-          message: 'Room is full (1/1 people joined)',
-        }));
+        ws.send(
+          JSON.stringify({
+            type: 'room_full',
+            maxParticipants: 1,
+            currentCount: 1,
+            message: 'Room is full (1/1 people joined)',
+          }),
+        );
         ws.close(4003, 'Room is full');
       } else if (mode === 'auth_required') {
-        ws.send(JSON.stringify({
-          type: 'auth_required',
-          officeSecurity: true,
-          requiresApproval: false,
-          clientId: 'tmp_1',
-        }));
+        ws.send(
+          JSON.stringify({
+            type: 'auth_required',
+            officeSecurity: true,
+            requiresApproval: false,
+            clientId: 'tmp_1',
+          }),
+        );
       } else if (mode === 'stall') {
         // Intentionally send nothing to exercise timeout cleanup
       }
@@ -1010,7 +1453,7 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const fullErr = createCaptureStream();
       const fullCode = await runCli(
         ['peers', '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: fullErr }
+        { stdout: createCaptureStream(), stderr: fullErr },
       );
       assert.equal(fullCode, 1);
       assert.match(fullErr.getText(), /Room is full/);
@@ -1020,7 +1463,7 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const authErr = createCaptureStream();
       const authCode = await runCli(
         ['peers', '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: authErr }
+        { stdout: createCaptureStream(), stderr: authErr },
       );
       assert.equal(authCode, 1);
       assert.match(authErr.getText(), /--pin/);
@@ -1030,13 +1473,15 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       const stallErr = createCaptureStream();
       const stallCode = await runCli(
         ['peers', '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: stallErr, wsTimeoutMs: 150 }
+        { stdout: createCaptureStream(), stderr: stallErr, wsTimeoutMs: 150 },
       );
       assert.equal(stallCode, 1);
       assert.match(stallErr.getText(), /Timed out/);
     } finally {
       for (const client of wss.clients) {
-        try { client.terminate(); } catch (_) {}
+        try {
+          client.terminate();
+        } catch {}
       }
       await new Promise((resolve) => wss.close(resolve));
       await new Promise((resolve) => httpSrv.close(resolve));

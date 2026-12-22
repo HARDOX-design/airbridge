@@ -30,7 +30,9 @@ const CONTEXT_MENU_ITEMS = [
 let badgeClearTimer = null;
 
 async function openDashboard() {
-  const [dashboard] = await chrome.runtime.getContexts({ contextTypes: ['TAB'] });
+  const [dashboard] = await chrome.runtime.getContexts({
+    contextTypes: ['TAB'],
+  });
   if (dashboard) {
     try {
       await chrome.tabs.update(dashboard.tabId, { active: true });
@@ -55,9 +57,12 @@ function extractContextMenuPayload(info, tab) {
     case MENU_IDS.SELECTION:
       return typeof info.selectionText === 'string' ? info.selectionText : '';
     case MENU_IDS.PAGE: {
-      const pageUrl = typeof info.pageUrl === 'string' && info.pageUrl.trim()
-        ? info.pageUrl.trim()
-        : (tab && typeof tab.url === 'string' ? tab.url.trim() : '');
+      const pageUrl =
+        typeof info.pageUrl === 'string' && info.pageUrl.trim()
+          ? info.pageUrl.trim()
+          : tab && typeof tab.url === 'string'
+            ? tab.url.trim()
+            : '';
       return pageUrl;
     }
     default:
@@ -65,7 +70,9 @@ function extractContextMenuPayload(info, tab) {
   }
 }
 
-function registerContextMenus(chromeApi = typeof chrome !== 'undefined' ? chrome : null) {
+function registerContextMenus(
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
   if (!chromeApi || !chromeApi.contextMenus) return Promise.resolve();
   return new Promise((resolve) => {
     const createAll = () => {
@@ -100,7 +107,11 @@ function registerContextMenus(chromeApi = typeof chrome !== 'undefined' ? chrome
   });
 }
 
-function flashBadge(kind, chromeApi = typeof chrome !== 'undefined' ? chrome : null, durationMs = BADGE_DURATION_MS) {
+function flashBadge(
+  kind,
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+  durationMs = BADGE_DURATION_MS,
+) {
   if (!chromeApi || !chromeApi.action) return;
   const isSuccess = kind === 'success';
   const text = isSuccess ? '✓' : '!';
@@ -112,9 +123,13 @@ function flashBadge(kind, chromeApi = typeof chrome !== 'undefined' ? chrome : n
   }
 
   try {
-    Promise.resolve(chromeApi.action.setBadgeBackgroundColor({ color })).catch(() => {});
+    Promise.resolve(chromeApi.action.setBadgeBackgroundColor({ color })).catch(
+      () => {},
+    );
     if (typeof chromeApi.action.setBadgeTextColor === 'function') {
-      Promise.resolve(chromeApi.action.setBadgeTextColor({ color: '#ffffff' })).catch(() => {});
+      Promise.resolve(
+        chromeApi.action.setBadgeTextColor({ color: '#ffffff' }),
+      ).catch(() => {});
     }
     Promise.resolve(chromeApi.action.setBadgeText({ text })).catch(() => {});
   } catch {
@@ -124,18 +139,28 @@ function flashBadge(kind, chromeApi = typeof chrome !== 'undefined' ? chrome : n
   badgeClearTimer = setTimeout(() => {
     badgeClearTimer = null;
     try {
-      Promise.resolve(chromeApi.action.setBadgeText({ text: '' })).catch(() => {});
+      Promise.resolve(chromeApi.action.setBadgeText({ text: '' })).catch(
+        () => {},
+      );
     } catch {
       // Ignore badge clear failures.
     }
   }, durationMs);
 }
 
-async function ensureServerRunning(chromeApi = typeof chrome !== 'undefined' ? chrome : null) {
-  if (!chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.sendNativeMessage !== 'function') {
+async function ensureServerRunning(
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
+  if (
+    !chromeApi ||
+    !chromeApi.runtime ||
+    typeof chromeApi.runtime.sendNativeMessage !== 'function'
+  ) {
     throw new Error('Native host unavailable.');
   }
-  const response = await chromeApi.runtime.sendNativeMessage(NATIVE_HOST_NAME, { action: 'ensureServer' });
+  const response = await chromeApi.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
+    action: 'ensureServer',
+  });
   if (!response || response.ok !== true) {
     throw new Error(response?.error || 'Could not start AirBridge server.');
   }
@@ -170,7 +195,8 @@ async function postClipboardText(text, options = {}) {
 }
 
 async function sendTextToAirBridge(text, options = {}) {
-  const chromeApi = options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  const chromeApi =
+    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
   if (typeof text !== 'string' || text.trim().length === 0) {
     throw new Error('Clipboard text is required.');
   }
@@ -190,8 +216,12 @@ async function sendTextToAirBridge(text, options = {}) {
 }
 
 async function handleContextMenuClick(info, tab, options = {}) {
-  const chromeApi = options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
-  const badgeDurationMs = typeof options.badgeDurationMs === 'number' ? options.badgeDurationMs : BADGE_DURATION_MS;
+  const chromeApi =
+    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  const badgeDurationMs =
+    typeof options.badgeDurationMs === 'number'
+      ? options.badgeDurationMs
+      : BADGE_DURATION_MS;
   const text = extractContextMenuPayload(info, tab);
   if (!text || text.trim().length === 0) {
     flashBadge('error', chromeApi, badgeDurationMs);
@@ -204,7 +234,11 @@ async function handleContextMenuClick(info, tab, options = {}) {
     return { ok: true, result };
   } catch (error) {
     flashBadge('error', chromeApi, badgeDurationMs);
-    return { ok: false, error: error instanceof Error ? error.message : 'Failed to send to AirBridge.' };
+    return {
+      ok: false,
+      error:
+        error instanceof Error ? error.message : 'Failed to send to AirBridge.',
+    };
   }
 }
 

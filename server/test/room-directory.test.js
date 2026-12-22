@@ -25,19 +25,28 @@ function httpRequest(port, method, reqPath, body = null, headers = {}) {
         path: reqPath,
         method,
         headers: {
-          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+          ...(payload
+            ? {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload),
+              }
+            : {}),
           ...headers,
         },
       },
       (res) => {
         let raw = '';
-        res.on('data', (chunk) => { raw += chunk; });
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
         res.on('end', () => {
           let json = null;
-          try { json = JSON.parse(raw); } catch (_) {}
+          try {
+            json = JSON.parse(raw);
+          } catch {}
           resolve({ status: res.statusCode, body: json, raw });
         });
-      }
+      },
     );
     req.on('error', reject);
     if (payload) req.write(payload);
@@ -73,7 +82,9 @@ function closeWs(ws) {
 }
 
 async function closeConnectionsAndWaitForServer(sockets, timeoutMs = 2000) {
-  const openSockets = sockets.filter((ws) => ws && ws.readyState !== WebSocket.CLOSED);
+  const openSockets = sockets.filter(
+    (ws) => ws && ws.readyState !== WebSocket.CLOSED,
+  );
   if (openSockets.length === 0) return;
 
   const originalGetRoomDirectory = stateStore.getRoomDirectory;
@@ -111,7 +122,11 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
     }, timeoutMs);
     function onMsg(raw) {
       let msg;
-      try { msg = JSON.parse(raw.toString()); } catch (_) { return; }
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
       if (predicate(msg)) {
         clearTimeout(timer);
         ws.off('message', onMsg);
@@ -135,7 +150,10 @@ describe('Room Directory persistence in StateStore', () => {
   it('persists roomAlias, isPinned, and removal via WAL across restarts', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-roomdir-'));
     try {
-      const store1 = new StateStore({ appDataDir: tmpDir, compactDebounceMs: 60000 });
+      const store1 = new StateStore({
+        appDataDir: tmpDir,
+        compactDebounceMs: 60000,
+      });
       await store1.recordDeviceUpdate({
         id: 'dev_studio_mac',
         name: 'MacBook',
@@ -157,7 +175,10 @@ describe('Room Directory persistence in StateStore', () => {
       await store1.removeRoomDirectoryEntry('dev_stale_ipad');
 
       // Simulate restart before compaction (WAL replay)
-      const store2 = new StateStore({ appDataDir: tmpDir, compactDebounceMs: 60000 });
+      const store2 = new StateStore({
+        appDataDir: tmpDir,
+        compactDebounceMs: 60000,
+      });
       const dir = store2.getRoomDirectory();
       assert.equal(dir.length, 1);
       assert.deepEqual(dir[0], {
@@ -171,7 +192,10 @@ describe('Room Directory persistence in StateStore', () => {
 
       // Flush snapshot and reload again
       await store2.flush();
-      const store3 = new StateStore({ appDataDir: tmpDir, compactDebounceMs: 60000 });
+      const store3 = new StateStore({
+        appDataDir: tmpDir,
+        compactDebounceMs: 60000,
+      });
       const dirAfterSnapshot = store3.getRoomDirectory();
       assert.equal(dirAfterSnapshot.length, 1);
       assert.equal(dirAfterSnapshot[0].roomAlias, 'Studio Mac');
@@ -190,12 +214,21 @@ describe('Room Directory persistence in StateStore', () => {
           chatHistory: [],
           clipboardHistory: [],
           knownDevices: [
-            { id: 'legacy_1', name: 'Old MacBook', ip: '192.168.1.50', os: 'macOS', lastSeen: 12345 },
+            {
+              id: 'legacy_1',
+              name: 'Old MacBook',
+              ip: '192.168.1.50',
+              os: 'macOS',
+              lastSeen: 12345,
+            },
           ],
-        })
+        }),
       );
 
-      const store = new StateStore({ appDataDir: tmpDir, compactDebounceMs: 60000 });
+      const store = new StateStore({
+        appDataDir: tmpDir,
+        compactDebounceMs: 60000,
+      });
       const dir = store.getRoomDirectory();
       assert.equal(dir.length, 1);
       assert.deepEqual(dir[0], {
@@ -214,7 +247,10 @@ describe('Room Directory persistence in StateStore', () => {
   it('caps roomDirectory at 100 entries and evicts oldest unpinned entries before pinned ones', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cap-'));
     try {
-      const store = new StateStore({ appDataDir: tmpDir, compactDebounceMs: 60000 });
+      const store = new StateStore({
+        appDataDir: tmpDir,
+        compactDebounceMs: 60000,
+      });
       await store.recordDeviceUpdate({
         id: 'dev_pinned_oldest',
         name: 'Conference Mac',
@@ -240,13 +276,15 @@ describe('Room Directory persistence in StateStore', () => {
       const dir = store.getRoomDirectory();
       assert.equal(dir.length, MAX_ROOM_DIRECTORY_ENTRIES);
       assert.ok(
-        dir.some((d) => d.deviceId === 'dev_pinned_oldest' && d.isPinned === true),
-        'Pinned device must survive eviction when directory exceeds 100 entries'
+        dir.some(
+          (d) => d.deviceId === 'dev_pinned_oldest' && d.isPinned === true,
+        ),
+        'Pinned device must survive eviction when directory exceeds 100 entries',
       );
       assert.equal(
         dir.some((d) => d.deviceId === 'dev_guest_1'),
         false,
-        'Oldest unpinned device should be evicted first'
+        'Oldest unpinned device should be evicted first',
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -256,7 +294,10 @@ describe('Room Directory persistence in StateStore', () => {
   it('caches getRoomDirectory across repeated reads and invalidates on mutations and knownDevices reassignment', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cache-'));
     try {
-      const store = new StateStore({ appDataDir: tmpDir, compactDebounceMs: 60000 });
+      const store = new StateStore({
+        appDataDir: tmpDir,
+        compactDebounceMs: 60000,
+      });
       await store.recordDeviceUpdate({
         id: 'dev_cache_1',
         name: 'Cache Mac',
@@ -267,7 +308,11 @@ describe('Room Directory persistence in StateStore', () => {
 
       const first = store.getRoomDirectory();
       const second = store.getRoomDirectory();
-      assert.strictEqual(first, second, 'Repeated reads without mutations must return cached array');
+      assert.strictEqual(
+        first,
+        second,
+        'Repeated reads without mutations must return cached array',
+      );
       assert.equal(first.length, 1);
       assert.equal(first[0].lastKnownName, 'Cache Mac');
 
@@ -276,10 +321,18 @@ describe('Room Directory persistence in StateStore', () => {
         isPinned: true,
       });
       const afterUpdate = store.getRoomDirectory();
-      assert.notStrictEqual(afterUpdate, first, 'room_directory_update must invalidate cache');
+      assert.notStrictEqual(
+        afterUpdate,
+        first,
+        'room_directory_update must invalidate cache',
+      );
       assert.equal(afterUpdate[0].roomAlias, 'Desk Mac');
       assert.equal(afterUpdate[0].isPinned, true);
-      assert.strictEqual(store.getRoomDirectory(), afterUpdate, 'Cache should be warm after rebuild');
+      assert.strictEqual(
+        store.getRoomDirectory(),
+        afterUpdate,
+        'Cache should be warm after rebuild',
+      );
 
       await store.recordDeviceUpdate({
         id: 'dev_cache_1',
@@ -289,21 +342,40 @@ describe('Room Directory persistence in StateStore', () => {
         lastSeen: 2000,
       });
       const afterUpsert = store.getRoomDirectory();
-      assert.notStrictEqual(afterUpsert, afterUpdate, 'device_upsert must invalidate cache');
+      assert.notStrictEqual(
+        afterUpsert,
+        afterUpdate,
+        'device_upsert must invalidate cache',
+      );
       assert.equal(afterUpsert[0].lastKnownName, 'Cache Mac Pro');
       assert.equal(afterUpsert[0].lastSeenAt, 2000);
 
       await store.removeRoomDirectoryEntry('dev_cache_1');
       const afterRemove = store.getRoomDirectory();
-      assert.notStrictEqual(afterRemove, afterUpsert, 'room_directory_remove must invalidate cache');
+      assert.notStrictEqual(
+        afterRemove,
+        afterUpsert,
+        'room_directory_remove must invalidate cache',
+      );
       assert.equal(afterRemove.length, 0);
 
       // Direct knownDevices reassignment (as used in test suites) must invalidate cache and normalize raw entries
       store.getState().knownDevices = [
-        { id: 'dev_direct_1', name: 'Direct Linux', os: 'Linux', lastSeen: 5555, roomAlias: '  Raw\x00 Alias ', isPinned: true },
+        {
+          id: 'dev_direct_1',
+          name: 'Direct Linux',
+          os: 'Linux',
+          lastSeen: 5555,
+          roomAlias: '  Raw\x00 Alias ',
+          isPinned: true,
+        },
       ];
       const afterDirect = store.getRoomDirectory();
-      assert.notStrictEqual(afterDirect, afterRemove, 'Direct knownDevices reassignment must invalidate cache');
+      assert.notStrictEqual(
+        afterDirect,
+        afterRemove,
+        'Direct knownDevices reassignment must invalidate cache',
+      );
       assert.equal(afterDirect.length, 1);
       assert.deepEqual(afterDirect[0], {
         deviceId: 'dev_direct_1',
@@ -313,7 +385,11 @@ describe('Room Directory persistence in StateStore', () => {
         os: 'Linux',
         lastSeenAt: 5555,
       });
-      assert.strictEqual(store.getRoomDirectory(), afterDirect, 'Cache should hit again for reassigned array');
+      assert.strictEqual(
+        store.getRoomDirectory(),
+        afterDirect,
+        'Cache should hit again for reassigned array',
+      );
 
       store.getState().knownDevices = null;
       assert.deepEqual(store.getRoomDirectory(), []);
@@ -354,17 +430,30 @@ describe('Room Directory API and WebSocket synchronization', () => {
       isPinned: true,
     });
 
-    const hostConn = await connectWs(port, `?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}&id=dev_host_1&name=HostMac`);
-    const peerConn = await connectWs(port, '?simulatePeer=1&name=MacBook', { 'x-airbridge-simulated-peer': '1' });
+    const hostConn = await connectWs(
+      port,
+      `?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}&id=dev_host_1&name=HostMac`,
+    );
+    const peerConn = await connectWs(port, '?simulatePeer=1&name=MacBook', {
+      'x-airbridge-simulated-peer': '1',
+    });
 
     try {
       const peerDeviceId = peerConn.initMsg.clientId;
       assert.ok(peerDeviceId, 'Peer should receive a clientId on init');
 
       // Fresh client receives full roomDirectory including offline QA iPad on init
-      assert.ok(Array.isArray(peerConn.initMsg.roomDirectory), 'init payload must include roomDirectory');
-      const offlineEntryOnInit = peerConn.initMsg.roomDirectory.find((d) => d.deviceId === 'dev_offline_ipad');
-      assert.ok(offlineEntryOnInit, 'Offline pinned device must appear in init roomDirectory');
+      assert.ok(
+        Array.isArray(peerConn.initMsg.roomDirectory),
+        'init payload must include roomDirectory',
+      );
+      const offlineEntryOnInit = peerConn.initMsg.roomDirectory.find(
+        (d) => d.deviceId === 'dev_offline_ipad',
+      );
+      assert.ok(
+        offlineEntryOnInit,
+        'Offline pinned device must appear in init roomDirectory',
+      );
       assert.equal(offlineEntryOnInit.roomAlias, 'QA iPad');
       assert.equal(offlineEntryOnInit.isPinned, true);
       assert.equal(offlineEntryOnInit.isOnline, false);
@@ -375,12 +464,14 @@ describe('Room Directory API and WebSocket synchronization', () => {
         'PATCH',
         `/api/office/room-directory/${encodeURIComponent(peerDeviceId)}`,
         { roomAlias: 'Spoofed Name', isPinned: true },
-        { 'x-airbridge-simulated-peer': '1' }
+        { 'x-airbridge-simulated-peer': '1' },
       );
       assert.equal(nonHostPatch.status, 403);
       assert.equal(
-        stateStore.getRoomDirectory().some((d) => d.roomAlias === 'Spoofed Name'),
-        false
+        stateStore
+          .getRoomDirectory()
+          .some((d) => d.roomAlias === 'Spoofed Name'),
+        false,
       );
 
       // Missing host token PATCH returns 403
@@ -388,7 +479,7 @@ describe('Room Directory API and WebSocket synchronization', () => {
         port,
         'PATCH',
         `/api/office/room-directory/${encodeURIComponent(peerDeviceId)}`,
-        { roomAlias: 'No Token' }
+        { roomAlias: 'No Token' },
       );
       assert.equal(missingTokenPatch.status, 403);
 
@@ -398,12 +489,14 @@ describe('Room Directory API and WebSocket synchronization', () => {
         'DELETE',
         `/api/office/room-directory/${encodeURIComponent('dev_offline_ipad')}`,
         null,
-        { 'x-airbridge-simulated-peer': '1' }
+        { 'x-airbridge-simulated-peer': '1' },
       );
       assert.equal(nonHostDelete.status, 403);
       assert.equal(
-        stateStore.getRoomDirectory().some((d) => d.deviceId === 'dev_offline_ipad'),
-        true
+        stateStore
+          .getRoomDirectory()
+          .some((d) => d.deviceId === 'dev_offline_ipad'),
+        true,
       );
 
       // Host PATCH sets shared alias + pin and broadcasts to connected peer
@@ -412,7 +505,12 @@ describe('Room Directory API and WebSocket synchronization', () => {
         (msg) =>
           msg.type === 'devices_update' &&
           Array.isArray(msg.roomDirectory) &&
-          msg.roomDirectory.some((d) => d.deviceId === peerDeviceId && d.roomAlias === 'Studio Mac' && d.isPinned === true)
+          msg.roomDirectory.some(
+            (d) =>
+              d.deviceId === peerDeviceId &&
+              d.roomAlias === 'Studio Mac' &&
+              d.isPinned === true,
+          ),
       );
 
       const hostPatch = await httpRequest(
@@ -420,7 +518,7 @@ describe('Room Directory API and WebSocket synchronization', () => {
         'PATCH',
         `/api/office/room-directory/${encodeURIComponent(peerDeviceId)}`,
         { roomAlias: 'Studio\x07 Mac  ', isPinned: true },
-        { 'x-airbridge-host-token': BOOT_HOST_SECRET }
+        { 'x-airbridge-host-token': BOOT_HOST_SECRET },
       );
       assert.equal(hostPatch.status, 200);
       assert.equal(hostPatch.body.entry.roomAlias, 'Studio Mac');
@@ -428,7 +526,9 @@ describe('Room Directory API and WebSocket synchronization', () => {
       assert.equal(hostPatch.body.entry.isOnline, true);
 
       const broadcastMsg = await peerBroadcastPromise;
-      const updatedPeerInBroadcast = broadcastMsg.roomDirectory.find((d) => d.deviceId === peerDeviceId);
+      const updatedPeerInBroadcast = broadcastMsg.roomDirectory.find(
+        (d) => d.deviceId === peerDeviceId,
+      );
       assert.equal(updatedPeerInBroadcast.roomAlias, 'Studio Mac');
       assert.equal(updatedPeerInBroadcast.isPinned, true);
 
@@ -438,7 +538,7 @@ describe('Room Directory API and WebSocket synchronization', () => {
         (msg) =>
           msg.type === 'devices_update' &&
           Array.isArray(msg.roomDirectory) &&
-          !msg.roomDirectory.some((d) => d.deviceId === 'dev_offline_ipad')
+          !msg.roomDirectory.some((d) => d.deviceId === 'dev_offline_ipad'),
       );
 
       const hostDelete = await httpRequest(
@@ -446,13 +546,15 @@ describe('Room Directory API and WebSocket synchronization', () => {
         'DELETE',
         `/api/office/room-directory/${encodeURIComponent('dev_offline_ipad')}`,
         null,
-        { 'x-airbridge-host-token': BOOT_HOST_SECRET }
+        { 'x-airbridge-host-token': BOOT_HOST_SECRET },
       );
       assert.equal(hostDelete.status, 200);
       await removeBroadcastPromise;
       assert.equal(
-        stateStore.getRoomDirectory().some((d) => d.deviceId === 'dev_offline_ipad'),
-        false
+        stateStore
+          .getRoomDirectory()
+          .some((d) => d.deviceId === 'dev_offline_ipad'),
+        false,
       );
     } finally {
       await closeConnectionsAndWaitForServer([hostConn.ws, peerConn.ws]);
@@ -479,7 +581,8 @@ describe('Room Directory API and WebSocket synchronization', () => {
       lastSeen: Date.now() - 60_000,
     });
 
-    const originalGetRoomDirectory = stateStore.getRoomDirectory.bind(stateStore);
+    const originalGetRoomDirectory =
+      stateStore.getRoomDirectory.bind(stateStore);
     let readCount = 0;
     stateStore.getRoomDirectory = () => {
       readCount += 1;
@@ -490,22 +593,38 @@ describe('Room Directory API and WebSocket synchronization', () => {
     try {
       // 1. Authenticated WebSocket connect (sendClientInit + broadcastDevicesList) -> 1 read
       readCount = 0;
-      peerConn = await connectWs(port, '?simulatePeer=1&name=SinglePassPeer', { 'x-airbridge-simulated-peer': '1' });
+      peerConn = await connectWs(port, '?simulatePeer=1&name=SinglePassPeer', {
+        'x-airbridge-simulated-peer': '1',
+      });
       const peerDeviceId = peerConn.initMsg.clientId;
-      assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on WS connect, got ${readCount}`);
+      assert.equal(
+        readCount,
+        1,
+        `Expected 1 getRoomDirectory read on WS connect, got ${readCount}`,
+      );
 
       // 2. WebSocket identify -> 1 read
       readCount = 0;
       const identifyUpdate = waitForWsMessage(
         peerConn.ws,
-        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === peerDeviceId && d.name === 'Renamed Peer')
+        (msg) =>
+          msg.type === 'devices_update' &&
+          msg.devices.some(
+            (d) => d.id === peerDeviceId && d.name === 'Renamed Peer',
+          ),
       );
-      peerConn.ws.send(JSON.stringify({
-        type: 'identify',
-        payload: { name: 'Renamed Peer', os: 'Linux' },
-      }));
+      peerConn.ws.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: { name: 'Renamed Peer', os: 'Linux' },
+        }),
+      );
       await identifyUpdate;
-      assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on identify, got ${readCount}`);
+      assert.equal(
+        readCount,
+        1,
+        `Expected 1 getRoomDirectory read on identify, got ${readCount}`,
+      );
 
       // 3. Host PATCH /api/office/room-directory/:deviceId -> 1 read
       readCount = 0;
@@ -514,12 +633,16 @@ describe('Room Directory API and WebSocket synchronization', () => {
         'PATCH',
         `/api/office/room-directory/${encodeURIComponent(peerDeviceId)}`,
         { roomAlias: 'Single Pass Alias', isPinned: true },
-        { 'x-airbridge-host-token': BOOT_HOST_SECRET }
+        { 'x-airbridge-host-token': BOOT_HOST_SECRET },
       );
       assert.equal(patchRes.status, 200);
       assert.equal(patchRes.body.entry.roomAlias, 'Single Pass Alias');
       assert.equal(patchRes.body.entry.isOnline, true);
-      assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on PATCH, got ${readCount}`);
+      assert.equal(
+        readCount,
+        1,
+        `Expected 1 getRoomDirectory read on PATCH, got ${readCount}`,
+      );
 
       // 4. Host DELETE /api/office/room-directory/:deviceId -> 1 read
       readCount = 0;
@@ -528,11 +651,15 @@ describe('Room Directory API and WebSocket synchronization', () => {
         'DELETE',
         `/api/office/room-directory/${encodeURIComponent('dev_offline_single_pass')}`,
         null,
-        { 'x-airbridge-host-token': BOOT_HOST_SECRET }
+        { 'x-airbridge-host-token': BOOT_HOST_SECRET },
       );
       assert.equal(deleteRes.status, 200);
       assert.equal(deleteRes.body.removed, 'dev_offline_single_pass');
-      assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on DELETE, got ${readCount}`);
+      assert.equal(
+        readCount,
+        1,
+        `Expected 1 getRoomDirectory read on DELETE, got ${readCount}`,
+      );
     } finally {
       stateStore.getRoomDirectory = originalGetRoomDirectory;
       if (prevRoomSettings) {

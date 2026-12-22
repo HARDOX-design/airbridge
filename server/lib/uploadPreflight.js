@@ -27,7 +27,6 @@ const MAX_MANIFEST_FILES = 5000;
 const PREFLIGHT_FS_CONCURRENCY = 16;
 const VALID_CONFLICT_ACTIONS = new Set(['keep_both', 'replace', 'skip']);
 
-
 const PREFLIGHT_ERROR_CODES = Object.freeze({
   RENAME_NOT_STRING: 'PREFLIGHT_RENAME_NOT_STRING',
   RENAME_EMPTY: 'PREFLIGHT_RENAME_EMPTY',
@@ -67,7 +66,8 @@ const PREFLIGHT_ERROR_CODES = Object.freeze({
 
 function resolvePositiveTimeout(optionVal, envName, fallback) {
   if (Number.isFinite(optionVal) && optionVal > 0) return Math.floor(optionVal);
-  const envVal = process.env[envName] !== undefined ? Number(process.env[envName]) : NaN;
+  const envVal =
+    process.env[envName] !== undefined ? Number(process.env[envName]) : NaN;
   if (Number.isFinite(envVal) && envVal > 0) return Math.floor(envVal);
   return fallback;
 }
@@ -112,37 +112,62 @@ function normalizeManifestRelativePath(rawPath) {
 
 function mapSegmentErrorToCode(errorMessage) {
   if (!errorMessage) return PREFLIGHT_ERROR_CODES.RENAME_INVALID_SEGMENT;
-  if (errorMessage.includes('control characters')) return PREFLIGHT_ERROR_CODES.RENAME_CONTROL_CHARS;
-  if (errorMessage.includes('Hidden dot-prefixed')) return PREFLIGHT_ERROR_CODES.RENAME_HIDDEN_SEGMENT;
-  if (errorMessage.includes('dot or space')) return PREFLIGHT_ERROR_CODES.RENAME_TRAILING_DOT_OR_SPACE;
-  if (errorMessage.includes('reserved by the operating system')) return PREFLIGHT_ERROR_CODES.RENAME_RESERVED_NAME;
+  if (errorMessage.includes('control characters'))
+    return PREFLIGHT_ERROR_CODES.RENAME_CONTROL_CHARS;
+  if (errorMessage.includes('Hidden dot-prefixed'))
+    return PREFLIGHT_ERROR_CODES.RENAME_HIDDEN_SEGMENT;
+  if (errorMessage.includes('dot or space'))
+    return PREFLIGHT_ERROR_CODES.RENAME_TRAILING_DOT_OR_SPACE;
+  if (errorMessage.includes('reserved by the operating system'))
+    return PREFLIGHT_ERROR_CODES.RENAME_RESERVED_NAME;
   return PREFLIGHT_ERROR_CODES.RENAME_INVALID_SEGMENT;
 }
 
 function validatePreflightRename(originalRelPath, rawNewName) {
   if (typeof rawNewName !== 'string') {
-    return { ok: false, errorCode: PREFLIGHT_ERROR_CODES.RENAME_NOT_STRING, error: 'Renamed filename must be a string' };
+    return {
+      ok: false,
+      errorCode: PREFLIGHT_ERROR_CODES.RENAME_NOT_STRING,
+      error: 'Renamed filename must be a string',
+    };
   }
   const trimmed = rawNewName.trim();
   if (!trimmed) {
-    return { ok: false, errorCode: PREFLIGHT_ERROR_CODES.RENAME_EMPTY, error: 'Filename cannot be empty' };
+    return {
+      ok: false,
+      errorCode: PREFLIGHT_ERROR_CODES.RENAME_EMPTY,
+      error: 'Filename cannot be empty',
+    };
   }
   if (trimmed.length > 512 || trimmed.includes('\0')) {
-    return { ok: false, errorCode: PREFLIGHT_ERROR_CODES.RENAME_INVALID, error: 'Invalid filename' };
+    return {
+      ok: false,
+      errorCode: PREFLIGHT_ERROR_CODES.RENAME_INVALID,
+      error: 'Invalid filename',
+    };
   }
   if (trimmed.includes('\\')) {
-    return { ok: false, errorCode: PREFLIGHT_ERROR_CODES.RENAME_BACKSLASH, error: 'Filename cannot contain backslashes' };
+    return {
+      ok: false,
+      errorCode: PREFLIGHT_ERROR_CODES.RENAME_BACKSLASH,
+      error: 'Filename cannot contain backslashes',
+    };
   }
 
   let candidateRel;
   if (trimmed.includes('/')) {
     candidateRel = normalizeManifestRelativePath(trimmed);
     if (!candidateRel) {
-      return { ok: false, errorCode: PREFLIGHT_ERROR_CODES.RENAME_INVALID_PATH, error: 'Invalid relative path in rename' };
+      return {
+        ok: false,
+        errorCode: PREFLIGHT_ERROR_CODES.RENAME_INVALID_PATH,
+        error: 'Invalid relative path in rename',
+      };
     }
   } else {
     const parentDir = path.posix.dirname(originalRelPath);
-    candidateRel = parentDir && parentDir !== '.' ? `${parentDir}/${trimmed}` : trimmed;
+    candidateRel =
+      parentDir && parentDir !== '.' ? `${parentDir}/${trimmed}` : trimmed;
   }
 
   const segments = candidateRel.split('/');
@@ -162,21 +187,39 @@ function validatePreflightRename(originalRelPath, rawNewName) {
 
 async function validateSessionDestinationOverride(rawPath) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) {
-    return { ok: false, status: 400, errorCode: PREFLIGHT_ERROR_CODES.DESTINATION_REQUIRED, error: 'Destination folder path is required' };
+    return {
+      ok: false,
+      status: 400,
+      errorCode: PREFLIGHT_ERROR_CODES.DESTINATION_REQUIRED,
+      error: 'Destination folder path is required',
+    };
   }
   const expanded = expandHomeDir(rawPath);
   if (!expanded || expanded.includes('\0')) {
-    return { ok: false, status: 400, errorCode: PREFLIGHT_ERROR_CODES.DESTINATION_INVALID, error: 'Invalid destination folder path' };
+    return {
+      ok: false,
+      status: 400,
+      errorCode: PREFLIGHT_ERROR_CODES.DESTINATION_INVALID,
+      error: 'Invalid destination folder path',
+    };
   }
   const rawSegments = expanded.split(/[\\/]+/).filter(Boolean);
   for (const seg of rawSegments) {
     if (seg === '..' || (seg.startsWith('.') && seg !== '.')) {
-      return { ok: false, status: 400, errorCode: PREFLIGHT_ERROR_CODES.DESTINATION_HIDDEN, error: 'Hidden dot-prefixed folders cannot be used as the save folder' };
+      return {
+        ok: false,
+        status: 400,
+        errorCode: PREFLIGHT_ERROR_CODES.DESTINATION_HIDDEN,
+        error: 'Hidden dot-prefixed folders cannot be used as the save folder',
+      };
     }
   }
   const writableCheck = await validateWritableDirectory(rawPath);
   if (!writableCheck.ok && !writableCheck.errorCode) {
-    return { ...writableCheck, errorCode: PREFLIGHT_ERROR_CODES.DESTINATION_UNWRITABLE };
+    return {
+      ...writableCheck,
+      errorCode: PREFLIGHT_ERROR_CODES.DESTINATION_UNWRITABLE,
+    };
   }
   return writableCheck;
 }
@@ -192,16 +235,17 @@ function createUploadPreflightManager(options = {}) {
   const pendingTimeoutMs = resolvePositiveTimeout(
     options.pendingTimeoutMs,
     'AIRBRIDGE_PREFLIGHT_TIMEOUT_MS',
-    DEFAULT_PENDING_TIMEOUT_MS
+    DEFAULT_PENDING_TIMEOUT_MS,
   );
   const approvedTtlMs = resolvePositiveTimeout(
     options.approvedTtlMs,
     'AIRBRIDGE_PREFLIGHT_TOKEN_TTL_MS',
-    DEFAULT_APPROVED_TTL_MS
+    DEFAULT_APPROVED_TTL_MS,
   );
-  const maxSessions = Number.isInteger(options.maxSessions) && options.maxSessions > 0
-    ? options.maxSessions
-    : DEFAULT_MAX_SESSIONS;
+  const maxSessions =
+    Number.isInteger(options.maxSessions) && options.maxSessions > 0
+      ? options.maxSessions
+      : DEFAULT_MAX_SESSIONS;
 
   const sessionsById = new Map();
   const sessionsByToken = new Map();
@@ -214,7 +258,7 @@ function createUploadPreflightManager(options = {}) {
     for (const resolve of waiters) {
       try {
         resolve(session);
-      } catch (_) {}
+      } catch {}
     }
   }
 
@@ -238,8 +282,13 @@ function createUploadPreflightManager(options = {}) {
     for (const [id, session] of sessionsById.entries()) {
       refreshExpiry(session, now);
       const finishedAt = session.resolvedAt || session.expiresAt;
-      if (session.status !== 'pending' && session.status !== 'approved' && (now - finishedAt) > retentionGraceMs) {
-        if (session.transferToken) sessionsByToken.delete(session.transferToken);
+      if (
+        session.status !== 'pending' &&
+        session.status !== 'approved' &&
+        now - finishedAt > retentionGraceMs
+      ) {
+        if (session.transferToken)
+          sessionsByToken.delete(session.transferToken);
         sessionsById.delete(id);
       }
     }
@@ -299,7 +348,12 @@ function createUploadPreflightManager(options = {}) {
       const target = resolveUploadTarget(uploadsRoot, effectiveRel);
       const destPath = path.resolve(target.targetDir, target.fileName);
       if (!destPath.startsWith(uploadsRoot + path.sep)) {
-        return { ok: false, status: 403, errorCode: PREFLIGHT_ERROR_CODES.PATH_TRAVERSAL, error: 'Access denied: Path traversal detected' };
+        return {
+          ok: false,
+          status: 403,
+          errorCode: PREFLIGHT_ERROR_CODES.PATH_TRAVERSAL,
+          error: 'Access denied: Path traversal detected',
+        };
       }
 
       preparedFiles.push({
@@ -316,10 +370,11 @@ function createUploadPreflightManager(options = {}) {
     const canonicalResults = await mapWithConcurrency(
       preparedFiles,
       PREFLIGHT_FS_CONCURRENCY,
-      (entry) => canonicalizeVaultPathAsync(uploadsRoot, entry.destPath, {
-        realRoot,
-        verifiedDirs,
-      })
+      (entry) =>
+        canonicalizeVaultPathAsync(uploadsRoot, entry.destPath, {
+          realRoot,
+          verifiedDirs,
+        }),
     );
 
     const evaluatedFiles = [];
@@ -330,7 +385,12 @@ function createUploadPreflightManager(options = {}) {
       const entry = preparedFiles[i];
       const canonical = canonicalResults[i];
       if (!canonical || !canonical.ok) {
-        return { ok: false, status: 403, errorCode: PREFLIGHT_ERROR_CODES.SYMLINK_NOT_ALLOWED, error: 'Access denied: symbolic links are not allowed' };
+        return {
+          ok: false,
+          status: 403,
+          errorCode: PREFLIGHT_ERROR_CODES.SYMLINK_NOT_ALLOWED,
+          error: 'Access denied: symbolic links are not allowed',
+        };
       }
 
       let hasCollision = Boolean(canonical.exists);
@@ -359,15 +419,20 @@ function createUploadPreflightManager(options = {}) {
     };
   }
 
-  async function parseSessionOverrideAndRenames(session, { destinationOverride = null, renames = null } = {}) {
+  async function parseSessionOverrideAndRenames(
+    session,
+    { destinationOverride = null, renames = null } = {},
+  ) {
     let targetDir = session.defaultDestinationDir;
     if (typeof destinationOverride === 'string' && destinationOverride.trim()) {
-      const check = await validateSessionDestinationOverride(destinationOverride);
+      const check =
+        await validateSessionDestinationOverride(destinationOverride);
       if (!check.ok) {
         return {
           ok: false,
           status: check.status || 400,
-          errorCode: check.errorCode || PREFLIGHT_ERROR_CODES.DESTINATION_INVALID,
+          errorCode:
+            check.errorCode || PREFLIGHT_ERROR_CODES.DESTINATION_INVALID,
           error: check.error,
         };
       }
@@ -386,7 +451,8 @@ function createUploadPreflightManager(options = {}) {
           return {
             ok: false,
             status: 400,
-            errorCode: validated.errorCode || PREFLIGHT_ERROR_CODES.RENAME_INVALID,
+            errorCode:
+              validated.errorCode || PREFLIGHT_ERROR_CODES.RENAME_INVALID,
             error: `Invalid rename for ${cleanOrig}: ${validated.error}`,
           };
         }
@@ -417,13 +483,28 @@ function createUploadPreflightManager(options = {}) {
     pruneSessions();
 
     if (!Array.isArray(files) || files.length === 0) {
-      return { ok: false, status: 400, errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_EMPTY, error: 'Manifest must include at least one file' };
+      return {
+        ok: false,
+        status: 400,
+        errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_EMPTY,
+        error: 'Manifest must include at least one file',
+      };
     }
     if (files.length > MAX_MANIFEST_FILES) {
-      return { ok: false, status: 400, errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_TOO_MANY_FILES, error: `Too many files in manifest (max ${MAX_MANIFEST_FILES})` };
+      return {
+        ok: false,
+        status: 400,
+        errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_TOO_MANY_FILES,
+        error: `Too many files in manifest (max ${MAX_MANIFEST_FILES})`,
+      };
     }
     if (!destinationDir || typeof destinationDir !== 'string') {
-      return { ok: false, status: 500, errorCode: PREFLIGHT_ERROR_CODES.SAVE_DIR_UNAVAILABLE, error: 'Active save directory is unavailable' };
+      return {
+        ok: false,
+        status: 500,
+        errorCode: PREFLIGHT_ERROR_CODES.SAVE_DIR_UNAVAILABLE,
+        error: 'Active save directory is unavailable',
+      };
     }
 
     const parsedEntries = [];
@@ -431,18 +512,32 @@ function createUploadPreflightManager(options = {}) {
 
     for (const rawItem of files) {
       if (!rawItem || typeof rawItem !== 'object') {
-        return { ok: false, status: 400, errorCode: PREFLIGHT_ERROR_CODES.INVALID_MANIFEST_ENTRY, error: 'Invalid manifest file entry' };
+        return {
+          ok: false,
+          status: 400,
+          errorCode: PREFLIGHT_ERROR_CODES.INVALID_MANIFEST_ENTRY,
+          error: 'Invalid manifest file entry',
+        };
       }
-      const rawRel = typeof rawItem.relativePath === 'string' && rawItem.relativePath.trim()
-        ? rawItem.relativePath
-        : (typeof rawItem.name === 'string' ? rawItem.name : '');
+      const rawRel =
+        typeof rawItem.relativePath === 'string' && rawItem.relativePath.trim()
+          ? rawItem.relativePath
+          : typeof rawItem.name === 'string'
+            ? rawItem.name
+            : '';
       const cleanRel = normalizeManifestRelativePath(rawRel);
       if (!cleanRel) {
-        return { ok: false, status: 400, errorCode: PREFLIGHT_ERROR_CODES.INVALID_OR_HIDDEN_PATH, error: `Invalid or hidden file path: ${String(rawRel).slice(0, 80)}` };
+        return {
+          ok: false,
+          status: 400,
+          errorCode: PREFLIGHT_ERROR_CODES.INVALID_OR_HIDDEN_PATH,
+          error: `Invalid or hidden file path: ${String(rawRel).slice(0, 80)}`,
+        };
       }
 
       const rawSize = Number(rawItem.size);
-      const size = Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
+      const size =
+        Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
       totalBytes += size;
 
       parsedEntries.push({
@@ -453,7 +548,10 @@ function createUploadPreflightManager(options = {}) {
       });
     }
 
-    const evaluated = await evaluateManifestCollisions(destinationDir, parsedEntries);
+    const evaluated = await evaluateManifestCollisions(
+      destinationDir,
+      parsedEntries,
+    );
     if (!evaluated.ok) {
       return evaluated;
     }
@@ -464,7 +562,11 @@ function createUploadPreflightManager(options = {}) {
     const sessionId = crypto.randomUUID();
     const defaultDestinationDisplay = sanitizeDisplayPath(uploadsRoot);
     const needsReview = Boolean(requireReceiveReview) || collisionCount > 0;
-    const effectivePendingTimeoutMs = resolvePositiveTimeout(timeoutMs, 'AIRBRIDGE_PREFLIGHT_TIMEOUT_MS', pendingTimeoutMs);
+    const effectivePendingTimeoutMs = resolvePositiveTimeout(
+      timeoutMs,
+      'AIRBRIDGE_PREFLIGHT_TIMEOUT_MS',
+      pendingTimeoutMs,
+    );
 
     if (!needsReview) {
       const transferToken = crypto.randomBytes(24).toString('hex');
@@ -472,7 +574,10 @@ function createUploadPreflightManager(options = {}) {
         sessionId,
         status: 'approved',
         transferToken,
-        sender: String(sender || 'Unknown Device').trim().slice(0, 64) || 'Unknown Device',
+        sender:
+          String(sender || 'Unknown Device')
+            .trim()
+            .slice(0, 64) || 'Unknown Device',
         deviceId: deviceId ? String(deviceId) : null,
         clientIp: String(clientIp || ''),
         isHost: Boolean(isHost),
@@ -508,7 +613,10 @@ function createUploadPreflightManager(options = {}) {
       sessionId,
       status: 'pending',
       transferToken: null,
-      sender: String(sender || 'Unknown Device').trim().slice(0, 64) || 'Unknown Device',
+      sender:
+        String(sender || 'Unknown Device')
+          .trim()
+          .slice(0, 64) || 'Unknown Device',
       deviceId: deviceId ? String(deviceId) : null,
       clientIp: String(clientIp || ''),
       isHost: Boolean(isHost),
@@ -552,14 +660,29 @@ function createUploadPreflightManager(options = {}) {
   }) {
     const session = sessionsById.get(sessionId);
     if (!session) {
-      return { ok: false, status: 404, errorCode: PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND, error: 'Preflight session not found' };
+      return {
+        ok: false,
+        status: 404,
+        errorCode: PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND,
+        error: 'Preflight session not found',
+      };
     }
     refreshExpiry(session);
     if (session.status === 'expired') {
-      return { ok: false, status: 410, errorCode: PREFLIGHT_ERROR_CODES.SESSION_EXPIRED, error: 'Preflight session has expired' };
+      return {
+        ok: false,
+        status: 410,
+        errorCode: PREFLIGHT_ERROR_CODES.SESSION_EXPIRED,
+        error: 'Preflight session has expired',
+      };
     }
     if (session.status !== 'pending') {
-      return { ok: false, status: 409, errorCode: PREFLIGHT_ERROR_CODES.SESSION_ALREADY_RESOLVED, error: `Preflight session is already ${session.status}` };
+      return {
+        ok: false,
+        status: 409,
+        errorCode: PREFLIGHT_ERROR_CODES.SESSION_ALREADY_RESOLVED,
+        error: `Preflight session is already ${session.status}`,
+      };
     }
 
     const parsed = await parseSessionOverrideAndRenames(session, {
@@ -572,12 +695,16 @@ function createUploadPreflightManager(options = {}) {
 
     const entries = session.files.map((file) => ({
       relativePath: file.relativePath,
-      effectiveRelativePath: parsed.parsedRenames.get(file.relativePath) || file.relativePath,
+      effectiveRelativePath:
+        parsed.parsedRenames.get(file.relativePath) || file.relativePath,
       name: file.name,
       size: file.size,
     }));
 
-    const evaluated = await evaluateManifestCollisions(parsed.destinationDir, entries);
+    const evaluated = await evaluateManifestCollisions(
+      parsed.destinationDir,
+      entries,
+    );
     if (!evaluated.ok) {
       return evaluated;
     }
@@ -601,14 +728,29 @@ function createUploadPreflightManager(options = {}) {
   }) {
     const session = sessionsById.get(sessionId);
     if (!session) {
-      return { ok: false, status: 404, errorCode: PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND, error: 'Preflight session not found' };
+      return {
+        ok: false,
+        status: 404,
+        errorCode: PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND,
+        error: 'Preflight session not found',
+      };
     }
     refreshExpiry(session);
     if (session.status === 'expired') {
-      return { ok: false, status: 410, errorCode: PREFLIGHT_ERROR_CODES.SESSION_EXPIRED, error: 'Preflight session has expired' };
+      return {
+        ok: false,
+        status: 410,
+        errorCode: PREFLIGHT_ERROR_CODES.SESSION_EXPIRED,
+        error: 'Preflight session has expired',
+      };
     }
     if (session.status !== 'pending') {
-      return { ok: false, status: 409, errorCode: PREFLIGHT_ERROR_CODES.SESSION_ALREADY_RESOLVED, error: `Preflight session is already ${session.status}` };
+      return {
+        ok: false,
+        status: 409,
+        errorCode: PREFLIGHT_ERROR_CODES.SESSION_ALREADY_RESOLVED,
+        error: `Preflight session is already ${session.status}`,
+      };
     }
 
     const now = Date.now();
@@ -636,7 +778,11 @@ function createUploadPreflightManager(options = {}) {
     const validRelPaths = new Set(session.files.map((f) => f.relativePath));
 
     const parsedConflictActions = new Map();
-    if (conflictActions && typeof conflictActions === 'object' && !Array.isArray(conflictActions)) {
+    if (
+      conflictActions &&
+      typeof conflictActions === 'object' &&
+      !Array.isArray(conflictActions)
+    ) {
       for (const [origRel, action] of Object.entries(conflictActions)) {
         const cleanOrig = normalizeManifestRelativePath(origRel);
         if (!cleanOrig || !validRelPaths.has(cleanOrig)) continue;
@@ -681,10 +827,20 @@ function createUploadPreflightManager(options = {}) {
   async function getSessionStatus(sessionId, requester, waitMs = 0) {
     const session = sessionsById.get(sessionId);
     if (!session) {
-      return { ok: false, status: 404, errorCode: PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND, error: 'Preflight session not found' };
+      return {
+        ok: false,
+        status: 404,
+        errorCode: PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND,
+        error: 'Preflight session not found',
+      };
     }
     if (!isSessionRequester(session, requester)) {
-      return { ok: false, status: 403, errorCode: PREFLIGHT_ERROR_CODES.SESSION_FORBIDDEN, error: 'Forbidden: preflight session belongs to another client' };
+      return {
+        ok: false,
+        status: 403,
+        errorCode: PREFLIGHT_ERROR_CODES.SESSION_FORBIDDEN,
+        error: 'Forbidden: preflight session belongs to another client',
+      };
     }
     refreshExpiry(session);
 
@@ -780,19 +936,37 @@ function createUploadPreflightManager(options = {}) {
     }
     refreshExpiry(session);
     if (session.status !== 'approved') {
-      return { ok: false, status: 410, errorCode: PREFLIGHT_ERROR_CODES.TOKEN_EXPIRED, error: 'Preflight transfer token has expired' };
+      return {
+        ok: false,
+        status: 410,
+        errorCode: PREFLIGHT_ERROR_CODES.TOKEN_EXPIRED,
+        error: 'Preflight transfer token has expired',
+      };
     }
     if (requester && !isSessionRequester(session, requester)) {
-      return { ok: false, status: 403, errorCode: PREFLIGHT_ERROR_CODES.TOKEN_FORBIDDEN, error: 'Forbidden: preflight token belongs to another client' };
+      return {
+        ok: false,
+        status: 403,
+        errorCode: PREFLIGHT_ERROR_CODES.TOKEN_FORBIDDEN,
+        error: 'Forbidden: preflight token belongs to another client',
+      };
     }
     return { ok: true, session };
   }
 
-  function resolveApprovedUploadFile(session, rawRelPath, fallbackPolicy = 'auto_suffix') {
+  function resolveApprovedUploadFile(
+    session,
+    rawRelPath,
+    fallbackPolicy = 'auto_suffix',
+  ) {
     const cleanOrig = normalizeManifestRelativePath(rawRelPath);
-    const renamedRel = (cleanOrig && session.renames.get(cleanOrig)) || cleanOrig || rawRelPath;
-    const conflictAction = cleanOrig ? session.conflictActions.get(cleanOrig) : null;
-    const mappedPolicy = conflictActionToCollisionPolicy(conflictAction) || fallbackPolicy;
+    const renamedRel =
+      (cleanOrig && session.renames.get(cleanOrig)) || cleanOrig || rawRelPath;
+    const conflictAction = cleanOrig
+      ? session.conflictActions.get(cleanOrig)
+      : null;
+    const mappedPolicy =
+      conflictActionToCollisionPolicy(conflictAction) || fallbackPolicy;
     return {
       uploadsRoot: session.destinationDir,
       originalRelPath: cleanOrig || rawRelPath,
@@ -846,7 +1020,9 @@ function extractPreflightToken(req) {
 }
 
 function getPreflightRequester(req) {
-  const isSimulatedPeer = Boolean(req && req.headers && req.headers['x-airbridge-simulated-peer']);
+  const isSimulatedPeer = Boolean(
+    req && req.headers && req.headers['x-airbridge-simulated-peer'],
+  );
   return {
     clientIp: getNormalizedRemoteAddress(req),
     deviceId: getClientDeviceId(req),
@@ -860,15 +1036,18 @@ function verifyUploadPreflightRequest({
   stateStore,
   rawRelPath,
 }) {
-  const roomSettings = stateStore && typeof stateStore.getState === 'function'
-    ? stateStore.getState()?.roomSettings
-    : null;
-  const fallbackPolicy = normalizeCollisionPolicy(roomSettings?.collisionPolicy);
+  const roomSettings =
+    stateStore && typeof stateStore.getState === 'function'
+      ? stateStore.getState()?.roomSettings
+      : null;
+  const fallbackPolicy = normalizeCollisionPolicy(
+    roomSettings?.collisionPolicy,
+  );
   const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
   const verified = uploadPreflightManager.verifyTransferToken(
     extractPreflightToken(req),
     getPreflightRequester(req),
-    { required: requireReceiveReview }
+    { required: requireReceiveReview },
   );
   if (!verified.ok) {
     return {
@@ -882,7 +1061,7 @@ function verifyUploadPreflightRequest({
     ? uploadPreflightManager.resolveApprovedUploadFile(
         verified.session,
         rawRelPath,
-        fallbackPolicy
+        fallbackPolicy,
       )
     : null;
   return {

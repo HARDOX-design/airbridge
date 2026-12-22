@@ -22,7 +22,11 @@ function formatRoomAddress(info) {
   if (typeof info.url === 'string' && info.url.trim()) {
     return info.url.trim().replace(/^https?:\/\//i, '');
   }
-  if (typeof info.primaryIp === 'string' && info.primaryIp.trim() && info.port) {
+  if (
+    typeof info.primaryIp === 'string' &&
+    info.primaryIp.trim() &&
+    info.port
+  ) {
     return `${info.primaryIp.trim()}:${info.port}`;
   }
   return '';
@@ -30,12 +34,16 @@ function formatRoomAddress(info) {
 
 function formatPeerStatus(info) {
   if (!info || typeof info !== 'object') {
-    return { text: 'Available to devices on your local network', isMono: false };
+    return {
+      text: 'Available to devices on your local network',
+      isMono: false,
+    };
   }
   const count = Number.isFinite(Number(info.connectedCount))
     ? Math.max(0, Math.floor(Number(info.connectedCount)))
     : 0;
-  const deviceLabel = count === 1 ? '1 device connected' : `${count} devices connected`;
+  const deviceLabel =
+    count === 1 ? '1 device connected' : `${count} devices connected`;
   const address = formatRoomAddress(info);
   return {
     text: address ? `${deviceLabel} · ${address}` : deviceLabel,
@@ -54,8 +62,14 @@ function isShareableTabUrl(url) {
 }
 
 function formatSentConfirmation(connectedCount) {
-  if (typeof connectedCount === 'number' && Number.isFinite(connectedCount) && connectedCount > 0) {
-    return connectedCount === 1 ? 'Sent to 1 device' : `Sent to ${connectedCount} devices`;
+  if (
+    typeof connectedCount === 'number' &&
+    Number.isFinite(connectedCount) &&
+    connectedCount > 0
+  ) {
+    return connectedCount === 1
+      ? 'Sent to 1 device'
+      : `Sent to ${connectedCount} devices`;
   }
   return 'Sent to AirBridge clipboard';
 }
@@ -117,7 +131,9 @@ async function postClipboardWithAutoStart(text, options = {}) {
       options.onStartingServer();
     }
     if (typeof options.ensureServer !== 'function') {
-      throw new Error('AirBridge server is offline. Turn on Local network sharing and try again.');
+      throw new Error(
+        'AirBridge server is offline. Turn on Local network sharing and try again.',
+      );
     }
     await options.ensureServer();
     const data = await postClipboardPayload(text, options);
@@ -199,18 +215,26 @@ function initPopup() {
   async function sendNativeMessage(action) {
     let response;
     try {
-      response = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { action });
+      response = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
+        action,
+      });
     } catch {
-      throw new Error(`Host setup required. Run node native-host/install.cjs ${chrome.runtime.id} from the AirBridge folder.`);
+      throw new Error(
+        `Host setup required. Run node native-host/install.cjs ${chrome.runtime.id} from the AirBridge folder.`,
+      );
     }
     if (!response || response.ok !== true) {
-      throw new Error(response?.error || 'AirBridge could not complete that action.');
+      throw new Error(
+        response?.error || 'AirBridge could not complete that action.',
+      );
     }
     return response;
   }
 
   function setExtensionEnabled(value) {
-    try { localStorage.setItem(DISABLED_KEY, value ? 'true' : 'false'); } catch {}
+    try {
+      localStorage.setItem(DISABLED_KEY, value ? 'true' : 'false');
+    } catch {}
   }
 
   async function refreshLiveInfo() {
@@ -232,7 +256,10 @@ function initPopup() {
   async function loadActiveTab() {
     if (!currentTabUrlEl) return;
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
       const url = tab && typeof tab.url === 'string' ? tab.url.trim() : '';
       if (isShareableTabUrl(url)) {
         activeTabUrl = url;
@@ -316,9 +343,15 @@ function initPopup() {
       if (clearInput && quickSendInput) {
         quickSendInput.value = '';
       }
-      setQuickSendFeedback('success', formatSentConfirmation(lastConnectedCount));
+      setQuickSendFeedback(
+        'success',
+        formatSentConfirmation(lastConnectedCount),
+      );
     } catch (error) {
-      setQuickSendFeedback('error', error instanceof Error ? error.message : 'Could not send to AirBridge.');
+      setQuickSendFeedback(
+        'error',
+        error instanceof Error ? error.message : 'Could not send to AirBridge.',
+      );
     } finally {
       sending = false;
       updateQuickSendControls();

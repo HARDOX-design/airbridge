@@ -61,7 +61,9 @@ async function pushClipboardText(options) {
   }
 
   if (!response.ok) {
-    const reason = (payload && payload.error) || `Clipboard sync failed with HTTP ${response.status}`;
+    const reason =
+      (payload && payload.error) ||
+      `Clipboard sync failed with HTTP ${response.status}`;
     const err = new Error(reason);
     err.statusCode = response.status;
     throw err;
@@ -71,11 +73,7 @@ async function pushClipboardText(options) {
 }
 
 async function fetchClipboardHistory(options) {
-  const {
-    baseUrl,
-    pin = null,
-    fetchImpl = fetch,
-  } = options;
+  const { baseUrl, pin = null, fetchImpl = fetch } = options;
 
   const headers = {
     Accept: 'application/json',
@@ -97,16 +95,23 @@ async function fetchClipboardHistory(options) {
   }
 
   if (!response.ok) {
-    const reason = (payload && payload.error) || `Clipboard fetch failed with HTTP ${response.status}`;
+    const reason =
+      (payload && payload.error) ||
+      `Clipboard fetch failed with HTTP ${response.status}`;
     const err = new Error(reason);
     err.statusCode = response.status;
     throw err;
   }
 
   const items = Array.isArray(payload && payload.items) ? payload.items : [];
-  const latest = items.find(
-    (item) => item && item.kind !== 'image' && typeof item.text === 'string' && item.text.length > 0
-  ) || null;
+  const latest =
+    items.find(
+      (item) =>
+        item &&
+        item.kind !== 'image' &&
+        typeof item.text === 'string' &&
+        item.text.length > 0,
+    ) || null;
 
   return {
     items,

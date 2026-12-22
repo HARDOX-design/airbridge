@@ -2,8 +2,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile: defaultExecFile, spawn: defaultSpawn } = require('child_process');
-const { MAX_CLIPBOARD_IMAGE_BYTES, detectImageFormat } = require('./clipboardImages');
+const {
+  execFile: defaultExecFile,
+  spawn: defaultSpawn,
+} = require('child_process');
+const {
+  MAX_CLIPBOARD_IMAGE_BYTES,
+  detectImageFormat,
+} = require('./clipboardImages');
 
 const DEFAULT_MAX_BUFFER = 512 * 1024;
 
@@ -42,7 +48,7 @@ function readOsClipboard({
         },
         (err, stdout) => {
           resolve(err ? '' : String(stdout || ''));
-        }
+        },
       );
     } else if (platform === 'win32') {
       execFile(
@@ -60,7 +66,7 @@ function readOsClipboard({
         },
         (err, stdout) => {
           resolve(err ? '' : String(stdout || ''));
-        }
+        },
       );
     } else {
       resolve('');
@@ -70,11 +76,7 @@ function readOsClipboard({
 
 function writeOsClipboard(
   text,
-  {
-    platform = process.platform,
-    env = process.env,
-    spawn = defaultSpawn,
-  } = {}
+  { platform = process.platform, env = process.env, spawn = defaultSpawn } = {},
 ) {
   if (!text) return;
   try {
@@ -91,13 +93,13 @@ function writeOsClipboard(
           '-Command',
           '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())',
         ],
-        { env }
+        { env },
       );
       p.on?.('error', () => {});
       p.stdin?.on?.('error', () => {});
       p.stdin?.end(text, 'utf8');
     }
-  } catch (_) {}
+  } catch {}
 }
 
 const MAC_CLIPBOARD_IMAGE_CLASSES = {
@@ -162,7 +164,12 @@ async function getOsClipboardImageSignature({
         execFile,
         'osascript',
         ['-e', 'clipboard info'],
-        { timeout: 1000, maxBuffer: 64 * 1024, encoding: 'utf8', env: buildMacUtf8Env(env) }
+        {
+          timeout: 1000,
+          maxBuffer: 64 * 1024,
+          encoding: 'utf8',
+          env: buildMacUtf8Env(env),
+        },
       );
       const parsed = parseMacClipboardImageClass(String(stdout || ''));
       return parsed ? parsed.signature : '';
@@ -177,11 +184,11 @@ async function getOsClipboardImageSignature({
           '-Command',
           'Add-Type -AssemblyName System.Windows.Forms; if ([System.Windows.Forms.Clipboard]::ContainsImage()) { $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($img) { Write-Output ("WIN:" + $img.Width + "x" + $img.Height + ":" + $img.RawFormat.Guid.ToString()); $img.Dispose() } }',
         ],
-        { timeout: 1500, maxBuffer: 16 * 1024, encoding: 'utf8', env }
+        { timeout: 1500, maxBuffer: 16 * 1024, encoding: 'utf8', env },
       );
       return String(stdout || '').trim();
     }
-  } catch (_) {}
+  } catch {}
   return '';
 }
 
@@ -202,7 +209,9 @@ async function readBoundedTempFile(filePath, maxBytes) {
 }
 
 async function createPrivateTempDir() {
-  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'airbridge-clip-'));
+  const dir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), 'airbridge-clip-'),
+  );
   await fs.promises.chmod(dir, 0o700).catch(() => {});
   return dir;
 }
@@ -224,14 +233,20 @@ async function readOsClipboardImage({
     const tmpPng = path.join(tmpDir, 'read.png');
     if (platform === 'darwin') {
       const macEnv = buildMacUtf8Env(env);
-      let parsed = normalizeMacImageDescriptor(imageDescriptor)
-        || parseMacClipboardImageSignature(signature);
+      let parsed =
+        normalizeMacImageDescriptor(imageDescriptor) ||
+        parseMacClipboardImageSignature(signature);
       if (!parsed) {
         const { stdout } = await execFileAsync(
           execFile,
           'osascript',
           ['-e', 'clipboard info'],
-          { timeout: 1000, maxBuffer: 64 * 1024, encoding: 'utf8', env: macEnv }
+          {
+            timeout: 1000,
+            maxBuffer: 64 * 1024,
+            encoding: 'utf8',
+            env: macEnv,
+          },
         );
         parsed = parseMacClipboardImageClass(String(stdout || ''));
       }
@@ -267,7 +282,7 @@ async function readOsClipboardImage({
           execFile,
           '/usr/bin/sips',
           ['-s', 'format', 'png', tmpRaw, '--out', tmpPng],
-          { timeout: 4000, maxBuffer: 64 * 1024, env: macEnv }
+          { timeout: 4000, maxBuffer: 64 * 1024, env: macEnv },
         );
         targetFile = tmpPng;
       }
@@ -301,7 +316,7 @@ async function readOsClipboardImage({
           timeout: 4000,
           maxBuffer: 64 * 1024,
           env: { ...env, AB_CLIP_OUT: tmpPng },
-        }
+        },
       );
 
       const buffer = await readBoundedTempFile(tmpPng, maxBytes);
@@ -319,11 +334,13 @@ async function readOsClipboardImage({
         signature: `SHA:${sha256}`,
       };
     }
-  } catch (_) {
+  } catch {
     return null;
   } finally {
     if (tmpDir) {
-      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      await fs.promises
+        .rm(tmpDir, { recursive: true, force: true })
+        .catch(() => {});
     }
   }
 
@@ -337,14 +354,18 @@ async function writeOsClipboardImage(
     platform = process.platform,
     env = process.env,
     execFile = defaultExecFile,
-  } = {}
+  } = {},
 ) {
-  if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath)) return false;
+  if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath))
+    return false;
   if (platform !== 'darwin' && platform !== 'win32') return false;
   let tmpDir = null;
 
   try {
-    tmpDir = platform === 'darwin' && mimeType !== 'image/png' ? await createPrivateTempDir() : null;
+    tmpDir =
+      platform === 'darwin' && mimeType !== 'image/png'
+        ? await createPrivateTempDir()
+        : null;
     const tmpPng = tmpDir ? path.join(tmpDir, 'write.png') : '';
     if (platform === 'darwin') {
       const macEnv = buildMacUtf8Env(env);
@@ -354,7 +375,7 @@ async function writeOsClipboardImage(
           execFile,
           '/usr/bin/sips',
           ['-s', 'format', 'png', filePath, '--out', tmpPng],
-          { timeout: 4000, maxBuffer: 64 * 1024, env: macEnv }
+          { timeout: 4000, maxBuffer: 64 * 1024, env: macEnv },
         );
         sourcePath = tmpPng;
       }
@@ -366,11 +387,16 @@ async function writeOsClipboardImage(
         'end run',
       ].join('\n');
 
-      await execFileAsync(execFile, 'osascript', ['-e', script, '--', sourcePath], {
-        timeout: 4000,
-        maxBuffer: 64 * 1024,
-        env: macEnv,
-      });
+      await execFileAsync(
+        execFile,
+        'osascript',
+        ['-e', script, '--', sourcePath],
+        {
+          timeout: 4000,
+          maxBuffer: 64 * 1024,
+          env: macEnv,
+        },
+      );
       return true;
     }
 
@@ -388,15 +414,17 @@ async function writeOsClipboardImage(
           timeout: 4000,
           maxBuffer: 64 * 1024,
           env: { ...env, AB_CLIP_IN: filePath },
-        }
+        },
       );
       return true;
     }
-  } catch (_) {
+  } catch {
     return false;
   } finally {
     if (tmpDir) {
-      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      await fs.promises
+        .rm(tmpDir, { recursive: true, force: true })
+        .catch(() => {});
     }
   }
 
@@ -404,7 +432,9 @@ async function writeOsClipboardImage(
 }
 
 function buildMacClipboardWatcherScript(intervalMs) {
-  const intervalSeconds = (Math.max(50, Math.round(Number(intervalMs) || 900)) / 1000).toFixed(3);
+  const intervalSeconds = (
+    Math.max(50, Math.round(Number(intervalMs) || 900)) / 1000
+  ).toFixed(3);
   return [
     "ObjC.import('AppKit');",
     "ObjC.import('Foundation');",
@@ -426,7 +456,7 @@ function buildMacClipboardWatcherScript(intervalMs) {
 function buildWinClipboardWatcherScript(intervalMs) {
   const safeIntervalMs = Math.max(50, Math.round(Number(intervalMs) || 900));
   return [
-    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class AirBridgeClipSeq { [DllImport(\"user32.dll\")] public static extern uint GetClipboardSequenceNumber(); }'",
+    'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class AirBridgeClipSeq { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }\'',
     '$last = [AirBridgeClipSeq]::GetClipboardSequenceNumber()',
     'while ($true) {',
     `  Start-Sleep -Milliseconds ${safeIntervalMs}`,
@@ -465,9 +495,20 @@ function createOsClipboardWatcher({
     if (activeChild) return true;
 
     const cmd = platform === 'darwin' ? 'osascript' : 'powershell';
-    const args = platform === 'darwin'
-      ? ['-l', 'JavaScript', '-e', buildMacClipboardWatcherScript(pollIntervalMs)]
-      : ['-STA', '-NoProfile', '-Command', buildWinClipboardWatcherScript(pollIntervalMs)];
+    const args =
+      platform === 'darwin'
+        ? [
+            '-l',
+            'JavaScript',
+            '-e',
+            buildMacClipboardWatcherScript(pollIntervalMs),
+          ]
+        : [
+            '-STA',
+            '-NoProfile',
+            '-Command',
+            buildWinClipboardWatcherScript(pollIntervalMs),
+          ];
     const spawnEnv = platform === 'darwin' ? buildMacUtf8Env(env) : env;
 
     let proc;
@@ -498,13 +539,13 @@ function createOsClipboardWatcher({
     const killProc = () => {
       try {
         proc.kill?.('SIGTERM');
-      } catch (_) {}
+      } catch {}
     };
 
     const detachParentExit = () => {
       try {
         process.off('exit', killProc);
-      } catch (_) {}
+      } catch {}
     };
 
     process.once('exit', killProc);
@@ -523,8 +564,12 @@ function createOsClipboardWatcher({
       if (procStopped) return;
       procStopped = true;
       finalize();
-      try { proc.stdout?.removeAllListeners?.('data'); } catch (_) {}
-      try { proc.stderr?.removeAllListeners?.('data'); } catch (_) {}
+      try {
+        proc.stdout?.removeAllListeners?.('data');
+      } catch {}
+      try {
+        proc.stderr?.removeAllListeners?.('data');
+      } catch {}
       killProc();
     };
 

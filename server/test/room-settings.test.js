@@ -5,12 +5,18 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-room-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-room-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
@@ -22,7 +28,7 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
     const baseUrl = `http://127.0.0.1:${port}`;
 
     const state = stateStore.getState();
-    const prevSettings = { ...(state.roomSettings || {}) };
+    const prevSettings = { ...state.roomSettings };
     const prevSec = state.officeSecurity.enabled;
 
     let ws1 = null;
@@ -33,14 +39,17 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
       state.officeSecurity.enabled = false;
 
       // 1. Non-host peer cannot change room settings
-      const peerSettingsRes = await fetch(`${baseUrl}/api/office/room-settings`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-simulated-peer': 'true',
+      const peerSettingsRes = await fetch(
+        `${baseUrl}/api/office/room-settings`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({ roomName: 'Hacked Room', maxParticipants: 1 }),
         },
-        body: JSON.stringify({ roomName: 'Hacked Room', maxParticipants: 1 }),
-      });
+      );
       assert.equal(peerSettingsRes.status, 403);
 
       // 2. Host customizes room name, limit = 1, and permissions
@@ -65,9 +74,12 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
 
       // 3. First device joins successfully
       ws1 = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_room_p1&name=Peer1`, {
-          headers: { 'x-airbridge-simulated-peer': 'true' },
-        });
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_room_p1&name=Peer1`,
+          {
+            headers: { 'x-airbridge-simulated-peer': 'true' },
+          },
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') resolve(sock);
@@ -78,9 +90,12 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
       // 4. Second device is rejected with room_full and close code 4003
       const rejected = await new Promise((resolve) => {
         let gotRoomFullMsg = false;
-        ws2 = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_room_p2&name=Peer2`, {
-          headers: { 'x-airbridge-simulated-peer': 'true' },
-        });
+        ws2 = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_room_p2&name=Peer2`,
+          {
+            headers: { 'x-airbridge-simulated-peer': 'true' },
+          },
+        );
         ws2.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'room_full') {
@@ -107,9 +122,12 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
       assert.equal(raiseRes.status, 200);
 
       ws3 = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_room_p2&name=Peer2`, {
-          headers: { 'x-airbridge-simulated-peer': 'true' },
-        });
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?id=dev_room_p2&name=Peer2`,
+          {
+            headers: { 'x-airbridge-simulated-peer': 'true' },
+          },
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') resolve(sock);
@@ -118,9 +136,15 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
       });
       assert.ok(ws3);
     } finally {
-      try { ws1?.close(); } catch (_) {}
-      try { ws2?.close(); } catch (_) {}
-      try { ws3?.close(); } catch (_) {}
+      try {
+        ws1?.close();
+      } catch {}
+      try {
+        ws2?.close();
+      } catch {}
+      try {
+        ws3?.close();
+      } catch {}
       state.officeSecurity.enabled = prevSec;
       state.roomSettings = {
         roomName: prevSettings.roomName || 'AirBridge Room',

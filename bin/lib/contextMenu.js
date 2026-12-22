@@ -37,15 +37,20 @@ function escapeVbsString(value) {
 
 function runExecFile(execFileImpl, command, args) {
   return new Promise((resolve, reject) => {
-    execFileImpl(command, args, { windowsHide: true, timeout: 10000 }, (err, stdout, stderr) => {
-      if (err) {
-        err.stdout = stdout;
-        err.stderr = stderr;
-        reject(err);
-        return;
-      }
-      resolve({ stdout, stderr });
-    });
+    execFileImpl(
+      command,
+      args,
+      { windowsHide: true, timeout: 10000 },
+      (err, stdout, stderr) => {
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        resolve({ stdout, stderr });
+      },
+    );
   });
 }
 
@@ -53,7 +58,7 @@ function resolveTarget(options = {}) {
   const platform = options.platform || process.platform;
   if (!SUPPORTED_PLATFORMS.has(platform)) {
     throw new Error(
-      `Unsupported platform "${platform}". Supported platforms: darwin, win32, linux.`
+      `Unsupported platform "${platform}". Supported platforms: darwin, win32, linux.`,
     );
   }
 
@@ -74,9 +79,10 @@ function resolveTarget(options = {}) {
   }
 
   if (platform === 'win32') {
-    const appDataDir = options.appDataDir
-      || process.env.APPDATA
-      || path.join(homeDir, 'AppData', 'Roaming');
+    const appDataDir =
+      options.appDataDir ||
+      process.env.APPDATA ||
+      path.join(homeDir, 'AppData', 'Roaming');
     const sendToDir = path.join(appDataDir, 'Microsoft', 'Windows', 'SendTo');
     const launcherPath = path.join(sendToDir, `${ACTION_NAME}.vbs`);
     return {
@@ -89,17 +95,26 @@ function resolveTarget(options = {}) {
     };
   }
 
-  const xdgDataHome = options.xdgDataHome
-    || (options.homeDir ? path.join(homeDir, '.local', 'share') : (process.env.XDG_DATA_HOME || path.join(homeDir, '.local', 'share')));
-  const xdgConfigHome = options.xdgConfigHome
-    || (options.homeDir ? path.join(homeDir, '.config') : (process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config')));
+  const xdgDataHome =
+    options.xdgDataHome ||
+    (options.homeDir
+      ? path.join(homeDir, '.local', 'share')
+      : process.env.XDG_DATA_HOME || path.join(homeDir, '.local', 'share'));
+  const xdgConfigHome =
+    options.xdgConfigHome ||
+    (options.homeDir
+      ? path.join(homeDir, '.config')
+      : process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config'));
 
   const scriptsDir = path.join(xdgDataHome, 'nautilus', 'scripts');
   const scriptPath = path.join(scriptsDir, ACTION_NAME);
   const desktopAppsDir = path.join(xdgDataHome, 'applications');
   const desktopFilePath = path.join(desktopAppsDir, 'airbridge-send.desktop');
   const dolphinMenusDir = path.join(xdgDataHome, 'kio', 'servicemenus');
-  const dolphinServiceMenuPath = path.join(dolphinMenusDir, 'airbridge-send.desktop');
+  const dolphinServiceMenuPath = path.join(
+    dolphinMenusDir,
+    'airbridge-send.desktop',
+  );
   const thunarConfigDir = path.join(xdgConfigHome, 'Thunar');
   const thunarUcaPath = path.join(thunarConfigDir, 'uca.xml');
 
@@ -441,8 +456,22 @@ async function removeLinuxThunarAction(ucaPath) {
 async function registerWindowsRegistryVerbs(target, execFileImpl) {
   const commandValue = buildWindowsRegistryCommand(target.targetPath);
   for (const key of target.registryKeys) {
-    await runExecFile(execFileImpl, 'reg.exe', ['add', key, '/ve', '/d', ACTION_NAME, '/f']);
-    await runExecFile(execFileImpl, 'reg.exe', ['add', `${key}\\command`, '/ve', '/d', commandValue, '/f']);
+    await runExecFile(execFileImpl, 'reg.exe', [
+      'add',
+      key,
+      '/ve',
+      '/d',
+      ACTION_NAME,
+      '/f',
+    ]);
+    await runExecFile(execFileImpl, 'reg.exe', [
+      'add',
+      `${key}\\command`,
+      '/ve',
+      '/d',
+      commandValue,
+      '/f',
+    ]);
   }
 }
 
@@ -468,12 +497,12 @@ async function installContextMenu(options = {}) {
     await fs.promises.writeFile(
       path.join(contentsDir, 'Info.plist'),
       buildMacInfoPlist(),
-      'utf8'
+      'utf8',
     );
     await fs.promises.writeFile(
       path.join(contentsDir, 'document.wflow'),
       buildMacDocumentWflow(target.nodePath, target.cliPath),
-      'utf8'
+      'utf8',
     );
     return {
       installed: true,
@@ -489,13 +518,18 @@ async function installContextMenu(options = {}) {
     await fs.promises.writeFile(
       target.targetPath,
       buildWindowsSendToVbs(target.nodePath, target.cliPath),
-      'utf8'
+      'utf8',
     );
 
-    const shouldRunRegistry = process.platform === 'win32' || typeof options.execFileImpl === 'function';
+    const shouldRunRegistry =
+      process.platform === 'win32' ||
+      typeof options.execFileImpl === 'function';
     let registryApplied = false;
     if (shouldRunRegistry) {
-      await registerWindowsRegistryVerbs(target, options.execFileImpl || execFile);
+      await registerWindowsRegistryVerbs(
+        target,
+        options.execFileImpl || execFile,
+      );
       registryApplied = true;
     }
 
@@ -514,7 +548,7 @@ async function installContextMenu(options = {}) {
   await fs.promises.writeFile(
     target.targetPath,
     buildLinuxNautilusScript(target.nodePath, target.cliPath),
-    { encoding: 'utf8', mode: 0o755 }
+    { encoding: 'utf8', mode: 0o755 },
   );
   await fs.promises.chmod(target.targetPath, 0o755);
 
@@ -522,17 +556,21 @@ async function installContextMenu(options = {}) {
   await fs.promises.writeFile(
     target.desktopFilePath,
     buildLinuxDesktopEntry(target.nodePath, target.cliPath),
-    'utf8'
+    'utf8',
   );
 
   await fs.promises.mkdir(target.dolphinMenusDir, { recursive: true });
   await fs.promises.writeFile(
     target.dolphinServiceMenuPath,
     buildLinuxDolphinServiceMenu(target.nodePath, target.cliPath),
-    'utf8'
+    'utf8',
   );
 
-  await upsertLinuxThunarAction(target.thunarUcaPath, target.nodePath, target.cliPath);
+  await upsertLinuxThunarAction(
+    target.thunarUcaPath,
+    target.nodePath,
+    target.cliPath,
+  );
 
   return {
     installed: true,
@@ -574,10 +612,15 @@ async function uninstallContextMenu(options = {}) {
 
   if (target.platform === 'win32') {
     const removedLauncher = await removeIfExists(target.targetPath);
-    const shouldRunRegistry = process.platform === 'win32' || typeof options.execFileImpl === 'function';
+    const shouldRunRegistry =
+      process.platform === 'win32' ||
+      typeof options.execFileImpl === 'function';
     let removedRegistry = false;
     if (shouldRunRegistry) {
-      removedRegistry = await unregisterWindowsRegistryVerbs(target, options.execFileImpl || execFile);
+      removedRegistry = await unregisterWindowsRegistryVerbs(
+        target,
+        options.execFileImpl || execFile,
+      );
     }
     return {
       removed: removedLauncher || removedRegistry,
@@ -595,7 +638,8 @@ async function uninstallContextMenu(options = {}) {
   const removedThunar = await removeLinuxThunarAction(target.thunarUcaPath);
 
   return {
-    removed: removedNautilus || removedDesktop || removedDolphin || removedThunar,
+    removed:
+      removedNautilus || removedDesktop || removedDolphin || removedThunar,
     platform: target.platform,
     path: target.targetPath,
     paths: [

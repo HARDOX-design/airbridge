@@ -5,7 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-ext-quicksend-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-ext-quicksend-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 process.env.DISABLE_HTTPS = '1';
@@ -17,14 +19,18 @@ const background = require('../../extension/background.js');
 const popup = require('../../extension/popup.js');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
   try {
     if (server.listening) {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
     }
-  } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
@@ -41,7 +47,7 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
           cleanup();
           resolve(msg);
         }
-      } catch (_) {}
+      } catch {}
     };
 
     const cleanup = () => {
@@ -95,12 +101,22 @@ function createMockChrome({ ensureServerImpl } = {}) {
     },
   };
 
-  return { chromeApi, createdMenus, getRemoveAllCalls: () => removeAllCalls, badgeTexts, badgeColors, nativeCalls };
+  return {
+    chromeApi,
+    createdMenus,
+    getRemoveAllCalls: () => removeAllCalls,
+    badgeTexts,
+    badgeColors,
+    nativeCalls,
+  };
 }
 
 describe('Extension manifest and quick-send helpers', () => {
   it('declares contextMenus and activeTab permissions while keeping loopback host permissions and CSP', () => {
-    const manifestPath = path.resolve(__dirname, '../../extension/manifest.json');
+    const manifestPath = path.resolve(
+      __dirname,
+      '../../extension/manifest.json',
+    );
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
     assert.ok(manifest.permissions.includes('contextMenus'));
@@ -110,8 +126,10 @@ describe('Extension manifest and quick-send helpers', () => {
     assert.ok(manifest.permissions.includes('nativeMessaging'));
     assert.ok(manifest.host_permissions.includes('http://localhost/*'));
     assert.ok(
-      manifest.content_security_policy.extension_pages.includes('http://localhost:5050'),
-      'CSP should preserve localhost:5050 connect-src'
+      manifest.content_security_policy.extension_pages.includes(
+        'http://localhost:5050',
+      ),
+      'CSP should preserve localhost:5050 connect-src',
     );
   });
 
@@ -122,12 +140,28 @@ describe('Extension manifest and quick-send helpers', () => {
     assert.equal(mock.getRemoveAllCalls(), 1);
     assert.equal(mock.createdMenus.length, 3);
     assert.deepEqual(
-      mock.createdMenus.map((item) => ({ id: item.id, title: item.title, contexts: item.contexts })),
+      mock.createdMenus.map((item) => ({
+        id: item.id,
+        title: item.title,
+        contexts: item.contexts,
+      })),
       [
-        { id: 'airbridge-send-link', title: 'Send link to AirBridge', contexts: ['link'] },
-        { id: 'airbridge-send-selection', title: 'Send selection to AirBridge', contexts: ['selection'] },
-        { id: 'airbridge-send-page', title: 'Send page URL to AirBridge', contexts: ['page'] },
-      ]
+        {
+          id: 'airbridge-send-link',
+          title: 'Send link to AirBridge',
+          contexts: ['link'],
+        },
+        {
+          id: 'airbridge-send-selection',
+          title: 'Send selection to AirBridge',
+          contexts: ['selection'],
+        },
+        {
+          id: 'airbridge-send-page',
+          title: 'Send page URL to AirBridge',
+          contexts: ['page'],
+        },
+      ],
     );
   });
 
@@ -135,30 +169,56 @@ describe('Extension manifest and quick-send helpers', () => {
     assert.equal(popup.validateClipboardText('').valid, false);
     assert.equal(popup.validateClipboardText('   \n\t ').valid, false);
     assert.equal(popup.validateClipboardText('hello').valid, true);
-    assert.equal(popup.validateClipboardText('a'.repeat(256 * 1024)).valid, true);
-    assert.equal(popup.validateClipboardText('a'.repeat(256 * 1024 + 1)).valid, false);
+    assert.equal(
+      popup.validateClipboardText('a'.repeat(256 * 1024)).valid,
+      true,
+    );
+    assert.equal(
+      popup.validateClipboardText('a'.repeat(256 * 1024 + 1)).valid,
+      false,
+    );
     // Multi-byte UTF-8 character (4 bytes each)
-    assert.equal(popup.validateClipboardText('😀'.repeat(64 * 1024 + 1)).valid, false);
+    assert.equal(
+      popup.validateClipboardText('😀'.repeat(64 * 1024 + 1)).valid,
+      false,
+    );
   });
 
   it('formats live peer status, tab previews, and sent confirmation messages', () => {
     assert.deepEqual(
-      popup.formatPeerStatus({ connectedCount: 2, url: 'http://192.168.1.24:5050' }),
-      { text: '2 devices connected · 192.168.1.24:5050', isMono: true, connectedCount: 2 }
+      popup.formatPeerStatus({
+        connectedCount: 2,
+        url: 'http://192.168.1.24:5050',
+      }),
+      {
+        text: '2 devices connected · 192.168.1.24:5050',
+        isMono: true,
+        connectedCount: 2,
+      },
     );
     assert.deepEqual(
-      popup.formatPeerStatus({ connectedCount: 1, url: 'http://10.0.0.5:5050' }),
-      { text: '1 device connected · 10.0.0.5:5050', isMono: true, connectedCount: 1 }
+      popup.formatPeerStatus({
+        connectedCount: 1,
+        url: 'http://10.0.0.5:5050',
+      }),
+      {
+        text: '1 device connected · 10.0.0.5:5050',
+        isMono: true,
+        connectedCount: 1,
+      },
     );
     assert.equal(
       popup.formatTabPreview('https://docs.airbridge.dev/api/local-transfer'),
-      'docs.airbridge.dev/api/local-transfer'
+      'docs.airbridge.dev/api/local-transfer',
     );
     assert.equal(popup.isShareableTabUrl('https://example.com'), true);
     assert.equal(popup.isShareableTabUrl('chrome://extensions'), false);
     assert.equal(popup.formatSentConfirmation(2), 'Sent to 2 devices');
     assert.equal(popup.formatSentConfirmation(1), 'Sent to 1 device');
-    assert.equal(popup.formatSentConfirmation(0), 'Sent to AirBridge clipboard');
+    assert.equal(
+      popup.formatSentConfirmation(0),
+      'Sent to AirBridge clipboard',
+    );
   });
 });
 
@@ -175,14 +235,15 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
     let ws = null;
 
     // Fetch wrapper that mimics Chrome extension Origin + Sec-Fetch-Site headers on loopback
-    const extensionFetch = (url, init = {}) => fetch(url, {
-      ...init,
-      headers: {
-        ...(init.headers || {}),
-        Origin: AIRBRIDGE_EXTENSION_ORIGIN,
-        'Sec-Fetch-Site': 'cross-site',
-      },
-    });
+    const extensionFetch = (url, init = {}) =>
+      fetch(url, {
+        ...init,
+        headers: {
+          ...init.headers,
+          Origin: AIRBRIDGE_EXTENSION_ORIGIN,
+          'Sec-Fetch-Site': 'cross-site',
+        },
+      });
 
     try {
       // Enable Office Security PIN protection to confirm loopback extension requests still succeed
@@ -203,7 +264,10 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       });
 
       // 1. Popup GET /api/info returns live connectedCount and local url
-      const info = await popup.fetchServerInfo({ apiBase, fetchImpl: extensionFetch });
+      const info = await popup.fetchServerInfo({
+        apiBase,
+        fetchImpl: extensionFetch,
+      });
       assert.ok(info.connectedCount >= 1);
       assert.equal(typeof info.url, 'string');
       assert.ok(info.url.includes(`:${port}`));
@@ -212,12 +276,22 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       const mockLink = createMockChrome();
       const linkBroadcast = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'https://example.com/shared-link'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'https://example.com/shared-link',
       );
       const linkRes = await background.handleContextMenuClick(
-        { menuItemId: background.MENU_IDS.LINK, linkUrl: 'https://example.com/shared-link' },
+        {
+          menuItemId: background.MENU_IDS.LINK,
+          linkUrl: 'https://example.com/shared-link',
+        },
         { url: 'https://example.com' },
-        { apiBase, fetchImpl: extensionFetch, chromeApi: mockLink.chromeApi, badgeDurationMs: 25 }
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          chromeApi: mockLink.chromeApi,
+          badgeDurationMs: 25,
+        },
       );
       assert.equal(linkRes.ok, true);
       await linkBroadcast;
@@ -230,12 +304,22 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       const mockSel = createMockChrome();
       const selBroadcast = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'Highlighted snippet'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'Highlighted snippet',
       );
       const selRes = await background.handleContextMenuClick(
-        { menuItemId: background.MENU_IDS.SELECTION, selectionText: 'Highlighted snippet' },
+        {
+          menuItemId: background.MENU_IDS.SELECTION,
+          selectionText: 'Highlighted snippet',
+        },
         { url: 'https://example.com' },
-        { apiBase, fetchImpl: extensionFetch, chromeApi: mockSel.chromeApi, badgeDurationMs: 25 }
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          chromeApi: mockSel.chromeApi,
+          badgeDurationMs: 25,
+        },
       );
       assert.equal(selRes.ok, true);
       await selBroadcast;
@@ -244,12 +328,22 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       const mockPage = createMockChrome();
       const pageBroadcast = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'https://docs.airbridge.dev/guide'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'https://docs.airbridge.dev/guide',
       );
       const pageRes = await background.handleContextMenuClick(
-        { menuItemId: background.MENU_IDS.PAGE, pageUrl: 'https://docs.airbridge.dev/guide' },
+        {
+          menuItemId: background.MENU_IDS.PAGE,
+          pageUrl: 'https://docs.airbridge.dev/guide',
+        },
         { url: 'https://docs.airbridge.dev/guide' },
-        { apiBase, fetchImpl: extensionFetch, chromeApi: mockPage.chromeApi, badgeDurationMs: 25 }
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          chromeApi: mockPage.chromeApi,
+          badgeDurationMs: 25,
+        },
       );
       assert.equal(pageRes.ok, true);
       await pageBroadcast;
@@ -257,9 +351,17 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       // 5. Context menu oversized payload flashes error badge without hitting server
       const mockBig = createMockChrome();
       const bigRes = await background.handleContextMenuClick(
-        { menuItemId: background.MENU_IDS.SELECTION, selectionText: 'x'.repeat(256 * 1024 + 1) },
+        {
+          menuItemId: background.MENU_IDS.SELECTION,
+          selectionText: 'x'.repeat(256 * 1024 + 1),
+        },
         {},
-        { apiBase, fetchImpl: extensionFetch, chromeApi: mockBig.chromeApi, badgeDurationMs: 25 }
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          chromeApi: mockBig.chromeApi,
+          badgeDurationMs: 25,
+        },
       );
       assert.equal(bigRes.ok, false);
       assert.equal(mockBig.badgeTexts[0], '!');
@@ -277,17 +379,30 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       const mockRetry = createMockChrome();
       const retryBroadcast = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'https://example.com/after-start'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'https://example.com/after-start',
       );
       const retryRes = await background.handleContextMenuClick(
-        { menuItemId: background.MENU_IDS.LINK, linkUrl: 'https://example.com/after-start' },
+        {
+          menuItemId: background.MENU_IDS.LINK,
+          linkUrl: 'https://example.com/after-start',
+        },
         {},
-        { apiBase, fetchImpl: flakyFetch, chromeApi: mockRetry.chromeApi, badgeDurationMs: 25 }
+        {
+          apiBase,
+          fetchImpl: flakyFetch,
+          chromeApi: mockRetry.chromeApi,
+          badgeDurationMs: 25,
+        },
       );
       assert.equal(retryRes.ok, true);
       assert.equal(attempts, 2);
       assert.equal(mockRetry.nativeCalls.length, 1);
-      assert.deepEqual(mockRetry.nativeCalls[0], { host: 'com.airbridge.host', message: { action: 'ensureServer' } });
+      assert.deepEqual(mockRetry.nativeCalls[0], {
+        host: 'com.airbridge.host',
+        message: { action: 'ensureServer' },
+      });
       await retryBroadcast;
 
       // 7. Popup quick-send with offline server -> calls ensureServer and retries once
@@ -302,15 +417,20 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       };
       const popupBroadcast = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'Quick note from popup'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'Quick note from popup',
       );
-      const popupResult = await popup.postClipboardWithAutoStart('Quick note from popup', {
-        apiBase,
-        fetchImpl: popupFlakyFetch,
-        ensureServer: async () => {
-          ensureCalled += 1;
+      const popupResult = await popup.postClipboardWithAutoStart(
+        'Quick note from popup',
+        {
+          apiBase,
+          fetchImpl: popupFlakyFetch,
+          ensureServer: async () => {
+            ensureCalled += 1;
+          },
         },
-      });
+      );
       assert.equal(popupResult.startedServer, true);
       assert.equal(ensureCalled, 1);
       assert.equal(popupAttempts, 2);
@@ -318,19 +438,24 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
 
       // 8. Popup quick-send when ensureServer fails surfaces actionable setup error
       await assert.rejects(
-        () => popup.postClipboardWithAutoStart('Offline note', {
-          apiBase,
-          fetchImpl: async () => { throw new TypeError('fetch failed'); },
-          ensureServer: async () => {
-            throw new Error('Host setup required.');
-          },
-        }),
-        /Host setup required/
+        () =>
+          popup.postClipboardWithAutoStart('Offline note', {
+            apiBase,
+            fetchImpl: async () => {
+              throw new TypeError('fetch failed');
+            },
+            ensureServer: async () => {
+              throw new Error('Host setup required.');
+            },
+          }),
+        /Host setup required/,
       );
     } finally {
       state.officeSecurity = prevSec;
       if (ws) {
-        try { ws.terminate(); } catch (_) {}
+        try {
+          ws.terminate();
+        } catch {}
       }
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));

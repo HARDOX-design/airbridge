@@ -61,7 +61,10 @@ function resolveVersion(options) {
   if (options.version) {
     return options.version.replace(/^v/, '');
   }
-  if (process.env.GITHUB_REF_NAME && process.env.GITHUB_REF_NAME.startsWith('v')) {
+  if (
+    process.env.GITHUB_REF_NAME &&
+    process.env.GITHUB_REF_NAME.startsWith('v')
+  ) {
     return process.env.GITHUB_REF_NAME.slice(1);
   }
   const manifestPath = path.join(options.root, 'extension', 'manifest.json');
@@ -74,9 +77,9 @@ function resolveVersion(options) {
 
 function copyExtensionFiles(srcDir, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
-  const entries = fs.readdirSync(srcDir, { withFileTypes: true }).sort((a, b) =>
-    a.name.localeCompare(b.name),
-  );
+  const entries = fs
+    .readdirSync(srcDir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   for (const entry of entries) {
     if (EXCLUDED_NAMES.has(entry.name) || entry.name.startsWith('._')) {
@@ -99,7 +102,11 @@ function main() {
   const extensionDir = path.join(options.root, 'extension');
   const dashboardJs = path.join(extensionDir, 'assets', 'dashboard.js');
   const dashboardCss = path.join(extensionDir, 'assets', 'dashboard.css');
-  const templatePath = path.join(options.root, 'scripts', 'INSTALL.txt.template');
+  const templatePath = path.join(
+    options.root,
+    'scripts',
+    'INSTALL.txt.template',
+  );
 
   for (const requiredFile of [dashboardJs, dashboardCss, templatePath]) {
     if (!fs.existsSync(requiredFile)) {
@@ -124,7 +131,11 @@ function main() {
 
     const template = fs.readFileSync(templatePath, 'utf8');
     const installText = template.replaceAll('{{VERSION}}', version);
-    fs.writeFileSync(path.join(stagedFolder, 'INSTALL.txt'), installText, 'utf8');
+    fs.writeFileSync(
+      path.join(stagedFolder, 'INSTALL.txt'),
+      installText,
+      'utf8',
+    );
 
     execFileSync('zip', ['-r', '-q', zipPath, folderName], {
       cwd: stagingRoot,

@@ -15,7 +15,7 @@ const {
 // Valid 1x1 PNG bytes
 const TINY_PNG = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000000040001f61738550000000049454e44ae426082',
-  'hex'
+  'hex',
 );
 
 function createFakeChildProcess() {
@@ -74,29 +74,37 @@ describe('osClipboard UTF-8 handling', () => {
     assert.equal(capturedWrite.cmd, 'pbcopy');
     assert.equal(capturedWrite.opts.env.LANG, 'en_US.UTF-8');
     assert.equal(capturedWrite.opts.env.LC_CTYPE, 'UTF-8');
-    assert.deepEqual(capturedWrite.endArgs, ['You\u2019re welcome! Glad it helped \uD83D\uDE0A', 'utf8']);
+    assert.deepEqual(capturedWrite.endArgs, [
+      'You\u2019re welcome! Glad it helped \uD83D\uDE0A',
+      'utf8',
+    ]);
   });
 
-  it('round-trips smart quotes, emojis, and non-ASCII text on macOS find pasteboard when env lacks LANG', { skip: process.platform !== 'darwin' }, () => {
-    const existing = execFileSync('pbpaste', ['-pboard', 'find']);
-    if (existing.length > 0) return;
+  it(
+    'round-trips smart quotes, emojis, and non-ASCII text on macOS find pasteboard when env lacks LANG',
+    { skip: process.platform !== 'darwin' },
+    () => {
+      const existing = execFileSync('pbpaste', ['-pboard', 'find']);
+      if (existing.length > 0) return;
 
-    const sample = 'You\u2019re welcome! Glad it helped \uD83D\uDE0A \u0928\u092E\u0938\u094D\u0924\u0947';
-    const utf8Env = buildMacUtf8Env({ PATH: process.env.PATH });
-    try {
-      spawnSync('pbcopy', ['-pboard', 'find'], {
-        input: Buffer.from(sample, 'utf8'),
-        env: utf8Env,
-      });
-      const readBack = execFileSync('pbpaste', ['-pboard', 'find'], {
-        encoding: 'utf8',
-        env: utf8Env,
-      });
-      assert.equal(readBack, sample);
-    } finally {
-      spawnSync('pbcopy', ['-pboard', 'find'], { input: Buffer.alloc(0) });
-    }
-  });
+      const sample =
+        'You\u2019re welcome! Glad it helped \uD83D\uDE0A \u0928\u092E\u0938\u094D\u0924\u0947';
+      const utf8Env = buildMacUtf8Env({ PATH: process.env.PATH });
+      try {
+        spawnSync('pbcopy', ['-pboard', 'find'], {
+          input: Buffer.from(sample, 'utf8'),
+          env: utf8Env,
+        });
+        const readBack = execFileSync('pbpaste', ['-pboard', 'find'], {
+          encoding: 'utf8',
+          env: utf8Env,
+        });
+        assert.equal(readBack, sample);
+      } finally {
+        spawnSync('pbcopy', ['-pboard', 'find'], { input: Buffer.alloc(0) });
+      }
+    },
+  );
 });
 
 describe('osClipboard macOS image descriptor reuse', () => {
@@ -218,10 +226,15 @@ describe('createOsClipboardWatcher', () => {
 
     const changes = [];
     let exitCalls = 0;
-    assert.equal(watcher.start({
-      onChange: (seq) => changes.push(seq),
-      onExit: () => { exitCalls++; },
-    }), true);
+    assert.equal(
+      watcher.start({
+        onChange: (seq) => changes.push(seq),
+        onExit: () => {
+          exitCalls++;
+        },
+      }),
+      true,
+    );
 
     assert.equal(watcher.isRunning(), true);
     assert.equal(spawned.length, 1);
@@ -260,10 +273,13 @@ describe('createOsClipboardWatcher', () => {
 
     const changes = [];
     const exits = [];
-    assert.equal(watcher.start({
-      onChange: (seq) => changes.push(seq),
-      onExit: (info) => exits.push(info),
-    }), true);
+    assert.equal(
+      watcher.start({
+        onChange: (seq) => changes.push(seq),
+        onExit: (info) => exits.push(info),
+      }),
+      true,
+    );
 
     assert.equal(spawned.length, 1);
     assert.equal(spawned[0].cmd, 'powershell');

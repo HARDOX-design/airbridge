@@ -18,7 +18,7 @@ const { BOOT_HOST_SECRET } = require('../middleware/auth');
 // Valid 1x1 PNG bytes
 const TINY_PNG = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000000040001f61738550000000049454e44ae426082',
-  'hex'
+  'hex',
 );
 
 function createMockStateStore() {
@@ -42,8 +42,14 @@ function createMockStateStore() {
 
 describe('clipboard images', () => {
   it('sniffs magic bytes strictly and rejects invalid payloads', () => {
-    assert.deepEqual(detectImageFormat(TINY_PNG), { mimeType: 'image/png', ext: 'png' });
-    assert.equal(detectImageFormat(Buffer.from('<html>not an image</html>')), null);
+    assert.deepEqual(detectImageFormat(TINY_PNG), {
+      mimeType: 'image/png',
+      ext: 'png',
+    });
+    assert.equal(
+      detectImageFormat(Buffer.from('<html>not an image</html>')),
+      null,
+    );
     assert.equal(isValidImageId('clipimg_1234567890_abcdef'), true);
     assert.equal(isValidImageId('../evil'), false);
     assert.equal(isValidImageId('clipimg_12/34'), false);
@@ -52,7 +58,13 @@ describe('clipboard images', () => {
   it('parses macOS clipboard info classes safely', () => {
     assert.deepEqual(
       parseMacClipboardImageClass('«class PNGf», 14230, «class TIFF», 99000'),
-      { appleClass: 'PNGf', ext: 'png', mimeType: 'image/png', size: 14230, signature: 'PNGf:14230' }
+      {
+        appleClass: 'PNGf',
+        ext: 'png',
+        mimeType: 'image/png',
+        size: 14230,
+        signature: 'PNGf:14230',
+      },
     );
     assert.equal(parseMacClipboardImageClass('«class utf8», 42'), null);
   });
@@ -60,7 +72,10 @@ describe('clipboard images', () => {
   it('saves, serves, downloads, prunes, enforces host-only copy-host, and clears clipboard images', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-clipimg-'));
     try {
-      const store = createClipboardImageStore({ baseDir: tmpDir, maxImages: 1 });
+      const store = createClipboardImageStore({
+        baseDir: tmpDir,
+        maxImages: 1,
+      });
       const stateStore = createMockStateStore();
       const broadcasts = [];
       let hostCopied = null;
@@ -81,7 +96,7 @@ describe('clipboard images', () => {
           setLastSyncedOsClipImageHash: (h) => {
             lastHash = h;
           },
-        })
+        }),
       );
 
       const server = http.createServer(app);
@@ -120,31 +135,46 @@ describe('clipboard images', () => {
         assert.equal(getRes.status, 200);
         assert.equal(getRes.headers.get('content-type'), 'image/png');
         assert.equal(getRes.headers.get('x-content-type-options'), 'nosniff');
-        assert.equal(Buffer.from(await getRes.arrayBuffer()).equals(TINY_PNG), true);
+        assert.equal(
+          Buffer.from(await getRes.arrayBuffer()).equals(TINY_PNG),
+          true,
+        );
 
         // Download attachment
         const dlRes = await fetch(`${base}${upData.item.imageUrl}?download=1`);
         assert.equal(dlRes.status, 200);
-        assert.match(dlRes.headers.get('content-disposition') || '', /attachment; filename="shot 1\.png"/);
+        assert.match(
+          dlRes.headers.get('content-disposition') || '',
+          /attachment; filename="shot 1\.png"/,
+        );
 
         // Non-host simulated peer blocked from copy-host
-        const peerCopy = await fetch(`${base}${upData.item.imageUrl}/copy-host`, {
-          method: 'POST',
-          headers: { 'x-airbridge-simulated-peer': '1' },
-        });
+        const peerCopy = await fetch(
+          `${base}${upData.item.imageUrl}/copy-host`,
+          {
+            method: 'POST',
+            headers: { 'x-airbridge-simulated-peer': '1' },
+          },
+        );
         assert.equal(peerCopy.status, 403);
 
         // Host without host token rejected in strict mode
-        const noTokenCopy = await fetch(`${base}${upData.item.imageUrl}/copy-host`, {
-          method: 'POST',
-        });
+        const noTokenCopy = await fetch(
+          `${base}${upData.item.imageUrl}/copy-host`,
+          {
+            method: 'POST',
+          },
+        );
         assert.equal(noTokenCopy.status, 403);
 
         // Host with BOOT_HOST_SECRET can call copy-host
-        const hostCopy = await fetch(`${base}${upData.item.imageUrl}/copy-host`, {
-          method: 'POST',
-          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
-        });
+        const hostCopy = await fetch(
+          `${base}${upData.item.imageUrl}/copy-host`,
+          {
+            method: 'POST',
+            headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+          },
+        );
         assert.equal(hostCopy.status, 200);
         assert.ok(hostCopied && hostCopied.mimeType === 'image/png');
         assert.equal(lastHash, upData.item.sha256);
@@ -210,7 +240,10 @@ describe('clipboard images', () => {
     }
 
     try {
-      const store = createClipboardImageStore({ baseDir: tmpDir, maxImages: 20 });
+      const store = createClipboardImageStore({
+        baseDir: tmpDir,
+        maxImages: 20,
+      });
       const stateStore = createMockStateStore();
       const app = express();
       app.use(
@@ -221,7 +254,7 @@ describe('clipboard images', () => {
           getDefaultSenderName: () => 'Host',
           clipboardImageStore: store,
           writeOsClipboardImage: async () => true,
-        })
+        }),
       );
 
       const server = http.createServer(app);
@@ -238,8 +271,8 @@ describe('clipboard images', () => {
             store.saveImage(TINY_PNG, {
               id: `clipimg_1700000000_item${String(idx).padStart(2, '0')}`,
               filename: `shot-${idx}.png`,
-            })
-          )
+            }),
+          ),
         );
         assert.equal(savedBatch.length, 12);
 
@@ -247,26 +280,38 @@ describe('clipboard images', () => {
         const hit = await store.resolveImageFile(savedBatch[0].id);
         assert.ok(hit);
         assert.equal(hit.ext, 'png');
-        assert.equal(await store.resolveImageFile('clipimg_1700000000_missing1'), null);
+        assert.equal(
+          await store.resolveImageFile('clipimg_1700000000_missing1'),
+          null,
+        );
 
         // Serve via HTTP (cache hit) and 404 via HTTP
         const okRes = await fetch(`${base}${savedBatch[0].imageUrl}`);
         assert.equal(okRes.status, 200);
-        assert.equal(Buffer.from(await okRes.arrayBuffer()).equals(TINY_PNG), true);
+        assert.equal(
+          Buffer.from(await okRes.arrayBuffer()).equals(TINY_PNG),
+          true,
+        );
 
-        const missRes = await fetch(`${base}/api/clipboard/image/clipimg_1700000000_missing2`);
+        const missRes = await fetch(
+          `${base}/api/clipboard/image/clipimg_1700000000_missing2`,
+        );
         assert.equal(missRes.status, 404);
 
         // External file deletion triggers ENOENT in res.sendFile -> 404 + cache eviction
         await fs.promises.unlink(savedBatch[0].filePath);
-        const goneRes = await fetch(`${base}${savedBatch[0].imageUrl}?download=1`);
+        const goneRes = await fetch(
+          `${base}${savedBatch[0].imageUrl}?download=1`,
+        );
         assert.equal(goneRes.status, 404);
         assert.equal(goneRes.headers.get('content-disposition'), null);
         assert.equal(await store.resolveImageFile(savedBatch[0].id), null);
 
         // Prune in batches (> 8 files) evicts pruned IDs from cache and returns exact count
         const kept = savedBatch[1];
-        const removedCount = await store.pruneToItems([{ kind: 'image', imageId: kept.id }]);
+        const removedCount = await store.pruneToItems([
+          { kind: 'image', imageId: kept.id },
+        ]);
         assert.equal(removedCount, 10);
         assert.ok(await store.resolveImageFile(kept.id));
         assert.equal(await store.resolveImageFile(savedBatch[2].id), null);
@@ -284,8 +329,14 @@ describe('clipboard images', () => {
 
         // Cold-start store resolves existing file without sync calls and preserves ALLOWED_EXTS order
         const multiId = 'clipimg_1700000000_multi01';
-        await fs.promises.writeFile(path.join(store.imagesDir, `${multiId}.gif`), TINY_PNG);
-        await fs.promises.writeFile(path.join(store.imagesDir, `${multiId}.jpg`), TINY_PNG);
+        await fs.promises.writeFile(
+          path.join(store.imagesDir, `${multiId}.gif`),
+          TINY_PNG,
+        );
+        await fs.promises.writeFile(
+          path.join(store.imagesDir, `${multiId}.jpg`),
+          TINY_PNG,
+        );
         const coldStore = createClipboardImageStore({ baseDir: tmpDir });
         const resolvedCold = await coldStore.resolveImageFile(multiId);
         assert.ok(resolvedCold);
@@ -295,7 +346,7 @@ describe('clipboard images', () => {
         assert.deepEqual(
           syncCalls.map((c) => c.method),
           [],
-          `Expected 0 synchronous fs calls, got: ${syncCalls.map((c) => c.method).join(', ')}`
+          `Expected 0 synchronous fs calls, got: ${syncCalls.map((c) => c.method).join(', ')}`,
         );
       } finally {
         stopSpying();

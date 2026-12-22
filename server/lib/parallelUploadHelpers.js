@@ -1,7 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const TRANSFER_FORBIDDEN_ERROR = 'Forbidden: transfer belongs to another client';
+const TRANSFER_FORBIDDEN_ERROR =
+  'Forbidden: transfer belongs to another client';
 
 /**
  * Validates rawFileId and resolves owned parallel transfer state across
@@ -28,27 +29,49 @@ function resolveOwnedParallelTransfer({
       return { ok: false, status: 403, error: TRANSFER_FORBIDDEN_ERROR };
     }
     if (stopAtFirst) {
-      return { ok: true, safeFileId, active, pendingInit: null, completed: null };
+      return {
+        ok: true,
+        safeFileId,
+        active,
+        pendingInit: null,
+        completed: null,
+      };
     }
   }
 
-  const pendingInit = inflightTransferInits ? inflightTransferInits.get(safeFileId) : undefined;
+  const pendingInit = inflightTransferInits
+    ? inflightTransferInits.get(safeFileId)
+    : undefined;
   if (pendingInit) {
     if (!isTransferOwner(pendingInit, req)) {
       return { ok: false, status: 403, error: TRANSFER_FORBIDDEN_ERROR };
     }
     if (stopAtFirst) {
-      return { ok: true, safeFileId, active: null, pendingInit, completed: null };
+      return {
+        ok: true,
+        safeFileId,
+        active: null,
+        pendingInit,
+        completed: null,
+      };
     }
   }
 
-  const completed = completedTransfers ? completedTransfers.get(safeFileId) : undefined;
+  const completed = completedTransfers
+    ? completedTransfers.get(safeFileId)
+    : undefined;
   if (completed) {
     if (!isTransferOwner(completed, req)) {
       return { ok: false, status: 403, error: TRANSFER_FORBIDDEN_ERROR };
     }
     if (stopAtFirst) {
-      return { ok: true, safeFileId, active: null, pendingInit: null, completed };
+      return {
+        ok: true,
+        safeFileId,
+        active: null,
+        pendingInit: null,
+        completed,
+      };
     }
   }
 
@@ -76,30 +99,37 @@ function assertTransferOwner(record, req, isTransferOwner, createHttpError) {
  */
 async function cleanupBatchUploadFiles(
   files,
-  { metaMap, activeUploadsDir, safeChunksDir, fsPromises = fs.promises } = {}
+  { metaMap, activeUploadsDir, safeChunksDir, fsPromises = fs.promises } = {},
 ) {
   if (!Array.isArray(files) || files.length === 0) {
     return;
   }
 
   const resolvedChunksDir = safeChunksDir ? path.resolve(safeChunksDir) : null;
-  const resolvedActiveUploadsDir = activeUploadsDir ? path.resolve(activeUploadsDir) : null;
+  const resolvedActiveUploadsDir = activeUploadsDir
+    ? path.resolve(activeUploadsDir)
+    : null;
 
-  await Promise.all(files.map(async (f) => {
-    if (!f || !f.path) return;
-    const resolvedPath = path.resolve(f.path);
-    const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
-    const baseRoot = fMeta?.uploadsRoot || resolvedActiveUploadsDir;
-    const fRoot = baseRoot ? path.resolve(baseRoot) : null;
-    const skipEntry = metaMap ? metaMap.get(f.filename) : null;
-    if (skipEntry && skipEntry.skipped) {
-      if (resolvedChunksDir && resolvedPath.startsWith(resolvedChunksDir + path.sep)) {
+  await Promise.all(
+    files.map(async (f) => {
+      if (!f || !f.path) return;
+      const resolvedPath = path.resolve(f.path);
+      const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
+      const baseRoot = fMeta?.uploadsRoot || resolvedActiveUploadsDir;
+      const fRoot = baseRoot ? path.resolve(baseRoot) : null;
+      const skipEntry = metaMap ? metaMap.get(f.filename) : null;
+      if (skipEntry && skipEntry.skipped) {
+        if (
+          resolvedChunksDir &&
+          resolvedPath.startsWith(resolvedChunksDir + path.sep)
+        ) {
+          await fsPromises.unlink(resolvedPath).catch(() => {});
+        }
+      } else if (fRoot && resolvedPath.startsWith(fRoot + path.sep)) {
         await fsPromises.unlink(resolvedPath).catch(() => {});
       }
-    } else if (fRoot && resolvedPath.startsWith(fRoot + path.sep)) {
-      await fsPromises.unlink(resolvedPath).catch(() => {});
-    }
-  }));
+    }),
+  );
 }
 
 module.exports = {

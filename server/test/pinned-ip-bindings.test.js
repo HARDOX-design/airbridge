@@ -20,12 +20,16 @@ const {
   resetDeviceRegistrationRateLimit,
 } = require('../middleware/auth');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-pinned-ip-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-pinned-ip-test-'),
+);
 
 after(() => {
   bindDeviceRegistryStateStore(null);
   resetDeviceRegistrationRateLimit();
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function getFreePort() {
@@ -42,30 +46,52 @@ function getFreePort() {
 
 function canBindAltLoopback(port) {
   return new Promise((resolve) => {
-    const probe = net.connect({ host: '127.0.0.1', port, localAddress: '127.0.0.2' });
-    probe.once('connect', () => { probe.destroy(); resolve(true); });
-    probe.once('error', () => { probe.destroy(); resolve(false); });
+    const probe = net.connect({
+      host: '127.0.0.1',
+      port,
+      localAddress: '127.0.0.2',
+    });
+    probe.once('connect', () => {
+      probe.destroy();
+      resolve(true);
+    });
+    probe.once('error', () => {
+      probe.destroy();
+      resolve(false);
+    });
   });
 }
 
-function httpRequest({ port, localAddress = '127.0.0.1', reqPath, method = 'GET', headers = {}, body = null }) {
+function httpRequest({
+  port,
+  localAddress = '127.0.0.1',
+  reqPath,
+  method = 'GET',
+  headers = {},
+  body = null,
+}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({
-      host: '127.0.0.1',
-      port,
-      localAddress,
-      path: reqPath,
-      method,
-      headers,
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({
-        status: res.statusCode,
-        headers: res.headers,
-        body: Buffer.concat(chunks).toString('utf8'),
-      }));
-    });
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        localAddress,
+        path: reqPath,
+        method,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          }),
+        );
+      },
+    );
     req.on('error', reject);
     if (body) req.write(body);
     req.end();
@@ -98,7 +124,7 @@ async function startChildServer({ dataDir, uploadsDir, port, extraEnv = {} }) {
       if (res.status === 200) {
         return child;
       }
-    } catch (_) {}
+    } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
   child.kill('SIGKILL');
@@ -109,14 +135,18 @@ async function stopChildServer(child) {
   if (!child || child.exitCode !== null) return;
   await new Promise((resolve) => {
     const killTimer = setTimeout(() => {
-      try { child.kill('SIGKILL'); } catch (_) {}
+      try {
+        child.kill('SIGKILL');
+      } catch {}
       resolve();
     }, 4000);
     child.once('exit', () => {
       clearTimeout(killTimer);
       resolve();
     });
-    try { child.kill('SIGTERM'); } catch (_) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
       clearTimeout(killTimer);
       resolve();
     }
@@ -124,7 +154,11 @@ async function stopChildServer(child) {
 }
 
 function extractDeviceCookie(setCookieHeader) {
-  const list = Array.isArray(setCookieHeader) ? setCookieHeader : (setCookieHeader ? [setCookieHeader] : []);
+  const list = Array.isArray(setCookieHeader)
+    ? setCookieHeader
+    : setCookieHeader
+      ? [setCookieHeader]
+      : [];
   const match = list.find((c) => c.startsWith('airbridge_device='));
   return match ? match.split(';')[0] : null;
 }
@@ -144,7 +178,10 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
 
     // Fill beyond the 1,000-entry persistence cap; pinned recipient must survive
     for (let i = 0; i < 1010; i++) {
-      store1.setKnownDeviceIp(`dev_churn_${i}`, `10.1.${Math.floor(i / 250)}.${(i % 250) + 1}`);
+      store1.setKnownDeviceIp(
+        `dev_churn_${i}`,
+        `10.1.${Math.floor(i / 250)}.${(i % 250) + 1}`,
+      );
     }
 
     await store1.save();
@@ -157,7 +194,9 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
     const raw = JSON.parse(fs.readFileSync(store1.stateFilePath, 'utf8'));
     assert.ok(Array.isArray(raw.knownDeviceIps));
     assert.ok(raw.knownDeviceIps.length <= 1000);
-    const pinnedEntry = raw.knownDeviceIps.find(([id]) => id === 'dev_pinned_alpha');
+    const pinnedEntry = raw.knownDeviceIps.find(
+      ([id]) => id === 'dev_pinned_alpha',
+    );
     assert.deepEqual(pinnedEntry, ['dev_pinned_alpha', ['192.168.10.5']]);
 
     // Hydrate into a fresh StateStore instance
@@ -245,12 +284,18 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
     assert.equal(store.getKnownDeviceIps().has(expiredOnlyId), false);
 
     // sharedRecipientId is still referenced by still_active.txt -> kept
-    assert.equal(isDeviceIdBoundToOtherIp(sharedRecipientId, '10.20.0.99'), true);
+    assert.equal(
+      isDeviceIdBoundToOtherIp(sharedRecipientId, '10.20.0.99'),
+      true,
+    );
     assert.equal(store.getKnownDeviceIps().has(sharedRecipientId), true);
 
     // onlineRecipientId is still online in activeDeviceIps -> stays bound in memory even after file removal
     store.removeTargetedFile('online_deleted.txt');
-    assert.equal(isDeviceIdBoundToOtherIp(onlineRecipientId, '10.20.0.99'), true);
+    assert.equal(
+      isDeviceIdBoundToOtherIp(onlineRecipientId, '10.20.0.99'),
+      true,
+    );
     unregisterActiveDeviceIp(onlineRecipientId, '10.20.0.3');
   });
 
@@ -280,7 +325,10 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
       query: {},
     };
     assert.equal(getClientDeviceId(legitReq), recipientId);
-    assert.equal(isClientPermittedForFile(legitReq, store, 'confidential.txt').permitted, true);
+    assert.equal(
+      isClientPermittedForFile(legitReq, store, 'confidential.txt').permitted,
+      true,
+    );
 
     // Different IP even WITH the signed token fails closed
     const stolenTokenReq = {
@@ -292,7 +340,11 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
       query: {},
     };
     assert.equal(getClientDeviceId(stolenTokenReq), null);
-    assert.equal(isClientPermittedForFile(stolenTokenReq, store, 'confidential.txt').permitted, false);
+    assert.equal(
+      isClientPermittedForFile(stolenTokenReq, store, 'confidential.txt')
+        .permitted,
+      false,
+    );
 
     // Unsigned header from an unbound IP also fails closed
     const unsignedReq = {
@@ -304,7 +356,11 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
       query: {},
     };
     assert.equal(getClientDeviceId(unsignedReq), null);
-    assert.equal(isClientPermittedForFile(unsignedReq, store, 'confidential.txt').permitted, false);
+    assert.equal(
+      isClientPermittedForFile(unsignedReq, store, 'confidential.txt')
+        .permitted,
+      false,
+    );
 
     store.removeTargetedFile('confidential.txt');
   });
@@ -318,29 +374,54 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
 
     try {
       const now = 1_000_000;
-      assert.equal(checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now).allowed, true);
-      assert.equal(checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now + 100).allowed, true);
-      assert.equal(checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now + 200).allowed, true);
+      assert.equal(
+        checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now).allowed,
+        true,
+      );
+      assert.equal(
+        checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now + 100)
+          .allowed,
+        true,
+      );
+      assert.equal(
+        checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now + 200)
+          .allowed,
+        true,
+      );
 
       // 4th new registration in the same window is throttled
-      const blocked = checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now + 300);
+      const blocked = checkAndRecordDeviceRegistrationRate(
+        '10.40.0.5',
+        null,
+        now + 300,
+      );
       assert.equal(blocked.allowed, false);
       assert.ok(blocked.retryAfterSeconds >= 1);
 
       // Existing bound (ip, deviceId) reconnect is still allowed without consuming budget
       registerActiveDeviceIp('dev_existing_reconnect', '10.40.0.5');
       assert.equal(
-        checkAndRecordDeviceRegistrationRate('10.40.0.5', 'dev_existing_reconnect', now + 400).allowed,
-        true
+        checkAndRecordDeviceRegistrationRate(
+          '10.40.0.5',
+          'dev_existing_reconnect',
+          now + 400,
+        ).allowed,
+        true,
       );
       unregisterActiveDeviceIp('dev_existing_reconnect', '10.40.0.5');
 
       // Once the sliding window expires, new registrations are allowed again
-      assert.equal(checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now + 10_500).allowed, true);
+      assert.equal(
+        checkAndRecordDeviceRegistrationRate('10.40.0.5', null, now + 10_500)
+          .allowed,
+        true,
+      );
     } finally {
-      if (prevMax === undefined) delete process.env.AIRBRIDGE_MAX_WS_NEW_DEVICES_PER_IP;
+      if (prevMax === undefined)
+        delete process.env.AIRBRIDGE_MAX_WS_NEW_DEVICES_PER_IP;
       else process.env.AIRBRIDGE_MAX_WS_NEW_DEVICES_PER_IP = prevMax;
-      if (prevWin === undefined) delete process.env.AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS;
+      if (prevWin === undefined)
+        delete process.env.AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS;
       else process.env.AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS = prevWin;
       resetDeviceRegistrationRateLimit('10.40.0.5');
     }
@@ -379,10 +460,13 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
       assert.ok(peerACookie && peerAId);
 
       const peerAWs = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port1}/ws?id=${peerAId}&name=PeerA`, {
-          localAddress: '127.0.0.1',
-          headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
-        });
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port1}/ws?id=${peerAId}&name=PeerA`,
+          {
+            localAddress: '127.0.0.1',
+            headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
+          },
+        );
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') resolve(sock);
@@ -402,8 +486,12 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
         assert.equal(res.status, 200);
       };
 
-      await uploadTargeted(port1, 'canary_evict.txt', 'evict-secret', [peerAId]);
-      await uploadTargeted(port1, 'canary_restart.txt', 'restart-secret', [peerAId]);
+      await uploadTargeted(port1, 'canary_evict.txt', 'evict-secret', [
+        peerAId,
+      ]);
+      await uploadTargeted(port1, 'canary_restart.txt', 'restart-secret', [
+        peerAId,
+      ]);
 
       // Disconnect Peer A
       await new Promise((resolve) => {
@@ -417,15 +505,20 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
         const end = Math.min(1005, start + BATCH_SIZE);
         const batch = [];
         for (let i = start; i < end; i++) {
-          batch.push(new Promise((resolve, reject) => {
-            const ws = new WebSocket(`ws://127.0.0.1:${port1}/ws?id=evict_${i}`, {
-              localAddress: peerBIp,
-              headers: { 'x-airbridge-simulated-peer': '1' },
-            });
-            ws.once('open', () => ws.close());
-            ws.once('close', () => resolve());
-            ws.once('error', reject);
-          }));
+          batch.push(
+            new Promise((resolve, reject) => {
+              const ws = new WebSocket(
+                `ws://127.0.0.1:${port1}/ws?id=evict_${i}`,
+                {
+                  localAddress: peerBIp,
+                  headers: { 'x-airbridge-simulated-peer': '1' },
+                },
+              );
+              ws.once('open', () => ws.close());
+              ws.once('close', () => resolve());
+              ws.once('error', reject);
+            }),
+          );
         }
         await Promise.all(batch);
       }
@@ -469,9 +562,13 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
       await stopChildServer(child);
 
       // Verify .airbridge_state.json persisted Peer A's IP binding
-      const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, '.airbridge_state.json'), 'utf8'));
+      const persisted = JSON.parse(
+        fs.readFileSync(path.join(dataDir, '.airbridge_state.json'), 'utf8'),
+      );
       assert.ok(Array.isArray(persisted.knownDeviceIps));
-      const persistedPeerA = persisted.knownDeviceIps.find(([id]) => id === peerAId);
+      const persistedPeerA = persisted.knownDeviceIps.find(
+        ([id]) => id === peerAId,
+      );
       assert.ok(persistedPeerA && persistedPeerA[1].includes('127.0.0.1'));
 
       const port2 = await getFreePort();

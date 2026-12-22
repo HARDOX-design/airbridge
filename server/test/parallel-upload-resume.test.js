@@ -8,7 +8,9 @@ const path = require('path');
 const express = require('express');
 const multer = require('multer');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-parallel-resume-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-parallel-resume-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -17,27 +19,36 @@ const { createFilesRouter } = require('../routes/files');
 const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function buildMultipartBody(fields, chunk, filename) {
-  const boundary = '----AirBridgeResumeTest' + Math.random().toString(16).slice(2);
+  const boundary =
+    '----AirBridgeResumeTest' + Math.random().toString(16).slice(2);
   const parts = [];
   for (const [name, value] of Object.entries(fields)) {
     if (value === undefined || value === null) continue;
-    parts.push(Buffer.from(
-      `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
-      `${value}\r\n`
-    ));
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
+          `${value}\r\n`,
+      ),
+    );
   }
   const chunkBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-  parts.push(Buffer.from(
-    `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="chunk"; filename="${filename}"\r\n` +
-    `Content-Type: application/octet-stream\r\n\r\n`
-  ));
+  parts.push(
+    Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="chunk"; filename="${filename}"\r\n` +
+        `Content-Type: application/octet-stream\r\n\r\n`,
+    ),
+  );
   parts.push(chunkBuf);
   parts.push(Buffer.from(`\r\n--${boundary}--\r\n`));
   return {
@@ -48,7 +59,8 @@ function buildMultipartBody(fields, chunk, filename) {
 
 let loopbackAliasSupported = null;
 function supportsLoopbackAliases() {
-  if (loopbackAliasSupported !== null) return Promise.resolve(loopbackAliasSupported);
+  if (loopbackAliasSupported !== null)
+    return Promise.resolve(loopbackAliasSupported);
   return new Promise((resolve) => {
     const probe = net.createServer();
     probe.once('error', () => {
@@ -76,35 +88,57 @@ function createLoopbackAwareServer(handler) {
   });
 }
 
-function sendHttpRequest({ host = '127.0.0.1', port, method = 'GET', path: reqPath, localAddress, headers = {}, body = null }) {
-  return supportsLoopbackAliases().then((canBindAlias) => new Promise((resolve, reject) => {
-    const reqHeaders = { ...headers };
-    const useNativeLocal = !localAddress || localAddress === '127.0.0.1' || canBindAlias;
-    if (!useNativeLocal) {
-      reqHeaders['x-test-local-ip'] = localAddress;
-    }
-    const req = http.request({
-      host,
-      port,
-      method,
-      path: reqPath,
-      localAddress: useNativeLocal ? localAddress : undefined,
-      agent: useNativeLocal ? undefined : false,
-      headers: reqHeaders,
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try { json = JSON.parse(text); } catch (_) {}
-        resolve({ status: res.statusCode, headers: res.headers, text, json });
-      });
-    });
-    req.on('error', reject);
-    if (body) req.write(body);
-    req.end();
-  }));
+function sendHttpRequest({
+  host = '127.0.0.1',
+  port,
+  method = 'GET',
+  path: reqPath,
+  localAddress,
+  headers = {},
+  body = null,
+}) {
+  return supportsLoopbackAliases().then(
+    (canBindAlias) =>
+      new Promise((resolve, reject) => {
+        const reqHeaders = { ...headers };
+        const useNativeLocal =
+          !localAddress || localAddress === '127.0.0.1' || canBindAlias;
+        if (!useNativeLocal) {
+          reqHeaders['x-test-local-ip'] = localAddress;
+        }
+        const req = http.request(
+          {
+            host,
+            port,
+            method,
+            path: reqPath,
+            localAddress: useNativeLocal ? localAddress : undefined,
+            agent: useNativeLocal ? undefined : false,
+            headers: reqHeaders,
+          },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              const text = Buffer.concat(chunks).toString('utf8');
+              let json = null;
+              try {
+                json = JSON.parse(text);
+              } catch {}
+              resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                text,
+                json,
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        if (body) req.write(body);
+        req.end();
+      }),
+  );
 }
 
 function postParallelChunk({
@@ -120,15 +154,19 @@ function postParallelChunk({
   fileSize = 16,
   payload = 'AAAA',
 }) {
-  const { boundary, body } = buildMultipartBody({
-    fileId,
-    chunkIndex: String(chunkIndex),
-    totalChunks: String(totalChunks),
-    chunkSize: String(chunkSize),
+  const { boundary, body } = buildMultipartBody(
+    {
+      fileId,
+      chunkIndex: String(chunkIndex),
+      totalChunks: String(totalChunks),
+      chunkSize: String(chunkSize),
+      filename,
+      relativePath,
+      fileSize: String(fileSize),
+    },
+    payload,
     filename,
-    relativePath,
-    fileSize: String(fileSize),
-  }, payload, filename);
+  );
 
   return sendHttpRequest({
     port,
@@ -266,7 +304,11 @@ describe('Resumable Parallel Chunk Upload Status & Pause Endpoints', () => {
       assert.deepEqual(pauseRes.json.receivedChunks, [0, 2]);
 
       const partPath = path.join(UPLOADS_DIR, `.movie.bin.${fileId}.part`);
-      assert.equal(fs.existsSync(partPath), true, 'Paused transfer must keep .part file intact');
+      assert.equal(
+        fs.existsSync(partPath),
+        true,
+        'Paused transfer must keep .part file intact',
+      );
 
       const pausedStatus = await sendHttpRequest({
         port,
@@ -320,7 +362,10 @@ describe('Resumable Parallel Chunk Upload Status & Pause Endpoints', () => {
       });
       assert.equal(c3.status, 200);
       assert.equal(c3.json.completed, true);
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'movie.bin'), 'utf8'), 'AAAABBBBCCCCDDDD');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'movie.bin'), 'utf8'),
+        'AAAABBBBCCCCDDDD',
+      );
 
       // 8. Completed status check returns completed: true for owner and 403 for other client
       const completedStatus = await sendHttpRequest({
@@ -347,7 +392,9 @@ describe('Resumable Parallel Chunk Upload Status & Pause Endpoints', () => {
   });
 
   it('extends idle cleanup TTL for paused transfers while still reaping unpaused idle transfers', async () => {
-    const customRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-paused-ttl-'));
+    const customRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-paused-ttl-'),
+    );
     const customUploads = path.join(customRoot, 'uploads');
     const customChunks = path.join(customRoot, 'chunks');
     fs.mkdirSync(customUploads, { recursive: true });
@@ -422,11 +469,25 @@ describe('Resumable Parallel Chunk Upload Status & Pause Endpoints', () => {
       // Wait longer than unpaused idle timeout (120ms) + cleanup interval (40ms)
       await new Promise((r) => setTimeout(r, 280));
 
-      const unpausedPart = path.join(customUploads, `.unpaused.bin.${unpausedId}.part`);
-      const pausedPart = path.join(customUploads, `.paused.bin.${pausedId}.part`);
+      const unpausedPart = path.join(
+        customUploads,
+        `.unpaused.bin.${unpausedId}.part`,
+      );
+      const pausedPart = path.join(
+        customUploads,
+        `.paused.bin.${pausedId}.part`,
+      );
 
-      assert.equal(fs.existsSync(unpausedPart), false, 'Unpaused transfer .part should be reaped after idle timeout');
-      assert.equal(fs.existsSync(pausedPart), true, 'Paused transfer .part should remain intact within paused TTL');
+      assert.equal(
+        fs.existsSync(unpausedPart),
+        false,
+        'Unpaused transfer .part should be reaped after idle timeout',
+      );
+      assert.equal(
+        fs.existsSync(pausedPart),
+        true,
+        'Paused transfer .part should remain intact within paused TTL',
+      );
 
       // Cancelling the paused transfer deletes its .part file immediately
       const abortBody = JSON.stringify({ fileId: pausedId });
@@ -443,7 +504,11 @@ describe('Resumable Parallel Chunk Upload Status & Pause Endpoints', () => {
       });
       assert.equal(abortRes.status, 200);
       assert.equal(abortRes.json.aborted, true);
-      assert.equal(fs.existsSync(pausedPart), false, 'Aborting a paused transfer must delete .part immediately');
+      assert.equal(
+        fs.existsSync(pausedPart),
+        false,
+        'Aborting a paused transfer must delete .part immediately',
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
       fs.rmSync(customRoot, { recursive: true, force: true });

@@ -3,11 +3,19 @@
 const path = require('node:path');
 
 const DEFAULT_WS_TIMEOUT_MS = 5000;
-const DEFAULT_SERVER_WS_PATH = path.resolve(__dirname, '../../server/node_modules/ws');
+const DEFAULT_SERVER_WS_PATH = path.resolve(
+  __dirname,
+  '../../server/node_modules/ws',
+);
 
 function resolveWebSocketCtor(options = {}) {
-  const hasGlobalOverride = Object.prototype.hasOwnProperty.call(options, 'globalWebSocket');
-  const globalCtor = hasGlobalOverride ? options.globalWebSocket : globalThis.WebSocket;
+  const hasGlobalOverride = Object.prototype.hasOwnProperty.call(
+    options,
+    'globalWebSocket',
+  );
+  const globalCtor = hasGlobalOverride
+    ? options.globalWebSocket
+    : globalThis.WebSocket;
   if (typeof globalCtor === 'function') {
     return globalCtor;
   }
@@ -17,9 +25,12 @@ function resolveWebSocketCtor(options = {}) {
 
   try {
     const wsModule = requireFn(wsModulePath);
-    const ctor = typeof wsModule === 'function'
-      ? wsModule
-      : (wsModule && typeof wsModule.WebSocket === 'function' ? wsModule.WebSocket : null);
+    const ctor =
+      typeof wsModule === 'function'
+        ? wsModule
+        : wsModule && typeof wsModule.WebSocket === 'function'
+          ? wsModule.WebSocket
+          : null;
     if (ctor) {
       return ctor;
     }
@@ -28,7 +39,7 @@ function resolveWebSocketCtor(options = {}) {
   }
 
   throw new Error(
-    'WebSocket support is unavailable for "airbridge peers". Use Node.js 22+ or install server dependencies (cd server && npm install).'
+    'WebSocket support is unavailable for "airbridge peers". Use Node.js 22+ or install server dependencies (cd server && npm install).',
   );
 }
 
@@ -46,7 +57,9 @@ function buildPeersWsUrl(baseUrl, options = {}) {
   } else if (urlObj.protocol === 'https:') {
     urlObj.protocol = 'wss:';
   } else if (urlObj.protocol !== 'ws:' && urlObj.protocol !== 'wss:') {
-    throw new Error(`Unsupported protocol for WebSocket peer discovery: ${urlObj.protocol}`);
+    throw new Error(
+      `Unsupported protocol for WebSocket peer discovery: ${urlObj.protocol}`,
+    );
   }
 
   urlObj.pathname = '/ws';
@@ -84,9 +97,10 @@ function attachWsListener(ws, eventName, handler) {
 }
 
 async function decodeMessageData(eventOrRaw) {
-  const data = eventOrRaw && typeof eventOrRaw === 'object' && 'data' in eventOrRaw
-    ? eventOrRaw.data
-    : eventOrRaw;
+  const data =
+    eventOrRaw && typeof eventOrRaw === 'object' && 'data' in eventOrRaw
+      ? eventOrRaw.data
+      : eventOrRaw;
 
   if (typeof data === 'string') {
     return data;
@@ -98,7 +112,9 @@ async function decodeMessageData(eventOrRaw) {
     return Buffer.from(data).toString('utf8');
   }
   if (ArrayBuffer.isView(data)) {
-    return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8');
+    return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString(
+      'utf8',
+    );
   }
   if (data && typeof data.text === 'function') {
     return data.text();
@@ -107,9 +123,10 @@ async function decodeMessageData(eventOrRaw) {
 }
 
 function formatWsErrorMessage(errEvent) {
-  const rawMessage = (errEvent && errEvent.error && errEvent.error.message)
-    || (errEvent && errEvent.message)
-    || '';
+  const rawMessage =
+    (errEvent && errEvent.error && errEvent.error.message) ||
+    (errEvent && errEvent.message) ||
+    '';
 
   if (/\b401\b/.test(rawMessage)) {
     return 'Authentication required (HTTP 401). Provide a valid Office Security Room PIN with --pin <pin>.';
@@ -162,7 +179,11 @@ function fetchPeers(options) {
     try {
       ws = new WebSocketCtor(wsUrl);
     } catch (err) {
-      reject(new Error(`Failed to open WebSocket to ${wsUrl}: ${err && err.message ? err.message : String(err)}`));
+      reject(
+        new Error(
+          `Failed to open WebSocket to ${wsUrl}: ${err && err.message ? err.message : String(err)}`,
+        ),
+      );
       return;
     }
 
@@ -200,12 +221,17 @@ function fetchPeers(options) {
       reject(error instanceof Error ? error : new Error(String(error)));
     };
 
-    const timer = setTimeout(() => {
-      settleReject(
-        new Error(`Timed out after ${timeoutMs}ms waiting for AirBridge peer list handshake.`),
-        true
-      );
-    }, Math.max(100, Number(timeoutMs) || DEFAULT_WS_TIMEOUT_MS));
+    const timer = setTimeout(
+      () => {
+        settleReject(
+          new Error(
+            `Timed out after ${timeoutMs}ms waiting for AirBridge peer list handshake.`,
+          ),
+          true,
+        );
+      },
+      Math.max(100, Number(timeoutMs) || DEFAULT_WS_TIMEOUT_MS),
+    );
 
     const onMessage = (eventOrRaw) => {
       if (settled) return;
@@ -222,9 +248,12 @@ function fetchPeers(options) {
           if (!msg || typeof msg !== 'object') return;
 
           if (msg.type === 'init') {
-            const selfId = msg.clientId || (msg.deviceInfo && msg.deviceInfo.id) || null;
+            const selfId =
+              msg.clientId || (msg.deviceInfo && msg.deviceInfo.id) || null;
             const devices = Array.isArray(msg.devices) ? msg.devices : [];
-            const peers = devices.filter((device) => device && (!selfId || device.id !== selfId));
+            const peers = devices.filter(
+              (device) => device && (!selfId || device.id !== selfId),
+            );
             settleResolve({
               clientId: selfId,
               peers,
@@ -234,8 +263,9 @@ function fetchPeers(options) {
           }
 
           if (msg.type === 'room_full') {
-            const detail = msg.message
-              || `Room is full (${msg.currentCount || 0}/${msg.maxParticipants || 0} participants).`;
+            const detail =
+              msg.message ||
+              `Room is full (${msg.currentCount || 0}/${msg.maxParticipants || 0} participants).`;
             settleReject(new Error(`Cannot list peers: ${detail}`));
             return;
           }
@@ -243,18 +273,27 @@ function fetchPeers(options) {
           if (msg.type === 'auth_required') {
             if (msg.requiresApproval) {
               settleReject(
-                new Error('Host device approval is required by Office Security before peers can be listed.')
+                new Error(
+                  'Host device approval is required by Office Security before peers can be listed.',
+                ),
               );
             } else {
               settleReject(
-                new Error('Office Security PIN is required. Re-run with --pin <pin>.')
+                new Error(
+                  'Office Security PIN is required. Re-run with --pin <pin>.',
+                ),
               );
             }
             return;
           }
 
           if (msg.type === 'device_id_conflict') {
-            settleReject(new Error(msg.error || 'Device ID conflict while connecting to AirBridge.'));
+            settleReject(
+              new Error(
+                msg.error ||
+                  'Device ID conflict while connecting to AirBridge.',
+              ),
+            );
           }
         })
         .catch(() => {
@@ -270,8 +309,12 @@ function fetchPeers(options) {
 
     const onClose = (closeEvent) => {
       if (settled) return;
-      const code = closeEvent && typeof closeEvent === 'object' ? closeEvent.code : closeEvent;
-      const reason = closeEvent && typeof closeEvent === 'object' ? closeEvent.reason : '';
+      const code =
+        closeEvent && typeof closeEvent === 'object'
+          ? closeEvent.code
+          : closeEvent;
+      const reason =
+        closeEvent && typeof closeEvent === 'object' ? closeEvent.reason : '';
       if (code === 4003) {
         settleReject(new Error('Cannot list peers: Room is full.'));
         return;
@@ -280,8 +323,10 @@ function fetchPeers(options) {
         settleReject(new Error(lastErrorMessage));
         return;
       }
-      const suffix = reason ? `: ${reason}` : (code ? ` (code ${code})` : '');
-      settleReject(new Error(`WebSocket closed before receiving peer list${suffix}.`));
+      const suffix = reason ? `: ${reason}` : code ? ` (code ${code})` : '';
+      settleReject(
+        new Error(`WebSocket closed before receiving peer list${suffix}.`),
+      );
     };
 
     unsubscribers.push(attachWsListener(ws, 'message', onMessage));

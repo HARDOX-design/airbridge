@@ -51,7 +51,10 @@ describe('mapWithConcurrency', () => {
     });
 
     assert.equal(peakActive, 3);
-    assert.deepEqual(results, items.map((n) => n * 2));
+    assert.deepEqual(
+      results,
+      items.map((n) => n * 2),
+    );
   });
 
   it('clamps non-positive and non-numeric concurrency limits to 1', async () => {
@@ -60,15 +63,23 @@ describe('mapWithConcurrency', () => {
     for (const badLimit of invalidLimits) {
       let active = 0;
       let peakActive = 0;
-      const results = await mapWithConcurrency([10, 20, 30], badLimit, async (item, idx) => {
-        active += 1;
-        peakActive = Math.max(peakActive, active);
-        await delay(5);
-        active -= 1;
-        return item + idx;
-      });
+      const results = await mapWithConcurrency(
+        [10, 20, 30],
+        badLimit,
+        async (item, idx) => {
+          active += 1;
+          peakActive = Math.max(peakActive, active);
+          await delay(5);
+          active -= 1;
+          return item + idx;
+        },
+      );
 
-      assert.equal(peakActive, 1, `Expected serial execution for concurrency=${String(badLimit)}`);
+      assert.equal(
+        peakActive,
+        1,
+        `Expected serial execution for concurrency=${String(badLimit)}`,
+      );
       assert.deepEqual(results, [10, 21, 32]);
     }
   });
@@ -102,19 +113,31 @@ describe('mapWithConcurrency', () => {
         finished.push(item);
         return item;
       },
-      { abortOnError: true }
+      { abortOnError: true },
     );
 
     let settled = false;
     promise.then(
-      () => { settled = true; },
-      () => { settled = true; }
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
     );
 
     // Wait for item 1 to fail while item 0 is still in flight
     await delay(25);
-    assert.equal(settled, false, 'Promise must not reject before in-flight tasks drain');
-    assert.deepEqual(started, [0, 1], 'Workers must not claim new items after first error');
+    assert.equal(
+      settled,
+      false,
+      'Promise must not reject before in-flight tasks drain',
+    );
+    assert.deepEqual(
+      started,
+      [0, 1],
+      'Workers must not claim new items after first error',
+    );
 
     // Allow in-flight task 0 to finish
     releaseSlowTask();
@@ -146,7 +169,11 @@ describe('mapWithConcurrency', () => {
     });
 
     await assert.rejects(promise, (err) => err === boom);
-    assert.equal(slowFinished, false, 'Default mode rejects without waiting for sibling workers to drain');
+    assert.equal(
+      slowFinished,
+      false,
+      'Default mode rejects without waiting for sibling workers to drain',
+    );
 
     // Clean up pending promise
     releaseSlowTask();
@@ -167,12 +194,15 @@ describe('createConcurrencyLimiter', () => {
         await delay(10);
         active -= 1;
         return idx * 3;
-      })
+      }),
     );
 
     const results = await Promise.all(tasks);
     assert.equal(peakActive, 3);
-    assert.deepEqual(results, Array.from({ length: 12 }, (_, idx) => idx * 3));
+    assert.deepEqual(
+      results,
+      Array.from({ length: 12 }, (_, idx) => idx * 3),
+    );
   });
 
   it('clamps invalid or non-positive limits using defaultLimit', async () => {
@@ -190,13 +220,19 @@ describe('createConcurrencyLimiter', () => {
             serialPeak = Math.max(serialPeak, serialActive);
             await delay(5);
             serialActive -= 1;
-          })
-        )
+          }),
+        ),
       );
-      assert.equal(serialPeak, 1, `Expected defaultLimit=1 for maxConcurrency=${String(badLimit)}`);
+      assert.equal(
+        serialPeak,
+        1,
+        `Expected defaultLimit=1 for maxConcurrency=${String(badLimit)}`,
+      );
 
       // Custom defaultLimit (e.g. DEFAULT_OS_RESIZE_CONCURRENCY = 2)
-      const customLimiter = createConcurrencyLimiter(badLimit, { defaultLimit: 2 });
+      const customLimiter = createConcurrencyLimiter(badLimit, {
+        defaultLimit: 2,
+      });
       let customActive = 0;
       let customPeak = 0;
       await Promise.all(
@@ -206,10 +242,14 @@ describe('createConcurrencyLimiter', () => {
             customPeak = Math.max(customPeak, customActive);
             await delay(15);
             customActive -= 1;
-          })
-        )
+          }),
+        ),
       );
-      assert.equal(customPeak, 2, `Expected defaultLimit=2 for maxConcurrency=${String(badLimit)}`);
+      assert.equal(
+        customPeak,
+        2,
+        `Expected defaultLimit=2 for maxConcurrency=${String(badLimit)}`,
+      );
     }
   });
 
@@ -258,15 +298,15 @@ describe('createConcurrencyLimiter', () => {
           }
           active -= 1;
           return idx;
-        })
-      )
+        }),
+      ),
     );
 
     assert.ok(peakActive <= 4, `Expected peakActive <= 4, got ${peakActive}`);
     assert.equal(peakActive, 4);
     assert.deepEqual(
       results,
-      Array.from({ length: totalTasks }, (_, idx) => idx)
+      Array.from({ length: totalTasks }, (_, idx) => idx),
     );
   });
 });

@@ -5,7 +5,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-nested-overwrite-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-nested-overwrite-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -13,8 +15,12 @@ const { app, stateStore, UPLOADS_DIR } = require('../index');
 const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function peerHeaders(deviceId) {
@@ -24,7 +30,17 @@ function peerHeaders(deviceId) {
   };
 }
 
-async function uploadNested(baseUrl, relPath, content, { headers = {}, recipients = null, endpoint = '/api/upload', fieldName = 'files' } = {}) {
+async function uploadNested(
+  baseUrl,
+  relPath,
+  content,
+  {
+    headers = {},
+    recipients = null,
+    endpoint = '/api/upload',
+    fieldName = 'files',
+  } = {},
+) {
   const form = new FormData();
   form.append('paths', JSON.stringify([relPath]));
   if (recipients) {
@@ -38,18 +54,21 @@ async function uploadNested(baseUrl, relPath, content, { headers = {}, recipient
   });
 }
 
-async function uploadParallelChunk(baseUrl, {
-  fileId,
-  chunkIndex = 0,
-  totalChunks = 1,
-  chunkSize,
-  filename,
-  relativePath,
-  fileSize,
-  payload,
-  recipients = null,
-  headers = {},
-}) {
+async function uploadParallelChunk(
+  baseUrl,
+  {
+    fileId,
+    chunkIndex = 0,
+    totalChunks = 1,
+    chunkSize,
+    filename,
+    relativePath,
+    fileSize,
+    payload,
+    recipients = null,
+    headers = {},
+  },
+) {
   const buf = Buffer.from(payload);
   const form = new FormData();
   const fields = {
@@ -83,10 +102,15 @@ describe('Nested Upload Overwrite Authorization', () => {
 
     try {
       // Peer A uploads targeted nested files via /api/upload and /api/upload-parallel
-      const uploadRes = await uploadNested(baseUrl, 'team/marker.txt', 'original_marker_payload', {
-        headers: peerHeaders('dev_peer_a'),
-        recipients: ['dev_peer_a'],
-      });
+      const uploadRes = await uploadNested(
+        baseUrl,
+        'team/marker.txt',
+        'original_marker_payload',
+        {
+          headers: peerHeaders('dev_peer_a'),
+          recipients: ['dev_peer_a'],
+        },
+      );
       assert.equal(uploadRes.status, 200);
 
       const parallelRes = await uploadParallelChunk(baseUrl, {
@@ -112,24 +136,39 @@ describe('Nested Upload Overwrite Authorization', () => {
       assert.equal(delDenied.status, 403);
 
       // Peer B attempts overwrite via POST /api/upload
-      const tamperUpload = await uploadNested(baseUrl, 'team/marker.txt', 'tampered_via_upload', {
-        headers: peerHeaders('dev_peer_b'),
-        recipients: ['dev_peer_b'],
-      });
+      const tamperUpload = await uploadNested(
+        baseUrl,
+        'team/marker.txt',
+        'tampered_via_upload',
+        {
+          headers: peerHeaders('dev_peer_b'),
+          recipients: ['dev_peer_b'],
+        },
+      );
       assert.equal(tamperUpload.status, 403);
 
       // Peer B attempts overwrite via non-normalized relative path in POST /api/upload
-      const tamperDotUpload = await uploadNested(baseUrl, 'team/./marker.txt', 'tampered_via_dot', {
-        headers: peerHeaders('dev_peer_b'),
-      });
+      const tamperDotUpload = await uploadNested(
+        baseUrl,
+        'team/./marker.txt',
+        'tampered_via_dot',
+        {
+          headers: peerHeaders('dev_peer_b'),
+        },
+      );
       assert.equal(tamperDotUpload.status, 403);
 
       // Peer B attempts overwrite via POST /api/upload-snap
-      const tamperSnap = await uploadNested(baseUrl, 'team/marker.txt', 'tampered_via_snap', {
-        headers: peerHeaders('dev_peer_b'),
-        endpoint: '/api/upload-snap',
-        fieldName: 'file',
-      });
+      const tamperSnap = await uploadNested(
+        baseUrl,
+        'team/marker.txt',
+        'tampered_via_snap',
+        {
+          headers: peerHeaders('dev_peer_b'),
+          endpoint: '/api/upload-snap',
+          fieldName: 'file',
+        },
+      );
       assert.equal(tamperSnap.status, 403);
 
       // Peer B attempts overwrite via POST /api/upload-parallel
@@ -144,7 +183,10 @@ describe('Nested Upload Overwrite Authorization', () => {
 
       // Verify no orphaned .part files were created in team/
       const teamEntries = fs.readdirSync(path.join(UPLOADS_DIR, 'team'));
-      assert.equal(teamEntries.some((name) => name.endsWith('.part')), false);
+      assert.equal(
+        teamEntries.some((name) => name.endsWith('.part')),
+        false,
+      );
 
       // Verify Peer A still reads original payloads and targeted metadata is untouched
       const readMarker = await fetch(`${baseUrl}/api/files/team/marker.txt`, {
@@ -153,14 +195,23 @@ describe('Nested Upload Overwrite Authorization', () => {
       assert.equal(readMarker.status, 200);
       assert.equal(await readMarker.text(), 'original_marker_payload');
 
-      const readParallel = await fetch(`${baseUrl}/api/files/team/marker_parallel.txt`, {
-        headers: peerHeaders('dev_peer_a'),
-      });
+      const readParallel = await fetch(
+        `${baseUrl}/api/files/team/marker_parallel.txt`,
+        {
+          headers: peerHeaders('dev_peer_a'),
+        },
+      );
       assert.equal(readParallel.status, 200);
       assert.equal(await readParallel.text(), 'original_parallel_payload');
 
-      assert.deepEqual(stateStore.getTargetedFile('team/marker.txt').recipientIds, ['dev_peer_a']);
-      assert.deepEqual(stateStore.getTargetedFile('team/marker_parallel.txt').recipientIds, ['dev_peer_a']);
+      assert.deepEqual(
+        stateStore.getTargetedFile('team/marker.txt').recipientIds,
+        ['dev_peer_a'],
+      );
+      assert.deepEqual(
+        stateStore.getTargetedFile('team/marker_parallel.txt').recipientIds,
+        ['dev_peer_a'],
+      );
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
     }
@@ -186,10 +237,15 @@ describe('Nested Upload Overwrite Authorization', () => {
       assert.equal(chunk0.status, 200);
 
       // Meanwhile Peer A creates targeted team/race.txt
-      const peerAUpload = await uploadNested(baseUrl, 'team/race.txt', 'peer_a_race_payload', {
-        headers: peerHeaders('dev_peer_a'),
-        recipients: ['dev_peer_a'],
-      });
+      const peerAUpload = await uploadNested(
+        baseUrl,
+        'team/race.txt',
+        'peer_a_race_payload',
+        {
+          headers: peerHeaders('dev_peer_a'),
+          recipients: ['dev_peer_a'],
+        },
+      );
       assert.equal(peerAUpload.status, 200);
 
       // Peer B sends the final chunk -> must be rejected at finalization with HTTP 403
@@ -207,10 +263,20 @@ describe('Nested Upload Overwrite Authorization', () => {
       assert.equal(chunk1.status, 403);
 
       // Part file must be cleaned up and original file must remain intact
-      const partPath = path.join(UPLOADS_DIR, 'team', '.race.txt.peer_b_race_1.part');
+      const partPath = path.join(
+        UPLOADS_DIR,
+        'team',
+        '.race.txt.peer_b_race_1.part',
+      );
       assert.equal(fs.existsSync(partPath), false);
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'team', 'race.txt'), 'utf8'), 'peer_a_race_payload');
-      assert.deepEqual(stateStore.getTargetedFile('team/race.txt').recipientIds, ['dev_peer_a']);
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'team', 'race.txt'), 'utf8'),
+        'peer_a_race_payload',
+      );
+      assert.deepEqual(
+        stateStore.getTargetedFile('team/race.txt').recipientIds,
+        ['dev_peer_a'],
+      );
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
     }
@@ -241,9 +307,14 @@ describe('Nested Upload Overwrite Authorization', () => {
         expiresAt: null,
       });
 
-      const expiredUpload = await uploadNested(baseUrl, 'ephemeral/expired.txt', 'overwrite_attempt', {
-        headers: peerHeaders('dev_peer_b'),
-      });
+      const expiredUpload = await uploadNested(
+        baseUrl,
+        'ephemeral/expired.txt',
+        'overwrite_attempt',
+        {
+          headers: peerHeaders('dev_peer_b'),
+        },
+      );
       assert.equal(expiredUpload.status, 403);
 
       const expiredParallel = await uploadParallelChunk(baseUrl, {
@@ -254,9 +325,14 @@ describe('Nested Upload Overwrite Authorization', () => {
       });
       assert.equal(expiredParallel.status, 403);
 
-      const limitedUpload = await uploadNested(baseUrl, 'ephemeral/limited.txt', 'overwrite_attempt', {
-        headers: peerHeaders('dev_peer_b'),
-      });
+      const limitedUpload = await uploadNested(
+        baseUrl,
+        'ephemeral/limited.txt',
+        'overwrite_attempt',
+        {
+          headers: peerHeaders('dev_peer_b'),
+        },
+      );
       assert.equal(limitedUpload.status, 403);
 
       const limitedParallel = await uploadParallelChunk(baseUrl, {
@@ -274,7 +350,11 @@ describe('Nested Upload Overwrite Authorization', () => {
       const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
       stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
       try {
-        const hostOverwrite = await uploadNested(baseUrl, 'ephemeral/expired.txt', 'host_updated');
+        const hostOverwrite = await uploadNested(
+          baseUrl,
+          'ephemeral/expired.txt',
+          'host_updated',
+        );
         assert.equal(hostOverwrite.status, 200);
         assert.equal(fs.readFileSync(expiredPath, 'utf8'), 'host_updated');
       } finally {
@@ -300,12 +380,20 @@ describe('Nested Upload Overwrite Authorization', () => {
       });
       assert.equal(peerASeed.status, 200);
 
-      const peerAUpdate = await uploadNested(baseUrl, 'collab/doc.txt', 'v2_upload', {
-        headers: peerHeaders('dev_peer_a'),
-        recipients: ['dev_peer_a'],
-      });
+      const peerAUpdate = await uploadNested(
+        baseUrl,
+        'collab/doc.txt',
+        'v2_upload',
+        {
+          headers: peerHeaders('dev_peer_a'),
+          recipients: ['dev_peer_a'],
+        },
+      );
       assert.equal(peerAUpdate.status, 200);
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'collab', 'doc.txt'), 'utf8'), 'v2_upload');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'collab', 'doc.txt'), 'utf8'),
+        'v2_upload',
+      );
 
       const peerAParallelUpdate = await uploadParallelChunk(baseUrl, {
         fileId: 'peer_a_update_1',
@@ -315,7 +403,10 @@ describe('Nested Upload Overwrite Authorization', () => {
         headers: peerHeaders('dev_peer_a'),
       });
       assert.equal(peerAParallelUpdate.status, 200);
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'collab', 'doc.txt'), 'utf8'), 'v3_parallel');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'collab', 'doc.txt'), 'utf8'),
+        'v3_parallel',
+      );
 
       // Host can overwrite any nested targeted file
       const hostUpdate = await uploadParallelChunk(baseUrl, {
@@ -324,35 +415,64 @@ describe('Nested Upload Overwrite Authorization', () => {
         payload: 'v4_host',
       });
       assert.equal(hostUpdate.status, 200);
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'collab', 'doc.txt'), 'utf8'), 'v4_host');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'collab', 'doc.txt'), 'utf8'),
+        'v4_host',
+      );
 
       // Untargeted nested folder sync still allows normal overwrites by any peer
-      const sharedSeed = await uploadNested(baseUrl, 'shared/notes.txt', 'shared_v1', {
-        headers: peerHeaders('dev_peer_a'),
-      });
+      const sharedSeed = await uploadNested(
+        baseUrl,
+        'shared/notes.txt',
+        'shared_v1',
+        {
+          headers: peerHeaders('dev_peer_a'),
+        },
+      );
       assert.equal(sharedSeed.status, 200);
 
-      const sharedOverwrite = await uploadNested(baseUrl, 'shared/notes.txt', 'shared_v2', {
-        headers: peerHeaders('dev_peer_b'),
-      });
+      const sharedOverwrite = await uploadNested(
+        baseUrl,
+        'shared/notes.txt',
+        'shared_v2',
+        {
+          headers: peerHeaders('dev_peer_b'),
+        },
+      );
       assert.equal(sharedOverwrite.status, 200);
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'shared', 'notes.txt'), 'utf8'), 'shared_v2');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'shared', 'notes.txt'), 'utf8'),
+        'shared_v2',
+      );
 
       // Root-level colliding upload by Peer B renames instead of overwriting Peer A's targeted root file under default auto_suffix
       stateStore.getState().roomSettings.collisionPolicy = 'auto_suffix';
-      const rootSeed = await uploadNested(baseUrl, 'root_secret.txt', 'root_original', {
-        headers: peerHeaders('dev_peer_a'),
-        recipients: ['dev_peer_a'],
-      });
+      const rootSeed = await uploadNested(
+        baseUrl,
+        'root_secret.txt',
+        'root_original',
+        {
+          headers: peerHeaders('dev_peer_a'),
+          recipients: ['dev_peer_a'],
+        },
+      );
       assert.equal(rootSeed.status, 200);
 
-      const rootCollide = await uploadNested(baseUrl, 'root_secret.txt', 'peer_b_copy', {
-        headers: peerHeaders('dev_peer_b'),
-      });
+      const rootCollide = await uploadNested(
+        baseUrl,
+        'root_secret.txt',
+        'peer_b_copy',
+        {
+          headers: peerHeaders('dev_peer_b'),
+        },
+      );
       assert.equal(rootCollide.status, 200);
       const rootCollideData = await rootCollide.json();
       assert.notEqual(rootCollideData.files[0].name, 'root_secret.txt');
-      assert.equal(fs.readFileSync(path.join(UPLOADS_DIR, 'root_secret.txt'), 'utf8'), 'root_original');
+      assert.equal(
+        fs.readFileSync(path.join(UPLOADS_DIR, 'root_secret.txt'), 'utf8'),
+        'root_original',
+      );
     } finally {
       stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
       await new Promise((resolve) => testServer.close(resolve));

@@ -5,7 +5,9 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-clipboard-api-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-clipboard-api-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -14,8 +16,12 @@ const { BOOT_HOST_SECRET, issueDeviceToken } = require('../middleware/auth');
 const { StateStore } = require('../lib/stateStore');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
@@ -32,7 +38,7 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
           cleanup();
           resolve(msg);
         }
-      } catch (_) {}
+      } catch {}
     };
 
     const cleanup = () => {
@@ -59,7 +65,9 @@ describe('POST /api/clipboard', () => {
 
     try {
       // Connect a WebSocket peer to verify clipboard_sync broadcasts
-      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=clip_peer_1&name=Phone&simulatePeer=1`);
+      ws = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=clip_peer_1&name=Phone&simulatePeer=1`,
+      );
       await new Promise((resolve, reject) => {
         ws.once('open', resolve);
         ws.once('error', reject);
@@ -68,13 +76,18 @@ describe('POST /api/clipboard', () => {
       // 1. Host loopback push succeeds, persists, and broadcasts
       const broadcastPromise = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'https://example.com/demo'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'https://example.com/demo',
       );
 
       const okRes = await fetch(`${baseUrl}/api/clipboard`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: 'https://example.com/demo', from: 'CLI Host' }),
+        body: JSON.stringify({
+          text: 'https://example.com/demo',
+          from: 'CLI Host',
+        }),
       });
       assert.equal(okRes.status, 201);
       const okData = await okRes.json();
@@ -210,7 +223,9 @@ describe('DELETE /api/clipboard/:id & WS delete_clipboard_item', () => {
       const senderToken = issueDeviceToken(senderId);
       const otherToken = issueDeviceToken(otherPeerId);
 
-      observerWs = new WebSocket(`ws://127.0.0.1:${port}/ws?id=clip_obs_1&name=Observer&simulatePeer=1`);
+      observerWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=clip_obs_1&name=Observer&simulatePeer=1`,
+      );
       await new Promise((resolve, reject) => {
         observerWs.once('open', resolve);
         observerWs.once('error', reject);
@@ -231,36 +246,45 @@ describe('DELETE /api/clipboard/:id & WS delete_clipboard_item', () => {
       assert.equal(created.item.fromId, senderId);
 
       // 2. Different peer cannot delete sender's item (403)
-      const otherDeleteRes = await fetch(`${baseUrl}/api/clipboard/${encodeURIComponent(created.item.id)}`, {
-        method: 'DELETE',
-        headers: {
-          'X-AirBridge-Simulated-Peer': '1',
-          'X-AirBridge-Device-Token': otherToken,
+      const otherDeleteRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(created.item.id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-AirBridge-Simulated-Peer': '1',
+            'X-AirBridge-Device-Token': otherToken,
+          },
         },
-      });
+      );
       assert.equal(otherDeleteRes.status, 403);
 
       // Unauthenticated simulated peer also gets 403
-      const anonDeleteRes = await fetch(`${baseUrl}/api/clipboard/${encodeURIComponent(created.item.id)}`, {
-        method: 'DELETE',
-        headers: {
-          'X-AirBridge-Simulated-Peer': '1',
+      const anonDeleteRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(created.item.id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-AirBridge-Simulated-Peer': '1',
+          },
         },
-      });
+      );
       assert.equal(anonDeleteRes.status, 403);
 
       // 3. Original sender can delete their own item -> 200 + clipboard_delete broadcast
       const senderDeleteBroadcast = waitForWsMessage(
         observerWs,
-        (msg) => msg.type === 'clipboard_delete' && msg.id === created.item.id
+        (msg) => msg.type === 'clipboard_delete' && msg.id === created.item.id,
       );
-      const senderDeleteRes = await fetch(`${baseUrl}/api/clipboard/${encodeURIComponent(created.item.id)}`, {
-        method: 'DELETE',
-        headers: {
-          'X-AirBridge-Simulated-Peer': '1',
-          'X-AirBridge-Device-Token': senderToken,
+      const senderDeleteRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(created.item.id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-AirBridge-Simulated-Peer': '1',
+            'X-AirBridge-Device-Token': senderToken,
+          },
         },
-      });
+      );
       assert.equal(senderDeleteRes.status, 200);
       const senderDeleteData = await senderDeleteRes.json();
       assert.equal(senderDeleteData.success, true);
@@ -268,12 +292,15 @@ describe('DELETE /api/clipboard/:id & WS delete_clipboard_item', () => {
       await senderDeleteBroadcast;
 
       // Deleting the same item again returns 404
-      const missingRes = await fetch(`${baseUrl}/api/clipboard/${encodeURIComponent(created.item.id)}`, {
-        method: 'DELETE',
-        headers: {
-          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+      const missingRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(created.item.id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
         },
-      });
+      );
       assert.equal(missingRes.status, 404);
 
       // 4. Legacy item without fromId: peer gets 403, host succeeds with 200
@@ -288,69 +315,111 @@ describe('DELETE /api/clipboard/:id & WS delete_clipboard_item', () => {
         isPhone: false,
       });
 
-      const peerLegacyDel = await fetch(`${baseUrl}/api/clipboard/${encodeURIComponent(legacyId)}`, {
-        method: 'DELETE',
-        headers: {
-          'X-AirBridge-Simulated-Peer': '1',
-          'X-AirBridge-Device-Token': senderToken,
+      const peerLegacyDel = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(legacyId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-AirBridge-Simulated-Peer': '1',
+            'X-AirBridge-Device-Token': senderToken,
+          },
         },
-      });
+      );
       assert.equal(peerLegacyDel.status, 403);
 
       const hostLegacyBroadcast = waitForWsMessage(
         observerWs,
-        (msg) => msg.type === 'clipboard_delete' && msg.id === legacyId
+        (msg) => msg.type === 'clipboard_delete' && msg.id === legacyId,
       );
-      const hostLegacyDel = await fetch(`${baseUrl}/api/clipboard/${encodeURIComponent(legacyId)}`, {
-        method: 'DELETE',
-        headers: {
-          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+      const hostLegacyDel = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(legacyId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
         },
-      });
+      );
       assert.equal(hostLegacyDel.status, 200);
       await hostLegacyBroadcast;
 
       // 5. WebSocket clipboard_sync records fromId, and delete_clipboard_item enforces host/sender auth
-      ownerWs = new WebSocket(`ws://127.0.0.1:${port}/ws?name=OwnerPhone&simulatePeer=1`);
-      otherWs = new WebSocket(`ws://127.0.0.1:${port}/ws?name=OtherPhone&simulatePeer=1`);
-      hostWs = new WebSocket(`ws://127.0.0.1:${port}/ws?name=MacHost&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`);
-      const ownerInitPromise = waitForWsMessage(ownerWs, (msg) => msg.type === 'init' && Boolean(msg.clientId));
+      ownerWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?name=OwnerPhone&simulatePeer=1`,
+      );
+      otherWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?name=OtherPhone&simulatePeer=1`,
+      );
+      hostWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?name=MacHost&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`,
+      );
+      const ownerInitPromise = waitForWsMessage(
+        ownerWs,
+        (msg) => msg.type === 'init' && Boolean(msg.clientId),
+      );
       await Promise.all([
-        new Promise((resolve, reject) => { ownerWs.once('open', resolve); ownerWs.once('error', reject); }),
-        new Promise((resolve, reject) => { otherWs.once('open', resolve); otherWs.once('error', reject); }),
-        new Promise((resolve, reject) => { hostWs.once('open', resolve); hostWs.once('error', reject); }),
+        new Promise((resolve, reject) => {
+          ownerWs.once('open', resolve);
+          ownerWs.once('error', reject);
+        }),
+        new Promise((resolve, reject) => {
+          otherWs.once('open', resolve);
+          otherWs.once('error', reject);
+        }),
+        new Promise((resolve, reject) => {
+          hostWs.once('open', resolve);
+          hostWs.once('error', reject);
+        }),
       ]);
       const ownerInit = await ownerInitPromise;
 
       const wsItemId = 'clip_ws_item_1';
       const wsSyncPromise = waitForWsMessage(
         observerWs,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.id === wsItemId
+        (msg) => msg.type === 'clipboard_sync' && msg.payload?.id === wsItemId,
       );
-      ownerWs.send(JSON.stringify({
-        type: 'clipboard_sync',
-        payload: { id: wsItemId, text: 'from ws owner', from: 'OwnerPhone' },
-      }));
+      ownerWs.send(
+        JSON.stringify({
+          type: 'clipboard_sync',
+          payload: { id: wsItemId, text: 'from ws owner', from: 'OwnerPhone' },
+        }),
+      );
       const wsSynced = await wsSyncPromise;
       assert.equal(wsSynced.payload.fromId, ownerInit.clientId);
 
       // Other peer WS cannot delete owner's item
       const denyToastPromise = waitForWsMessage(
         otherWs,
-        (msg) => msg.type === 'toast' && /host or original sender/i.test(msg.message)
+        (msg) =>
+          msg.type === 'toast' && /host or original sender/i.test(msg.message),
       );
-      otherWs.send(JSON.stringify({ type: 'delete_clipboard_item', payload: { id: wsItemId } }));
+      otherWs.send(
+        JSON.stringify({
+          type: 'delete_clipboard_item',
+          payload: { id: wsItemId },
+        }),
+      );
       await denyToastPromise;
-      assert.ok(stateStore.getState().clipboardHistory.some((c) => c.id === wsItemId));
+      assert.ok(
+        stateStore.getState().clipboardHistory.some((c) => c.id === wsItemId),
+      );
 
       // Owner WS can delete their own item
       const wsOwnerDelPromise = waitForWsMessage(
         observerWs,
-        (msg) => msg.type === 'clipboard_delete' && msg.id === wsItemId
+        (msg) => msg.type === 'clipboard_delete' && msg.id === wsItemId,
       );
-      ownerWs.send(JSON.stringify({ type: 'delete_clipboard_item', payload: { id: wsItemId } }));
+      ownerWs.send(
+        JSON.stringify({
+          type: 'delete_clipboard_item',
+          payload: { id: wsItemId },
+        }),
+      );
       await wsOwnerDelPromise;
-      assert.equal(stateStore.getState().clipboardHistory.some((c) => c.id === wsItemId), false);
+      assert.equal(
+        stateStore.getState().clipboardHistory.some((c) => c.id === wsItemId),
+        false,
+      );
 
       // Keep one surviving item to verify WAL replay keeps survivors and omits deleted items
       const survivorId = 'clip_wal_survivor';
@@ -369,30 +438,63 @@ describe('DELETE /api/clipboard/:id & WS delete_clipboard_item', () => {
       const wsHostTargetId = 'clip_ws_host_target';
       const wsHostSyncPromise = waitForWsMessage(
         observerWs,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.id === wsHostTargetId
+        (msg) =>
+          msg.type === 'clipboard_sync' && msg.payload?.id === wsHostTargetId,
       );
-      ownerWs.send(JSON.stringify({
-        type: 'clipboard_sync',
-        payload: { id: wsHostTargetId, text: 'host will delete me', from: 'OwnerPhone' },
-      }));
+      ownerWs.send(
+        JSON.stringify({
+          type: 'clipboard_sync',
+          payload: {
+            id: wsHostTargetId,
+            text: 'host will delete me',
+            from: 'OwnerPhone',
+          },
+        }),
+      );
       await wsHostSyncPromise;
 
       const wsHostDelPromise = waitForWsMessage(
         observerWs,
-        (msg) => msg.type === 'clipboard_delete' && msg.id === wsHostTargetId
+        (msg) => msg.type === 'clipboard_delete' && msg.id === wsHostTargetId,
       );
-      hostWs.send(JSON.stringify({ type: 'delete_clipboard_item', payload: { id: wsHostTargetId } }));
+      hostWs.send(
+        JSON.stringify({
+          type: 'delete_clipboard_item',
+          payload: { id: wsHostTargetId },
+        }),
+      );
       await wsHostDelPromise;
 
       // 6. WAL replay verification
       await stateStore.writeQueue;
       const replayedStore = new StateStore(process.env.AIRBRIDGE_DATA_DIR);
-      const replayedIds = replayedStore.getState().clipboardHistory.map((c) => c.id);
-      assert.ok(replayedIds.includes(survivorId), 'surviving item should remain after WAL replay');
-      assert.equal(replayedIds.includes(created.item.id), false, 'REST-deleted item must not reappear after WAL replay');
-      assert.equal(replayedIds.includes(legacyId), false, 'host-deleted legacy item must not reappear after WAL replay');
-      assert.equal(replayedIds.includes(wsItemId), false, 'WS-deleted item must not reappear after WAL replay');
-      assert.equal(replayedIds.includes(wsHostTargetId), false, 'host WS-deleted item must not reappear after WAL replay');
+      const replayedIds = replayedStore
+        .getState()
+        .clipboardHistory.map((c) => c.id);
+      assert.ok(
+        replayedIds.includes(survivorId),
+        'surviving item should remain after WAL replay',
+      );
+      assert.equal(
+        replayedIds.includes(created.item.id),
+        false,
+        'REST-deleted item must not reappear after WAL replay',
+      );
+      assert.equal(
+        replayedIds.includes(legacyId),
+        false,
+        'host-deleted legacy item must not reappear after WAL replay',
+      );
+      assert.equal(
+        replayedIds.includes(wsItemId),
+        false,
+        'WS-deleted item must not reappear after WAL replay',
+      );
+      assert.equal(
+        replayedIds.includes(wsHostTargetId),
+        false,
+        'host WS-deleted item must not reappear after WAL replay',
+      );
     } finally {
       Object.assign(state.officeSecurity, prevSec);
       Object.assign(state.roomSettings, prevRoom);

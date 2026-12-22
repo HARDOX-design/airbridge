@@ -39,7 +39,10 @@ function createFakeTimers() {
     while (true) {
       let nextTask = null;
       for (const task of tasks.values()) {
-        if (task.runAt <= target && (!nextTask || task.runAt < nextTask.runAt)) {
+        if (
+          task.runAt <= target &&
+          (!nextTask || task.runAt < nextTask.runAt)
+        ) {
           nextTask = task;
         }
       }
@@ -86,16 +89,17 @@ describe('OS Clipboard Poller', () => {
     const broadcasts = [];
 
     const poller = createOsClipboardPoller({
-      readOsClipboard: () => new Promise((resolve) => {
-        spawns++;
-        inFlight++;
-        if (inFlight > 1) overlaps++;
-        if (inFlight > maxConcurrent) maxConcurrent = inFlight;
-        timers.setTimeoutFn(() => {
-          inFlight--;
-          resolve(`clip-${spawns}`);
-        }, 1200);
-      }),
+      readOsClipboard: () =>
+        new Promise((resolve) => {
+          spawns++;
+          inFlight++;
+          if (inFlight > 1) overlaps++;
+          if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+          timers.setTimeoutFn(() => {
+            inFlight--;
+            resolve(`clip-${spawns}`);
+          }, 1200);
+        }),
       stateStore: {
         getState: () => ({ roomSettings: { allowClipboard: true } }),
         recordClipboardItem: async (item) => {
@@ -147,7 +151,9 @@ describe('OS Clipboard Poller', () => {
       connectedClients: new Set(['client-1']),
       broadcast: (msg) => broadcasts.push(msg),
       getLastSyncedOsClip: () => lastSyncedOsClip,
-      setLastSyncedOsClip: (t) => { lastSyncedOsClip = t; },
+      setLastSyncedOsClip: (t) => {
+        lastSyncedOsClip = t;
+      },
       pollIntervalMs: 900,
       setTimeoutFn: timers.setTimeoutFn,
       clearTimeoutFn: timers.clearTimeoutFn,
@@ -264,7 +270,9 @@ describe('OS Clipboard Poller', () => {
       connectedClients: new Set(['client-1']),
       broadcast: (msg) => broadcasts.push(msg),
       getLastSyncedOsClip: () => lastSyncedOsClip,
-      setLastSyncedOsClip: (t) => { lastSyncedOsClip = t; },
+      setLastSyncedOsClip: (t) => {
+        lastSyncedOsClip = t;
+      },
       pollIntervalMs: 900,
       setTimeoutFn: timers.setTimeoutFn,
       clearTimeoutFn: timers.clearTimeoutFn,
@@ -304,7 +312,9 @@ describe('OS Clipboard Poller', () => {
       connectedClients: new Set(['client-1']),
       broadcast: (msg) => broadcasts.push(msg),
       getLastSyncedOsClip: () => lastSyncedOsClip,
-      setLastSyncedOsClip: (t) => { lastSyncedOsClip = t; },
+      setLastSyncedOsClip: (t) => {
+        lastSyncedOsClip = t;
+      },
       pollIntervalMs: 900,
       setTimeoutFn: timers.setTimeoutFn,
       clearTimeoutFn: timers.clearTimeoutFn,
@@ -370,7 +380,9 @@ describe('OS Clipboard Poller', () => {
       connectedClients: new Set(['client-1']),
       broadcast: (msg) => broadcasts.push(msg),
       getLastSyncedOsClip: () => lastSyncedOsClip,
-      setLastSyncedOsClip: (t) => { lastSyncedOsClip = t; },
+      setLastSyncedOsClip: (t) => {
+        lastSyncedOsClip = t;
+      },
       getHostName: () => 'MacBookPro',
       pollIntervalMs: 900,
       setTimeoutFn: timers.setTimeoutFn,
@@ -438,10 +450,16 @@ describe('OS Clipboard Poller', () => {
         return '';
       },
       readOsClipboardImage: async () => null,
-      clipboardImageStore: { saveImage: async () => null, pruneToItems: async () => {} },
+      clipboardImageStore: {
+        saveImage: async () => null,
+        pruneToItems: async () => {},
+      },
       clipboardWatcher: fakeWatcher,
       stateStore: {
-        getState: () => ({ roomSettings: { allowClipboard }, clipboardHistory: [] }),
+        getState: () => ({
+          roomSettings: { allowClipboard },
+          clipboardHistory: [],
+        }),
         recordClipboardItem: async () => {},
       },
       connectedClients: clients,
@@ -544,7 +562,9 @@ describe('OS Clipboard Poller', () => {
       connectedClients: new Set(['client-1']),
       broadcast: (msg) => broadcasts.push(msg),
       getLastSyncedOsClip: () => lastSyncedOsClip,
-      setLastSyncedOsClip: (t) => { lastSyncedOsClip = t; },
+      setLastSyncedOsClip: (t) => {
+        lastSyncedOsClip = t;
+      },
       setTimeoutFn: timers.setTimeoutFn,
       clearTimeoutFn: timers.clearTimeoutFn,
       nowFn: timers.getNow,
@@ -584,7 +604,8 @@ describe('OS Clipboard Poller', () => {
 
     const poller = createOsClipboardPoller({
       readOsClipboard: async () => '',
-      getOsClipboardImageSignature: async () => 'WIN:1920x1080:b96b3caa-0728-11d3-9d7b-0000f81ef32e',
+      getOsClipboardImageSignature: async () =>
+        'WIN:1920x1080:b96b3caa-0728-11d3-9d7b-0000f81ef32e',
       readOsClipboardImage: async (opts) => {
         imageReads++;
         receivedReadArgs.push(opts);
@@ -611,7 +632,10 @@ describe('OS Clipboard Poller', () => {
         pruneToItems: async () => {},
       },
       stateStore: {
-        getState: () => ({ roomSettings: { allowClipboard: true }, clipboardHistory: [] }),
+        getState: () => ({
+          roomSettings: { allowClipboard: true },
+          clipboardHistory: [],
+        }),
         recordClipboardItem: async () => {},
       },
       connectedClients: new Set(['client-1']),

@@ -32,11 +32,15 @@ function parsePort(value, flagName) {
 function parseConcurrency(value, flagName) {
   const trimmed = String(value).trim();
   if (!/^\d+$/.test(trimmed)) {
-    throw new Error(`Invalid concurrency for ${flagName}: ${value} (expected integer 1-${MAX_CONCURRENCY})`);
+    throw new Error(
+      `Invalid concurrency for ${flagName}: ${value} (expected integer 1-${MAX_CONCURRENCY})`,
+    );
   }
   const num = Number(trimmed);
   if (!Number.isInteger(num) || num < 1 || num > MAX_CONCURRENCY) {
-    throw new Error(`Invalid concurrency for ${flagName}: ${value} (expected integer 1-${MAX_CONCURRENCY})`);
+    throw new Error(
+      `Invalid concurrency for ${flagName}: ${value} (expected integer 1-${MAX_CONCURRENCY})`,
+    );
   }
   return num;
 }
@@ -100,9 +104,10 @@ function getHelpText() {
 }
 
 function parseArgs(argv, env = process.env) {
-  const defaultPort = env && env.PORT && /^\d+$/.test(String(env.PORT).trim())
-    ? parsePort(String(env.PORT).trim(), 'PORT')
-    : DEFAULT_PORT;
+  const defaultPort =
+    env && env.PORT && /^\d+$/.test(String(env.PORT).trim())
+      ? parsePort(String(env.PORT).trim(), 'PORT')
+      : DEFAULT_PORT;
 
   const parsed = {
     command: null,
@@ -212,7 +217,10 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg.startsWith('--concurrency=')) {
-      parsed.concurrency = parseConcurrency(arg.slice('--concurrency='.length), '--concurrency');
+      parsed.concurrency = parseConcurrency(
+        arg.slice('--concurrency='.length),
+        '--concurrency',
+      );
       continue;
     }
 
@@ -280,7 +288,11 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
-    if (arg.startsWith('--to=') || arg.startsWith('--target=') || arg.startsWith('--device=')) {
+    if (
+      arg.startsWith('--to=') ||
+      arg.startsWith('--target=') ||
+      arg.startsWith('--device=')
+    ) {
       appendRecipients(parsed.recipients, arg.slice(arg.indexOf('=') + 1));
       continue;
     }
@@ -378,16 +390,36 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
-    if (parsed.command === 'context-menu' && parsed.contextMenuAction === null) {
+    if (
+      parsed.command === 'context-menu' &&
+      parsed.contextMenuAction === null
+    ) {
       const normalized = String(arg).trim().toLowerCase();
-      if (!['on', 'enable', 'install', 'off', 'disable', 'uninstall', 'status'].includes(normalized)) {
-        throw new Error(`Invalid context-menu action "${arg}". Expected one of: on, off, status.`);
+      if (
+        ![
+          'on',
+          'enable',
+          'install',
+          'off',
+          'disable',
+          'uninstall',
+          'status',
+        ].includes(normalized)
+      ) {
+        throw new Error(
+          `Invalid context-menu action "${arg}". Expected one of: on, off, status.`,
+        );
       }
       parsed.contextMenuAction = normalized;
       continue;
     }
 
-    if (parsed.command === 'clipboard' && !parsed.get && parsed.text === null && !parsed.readStdin) {
+    if (
+      parsed.command === 'clipboard' &&
+      !parsed.get &&
+      parsed.text === null &&
+      !parsed.readStdin
+    ) {
       if (arg === '-') {
         parsed.readStdin = true;
       } else {
@@ -410,11 +442,21 @@ function parseArgs(argv, env = process.env) {
   }
 
   if (parsed.command === 'clipboard') {
-    if (!parsed.get && parsed.text === null && !parsed.readStdin && parsed.paths.length === 0) {
+    if (
+      !parsed.get &&
+      parsed.text === null &&
+      !parsed.readStdin &&
+      parsed.paths.length === 0
+    ) {
       parsed.get = true;
     }
-    if (parsed.get && (parsed.text !== null || parsed.readStdin || parsed.paths.length > 0)) {
-      throw new Error('Cannot combine clipboard read mode (--get/paste) with clipboard text input.');
+    if (
+      parsed.get &&
+      (parsed.text !== null || parsed.readStdin || parsed.paths.length > 0)
+    ) {
+      throw new Error(
+        'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
+      );
     }
   }
 
@@ -435,12 +477,15 @@ function parseArgs(argv, env = process.env) {
     parsed.host = urlObj.hostname;
     parsed.port = urlObj.port
       ? parsePort(urlObj.port, '--url')
-      : (urlObj.protocol === 'https:' ? 443 : 80);
+      : urlObj.protocol === 'https:'
+        ? 443
+        : 80;
     parsed.baseUrl = urlObj.origin;
   } else {
-    const formattedHost = parsed.host.includes(':') && !parsed.host.startsWith('[')
-      ? `[${parsed.host}]`
-      : parsed.host;
+    const formattedHost =
+      parsed.host.includes(':') && !parsed.host.startsWith('[')
+        ? `[${parsed.host}]`
+        : parsed.host;
     parsed.baseUrl = `http://${formattedHost}:${parsed.port}`;
   }
 

@@ -31,7 +31,8 @@ function buildFirewallCommands(httpPort, httpsPort) {
   const macos = [
     {
       label: 'Allow Node.js through macOS Application Firewall',
-      command: 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$(which node)" && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$(which node)"',
+      command:
+        'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$(which node)" && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$(which node)"',
     },
     {
       label: `Verify AirBridge is listening on port ${safeHttp}`,
@@ -58,8 +59,10 @@ function buildFirewallCommands(httpPort, httpsPort) {
     });
   }
   windows.push({
-    label: 'Allow inbound mDNS (.local discovery) UDP port 5353 (PowerShell Admin)',
-    command: 'New-NetFirewallRule -DisplayName "AirBridge mDNS (5353)" -Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow',
+    label:
+      'Allow inbound mDNS (.local discovery) UDP port 5353 (PowerShell Admin)',
+    command:
+      'New-NetFirewallRule -DisplayName "AirBridge mDNS (5353)" -Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow',
   });
 
   const linux = [
@@ -138,18 +141,26 @@ function createServerInfoBuilder(options) {
     let pendingRequests = safeState.pendingApprovalRequests || [];
     if (Array.isArray(pendingRequests)) {
       const hostIps = getHostAddresses();
-      pendingRequests = pendingRequests.filter((r) => !hostIps.has(r.ip?.toLowerCase()) && !isHostAddress(r.ip));
+      pendingRequests = pendingRequests.filter(
+        (r) => !hostIps.has(r.ip?.toLowerCase()) && !isHostAddress(r.ip),
+      );
       safeState.pendingApprovalRequests = pendingRequests;
     }
 
-    const configuredHttpPort = typeof getHttpPort === 'function' ? getHttpPort() : PORT;
-    const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const configuredHttpPort =
+      typeof getHttpPort === 'function' ? getHttpPort() : PORT;
+    const httpsPort =
+      typeof getHttpsPort === 'function' ? getHttpsPort() : null;
     const isEncrypted = Boolean(req?.socket && req.socket.encrypted);
-    const localPort = req?.socket && req.socket.localPort ? req.socket.localPort : null;
-    const activeHttpPort = (!isEncrypted && localPort) ? localPort : configuredHttpPort;
-    const activeHttpsPort = (isEncrypted && localPort) ? localPort : httpsPort;
+    const localPort =
+      req?.socket && req.socket.localPort ? req.socket.localPort : null;
+    const activeHttpPort =
+      !isEncrypted && localPort ? localPort : configuredHttpPort;
+    const activeHttpsPort = isEncrypted && localPort ? localPort : httpsPort;
     const certInfo = activeHttpsPort
-      ? (typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo())
+      ? typeof getCertInfo === 'function'
+        ? getCertInfo()
+        : getLocalCertInfo()
       : null;
     const isAllowedOrigin = isAllowedBrowserOrigin(req, {
       httpPort: activeHttpPort,
@@ -159,16 +170,21 @@ function createServerInfoBuilder(options) {
     const hasDiskSpace = Boolean(
       diskSpace &&
       Number.isFinite(diskSpace.freeDiskBytes) &&
-      Number.isFinite(diskSpace.availableUploadBytes)
+      Number.isFinite(diskSpace.availableUploadBytes),
     );
 
     const mdnsInfo = typeof getMdnsInfo === 'function' ? getMdnsInfo() : null;
-    const localHostname = (mdnsInfo && typeof mdnsInfo.localHostname === 'string' && mdnsInfo.localHostname)
-      ? mdnsInfo.localHostname
-      : getLocalHostname();
+    const localHostname =
+      mdnsInfo &&
+      typeof mdnsInfo.localHostname === 'string' &&
+      mdnsInfo.localHostname
+        ? mdnsInfo.localHostname
+        : getLocalHostname();
     const mdnsActive = Boolean(mdnsInfo && mdnsInfo.active);
     const mdnsUrl = `http://${localHostname}:${activeHttpPort}`;
-    const mdnsHttpsUrl = activeHttpsPort ? `https://${localHostname}:${activeHttpsPort}` : undefined;
+    const mdnsHttpsUrl = activeHttpsPort
+      ? `https://${localHostname}:${activeHttpsPort}`
+      : undefined;
 
     return {
       primaryIp: net.primaryIp,
@@ -177,7 +193,9 @@ function createServerInfoBuilder(options) {
       httpsPort: activeHttpsPort,
       tlsFingerprint: certInfo?.fingerprint256 || undefined,
       url: `http://${net.primaryIp}:${activeHttpPort}`,
-      httpsUrl: activeHttpsPort ? `https://${net.primaryIp}:${activeHttpsPort}` : undefined,
+      httpsUrl: activeHttpsPort
+        ? `https://${net.primaryIp}:${activeHttpsPort}`
+        : undefined,
       localHostname,
       mdnsUrl,
       mdnsHttpsUrl,
@@ -190,24 +208,35 @@ function createServerInfoBuilder(options) {
       isLinux,
       isHost,
       deviceId: assignedDeviceId,
-      deviceToken: (isAllowedOrigin && deviceTokenToReturn) ? deviceTokenToReturn : undefined,
-      hostToken: (isHost && isAllowedOrigin) ? BOOT_HOST_SECRET : undefined,
+      deviceToken:
+        isAllowedOrigin && deviceTokenToReturn
+          ? deviceTokenToReturn
+          : undefined,
+      hostToken: isHost && isAllowedOrigin ? BOOT_HOST_SECRET : undefined,
       downloadsDir: getSanitizedDownloadsDir(),
-      ...(hasDiskSpace ? {
-        freeDiskBytes: diskSpace.freeDiskBytes,
-        availableUploadBytes: diskSpace.availableUploadBytes,
-      } : {}),
-      connectedCount: Number.isInteger(connectedCount) ? connectedCount : getUniqueDevices().length,
+      ...(hasDiskSpace
+        ? {
+            freeDiskBytes: diskSpace.freeDiskBytes,
+            availableUploadBytes: diskSpace.availableUploadBytes,
+          }
+        : {}),
+      connectedCount: Number.isInteger(connectedCount)
+        ? connectedCount
+        : getUniqueDevices().length,
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
       officeSecurity: {
         enabled: isSecEnabled,
         requiresAuth: isSecEnabled && !isAuthed,
-        requireApproval: isSecEnabled && Boolean(safeState.officeSecurity?.requireApproval),
+        requireApproval:
+          isSecEnabled && Boolean(safeState.officeSecurity?.requireApproval),
         isPendingApproval: Boolean(isPendingApproval),
-        pin: (isAuthed && isSecEnabled) ? safeState.officeSecurity?.pin : undefined,
+        pin:
+          isAuthed && isSecEnabled ? safeState.officeSecurity?.pin : undefined,
       },
-      approvedDevices: (isHost && isSecEnabled) ? (safeState.approvedDevices || []) : undefined,
-      pendingApprovalRequests: (isHost && isSecEnabled) ? pendingRequests : undefined,
+      approvedDevices:
+        isHost && isSecEnabled ? safeState.approvedDevices || [] : undefined,
+      pendingApprovalRequests:
+        isHost && isSecEnabled ? pendingRequests : undefined,
     };
   };
 }
@@ -231,7 +260,9 @@ function createInfoRouter(options) {
     getDiskSpaceInfo,
   } = options;
 
-  const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
+  const requireOfficeAuth = createRequireOfficeAuth(() =>
+    stateStore.getState(),
+  );
   const buildServerInfo = createServerInfoBuilder(options);
 
   function getOsDisplay() {
@@ -263,49 +294,66 @@ function createInfoRouter(options) {
       isSecEnabled &&
       state.officeSecurity?.requireApproval &&
       !isHost &&
-      !isAuthed && isCurrentSession(session) &&
-      (state.pendingApprovalRequests || []).some(r => r.id === devId && r.sessionId === session.sessionId)
+      !isAuthed &&
+      isCurrentSession(session) &&
+      (state.pendingApprovalRequests || []).some(
+        (r) => r.id === devId && r.sessionId === session.sessionId,
+      ),
     );
 
     let diskSpace = null;
     if (isAuthed && typeof getDiskSpaceInfo === 'function') {
       try {
         diskSpace = await getDiskSpaceInfo();
-      } catch (_) {
+      } catch {
         diskSpace = null;
       }
     }
 
-    res.json(buildServerInfo({
-      req,
-      state,
-      isHost,
-      isAuthed,
-      assignedDeviceId,
-      deviceTokenToReturn,
-      isPendingApproval,
-      diskSpace,
-    }));
+    res.json(
+      buildServerInfo({
+        req,
+        state,
+        isHost,
+        isAuthed,
+        assignedDeviceId,
+        deviceTokenToReturn,
+        isPendingApproval,
+        diskSpace,
+      }),
+    );
   });
 
   router.get('/diagnostics', requireOfficeAuth, (req, res) => {
     const net = getNetworkIps();
     const state = stateStore.getState();
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isSimulatedPeer = Boolean(
+      req.headers && req.headers['x-airbridge-simulated-peer'],
+    );
     const isHost = isHostRequest(req) && !isSimulatedPeer;
     const isSecEnabled = Boolean(state.officeSecurity?.enabled);
 
-    const configuredHttpPort = typeof getHttpPort === 'function' ? getHttpPort() : PORT;
-    const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const configuredHttpPort =
+      typeof getHttpPort === 'function' ? getHttpPort() : PORT;
+    const httpsPort =
+      typeof getHttpsPort === 'function' ? getHttpsPort() : null;
     const isEncrypted = Boolean(req.socket && req.socket.encrypted);
-    const localPort = req.socket && req.socket.localPort ? req.socket.localPort : null;
-    const activeHttpPort = normalizePort((!isEncrypted && localPort) ? localPort : configuredHttpPort, 5050);
-    const activeHttpsPort = normalizePort((isEncrypted && localPort) ? localPort : httpsPort, null);
+    const localPort =
+      req.socket && req.socket.localPort ? req.socket.localPort : null;
+    const activeHttpPort = normalizePort(
+      !isEncrypted && localPort ? localPort : configuredHttpPort,
+      5050,
+    );
+    const activeHttpsPort = normalizePort(
+      isEncrypted && localPort ? localPort : httpsPort,
+      null,
+    );
 
     const uniqueDevices = getUniqueDevices();
-    const wsClientCount = typeof getWsClientCount === 'function'
-      ? Number(getWsClientCount()) || 0
-      : uniqueDevices.length;
+    const wsClientCount =
+      typeof getWsClientCount === 'function'
+        ? Number(getWsClientCount()) || 0
+        : uniqueDevices.length;
 
     const hostOs = isWindows ? 'windows' : isMac ? 'macos' : 'linux';
     const interfaces = Array.isArray(net.allIps)
@@ -342,7 +390,9 @@ function createInfoRouter(options) {
       },
       officeSecurity: {
         enabled: isSecEnabled,
-        requireApproval: Boolean(isSecEnabled && state.officeSecurity?.requireApproval),
+        requireApproval: Boolean(
+          isSecEnabled && state.officeSecurity?.requireApproval,
+        ),
       },
       roomSettings: {
         maxParticipants: Number(state.roomSettings?.maxParticipants) || 0,

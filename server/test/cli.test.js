@@ -8,23 +8,38 @@ const path = require('path');
 const { Readable, Writable } = require('stream');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-cli-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { parseArgs } = require('../../bin/lib/args');
 const { collectUploadItems } = require('../../bin/lib/upload');
-const { installContextMenu, uninstallContextMenu } = require('../../bin/lib/contextMenu');
-const { ensureServerRunning, isLoopbackHost } = require('../../bin/lib/serverControl');
-const { getAppDataDir: cliGetAppDataDir, readHostRuntimeToken } = require('../../bin/lib/stage');
+const {
+  installContextMenu,
+  uninstallContextMenu,
+} = require('../../bin/lib/contextMenu');
+const {
+  ensureServerRunning,
+  isLoopbackHost,
+} = require('../../bin/lib/serverControl');
+const {
+  getAppDataDir: cliGetAppDataDir,
+  readHostRuntimeToken,
+} = require('../../bin/lib/stage');
 const { runCli } = require('../../bin/airbridge');
 const { getAppDataDir: serverGetAppDataDir } = require('../lib/stateStore');
 const { writeHostRuntimeToken } = require('../security/hostRuntimeToken');
 const { server, stateStore } = require('../index');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function createCaptureStream() {
@@ -64,7 +79,7 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
           cleanup();
           resolve(msg);
         }
-      } catch (_) {}
+      } catch {}
     };
 
     const cleanup = () => {
@@ -78,16 +93,23 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
 
 describe('CLI argument parser', () => {
   it('parses shorthand file/folder sends, flags, and recipients', () => {
-    const parsed = parseArgs([
-      'report.pdf',
-      './slides',
-      '--to', 'dev_a,dev_b',
-      '--device', 'dev_c',
-      '--host', '192.168.1.42',
-      '-p', '6060',
-      '--notify',
-      '--no-autostart',
-    ], {});
+    const parsed = parseArgs(
+      [
+        'report.pdf',
+        './slides',
+        '--to',
+        'dev_a,dev_b',
+        '--device',
+        'dev_c',
+        '--host',
+        '192.168.1.42',
+        '-p',
+        '6060',
+        '--notify',
+        '--no-autostart',
+      ],
+      {},
+    );
 
     assert.equal(parsed.command, 'send');
     assert.deepEqual(parsed.paths, ['report.pdf', './slides']);
@@ -112,15 +134,24 @@ describe('CLI argument parser', () => {
   });
 
   it('parses context-menu subcommands and rejects invalid flags or ports', () => {
-    const install = parseArgs(['install-context-menu', '--platform', 'darwin'], {});
+    const install = parseArgs(
+      ['install-context-menu', '--platform', 'darwin'],
+      {},
+    );
     assert.equal(install.command, 'install-context-menu');
     assert.equal(install.platform, 'darwin');
 
-    const uninstall = parseArgs(['uninstall-context-menu', '--platform=linux'], {});
+    const uninstall = parseArgs(
+      ['uninstall-context-menu', '--platform=linux'],
+      {},
+    );
     assert.equal(uninstall.command, 'uninstall-context-menu');
     assert.equal(uninstall.platform, 'linux');
 
-    assert.throws(() => parseArgs(['--port', 'not-a-port'], {}), /Invalid port/);
+    assert.throws(
+      () => parseArgs(['--port', 'not-a-port'], {}),
+      /Invalid port/,
+    );
     assert.throws(() => parseArgs(['--unknown-flag'], {}), /Unknown option/);
   });
 });
@@ -137,16 +168,20 @@ describe('CLI file/folder collector', () => {
     fs.writeFileSync(path.join(folder, '.DS_Store'), 'ignored');
     fs.writeFileSync(path.join(nested, 'diagram.txt'), 'diagram content');
 
-    const { items, skippedHidden } = await collectUploadItems([singleFile, folder], sampleDir);
+    const { items, skippedHidden } = await collectUploadItems(
+      [singleFile, folder],
+      sampleDir,
+    );
     assert.deepEqual(
       items.map((item) => item.relativePath),
-      ['notes.txt', 'slides/assets/diagram.txt', 'slides/deck.txt']
+      ['notes.txt', 'slides/assets/diagram.txt', 'slides/deck.txt'],
     );
     assert.deepEqual(skippedHidden, ['slides/.DS_Store']);
 
     await assert.rejects(
-      () => collectUploadItems([path.join(sampleDir, 'missing.txt')], sampleDir),
-      /Path not found/
+      () =>
+        collectUploadItems([path.join(sampleDir, 'missing.txt')], sampleDir),
+      /Path not found/,
     );
   });
 });
@@ -164,23 +199,39 @@ describe('Per-user OS context-menu installers', () => {
     assert.equal(installed.installed, true);
     assert.equal(
       installed.path,
-      path.join(fakeHome, 'Library', 'Services', 'Send with AirBridge.workflow')
+      path.join(
+        fakeHome,
+        'Library',
+        'Services',
+        'Send with AirBridge.workflow',
+      ),
     );
 
-    const plist = fs.readFileSync(path.join(installed.path, 'Contents', 'Info.plist'), 'utf8');
-    const wflow = fs.readFileSync(path.join(installed.path, 'Contents', 'document.wflow'), 'utf8');
+    const plist = fs.readFileSync(
+      path.join(installed.path, 'Contents', 'Info.plist'),
+      'utf8',
+    );
+    const wflow = fs.readFileSync(
+      path.join(installed.path, 'Contents', 'document.wflow'),
+      'utf8',
+    );
     assert.ok(plist.includes('Send with AirBridge'));
     assert.ok(plist.includes('public.item'));
     assert.ok(wflow.includes('send --notify -- &quot;$@&quot;'));
     assert.ok(wflow.includes('/Users/demo/airbridge/bin/airbridge.js'));
 
-    const removed = await uninstallContextMenu({ platform: 'darwin', homeDir: fakeHome });
+    const removed = await uninstallContextMenu({
+      platform: 'darwin',
+      homeDir: fakeHome,
+    });
     assert.equal(removed.removed, true);
     assert.equal(fs.existsSync(installed.path), false);
   });
 
   it('installs and removes Windows SendTo launcher cleanly', async () => {
-    const fakeAppData = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'win-appdata-'));
+    const fakeAppData = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'win-appdata-'),
+    );
     const installed = await installContextMenu({
       platform: 'win32',
       appDataDir: fakeAppData,
@@ -191,14 +242,23 @@ describe('Per-user OS context-menu installers', () => {
     assert.equal(installed.installed, true);
     assert.equal(
       installed.path,
-      path.join(fakeAppData, 'Microsoft', 'Windows', 'SendTo', 'Send with AirBridge.vbs')
+      path.join(
+        fakeAppData,
+        'Microsoft',
+        'Windows',
+        'SendTo',
+        'Send with AirBridge.vbs',
+      ),
     );
 
     const vbs = fs.readFileSync(installed.path, 'utf8');
     assert.ok(vbs.includes('WshShell.Run cmd, 0, False'));
     assert.ok(vbs.includes('send --notify --'));
 
-    const removed = await uninstallContextMenu({ platform: 'win32', appDataDir: fakeAppData });
+    const removed = await uninstallContextMenu({
+      platform: 'win32',
+      appDataDir: fakeAppData,
+    });
     assert.equal(removed.removed, true);
     assert.equal(fs.existsSync(installed.path), false);
   });
@@ -215,7 +275,14 @@ describe('Per-user OS context-menu installers', () => {
     assert.equal(installed.installed, true);
     assert.equal(
       installed.path,
-      path.join(fakeHome, '.local', 'share', 'nautilus', 'scripts', 'Send with AirBridge')
+      path.join(
+        fakeHome,
+        '.local',
+        'share',
+        'nautilus',
+        'scripts',
+        'Send with AirBridge',
+      ),
     );
 
     const fd = fs.openSync(installed.path, 'r');
@@ -231,7 +298,10 @@ describe('Per-user OS context-menu installers', () => {
     assert.ok(script.includes('NAUTILUS_SCRIPT_SELECTED_FILE_PATHS'));
     assert.ok(script.includes('send --notify -- "$@"'));
 
-    const removed = await uninstallContextMenu({ platform: 'linux', homeDir: fakeHome });
+    const removed = await uninstallContextMenu({
+      platform: 'linux',
+      homeDir: fakeHome,
+    });
     assert.equal(removed.removed, true);
     assert.equal(fs.existsSync(installed.path), false);
   });
@@ -256,7 +326,9 @@ describe('CLI end-to-end transfers and auto-start', () => {
     let ws = null;
 
     try {
-      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=cli_peer_1&name=Phone&simulatePeer=1`);
+      ws = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=cli_peer_1&name=Phone&simulatePeer=1`,
+      );
       await new Promise((resolve, reject) => {
         ws.once('open', resolve);
         ws.once('error', reject);
@@ -265,14 +337,17 @@ describe('CLI end-to-end transfers and auto-start', () => {
       // 1. Upload file and folder via CLI
       const filesBroadcast = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'files_uploaded' && Array.isArray(msg.files) && msg.files.length === 3
+        (msg) =>
+          msg.type === 'files_uploaded' &&
+          Array.isArray(msg.files) &&
+          msg.files.length === 3,
       );
 
       const uploadOut = createCaptureStream();
       const uploadErr = createCaptureStream();
       const uploadCode = await runCli(
         ['--port', String(port), '--json', singleFile, folderDir],
-        { stdout: uploadOut, stderr: uploadErr }
+        { stdout: uploadOut, stderr: uploadErr },
       );
       assert.equal(uploadCode, 0, uploadErr.getText());
       const uploadJson = JSON.parse(uploadOut.getText());
@@ -281,20 +356,34 @@ describe('CLI end-to-end transfers and auto-start', () => {
 
       const uploadedEvent = await filesBroadcast;
       assert.equal(uploadedEvent.files.length, 3);
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'report.txt'), 'utf8'), 'quarterly report');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'project', 'index.txt'), 'utf8'), 'root index');
-      assert.equal(fs.readFileSync(path.join(uploadsDir, 'project', 'sub', 'data.txt'), 'utf8'), 'nested data');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'report.txt'), 'utf8'),
+        'quarterly report',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'project', 'index.txt'), 'utf8'),
+        'root index',
+      );
+      assert.equal(
+        fs.readFileSync(
+          path.join(uploadsDir, 'project', 'sub', 'data.txt'),
+          'utf8',
+        ),
+        'nested data',
+      );
 
       // 2. Push inline text via -t "hello"
       const clipInlineEvent = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'hello from cli'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'hello from cli',
       );
       const clipOut = createCaptureStream();
       const clipErr = createCaptureStream();
       const clipCode = await runCli(
         ['--port', String(port), '-t', 'hello from cli'],
-        { stdout: clipOut, stderr: clipErr }
+        { stdout: clipOut, stderr: clipErr },
       );
       assert.equal(clipCode, 0, clipErr.getText());
       await clipInlineEvent;
@@ -302,18 +391,17 @@ describe('CLI end-to-end transfers and auto-start', () => {
       // 3. Push piped stdin via -t -
       const clipStdinEvent = waitForWsMessage(
         ws,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.text === 'piped clipboard payload'
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'piped clipboard payload',
       );
       const stdinOut = createCaptureStream();
       const stdinErr = createCaptureStream();
-      const stdinCode = await runCli(
-        ['--port', String(port), '-t', '-'],
-        {
-          stdout: stdinOut,
-          stderr: stdinErr,
-          stdin: Readable.from([Buffer.from('piped clipboard payload')]),
-        }
-      );
+      const stdinCode = await runCli(['--port', String(port), '-t', '-'], {
+        stdout: stdinOut,
+        stderr: stdinErr,
+        stdin: Readable.from([Buffer.from('piped clipboard payload')]),
+      });
       assert.equal(stdinCode, 0, stdinErr.getText());
       await clipStdinEvent;
     } finally {
@@ -340,13 +428,14 @@ describe('CLI end-to-end transfers and auto-start', () => {
 
     try {
       await assert.rejects(
-        () => ensureServerRunning({
-          baseUrl: `http://127.0.0.1:${occupiedPort}`,
-          host: '127.0.0.1',
-          port: occupiedPort,
-          timeoutMs: 2000,
-        }),
-        /already in use/
+        () =>
+          ensureServerRunning({
+            baseUrl: `http://127.0.0.1:${occupiedPort}`,
+            host: '127.0.0.1',
+            port: occupiedPort,
+            timeoutMs: 2000,
+          }),
+        /already in use/,
       );
     } finally {
       await new Promise((resolve) => dummyServer.close(resolve));
@@ -382,17 +471,20 @@ describe('CLI end-to-end transfers and auto-start', () => {
       const err = createCaptureStream();
       const code = await runCli(
         ['--port', String(freePort), '--json', sampleFile],
-        { stdout: out, stderr: err }
+        { stdout: out, stderr: err },
       );
       assert.equal(code, 0, err.getText());
       const parsed = JSON.parse(out.getText());
       assert.equal(parsed.success, true);
-      assert.equal(fs.readFileSync(path.join(isolatedUploads, 'auto.txt'), 'utf8'), 'autostart upload body');
+      assert.equal(
+        fs.readFileSync(path.join(isolatedUploads, 'auto.txt'), 'utf8'),
+        'autostart upload body',
+      );
     } finally {
       if (startedPid) {
         try {
           process.kill(startedPid, 'SIGTERM');
-        } catch (_) {}
+        } catch {}
       }
     }
   });
@@ -435,7 +527,14 @@ describe('Native OS shell handlers & CLI toggle', () => {
     assert.equal(removed.removed, true);
     assert.equal(removed.registryRemoved, true);
     assert.equal(calls.length, 2);
-    assert.ok(calls.every((c) => c.cmd === 'reg.exe' && c.args[0] === 'delete' && c.args[1].startsWith('HKCU\\')));
+    assert.ok(
+      calls.every(
+        (c) =>
+          c.cmd === 'reg.exe' &&
+          c.args[0] === 'delete' &&
+          c.args[1].startsWith('HKCU\\'),
+      ),
+    );
   });
 
   it('installs and removes Linux .desktop, Dolphin service menu, and Thunar custom action while preserving existing Thunar actions', async () => {
@@ -446,7 +545,7 @@ describe('Native OS shell handlers & CLI toggle', () => {
     fs.writeFileSync(
       ucaPath,
       '<?xml version="1.0" encoding="UTF-8"?>\n<actions>\n  <action>\n    <name>Open Terminal</name>\n    <unique-id>user-term-1</unique-id>\n  </action>\n</actions>\n',
-      'utf8'
+      'utf8',
     );
 
     const installed = await installContextMenu({
@@ -457,8 +556,21 @@ describe('Native OS shell handlers & CLI toggle', () => {
     });
 
     assert.equal(installed.installed, true);
-    const desktopPath = path.join(fakeHome, '.local', 'share', 'applications', 'airbridge-send.desktop');
-    const dolphinPath = path.join(fakeHome, '.local', 'share', 'kio', 'servicemenus', 'airbridge-send.desktop');
+    const desktopPath = path.join(
+      fakeHome,
+      '.local',
+      'share',
+      'applications',
+      'airbridge-send.desktop',
+    );
+    const dolphinPath = path.join(
+      fakeHome,
+      '.local',
+      'share',
+      'kio',
+      'servicemenus',
+      'airbridge-send.desktop',
+    );
 
     const desktopContent = fs.readFileSync(desktopPath, 'utf8');
     assert.ok(desktopContent.includes('Name=Send with AirBridge'));
@@ -472,14 +584,20 @@ describe('Native OS shell handlers & CLI toggle', () => {
     assert.ok(ucaInstalled.includes('<unique-id>user-term-1</unique-id>'));
     assert.ok(ucaInstalled.includes('<unique-id>airbridge-send</unique-id>'));
 
-    const removed = await uninstallContextMenu({ platform: 'linux', homeDir: fakeHome });
+    const removed = await uninstallContextMenu({
+      platform: 'linux',
+      homeDir: fakeHome,
+    });
     assert.equal(removed.removed, true);
     assert.equal(fs.existsSync(desktopPath), false);
     assert.equal(fs.existsSync(dolphinPath), false);
 
     const ucaAfter = fs.readFileSync(ucaPath, 'utf8');
     assert.ok(ucaAfter.includes('<unique-id>user-term-1</unique-id>'));
-    assert.equal(ucaAfter.includes('<unique-id>airbridge-send</unique-id>'), false);
+    assert.equal(
+      ucaAfter.includes('<unique-id>airbridge-send</unique-id>'),
+      false,
+    );
   });
 
   it('supports CLI context-menu on/status/off toggle subcommands', async () => {
@@ -487,23 +605,51 @@ describe('Native OS shell handlers & CLI toggle', () => {
     const runToggle = async (args) => {
       const out = createCaptureStream();
       const err = createCaptureStream();
-      const code = await runCli(args, { stdout: out, stderr: err, homeDir: fakeHome });
+      const code = await runCli(args, {
+        stdout: out,
+        stderr: err,
+        homeDir: fakeHome,
+      });
       return { code, out: out.getText(), err: err.getText() };
     };
 
-    const onRes = await runToggle(['context-menu', 'on', '--platform', 'linux', '--json']);
+    const onRes = await runToggle([
+      'context-menu',
+      'on',
+      '--platform',
+      'linux',
+      '--json',
+    ]);
     assert.equal(onRes.code, 0, onRes.err);
     assert.equal(JSON.parse(onRes.out).installed, true);
 
-    const statusOn = await runToggle(['context-menu', 'status', '--platform', 'linux', '--json']);
+    const statusOn = await runToggle([
+      'context-menu',
+      'status',
+      '--platform',
+      'linux',
+      '--json',
+    ]);
     assert.equal(statusOn.code, 0, statusOn.err);
     assert.equal(JSON.parse(statusOn.out).installed, true);
 
-    const offRes = await runToggle(['context-menu', 'off', '--platform', 'linux', '--json']);
+    const offRes = await runToggle([
+      'context-menu',
+      'off',
+      '--platform',
+      'linux',
+      '--json',
+    ]);
     assert.equal(offRes.code, 0, offRes.err);
     assert.equal(JSON.parse(offRes.out).removed, true);
 
-    const statusOff = await runToggle(['context-menu', 'status', '--platform', 'linux', '--json']);
+    const statusOff = await runToggle([
+      'context-menu',
+      'status',
+      '--platform',
+      'linux',
+      '--json',
+    ]);
     assert.equal(statusOff.code, 0, statusOff.err);
     assert.equal(JSON.parse(statusOff.out).installed, false);
   });
@@ -514,50 +660,68 @@ describe('CLI app-data and host-token helper reuse', () => {
     assert.strictEqual(cliGetAppDataDir, serverGetAppDataDir);
 
     // Zero-argument behavior uses process.env.AIRBRIDGE_DATA_DIR
-    assert.equal(serverGetAppDataDir(), path.resolve(process.env.AIRBRIDGE_DATA_DIR));
+    assert.equal(
+      serverGetAppDataDir(),
+      path.resolve(process.env.AIRBRIDGE_DATA_DIR),
+    );
 
     // Explicit AIRBRIDGE_DATA_DIR takes precedence over platform and homeDir
     assert.equal(
-      serverGetAppDataDir({ AIRBRIDGE_DATA_DIR: '/custom/airbridge-data' }, 'darwin', '/Users/alice'),
-      path.resolve('/custom/airbridge-data')
+      serverGetAppDataDir(
+        { AIRBRIDGE_DATA_DIR: '/custom/airbridge-data' },
+        'darwin',
+        '/Users/alice',
+      ),
+      path.resolve('/custom/airbridge-data'),
     );
 
     // macOS (darwin)
     assert.equal(
       serverGetAppDataDir({}, 'darwin', '/Users/alice'),
-      path.join('/Users/alice', 'Library', 'Application Support', 'AirBridge')
+      path.join('/Users/alice', 'Library', 'Application Support', 'AirBridge'),
     );
 
     // Windows (win32) with APPDATA and fallback to homeDir
     assert.equal(
-      serverGetAppDataDir({ APPDATA: 'C:\\Users\\alice\\AppData\\Roaming' }, 'win32', 'C:\\Users\\alice'),
-      path.join('C:\\Users\\alice\\AppData\\Roaming', 'AirBridge')
+      serverGetAppDataDir(
+        { APPDATA: 'C:\\Users\\alice\\AppData\\Roaming' },
+        'win32',
+        'C:\\Users\\alice',
+      ),
+      path.join('C:\\Users\\alice\\AppData\\Roaming', 'AirBridge'),
     );
     assert.equal(
       serverGetAppDataDir({}, 'win32', '/Users/alice'),
-      path.join('/Users/alice', 'AppData', 'Roaming', 'AirBridge')
+      path.join('/Users/alice', 'AppData', 'Roaming', 'AirBridge'),
     );
 
     // Linux with XDG_CONFIG_HOME and fallback to ~/.config
     assert.equal(
-      serverGetAppDataDir({ XDG_CONFIG_HOME: '/home/alice/.xdg' }, 'linux', '/home/alice'),
-      path.join('/home/alice/.xdg', 'airbridge')
+      serverGetAppDataDir(
+        { XDG_CONFIG_HOME: '/home/alice/.xdg' },
+        'linux',
+        '/home/alice',
+      ),
+      path.join('/home/alice/.xdg', 'airbridge'),
     );
     assert.equal(
       serverGetAppDataDir({}, 'linux', '/home/alice'),
-      path.join('/home/alice', '.config', 'airbridge')
+      path.join('/home/alice', '.config', 'airbridge'),
     );
 
     // Null env falls back safely to platform and homeDir
     assert.equal(
       serverGetAppDataDir(null, 'linux', '/home/alice'),
-      path.join('/home/alice', '.config', 'airbridge')
+      path.join('/home/alice', '.config', 'airbridge'),
     );
   });
 
   it('reads tokens written by writeHostRuntimeToken and returns null for invalid ports, missing files, or malformed payloads', () => {
-    const tokenDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'host-token-unit-'));
-    const validToken = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const tokenDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'host-token-unit-'),
+    );
+    const validToken =
+      'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 
     const writtenPath = writeHostRuntimeToken({
       appDataDir: tokenDir,
@@ -567,16 +731,37 @@ describe('CLI app-data and host-token helper reuse', () => {
     assert.ok(writtenPath);
 
     // Reads via explicit options.appDataDir and via env.AIRBRIDGE_DATA_DIR
-    assert.equal(readHostRuntimeToken(5055, {}, { appDataDir: tokenDir }), validToken);
-    assert.equal(readHostRuntimeToken('5055', { AIRBRIDGE_DATA_DIR: tokenDir }), validToken);
+    assert.equal(
+      readHostRuntimeToken(5055, {}, { appDataDir: tokenDir }),
+      validToken,
+    );
+    assert.equal(
+      readHostRuntimeToken('5055', { AIRBRIDGE_DATA_DIR: tokenDir }),
+      validToken,
+    );
 
     // Invalid ports return null
-    for (const badPort of [0, -1, 65536, 1.5, 'not-a-port', '', null, undefined]) {
-      assert.equal(readHostRuntimeToken(badPort, {}, { appDataDir: tokenDir }), null);
+    for (const badPort of [
+      0,
+      -1,
+      65536,
+      1.5,
+      'not-a-port',
+      '',
+      null,
+      undefined,
+    ]) {
+      assert.equal(
+        readHostRuntimeToken(badPort, {}, { appDataDir: tokenDir }),
+        null,
+      );
     }
 
     // Missing token file returns null
-    assert.equal(readHostRuntimeToken(5056, {}, { appDataDir: tokenDir }), null);
+    assert.equal(
+      readHostRuntimeToken(5056, {}, { appDataDir: tokenDir }),
+      null,
+    );
 
     // Non-hex / invalid JSON token payloads return null
     writeHostRuntimeToken({
@@ -584,11 +769,17 @@ describe('CLI app-data and host-token helper reuse', () => {
       port: 5057,
       token: 'not-a-valid-hex-token',
     });
-    assert.equal(readHostRuntimeToken(5057, {}, { appDataDir: tokenDir }), null);
+    assert.equal(
+      readHostRuntimeToken(5057, {}, { appDataDir: tokenDir }),
+      null,
+    );
 
     const malformedPath = path.join(tokenDir, 'host-token-5058.json');
     fs.writeFileSync(malformedPath, '{invalid json', 'utf8');
-    assert.equal(readHostRuntimeToken(5058, {}, { appDataDir: tokenDir }), null);
+    assert.equal(
+      readHostRuntimeToken(5058, {}, { appDataDir: tokenDir }),
+      null,
+    );
   });
 });
 
@@ -603,16 +794,30 @@ describe('CLI streaming ZIP folder pulls and bounded multi-file concurrency', ()
     const bundleDir = path.join(uploadsDir, 'bundle');
     fs.mkdirSync(path.join(bundleDir, 'nested'), { recursive: true });
     for (let i = 0; i < 10; i += 1) {
-      fs.writeFileSync(path.join(bundleDir, `item_${i}.txt`), `payload-${i}`, 'utf8');
+      fs.writeFileSync(
+        path.join(bundleDir, `item_${i}.txt`),
+        `payload-${i}`,
+        'utf8',
+      );
     }
-    fs.writeFileSync(path.join(bundleDir, 'nested', 'deep.txt'), 'deep-payload', 'utf8');
+    fs.writeFileSync(
+      path.join(bundleDir, 'nested', 'deep.txt'),
+      'deep-payload',
+      'utf8',
+    );
     fs.writeFileSync(path.join(uploadsDir, 'top_a.txt'), 'top-a', 'utf8');
     fs.writeFileSync(path.join(uploadsDir, 'top_b.txt'), 'top-b', 'utf8');
 
-    const folderOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-folder-stream-'));
+    const folderOut = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-folder-stream-'),
+    );
     const allOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-all-stream-'));
-    const fallbackOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-folder-fallback-'));
-    const multiOut = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-multi-conc-'));
+    const fallbackOut = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-folder-fallback-'),
+    );
+    const multiOut = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-multi-conc-'),
+    );
 
     try {
       // 1. Folder pull uses a single /api/download-folder/bundle?compress=0 archive stream
@@ -624,27 +829,52 @@ describe('CLI streaming ZIP folder pulls and bounded multi-file concurrency', ()
       const fOut = createCaptureStream();
       const fErr = createCaptureStream();
       const fCode = await runCli(
-        ['get', 'bundle', '--out', folderOut, '--port', String(port), '--no-autostart', '--json'],
-        { stdout: fOut, stderr: fErr, fetchImpl: countingFetch }
+        [
+          'get',
+          'bundle',
+          '--out',
+          folderOut,
+          '--port',
+          String(port),
+          '--no-autostart',
+          '--json',
+        ],
+        { stdout: fOut, stderr: fErr, fetchImpl: countingFetch },
       );
       assert.equal(fCode, 0, fErr.getText());
       const fJson = JSON.parse(fOut.getText());
       assert.equal(fJson.files.length, 11);
       assert.equal(
-        folderRequests.filter((u) => u.includes('/api/download-folder/bundle?compress=0')).length,
-        1
+        folderRequests.filter((u) =>
+          u.includes('/api/download-folder/bundle?compress=0'),
+        ).length,
+        1,
       );
       assert.equal(
         folderRequests.filter((u) => u.includes('/api/files/bundle/')).length,
-        0
+        0,
       );
-      assert.equal(fs.readFileSync(path.join(folderOut, 'bundle', 'nested', 'deep.txt'), 'utf8'), 'deep-payload');
+      assert.equal(
+        fs.readFileSync(
+          path.join(folderOut, 'bundle', 'nested', 'deep.txt'),
+          'utf8',
+        ),
+        'deep-payload',
+      );
 
       // 2. Re-pulling without --overwrite fails cleanly with EEXIST
       const dupErr = createCaptureStream();
       const dupCode = await runCli(
-        ['get', 'bundle', '--out', folderOut, '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: dupErr }
+        [
+          'get',
+          'bundle',
+          '--out',
+          folderOut,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: createCaptureStream(), stderr: dupErr },
       );
       assert.equal(dupCode, 1);
       assert.match(dupErr.getText(), /--overwrite/);
@@ -656,13 +886,33 @@ describe('CLI streaming ZIP folder pulls and bounded multi-file concurrency', ()
         return fetch(url, init);
       };
       const aCode = await runCli(
-        ['get', '--all', '--out', allOut, '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: createCaptureStream(), fetchImpl: allFetch }
+        [
+          'get',
+          '--all',
+          '--out',
+          allOut,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        {
+          stdout: createCaptureStream(),
+          stderr: createCaptureStream(),
+          fetchImpl: allFetch,
+        },
       );
       assert.equal(aCode, 0);
-      assert.deepEqual(allRequests, [`http://127.0.0.1:${port}/api/download-zip?compress=0`]);
-      assert.equal(fs.readFileSync(path.join(allOut, 'top_a.txt'), 'utf8'), 'top-a');
-      assert.equal(fs.readFileSync(path.join(allOut, 'bundle', 'item_9.txt'), 'utf8'), 'payload-9');
+      assert.deepEqual(allRequests, [
+        `http://127.0.0.1:${port}/api/download-zip?compress=0`,
+      ]);
+      assert.equal(
+        fs.readFileSync(path.join(allOut, 'top_a.txt'), 'utf8'),
+        'top-a',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(allOut, 'bundle', 'item_9.txt'), 'utf8'),
+        'payload-9',
+      );
 
       // 4. --no-archive-stream falls back to manifest + concurrent per-file downloads
       const fbRequests = [];
@@ -671,25 +921,65 @@ describe('CLI streaming ZIP folder pulls and bounded multi-file concurrency', ()
         return fetch(url, init);
       };
       const fbCode = await runCli(
-        ['get', 'bundle', '--no-archive-stream', '--concurrency', '4', '--out', fallbackOut, '--port', String(port), '--no-autostart'],
-        { stdout: createCaptureStream(), stderr: createCaptureStream(), fetchImpl: fbFetch }
+        [
+          'get',
+          'bundle',
+          '--no-archive-stream',
+          '--concurrency',
+          '4',
+          '--out',
+          fallbackOut,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        {
+          stdout: createCaptureStream(),
+          stderr: createCaptureStream(),
+          fetchImpl: fbFetch,
+        },
       );
       assert.equal(fbCode, 0);
-      assert.ok(fbRequests.some((u) => u.includes('/api/folder-manifest/bundle')));
-      assert.equal(fs.readFileSync(path.join(fallbackOut, 'bundle', 'item_0.txt'), 'utf8'), 'payload-0');
+      assert.ok(
+        fbRequests.some((u) => u.includes('/api/folder-manifest/bundle')),
+      );
+      assert.equal(
+        fs.readFileSync(path.join(fallbackOut, 'bundle', 'item_0.txt'), 'utf8'),
+        'payload-0',
+      );
 
       // 5. Explicit multi-file pull with --concurrency
       const mOut = createCaptureStream();
       const mErr = createCaptureStream();
       const mCode = await runCli(
-        ['get', 'top_a.txt', 'top_b.txt', '--concurrency=2', '--out', multiOut, '--port', String(port), '--no-autostart', '--json'],
-        { stdout: mOut, stderr: mErr }
+        [
+          'get',
+          'top_a.txt',
+          'top_b.txt',
+          '--concurrency=2',
+          '--out',
+          multiOut,
+          '--port',
+          String(port),
+          '--no-autostart',
+          '--json',
+        ],
+        { stdout: mOut, stderr: mErr },
       );
       assert.equal(mCode, 0, mErr.getText());
       const mJson = JSON.parse(mOut.getText());
-      assert.deepEqual(mJson.files.map((f) => f.remotePath), ['top_a.txt', 'top_b.txt']);
-      assert.equal(fs.readFileSync(path.join(multiOut, 'top_a.txt'), 'utf8'), 'top-a');
-      assert.equal(fs.readFileSync(path.join(multiOut, 'top_b.txt'), 'utf8'), 'top-b');
+      assert.deepEqual(
+        mJson.files.map((f) => f.remotePath),
+        ['top_a.txt', 'top_b.txt'],
+      );
+      assert.equal(
+        fs.readFileSync(path.join(multiOut, 'top_a.txt'), 'utf8'),
+        'top-a',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(multiOut, 'top_b.txt'), 'utf8'),
+        'top-b',
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

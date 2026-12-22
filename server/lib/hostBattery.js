@@ -29,19 +29,26 @@ function cloneBattery(battery) {
 }
 
 function createHostBatteryProvider(options = {}) {
-  const execFileFn = typeof options.execFile === 'function' ? options.execFile : defaultExecFile;
-  const platform = typeof options.platform === 'string' ? options.platform : process.platform;
+  const execFileFn =
+    typeof options.execFile === 'function' ? options.execFile : defaultExecFile;
+  const platform =
+    typeof options.platform === 'string' ? options.platform : process.platform;
   const nowFn = typeof options.now === 'function' ? options.now : Date.now;
   const ttlMs = resolveNonNegativeMs(options.ttlMs, DEFAULT_TTL_MS);
-  const errorTtlMs = resolveNonNegativeMs(options.errorTtlMs, DEFAULT_ERROR_TTL_MS);
+  const errorTtlMs = resolveNonNegativeMs(
+    options.errorTtlMs,
+    DEFAULT_ERROR_TTL_MS,
+  );
 
   const timeoutOption = options.timeoutMs;
-  const macTimeoutMs = typeof timeoutOption === 'object' && timeoutOption !== null
-    ? resolvePositiveMs(timeoutOption.darwin, DEFAULT_MAC_TIMEOUT_MS)
-    : resolvePositiveMs(timeoutOption, DEFAULT_MAC_TIMEOUT_MS);
-  const windowsTimeoutMs = typeof timeoutOption === 'object' && timeoutOption !== null
-    ? resolvePositiveMs(timeoutOption.win32, DEFAULT_WINDOWS_TIMEOUT_MS)
-    : resolvePositiveMs(timeoutOption, DEFAULT_WINDOWS_TIMEOUT_MS);
+  const macTimeoutMs =
+    typeof timeoutOption === 'object' && timeoutOption !== null
+      ? resolvePositiveMs(timeoutOption.darwin, DEFAULT_MAC_TIMEOUT_MS)
+      : resolvePositiveMs(timeoutOption, DEFAULT_MAC_TIMEOUT_MS);
+  const windowsTimeoutMs =
+    typeof timeoutOption === 'object' && timeoutOption !== null
+      ? resolvePositiveMs(timeoutOption.win32, DEFAULT_WINDOWS_TIMEOUT_MS)
+      : resolvePositiveMs(timeoutOption, DEFAULT_WINDOWS_TIMEOUT_MS);
 
   const isMac = platform === 'darwin';
   const isWindows = platform === 'win32';
@@ -56,22 +63,28 @@ function createHostBatteryProvider(options = {}) {
     return new Promise((resolve) => {
       if (!isMac) return resolve(null);
       try {
-        execFileFn('pmset', ['-g', 'batt'], { timeout: macTimeoutMs }, (err, stdout) => {
-          if (err || !stdout) return resolve(null);
-          const output = typeof stdout === 'string' ? stdout : String(stdout);
-          const match = output.match(/(\d+)%/);
-          const isDischarging = /discharging/i.test(output);
-          const isCharging = !isDischarging && (/charging|AC Power/i.test(output));
-          if (match) {
-            resolve({
-              level: parseInt(match[1], 10),
-              charging: isCharging,
-            });
-          } else {
-            resolve(null);
-          }
-        });
-      } catch (_) {
+        execFileFn(
+          'pmset',
+          ['-g', 'batt'],
+          { timeout: macTimeoutMs },
+          (err, stdout) => {
+            if (err || !stdout) return resolve(null);
+            const output = typeof stdout === 'string' ? stdout : String(stdout);
+            const match = output.match(/(\d+)%/);
+            const isDischarging = /discharging/i.test(output);
+            const isCharging =
+              !isDischarging && /charging|AC Power/i.test(output);
+            if (match) {
+              resolve({
+                level: parseInt(match[1], 10),
+                charging: isCharging,
+              });
+            } else {
+              resolve(null);
+            }
+          },
+        );
+      } catch {
         resolve(null);
       }
     });
@@ -83,26 +96,37 @@ function createHostBatteryProvider(options = {}) {
       try {
         execFileFn(
           'powershell',
-          ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_BATTERY_COMMAND],
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            WINDOWS_BATTERY_COMMAND,
+          ],
           { timeout: windowsTimeoutMs },
           (err, stdout) => {
             if (err || !stdout) return resolve(null);
             try {
-              const output = typeof stdout === 'string' ? stdout : String(stdout);
+              const output =
+                typeof stdout === 'string' ? stdout : String(stdout);
               const parsed = JSON.parse(output);
-              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              if (
+                parsed &&
+                typeof parsed === 'object' &&
+                !Array.isArray(parsed)
+              ) {
                 const level = parseInt(parsed.EstimatedChargeRemaining, 10);
                 const status = parseInt(parsed.BatteryStatus, 10);
-                const charging = status === 2 || status === 6 || status === 7 || status === 8;
+                const charging =
+                  status === 2 || status === 6 || status === 7 || status === 8;
                 if (!Number.isNaN(level)) {
                   return resolve({ level, charging });
                 }
               }
-            } catch (_) {}
+            } catch {}
             resolve(null);
-          }
+          },
         );
-      } catch (_) {
+      } catch {
         resolve(null);
       }
     });
@@ -124,9 +148,14 @@ function createHostBatteryProvider(options = {}) {
     const generation = cacheGeneration;
     const lookupPromise = (async () => {
       try {
-        const result = isMac ? await getMacBattery() : await getWindowsBattery();
+        const result = isMac
+          ? await getMacBattery()
+          : await getWindowsBattery();
         const normalized = result
-          ? Object.freeze({ level: result.level, charging: Boolean(result.charging) })
+          ? Object.freeze({
+              level: result.level,
+              charging: Boolean(result.charging),
+            })
           : null;
         if (generation === cacheGeneration) {
           cachedValue = normalized;
@@ -134,7 +163,7 @@ function createHostBatteryProvider(options = {}) {
           hasCache = true;
         }
         return normalized;
-      } catch (_) {
+      } catch {
         if (generation === cacheGeneration) {
           cachedValue = null;
           cacheExpiresAt = nowFn() + errorTtlMs;

@@ -5,12 +5,18 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-office-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-office-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
@@ -28,7 +34,8 @@ const { issueDeviceToken } = require('../middleware/auth');
 const net = require('net');
 let loopbackAliasSupported = null;
 function supportsLoopbackAliases() {
-  if (loopbackAliasSupported !== null) return Promise.resolve(loopbackAliasSupported);
+  if (loopbackAliasSupported !== null)
+    return Promise.resolve(loopbackAliasSupported);
   return new Promise((resolve) => {
     const probe = net.createServer();
     probe.once('error', () => {
@@ -56,47 +63,59 @@ function createLoopbackAwareServer(handler) {
   });
 }
 
-function requestJsonFromIp(port, { method = 'GET', path: reqPath, localAddress, headers = {}, body }) {
-  return supportsLoopbackAliases().then((canBindAlias) => new Promise((resolve, reject) => {
-    const payload = body !== undefined ? JSON.stringify(body) : null;
-    const reqHeaders = { ...headers };
-    if (payload !== null) {
-      reqHeaders['Content-Type'] = 'application/json';
-      reqHeaders['Content-Length'] = Buffer.byteLength(payload);
-    }
-    const useNativeLocal = !localAddress || localAddress === '127.0.0.1' || canBindAlias;
-    if (!useNativeLocal) {
-      reqHeaders['x-test-local-ip'] = localAddress;
-    }
-    const req = http.request(
-      {
-        hostname: '127.0.0.1',
-        port,
-        path: reqPath,
-        method,
-        localAddress: useNativeLocal ? localAddress : undefined,
-        agent: useNativeLocal ? undefined : false,
-        headers: reqHeaders,
-      },
-      (res) => {
-        let raw = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          raw += chunk;
-        });
-        res.on('end', () => {
-          let json = null;
-          try {
-            json = raw ? JSON.parse(raw) : null;
-          } catch (_) {}
-          resolve({ status: res.statusCode, headers: res.headers, body: json, raw });
-        });
-      }
-    );
-    req.on('error', reject);
-    if (payload !== null) req.write(payload);
-    req.end();
-  }));
+function requestJsonFromIp(
+  port,
+  { method = 'GET', path: reqPath, localAddress, headers = {}, body },
+) {
+  return supportsLoopbackAliases().then(
+    (canBindAlias) =>
+      new Promise((resolve, reject) => {
+        const payload = body !== undefined ? JSON.stringify(body) : null;
+        const reqHeaders = { ...headers };
+        if (payload !== null) {
+          reqHeaders['Content-Type'] = 'application/json';
+          reqHeaders['Content-Length'] = Buffer.byteLength(payload);
+        }
+        const useNativeLocal =
+          !localAddress || localAddress === '127.0.0.1' || canBindAlias;
+        if (!useNativeLocal) {
+          reqHeaders['x-test-local-ip'] = localAddress;
+        }
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: reqPath,
+            method,
+            localAddress: useNativeLocal ? localAddress : undefined,
+            agent: useNativeLocal ? undefined : false,
+            headers: reqHeaders,
+          },
+          (res) => {
+            let raw = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              raw += chunk;
+            });
+            res.on('end', () => {
+              let json = null;
+              try {
+                json = raw ? JSON.parse(raw) : null;
+              } catch {}
+              resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                body: json,
+                raw,
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        if (payload !== null) req.write(payload);
+        req.end();
+      }),
+  );
 }
 
 describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
@@ -138,35 +157,47 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       assert.equal(unapprovedRes.status, 200);
       const unapprovedData = await unapprovedRes.json();
       assert.equal(unapprovedData.pendingApproval, true);
-      const sessionCookie = unapprovedRes.headers.get('set-cookie').split(';')[0];
+      const sessionCookie = unapprovedRes.headers
+        .get('set-cookie')
+        .split(';')[0];
 
       // Verify pending request was registered on host
-      assert.ok(state.pendingApprovalRequests.some(r => r.id === 'dev_stranger_on_wifi'));
+      assert.ok(
+        state.pendingApprovalRequests.some(
+          (r) => r.id === 'dev_stranger_on_wifi',
+        ),
+      );
 
       // Check /api/office/approval-status before approval
-      const statusPendingRes = await fetch(`${baseUrl}/api/office/approval-status`, {
-        headers: {
-          'x-airbridge-device-id': 'dev_stranger_on_wifi',
-          'x-airbridge-simulated-peer': 'true',
-          cookie: sessionCookie,
+      const statusPendingRes = await fetch(
+        `${baseUrl}/api/office/approval-status`,
+        {
+          headers: {
+            'x-airbridge-device-id': 'dev_stranger_on_wifi',
+            'x-airbridge-simulated-peer': 'true',
+            cookie: sessionCookie,
+          },
         },
-      });
+      );
       const statusPending = await statusPendingRes.json();
       assert.equal(statusPending.approved, false);
       assert.equal(statusPending.pending, true);
 
       // Verify peer cannot approve devices
-      const rogueApproveRes = await fetch(`${baseUrl}/api/office/approve-device`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-simulated-peer': 'true',
+      const rogueApproveRes = await fetch(
+        `${baseUrl}/api/office/approve-device`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({
+            deviceId: 'dev_stranger_on_wifi',
+            approved: true,
+          }),
         },
-        body: JSON.stringify({
-          deviceId: 'dev_stranger_on_wifi',
-          approved: true,
-        }),
-      });
+      );
       assert.equal(rogueApproveRes.status, 403);
 
       // 2. Host approves the device
@@ -185,23 +216,36 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       assert.ok(state.approvedDevices.includes('dev_stranger_on_wifi'));
 
       // Check /api/office/approval-status after approval
-      const statusApprovedRes = await fetch(`${baseUrl}/api/office/approval-status`, {
-        headers: {
-          'x-airbridge-device-id': 'dev_stranger_on_wifi',
-          'x-airbridge-simulated-peer': 'true',
-          cookie: sessionCookie,
+      const statusApprovedRes = await fetch(
+        `${baseUrl}/api/office/approval-status`,
+        {
+          headers: {
+            'x-airbridge-device-id': 'dev_stranger_on_wifi',
+            'x-airbridge-simulated-peer': 'true',
+            cookie: sessionCookie,
+          },
         },
-      });
+      );
       const statusApproved = await statusApprovedRes.json();
       assert.equal(statusApproved.approved, true);
       assert.equal(statusApproved.pending, false);
 
-      const spoofedStatus = await fetch(`${baseUrl}/api/office/approval-status`, {
-        headers: { 'x-airbridge-device-id': 'dev_stranger_on_wifi', 'x-airbridge-simulated-peer': 'true' },
-      });
+      const spoofedStatus = await fetch(
+        `${baseUrl}/api/office/approval-status`,
+        {
+          headers: {
+            'x-airbridge-device-id': 'dev_stranger_on_wifi',
+            'x-airbridge-simulated-peer': 'true',
+          },
+        },
+      );
       assert.equal((await spoofedStatus.json()).approved, false);
       const spoofedFiles = await fetch(`${baseUrl}/api/files`, {
-        headers: { 'x-airbridge-device-id': 'dev_stranger_on_wifi', 'x-airbridge-pin': '4545', 'x-airbridge-simulated-peer': 'true' },
+        headers: {
+          'x-airbridge-device-id': 'dev_stranger_on_wifi',
+          'x-airbridge-pin': '4545',
+          'x-airbridge-simulated-peer': 'true',
+        },
       });
       assert.equal(spoofedFiles.status, 401);
 
@@ -241,7 +285,10 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       assert.equal(listStrangerRes.status, 200);
       const strangerFiles = await listStrangerRes.json();
       // Targeted file should NOT appear in unauthorized peer's list
-      assert.equal(strangerFiles.files.some(f => f.name === 'secret-report.pdf'), false);
+      assert.equal(
+        strangerFiles.files.some((f) => f.name === 'secret-report.pdf'),
+        false,
+      );
 
       // Query files from host: host can always see all files
       const listHostRes = await fetch(`${baseUrl}/api/files`);
@@ -340,24 +387,42 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
           method: 'POST',
           path: '/api/office/verify-pin',
           localAddress: '127.0.0.4',
-          headers: { 'x-airbridge-device-token': issueDeviceToken(`dev_ip4_${i}`) },
-          body: { pin: '1234', deviceId: `dev_ip4_${i}`, deviceName: `Peer ${i}` },
+          headers: {
+            'x-airbridge-device-token': issueDeviceToken(`dev_ip4_${i}`),
+          },
+          body: {
+            pin: '1234',
+            deviceId: `dev_ip4_${i}`,
+            deviceName: `Peer ${i}`,
+          },
         });
         assert.equal(res.status, 200);
         assert.equal(res.body.pendingApproval, true);
       }
-      assert.equal(state.pendingApprovalRequests.length, MAX_PENDING_APPROVAL_REQUESTS_PER_IP);
+      assert.equal(
+        state.pendingApprovalRequests.length,
+        MAX_PENDING_APPROVAL_REQUESTS_PER_IP,
+      );
 
       // Next distinct deviceId from same IP must return HTTP 429
       const overPerIpRes = await requestJsonFromIp(port, {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
-        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_overflow') },
-        body: { pin: '1234', deviceId: 'dev_ip4_overflow', deviceName: 'Overflow Peer' },
+        headers: {
+          'x-airbridge-device-token': issueDeviceToken('dev_ip4_overflow'),
+        },
+        body: {
+          pin: '1234',
+          deviceId: 'dev_ip4_overflow',
+          deviceName: 'Overflow Peer',
+        },
       });
       assert.equal(overPerIpRes.status, 429);
-      assert.equal(state.pendingApprovalRequests.length, MAX_PENDING_APPROVAL_REQUESTS_PER_IP);
+      assert.equal(
+        state.pendingApprovalRequests.length,
+        MAX_PENDING_APPROVAL_REQUESTS_PER_IP,
+      );
 
       // Re-submitting an existing deviceId updates in place without counting against the cap
       const refreshRes = await requestJsonFromIp(port, {
@@ -365,46 +430,82 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
         headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_0') },
-        body: { pin: '1234', deviceId: 'dev_ip4_0', deviceName: 'Peer 0 Renamed' },
+        body: {
+          pin: '1234',
+          deviceId: 'dev_ip4_0',
+          deviceName: 'Peer 0 Renamed',
+        },
       });
       assert.equal(refreshRes.status, 200);
-      assert.equal(state.pendingApprovalRequests.length, MAX_PENDING_APPROVAL_REQUESTS_PER_IP);
-      assert.equal(state.pendingApprovalRequests.find((r) => r.id === 'dev_ip4_0')?.name, 'Peer 0 Renamed');
+      assert.equal(
+        state.pendingApprovalRequests.length,
+        MAX_PENDING_APPROVAL_REQUESTS_PER_IP,
+      );
+      assert.equal(
+        state.pendingApprovalRequests.find((r) => r.id === 'dev_ip4_0')?.name,
+        'Peer 0 Renamed',
+      );
 
       // TTL pruning: mark one entry as expired and verify a new deviceId from 127.0.0.4 is now accepted
-      const staleEntry = state.pendingApprovalRequests.find((r) => r.id === 'dev_ip4_1');
+      const staleEntry = state.pendingApprovalRequests.find(
+        (r) => r.id === 'dev_ip4_1',
+      );
       staleEntry.requestedAt = Date.now() - PENDING_APPROVAL_TTL_MS - 1000;
 
       const afterPruneRes = await requestJsonFromIp(port, {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
-        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_after_ttl') },
-        body: { pin: '1234', deviceId: 'dev_ip4_after_ttl', deviceName: 'Fresh Peer' },
+        headers: {
+          'x-airbridge-device-token': issueDeviceToken('dev_ip4_after_ttl'),
+        },
+        body: {
+          pin: '1234',
+          deviceId: 'dev_ip4_after_ttl',
+          deviceName: 'Fresh Peer',
+        },
       });
       assert.equal(afterPruneRes.status, 200);
-      assert.equal(state.pendingApprovalRequests.some((r) => r.id === 'dev_ip4_1'), false);
-      assert.equal(state.pendingApprovalRequests.some((r) => r.id === 'dev_ip4_after_ttl'), true);
+      assert.equal(
+        state.pendingApprovalRequests.some((r) => r.id === 'dev_ip4_1'),
+        false,
+      );
+      assert.equal(
+        state.pendingApprovalRequests.some((r) => r.id === 'dev_ip4_after_ttl'),
+        true,
+      );
 
       // Global queue cap: fill queue to MAX_PENDING_APPROVAL_REQUESTS across other IPs
       const now = Date.now();
-      state.pendingApprovalRequests = Array.from({ length: MAX_PENDING_APPROVAL_REQUESTS }, (_, idx) => ({
-        id: `dev_global_${idx}`,
-        name: `Global Peer ${idx}`,
-        ip: `10.0.1.${idx + 1}`,
-        requestedAt: now,
-        sessionId: `sess_global_${idx}`,
-      }));
+      state.pendingApprovalRequests = Array.from(
+        { length: MAX_PENDING_APPROVAL_REQUESTS },
+        (_, idx) => ({
+          id: `dev_global_${idx}`,
+          name: `Global Peer ${idx}`,
+          ip: `10.0.1.${idx + 1}`,
+          requestedAt: now,
+          sessionId: `sess_global_${idx}`,
+        }),
+      );
 
       const overGlobalRes = await requestJsonFromIp(port, {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.5',
-        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_global_overflow') },
-        body: { pin: '1234', deviceId: 'dev_global_overflow', deviceName: 'Global Overflow' },
+        headers: {
+          'x-airbridge-device-token': issueDeviceToken('dev_global_overflow'),
+        },
+        body: {
+          pin: '1234',
+          deviceId: 'dev_global_overflow',
+          deviceName: 'Global Overflow',
+        },
       });
       assert.equal(overGlobalRes.status, 429);
-      assert.equal(state.pendingApprovalRequests.length, MAX_PENDING_APPROVAL_REQUESTS);
+      assert.equal(
+        state.pendingApprovalRequests.length,
+        MAX_PENDING_APPROVAL_REQUESTS,
+      );
     } finally {
       state.officeSecurity = prevSec;
       state.approvedDevices = prevApproved;
@@ -437,7 +538,11 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
           method: 'POST',
           path: '/api/office/verify-pin',
           localAddress: '127.0.0.2',
-          body: { pin: '1234', deviceId: `dev_pending_${i}`, deviceName: `Pending Peer ${i}` },
+          body: {
+            pin: '1234',
+            deviceId: `dev_pending_${i}`,
+            deviceName: `Pending Peer ${i}`,
+          },
         });
         if (res.status === 200) okCount += 1;
         if (res.status === 429) tooManyCount += 1;
@@ -446,10 +551,16 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       assert.equal(okCount, MAX_PENDING_APPROVAL_REQUESTS_PER_IP);
       assert.equal(tooManyCount, 200 - MAX_PENDING_APPROVAL_REQUESTS_PER_IP);
 
-      const infoAfter = await requestJsonFromIp(port, { method: 'GET', path: '/api/info' });
+      const infoAfter = await requestJsonFromIp(port, {
+        method: 'GET',
+        path: '/api/info',
+      });
       assert.equal(infoAfter.status, 200);
       assert.ok(Array.isArray(infoAfter.body.pendingApprovalRequests));
-      assert.ok(infoAfter.body.pendingApprovalRequests.length <= MAX_PENDING_APPROVAL_REQUESTS_PER_IP);
+      assert.ok(
+        infoAfter.body.pendingApprovalRequests.length <=
+          MAX_PENDING_APPROVAL_REQUESTS_PER_IP,
+      );
       assert.ok(infoAfter.body.pendingApprovalRequests.length < 200);
     } finally {
       state.officeSecurity = prevSec;
@@ -481,7 +592,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       createOfficeRouter({
         stateStore: mockStateStore,
         broadcast: (msg) => broadcasts.push(msg),
-      })
+      }),
     );
 
     const server = createLoopbackAwareServer(isolatedApp);
@@ -493,26 +604,47 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.6',
-        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_cooldown_1') },
-        body: { pin: '7777', deviceId: 'dev_cooldown_1', deviceName: 'Cooldown Peer' },
+        headers: {
+          'x-airbridge-device-token': issueDeviceToken('dev_cooldown_1'),
+        },
+        body: {
+          pin: '7777',
+          deviceId: 'dev_cooldown_1',
+          deviceName: 'Cooldown Peer',
+        },
       });
       assert.equal(firstRes.status, 200);
       assert.equal(saveCalls, 0);
-      assert.equal(broadcasts.filter((m) => m.type === 'device_approval_requested').length, 1);
+      assert.equal(
+        broadcasts.filter((m) => m.type === 'device_approval_requested').length,
+        1,
+      );
 
       // Immediate refresh of same deviceId must not trigger another save or broadcast
       const secondRes = await requestJsonFromIp(port, {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.6',
-        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_cooldown_1') },
-        body: { pin: '7777', deviceId: 'dev_cooldown_1', deviceName: 'Cooldown Peer Refreshed' },
+        headers: {
+          'x-airbridge-device-token': issueDeviceToken('dev_cooldown_1'),
+        },
+        body: {
+          pin: '7777',
+          deviceId: 'dev_cooldown_1',
+          deviceName: 'Cooldown Peer Refreshed',
+        },
       });
       assert.equal(secondRes.status, 200);
       assert.equal(saveCalls, 0);
-      assert.equal(broadcasts.filter((m) => m.type === 'device_approval_requested').length, 1);
+      assert.equal(
+        broadcasts.filter((m) => m.type === 'device_approval_requested').length,
+        1,
+      );
       assert.equal(mockState.pendingApprovalRequests.length, 1);
-      assert.equal(mockState.pendingApprovalRequests[0].name, 'Cooldown Peer Refreshed');
+      assert.equal(
+        mockState.pendingApprovalRequests[0].name,
+        'Cooldown Peer Refreshed',
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

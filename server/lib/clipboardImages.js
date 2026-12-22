@@ -80,12 +80,19 @@ function extToMimeType(ext) {
 
 function sanitizeImageLabel(rawName, ext, timestamp = Date.now()) {
   if (typeof rawName === 'string') {
-    const base = path.basename(rawName).replace(/[^\w.\-() ]+/g, '_').trim().slice(0, 80);
+    const base = path
+      .basename(rawName)
+      .replace(/[^\w.\-() ]+/g, '_')
+      .trim()
+      .slice(0, 80);
     if (base && /\.(png|jpe?g|webp|gif)$/i.test(base)) {
       return base;
     }
   }
-  const stamp = new Date(timestamp).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const stamp = new Date(timestamp)
+    .toISOString()
+    .replace(/[:.]/g, '-')
+    .slice(0, 19);
   return `clipboard-${stamp}.${ext}`;
 }
 
@@ -139,10 +146,10 @@ function createClipboardImageStore({
           try {
             await fs.promises.unlink(targetPath);
             return 1;
-          } catch (_) {
+          } catch {
             return 0;
           }
-        })
+        }),
       );
       for (const count of results) {
         removed += count;
@@ -166,14 +173,18 @@ function createClipboardImageStore({
       throw err;
     }
     if (buffer.length > maxBytes) {
-      const err = new Error(`Clipboard image exceeds the ${Math.round(maxBytes / (1024 * 1024))} MiB limit`);
+      const err = new Error(
+        `Clipboard image exceeds the ${Math.round(maxBytes / (1024 * 1024))} MiB limit`,
+      );
       err.status = 413;
       throw err;
     }
 
     const format = detectImageFormat(buffer);
     if (!format) {
-      const err = new Error('Unsupported image format. Only PNG, JPEG, WebP, and GIF images are allowed.');
+      const err = new Error(
+        'Unsupported image format. Only PNG, JPEG, WebP, and GIF images are allowed.',
+      );
       err.status = 415;
       throw err;
     }
@@ -189,9 +200,14 @@ function createClipboardImageStore({
         : `clipimg_${timestamp}_${crypto.randomBytes(6).toString('hex')}`;
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
     const filename = sanitizeImageLabel(opts.filename, format.ext, timestamp);
-    const filePath = assertContained(path.join(imagesDir, `${id}.${format.ext}`));
+    const filePath = assertContained(
+      path.join(imagesDir, `${id}.${format.ext}`),
+    );
     const tmpPath = assertContained(
-      path.join(imagesDir, `.${id}.${crypto.randomBytes(4).toString('hex')}.tmp`)
+      path.join(
+        imagesDir,
+        `.${id}.${crypto.randomBytes(4).toString('hex')}.tmp`,
+      ),
     );
 
     async function writeAtomically() {
@@ -251,7 +267,9 @@ function createClipboardImageStore({
       const candidate = assertContained(path.join(imagesDir, `${id}.${ext}`));
       return fs.promises
         .stat(candidate)
-        .then((stat) => (stat && stat.isFile() ? { ext, candidate, size: stat.size } : null))
+        .then((stat) =>
+          stat && stat.isFile() ? { ext, candidate, size: stat.size } : null,
+        )
         .catch(() => null);
     });
 
@@ -276,7 +294,11 @@ function createClipboardImageStore({
     const keepIds = new Set();
     const imageItems = [];
     for (const item of Array.isArray(items) ? items : []) {
-      if (item && item.kind === 'image' && isValidImageId(item.imageId || item.id)) {
+      if (
+        item &&
+        item.kind === 'image' &&
+        isValidImageId(item.imageId || item.id)
+      ) {
         imageItems.push(item.imageId || item.id);
       }
     }
@@ -329,7 +351,8 @@ function createClipboardImageStore({
 
     const toRemove = [];
     for (const entry of entries) {
-      if (!IMAGE_FILENAME_RE.test(entry) && !entry.startsWith('.clipimg_')) continue;
+      if (!IMAGE_FILENAME_RE.test(entry) && !entry.startsWith('.clipimg_'))
+        continue;
       toRemove.push(assertContained(path.join(imagesDir, entry)));
     }
     await unlinkInBatches(toRemove);

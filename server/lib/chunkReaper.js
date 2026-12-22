@@ -13,7 +13,7 @@ async function enforcePrivateDirMode(dir) {
       if ((stat.mode & 0o777) !== 0o700) {
         await fs.promises.chmod(dir, 0o700);
       }
-    } catch (_) {}
+    } catch {}
   }
 }
 
@@ -24,7 +24,7 @@ async function enforcePrivateDirMode(dir) {
 async function cleanupAbandonedChunks(
   dir = CHUNKS_TEMP_DIR,
   maxAgeMs = 2 * 60 * 60 * 1000,
-  concurrency = DEFAULT_REAPER_CONCURRENCY
+  concurrency = DEFAULT_REAPER_CONCURRENCY,
 ) {
   try {
     let files;
@@ -80,7 +80,9 @@ async function cleanupAbandonedChunks(
     }
 
     if (cleaned > 0) {
-      console.log(`[ChunkReaper] Cleaned up ${cleaned} abandoned temporary chunk(s) from ${dir}`);
+      console.log(
+        `[ChunkReaper] Cleaned up ${cleaned} abandoned temporary chunk(s) from ${dir}`,
+      );
     }
     return { cleaned, errors };
   } catch (err) {
@@ -92,7 +94,11 @@ async function cleanupAbandonedChunks(
 /**
  * Starts periodic reaper timer
  */
-function startChunkReaper(dir = CHUNKS_TEMP_DIR, intervalMs = 15 * 60 * 1000, maxAgeMs = 2 * 60 * 60 * 1000) {
+function startChunkReaper(
+  dir = CHUNKS_TEMP_DIR,
+  intervalMs = 15 * 60 * 1000,
+  maxAgeMs = 2 * 60 * 60 * 1000,
+) {
   // Ensure the chunk directory exists with private permissions before returning
   // so startup callers (e.g. fs.watch or boot checks) do not race with the first async sweep.
   try {
@@ -100,7 +106,7 @@ function startChunkReaper(dir = CHUNKS_TEMP_DIR, intervalMs = 15 * 60 * 1000, ma
     if (process.platform !== 'win32') {
       fs.chmodSync(dir, 0o700);
     }
-  } catch (_) {}
+  } catch {}
 
   let inFlight = false;
 
@@ -110,7 +116,10 @@ function startChunkReaper(dir = CHUNKS_TEMP_DIR, intervalMs = 15 * 60 * 1000, ma
     try {
       await cleanupAbandonedChunks(dir, maxAgeMs);
     } catch (err) {
-      console.error('[ChunkReaper] Unexpected sweep error:', err && err.message ? err.message : err);
+      console.error(
+        '[ChunkReaper] Unexpected sweep error:',
+        err && err.message ? err.message : err,
+      );
     } finally {
       inFlight = false;
     }

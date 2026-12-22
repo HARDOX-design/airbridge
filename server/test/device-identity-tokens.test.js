@@ -9,10 +9,14 @@ const { spawn } = require('child_process');
 const { WebSocket } = require('ws');
 const { StateStore } = require('../lib/stateStore');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-dev-token-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-dev-token-test-'),
+);
 
 after(() => {
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function getFreePort() {
@@ -29,30 +33,52 @@ function getFreePort() {
 
 function canBindAltLoopback(port) {
   return new Promise((resolve) => {
-    const probe = net.connect({ host: '127.0.0.1', port, localAddress: '127.0.0.2' });
-    probe.once('connect', () => { probe.destroy(); resolve(true); });
-    probe.once('error', () => { probe.destroy(); resolve(false); });
+    const probe = net.connect({
+      host: '127.0.0.1',
+      port,
+      localAddress: '127.0.0.2',
+    });
+    probe.once('connect', () => {
+      probe.destroy();
+      resolve(true);
+    });
+    probe.once('error', () => {
+      probe.destroy();
+      resolve(false);
+    });
   });
 }
 
-function httpRequest({ port, localAddress = '127.0.0.1', reqPath, method = 'GET', headers = {}, body = null }) {
+function httpRequest({
+  port,
+  localAddress = '127.0.0.1',
+  reqPath,
+  method = 'GET',
+  headers = {},
+  body = null,
+}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({
-      host: '127.0.0.1',
-      port,
-      localAddress,
-      path: reqPath,
-      method,
-      headers,
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({
-        status: res.statusCode,
-        headers: res.headers,
-        body: Buffer.concat(chunks).toString('utf8'),
-      }));
-    });
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        localAddress,
+        path: reqPath,
+        method,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          }),
+        );
+      },
+    );
     req.on('error', reject);
     if (body) req.write(body);
     req.end();
@@ -84,7 +110,7 @@ async function startChildServer({ dataDir, uploadsDir, port }) {
       if (res.status === 200) {
         return child;
       }
-    } catch (_) {}
+    } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
   child.kill('SIGKILL');
@@ -95,14 +121,18 @@ async function stopChildServer(child) {
   if (!child || child.exitCode !== null) return;
   await new Promise((resolve) => {
     const killTimer = setTimeout(() => {
-      try { child.kill('SIGKILL'); } catch (_) {}
+      try {
+        child.kill('SIGKILL');
+      } catch {}
       resolve();
     }, 4000);
     child.once('exit', () => {
       clearTimeout(killTimer);
       resolve();
     });
-    try { child.kill('SIGTERM'); } catch (_) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
       clearTimeout(killTimer);
       resolve();
     }
@@ -110,7 +140,11 @@ async function stopChildServer(child) {
 }
 
 function extractDeviceCookie(setCookieHeader) {
-  const list = Array.isArray(setCookieHeader) ? setCookieHeader : (setCookieHeader ? [setCookieHeader] : []);
+  const list = Array.isArray(setCookieHeader)
+    ? setCookieHeader
+    : setCookieHeader
+      ? [setCookieHeader]
+      : [];
   const match = list.find((c) => c.startsWith('airbridge_device='));
   return match || null;
 }
@@ -158,7 +192,9 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
       });
       assert.equal(infoRes.status, 200);
       const infoData = JSON.parse(infoRes.body);
-      const rawDeviceCookie = extractDeviceCookie(infoRes.headers['set-cookie']);
+      const rawDeviceCookie = extractDeviceCookie(
+        infoRes.headers['set-cookie'],
+      );
       assert.ok(rawDeviceCookie, 'Expected airbridge_device Set-Cookie header');
       assert.match(rawDeviceCookie, /HttpOnly/i);
       assert.match(rawDeviceCookie, /SameSite=Lax/i);
@@ -166,25 +202,36 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
       assert.ok(infoData.deviceToken);
 
       // Verify persisted HMAC key is never exposed in /api/info
-      const persistedState = JSON.parse(fs.readFileSync(path.join(dataDir, '.airbridge_state.json'), 'utf8'));
+      const persistedState = JSON.parse(
+        fs.readFileSync(path.join(dataDir, '.airbridge_state.json'), 'utf8'),
+      );
       assert.match(persistedState.deviceIdentitySecret, /^[0-9a-f]{64}$/i);
-      assert.equal(infoRes.body.includes(persistedState.deviceIdentitySecret), false);
+      assert.equal(
+        infoRes.body.includes(persistedState.deviceIdentitySecret),
+        false,
+      );
 
       const peerACookiePair = rawDeviceCookie.split(';')[0];
       const peerAId = infoData.deviceId;
 
       // 2. Peer A connects via WebSocket with its signed cookie (even if ?id= tries to claim another ID, server binds to verified deviceId)
       const peerAWs = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port1}/ws?id=spoofed_query_id&name=PeerA`, {
-          localAddress: '127.0.0.1',
-          headers: {
-            'x-airbridge-simulated-peer': '1',
-            cookie: peerACookiePair,
+        const sock = new WebSocket(
+          `ws://127.0.0.1:${port1}/ws?id=spoofed_query_id&name=PeerA`,
+          {
+            localAddress: '127.0.0.1',
+            headers: {
+              'x-airbridge-simulated-peer': '1',
+              cookie: peerACookiePair,
+            },
           },
-        });
+        );
         sock.on('message', (raw) => {
           const text = raw.toString();
-          assert.equal(text.includes(persistedState.deviceIdentitySecret), false);
+          assert.equal(
+            text.includes(persistedState.deviceIdentitySecret),
+            false,
+          );
           assert.equal(text.includes(infoData.deviceToken), false);
           const msg = JSON.parse(text);
           if (msg.type === 'init') {
@@ -211,8 +258,15 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
         assert.equal(res.status, 200);
       };
 
-      await uploadTargeted(port1, 'canary_evict.txt', 'secret-evict-payload', [peerAId]);
-      await uploadTargeted(port1, 'canary_restart.txt', 'secret-restart-payload', [peerAId]);
+      await uploadTargeted(port1, 'canary_evict.txt', 'secret-evict-payload', [
+        peerAId,
+      ]);
+      await uploadTargeted(
+        port1,
+        'canary_restart.txt',
+        'secret-restart-payload',
+        [peerAId],
+      );
 
       // Disconnect Peer A
       await new Promise((resolve) => {
@@ -229,28 +283,40 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
         const end = Math.min(1005, start + BATCH_SIZE);
         const batch = [];
         for (let i = start; i < end; i++) {
-          batch.push(new Promise((resolve, reject) => {
-            const ws = new WebSocket(`ws://127.0.0.1:${port1}/ws?id=evict_${i}`, {
-              localAddress: peerBIp,
-              headers: { 'x-airbridge-simulated-peer': '1' },
-            });
-            ws.once('unexpected-response', (_req, res) => {
-              res.resume();
-              if (res.statusCode === 429) {
-                rateLimitedCount++;
-                resolve();
-              } else {
-                reject(new Error(`Unexpected WebSocket upgrade status: ${res.statusCode}`));
-              }
-            });
-            ws.once('open', () => ws.close());
-            ws.once('close', () => resolve());
-            ws.once('error', reject);
-          }));
+          batch.push(
+            new Promise((resolve, reject) => {
+              const ws = new WebSocket(
+                `ws://127.0.0.1:${port1}/ws?id=evict_${i}`,
+                {
+                  localAddress: peerBIp,
+                  headers: { 'x-airbridge-simulated-peer': '1' },
+                },
+              );
+              ws.once('unexpected-response', (_req, res) => {
+                res.resume();
+                if (res.statusCode === 429) {
+                  rateLimitedCount++;
+                  resolve();
+                } else {
+                  reject(
+                    new Error(
+                      `Unexpected WebSocket upgrade status: ${res.statusCode}`,
+                    ),
+                  );
+                }
+              });
+              ws.once('open', () => ws.close());
+              ws.once('close', () => resolve());
+              ws.once('error', reject);
+            }),
+          );
         }
         await Promise.all(batch);
       }
-      assert.ok(rateLimitedCount > 0, 'Expected per-IP WebSocket deviceId registration rate limit (HTTP 429) to throttle churn');
+      assert.ok(
+        rateLimitedCount > 0,
+        'Expected per-IP WebSocket deviceId registration rate limit (HTTP 429) to throttle churn',
+      );
 
       // 4. After 1,005 WS registrations, Peer B sending unsigned x-airbridge-device-id MUST receive HTTP 403
       const evictSpoofGet = await httpRequest({
@@ -317,7 +383,11 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
           'x-airbridge-simulated-peer': '1',
           'x-airbridge-device-id': peerAId,
         },
-        body: JSON.stringify({ pin: '', deviceId: peerAId, deviceName: 'Attacker' }),
+        body: JSON.stringify({
+          pin: '',
+          deviceId: peerAId,
+          deviceName: 'Attacker',
+        }),
       });
       if (hijackVerify.status === 200) {
         const hijackData = JSON.parse(hijackVerify.body);
@@ -348,7 +418,10 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
       });
       assert.equal(peerAList.status, 200);
       const listData = JSON.parse(peerAList.body);
-      assert.equal(listData.files.some((f) => f.name === 'canary_restart.txt'), true);
+      assert.equal(
+        listData.files.some((f) => f.name === 'canary_restart.txt'),
+        true,
+      );
 
       const peerARestartGet = await httpRequest({
         port: port2,

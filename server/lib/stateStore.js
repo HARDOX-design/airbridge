@@ -2,7 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { DEFAULT_NETWORK_SETTINGS, normalizeNetworkSettings } = require('./networkSettings');
+const {
+  DEFAULT_NETWORK_SETTINGS,
+  normalizeNetworkSettings,
+} = require('./networkSettings');
 
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
@@ -16,27 +19,43 @@ const normalizedRoomDirectoryEntries = new WeakSet();
 function sanitizeRoomAlias(value) {
   if (typeof value !== 'string') return null;
   // Strip ASCII and C1 control characters before trimming and capping length
-  const stripped = value.replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
+  let stripped = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      continue;
+    }
+    stripped += value[i];
+  }
   const trimmed = stripped.trim().slice(0, MAX_ROOM_ALIAS_LENGTH).trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
 function normalizeRoomDirectoryEntry(raw, fallbackNow = Date.now()) {
   if (!raw || typeof raw !== 'object') return null;
-  const rawId = typeof raw.deviceId === 'string' && raw.deviceId.trim()
-    ? raw.deviceId.trim()
-    : (typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : '');
+  const rawId =
+    typeof raw.deviceId === 'string' && raw.deviceId.trim()
+      ? raw.deviceId.trim()
+      : typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim()
+        : '';
   if (!rawId || !isSafeDeviceKey(rawId)) return null;
 
-  const rawName = typeof raw.lastKnownName === 'string' && raw.lastKnownName.trim()
-    ? raw.lastKnownName.trim().slice(0, 80)
-    : (typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 80) : 'Office Device');
-  const rawOs = typeof raw.os === 'string' && raw.os.trim()
-    ? raw.os.trim().slice(0, 40)
-    : 'Browser';
+  const rawName =
+    typeof raw.lastKnownName === 'string' && raw.lastKnownName.trim()
+      ? raw.lastKnownName.trim().slice(0, 80)
+      : typeof raw.name === 'string' && raw.name.trim()
+        ? raw.name.trim().slice(0, 80)
+        : 'Office Device';
+  const rawOs =
+    typeof raw.os === 'string' && raw.os.trim()
+      ? raw.os.trim().slice(0, 40)
+      : 'Browser';
   const rawLastSeen = Number.isFinite(Number(raw.lastSeenAt))
     ? Number(raw.lastSeenAt)
-    : (Number.isFinite(Number(raw.lastSeen)) ? Number(raw.lastSeen) : fallbackNow);
+    : Number.isFinite(Number(raw.lastSeen))
+      ? Number(raw.lastSeen)
+      : fallbackNow;
   const roomAlias = sanitizeRoomAlias(raw.roomAlias);
   const isPinned = Boolean(raw.isPinned);
 
@@ -56,7 +75,10 @@ function normalizeRoomDirectoryEntry(raw, fallbackNow = Date.now()) {
   return normalized;
 }
 
-function pruneRoomDirectoryEntries(entries, maxEntries = MAX_ROOM_DIRECTORY_ENTRIES) {
+function pruneRoomDirectoryEntries(
+  entries,
+  maxEntries = MAX_ROOM_DIRECTORY_ENTRIES,
+) {
   if (!Array.isArray(entries) || entries.length <= maxEntries) return entries;
   // Evict oldest unpinned entries first; if still over cap, evict oldest pinned entries
   const indexed = entries.map((entry, idx) => ({
@@ -65,7 +87,9 @@ function pruneRoomDirectoryEntries(entries, maxEntries = MAX_ROOM_DIRECTORY_ENTR
     isPinned: Boolean(entry && entry.isPinned),
     lastSeenAt: Number.isFinite(Number(entry?.lastSeenAt))
       ? Number(entry.lastSeenAt)
-      : (Number.isFinite(Number(entry?.lastSeen)) ? Number(entry.lastSeen) : 0),
+      : Number.isFinite(Number(entry?.lastSeen))
+        ? Number(entry.lastSeen)
+        : 0,
   }));
   const excess = entries.length - maxEntries;
   const evictionOrder = [...indexed].sort((a, b) => {
@@ -73,7 +97,9 @@ function pruneRoomDirectoryEntries(entries, maxEntries = MAX_ROOM_DIRECTORY_ENTR
     if (a.lastSeenAt !== b.lastSeenAt) return a.lastSeenAt - b.lastSeenAt;
     return a.idx - b.idx;
   });
-  const toEvict = new Set(evictionOrder.slice(0, excess).map((item) => item.idx));
+  const toEvict = new Set(
+    evictionOrder.slice(0, excess).map((item) => item.idx),
+  );
   return entries.filter((_, idx) => !toEvict.has(idx));
 }
 
@@ -87,7 +113,9 @@ function normalizeStoredIp(ip) {
 function isSafeDeviceKey(deviceId) {
   if (typeof deviceId !== 'string') return false;
   const clean = deviceId.trim();
-  return clean.length > 0 && clean.length <= 128 && !FORBIDDEN_MAP_KEYS.has(clean);
+  return (
+    clean.length > 0 && clean.length <= 128 && !FORBIDDEN_MAP_KEYS.has(clean)
+  );
 }
 
 function generateRoomPin() {
@@ -100,7 +128,11 @@ function generateRoomPin() {
  * Windows: %APPDATA%/AirBridge (or ~/AppData/Roaming/AirBridge)
  * Linux: ~/.config/airbridge (or $XDG_CONFIG_HOME/airbridge)
  */
-function getAppDataDir(env = process.env, platform = process.platform, homeDir = os.homedir()) {
+function getAppDataDir(
+  env = process.env,
+  platform = process.platform,
+  homeDir = os.homedir(),
+) {
   if (env && env.AIRBRIDGE_DATA_DIR) {
     return path.resolve(env.AIRBRIDGE_DATA_DIR);
   }
@@ -109,10 +141,12 @@ function getAppDataDir(env = process.env, platform = process.platform, homeDir =
     return path.join(homeDir, 'Library', 'Application Support', 'AirBridge');
   }
   if (platform === 'win32') {
-    const appData = (env && env.APPDATA) || path.join(homeDir, 'AppData', 'Roaming');
+    const appData =
+      (env && env.APPDATA) || path.join(homeDir, 'AppData', 'Roaming');
     return path.join(appData, 'AirBridge');
   }
-  const xdgConfig = (env && env.XDG_CONFIG_HOME) || path.join(homeDir, '.config');
+  const xdgConfig =
+    (env && env.XDG_CONFIG_HOME) || path.join(homeDir, '.config');
   return path.join(xdgConfig, 'airbridge');
 }
 
@@ -122,14 +156,21 @@ function getAppDataDir(env = process.env, platform = process.platform, homeDir =
  * resolves. Falls back to platform heuristic (macOS/Windows) on error.
  */
 function detectCaseInsensitiveFilesystem(dirPath) {
-  const platformFallback = process.platform === 'darwin' || process.platform === 'win32';
+  const platformFallback =
+    process.platform === 'darwin' || process.platform === 'win32';
   if (!dirPath || typeof dirPath !== 'string') {
     return platformFallback;
   }
 
   const token = crypto.randomBytes(8).toString('hex');
-  const lowerPath = path.join(dirPath, `.airbridge_case_probe_${process.pid}_${token}_a.tmp`);
-  const upperPath = path.join(dirPath, `.airbridge_case_probe_${process.pid}_${token}_A.tmp`);
+  const lowerPath = path.join(
+    dirPath,
+    `.airbridge_case_probe_${process.pid}_${token}_a.tmp`,
+  );
+  const upperPath = path.join(
+    dirPath,
+    `.airbridge_case_probe_${process.pid}_${token}_A.tmp`,
+  );
   let created = false;
 
   try {
@@ -144,13 +185,13 @@ function detectCaseInsensitiveFilesystem(dirPath) {
       }
       return platformFallback;
     }
-  } catch (_) {
+  } catch {
     return platformFallback;
   } finally {
     if (created) {
       try {
         fs.unlinkSync(lowerPath);
-      } catch (_) {}
+      } catch {}
     }
   }
 }
@@ -163,9 +204,10 @@ function detectCaseInsensitiveFilesystem(dirPath) {
  */
 function normalizeTargetedFileKey(filePath, options = {}) {
   if (!filePath || typeof filePath !== 'string') return '';
-  const caseInsensitive = typeof options === 'boolean'
-    ? options
-    : Boolean(options && options.caseInsensitive);
+  const caseInsensitive =
+    typeof options === 'boolean'
+      ? options
+      : Boolean(options && options.caseInsensitive);
   const posixRaw = filePath.replace(/\\/g, '/');
   let normalized = path.posix.normalize(posixRaw);
   let start = 0;
@@ -173,7 +215,12 @@ function normalizeTargetedFileKey(filePath, options = {}) {
   while (start < end && normalized[start] === '/') start++;
   while (end > start && normalized[end - 1] === '/') end--;
   normalized = normalized.slice(start, end);
-  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
+  if (
+    !normalized ||
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('../')
+  ) {
     return '';
   }
   if (caseInsensitive) {
@@ -186,33 +233,55 @@ function mergeTargetedFileMeta(existing, incoming) {
   if (!existing || typeof existing !== 'object') return incoming;
   if (!incoming || typeof incoming !== 'object') return existing;
 
-  const existingRecipients = Array.isArray(existing.recipientIds) ? existing.recipientIds : [];
-  const incomingRecipients = Array.isArray(incoming.recipientIds) ? incoming.recipientIds : [];
-  const recipientIds = Array.from(new Set([...existingRecipients, ...incomingRecipients]));
+  const existingRecipients = Array.isArray(existing.recipientIds)
+    ? existing.recipientIds
+    : [];
+  const incomingRecipients = Array.isArray(incoming.recipientIds)
+    ? incoming.recipientIds
+    : [];
+  const recipientIds = Array.from(
+    new Set([...existingRecipients, ...incomingRecipients]),
+  );
 
-  const existingDownloads = Number.isFinite(Number(existing.downloadCount)) ? Number(existing.downloadCount) : 0;
-  const incomingDownloads = Number.isFinite(Number(incoming.downloadCount)) ? Number(incoming.downloadCount) : 0;
+  const existingDownloads = Number.isFinite(Number(existing.downloadCount))
+    ? Number(existing.downloadCount)
+    : 0;
+  const incomingDownloads = Number.isFinite(Number(incoming.downloadCount))
+    ? Number(incoming.downloadCount)
+    : 0;
   const downloadCount = Math.max(existingDownloads, incomingDownloads);
 
-  const existingMax = typeof existing.maxDownloads === 'number' && Number.isFinite(existing.maxDownloads) && existing.maxDownloads > 0
-    ? existing.maxDownloads
-    : null;
-  const incomingMax = typeof incoming.maxDownloads === 'number' && Number.isFinite(incoming.maxDownloads) && incoming.maxDownloads > 0
-    ? incoming.maxDownloads
-    : null;
-  const maxDownloads = existingMax !== null && incomingMax !== null
-    ? Math.min(existingMax, incomingMax)
-    : (existingMax ?? incomingMax);
+  const existingMax =
+    typeof existing.maxDownloads === 'number' &&
+    Number.isFinite(existing.maxDownloads) &&
+    existing.maxDownloads > 0
+      ? existing.maxDownloads
+      : null;
+  const incomingMax =
+    typeof incoming.maxDownloads === 'number' &&
+    Number.isFinite(incoming.maxDownloads) &&
+    incoming.maxDownloads > 0
+      ? incoming.maxDownloads
+      : null;
+  const maxDownloads =
+    existingMax !== null && incomingMax !== null
+      ? Math.min(existingMax, incomingMax)
+      : (existingMax ?? incomingMax);
 
-  const existingExpires = typeof existing.expiresAt === 'number' && Number.isFinite(existing.expiresAt)
-    ? existing.expiresAt
-    : null;
-  const incomingExpires = typeof incoming.expiresAt === 'number' && Number.isFinite(incoming.expiresAt)
-    ? incoming.expiresAt
-    : null;
-  const expiresAt = existingExpires !== null && incomingExpires !== null
-    ? Math.min(existingExpires, incomingExpires)
-    : (existingExpires ?? incomingExpires);
+  const existingExpires =
+    typeof existing.expiresAt === 'number' &&
+    Number.isFinite(existing.expiresAt)
+      ? existing.expiresAt
+      : null;
+  const incomingExpires =
+    typeof incoming.expiresAt === 'number' &&
+    Number.isFinite(incoming.expiresAt)
+      ? incoming.expiresAt
+      : null;
+  const expiresAt =
+    existingExpires !== null && incomingExpires !== null
+      ? Math.min(existingExpires, incomingExpires)
+      : (existingExpires ?? incomingExpires);
 
   return {
     ...existing,
@@ -229,21 +298,27 @@ class StateStore {
     this.appDataDir = options.appDataDir || getAppDataDir();
     this.stateFilePath = path.join(this.appDataDir, '.airbridge_state.json');
     this.walFilePath = path.join(this.appDataDir, '.airbridge_state.wal');
-    this.walCompactingPath = path.join(this.appDataDir, '.airbridge_state.wal.compacting');
+    this.walCompactingPath = path.join(
+      this.appDataDir,
+      '.airbridge_state.wal.compacting',
+    );
     this.legacyUploadsDir = options.legacyUploadsDir || null;
-    this.caseInsensitive = typeof options.caseInsensitive === 'boolean'
-      ? options.caseInsensitive
-      : (options.uploadsDir
+    this.caseInsensitive =
+      typeof options.caseInsensitive === 'boolean'
+        ? options.caseInsensitive
+        : options.uploadsDir
           ? detectCaseInsensitiveFilesystem(options.uploadsDir)
-          : (this.legacyUploadsDir
-              ? detectCaseInsensitiveFilesystem(this.legacyUploadsDir)
-              : false));
+          : this.legacyUploadsDir
+            ? detectCaseInsensitiveFilesystem(this.legacyUploadsDir)
+            : false;
     this.compactDebounceMs =
-      Number.isFinite(options.compactDebounceMs) && options.compactDebounceMs >= 0
+      Number.isFinite(options.compactDebounceMs) &&
+      options.compactDebounceMs >= 0
         ? options.compactDebounceMs
         : 500;
     this.compactMaxWalEntries =
-      Number.isInteger(options.compactMaxWalEntries) && options.compactMaxWalEntries > 0
+      Number.isInteger(options.compactMaxWalEntries) &&
+      options.compactMaxWalEntries > 0
         ? options.compactMaxWalEntries
         : 100;
 
@@ -306,7 +381,9 @@ class StateStore {
   }
 
   normalizeTargetedKey(filename) {
-    return normalizeTargetedFileKey(filename, { caseInsensitive: this.caseInsensitive });
+    return normalizeTargetedFileKey(filename, {
+      caseInsensitive: this.caseInsensitive,
+    });
   }
 
   setTargetedFile(filename, meta) {
@@ -326,10 +403,18 @@ class StateStore {
     const recipientIds = new Set();
     for (const meta of this.targetedFiles.values()) {
       if (!meta || typeof meta !== 'object') continue;
-      if (typeof meta.expiresAt === 'number' && Number.isFinite(meta.expiresAt) && meta.expiresAt <= now) {
+      if (
+        typeof meta.expiresAt === 'number' &&
+        Number.isFinite(meta.expiresAt) &&
+        meta.expiresAt <= now
+      ) {
         continue;
       }
-      if (typeof meta.maxDownloads === 'number' && meta.maxDownloads > 0 && (meta.downloadCount || 0) >= meta.maxDownloads) {
+      if (
+        typeof meta.maxDownloads === 'number' &&
+        meta.maxDownloads > 0 &&
+        (meta.downloadCount || 0) >= meta.maxDownloads
+      ) {
         continue;
       }
       if (Array.isArray(meta.recipientIds)) {
@@ -392,10 +477,13 @@ class StateStore {
         this.knownDeviceIps.delete(id);
       }
     }
-    if (unreferenced.length > 0 && typeof this._onTargetedRecipientsPruned === 'function') {
+    if (
+      unreferenced.length > 0 &&
+      typeof this._onTargetedRecipientsPruned === 'function'
+    ) {
       try {
         this._onTargetedRecipientsPruned(unreferenced);
-      } catch (_) {}
+      } catch {}
     }
     return unreferenced;
   }
@@ -404,7 +492,12 @@ class StateStore {
     const candidateRecipients = new Set();
     let removedCount = 0;
     for (const [key, meta] of Array.from(this.targetedFiles.entries())) {
-      if (meta && typeof meta.expiresAt === 'number' && Number.isFinite(meta.expiresAt) && meta.expiresAt <= now) {
+      if (
+        meta &&
+        typeof meta.expiresAt === 'number' &&
+        Number.isFinite(meta.expiresAt) &&
+        meta.expiresAt <= now
+      ) {
         if (Array.isArray(meta.recipientIds)) {
           for (const id of meta.recipientIds) {
             if (isSafeDeviceKey(id)) candidateRecipients.add(id.trim());
@@ -425,7 +518,8 @@ class StateStore {
   }
 
   removeTargetedFiles(filenames) {
-    if (!filenames || typeof filenames[Symbol.iterator] !== 'function') return false;
+    if (!filenames || typeof filenames[Symbol.iterator] !== 'function')
+      return false;
     const keysToRemove = new Set();
     for (const filename of filenames) {
       const key = this.normalizeTargetedKey(filename);
@@ -482,13 +576,20 @@ class StateStore {
     if (directMeta) {
       this.targetedFiles.delete(oldKey);
       const existingTarget = this.targetedFiles.get(newKey);
-      this.targetedFiles.set(newKey, existingTarget ? mergeTargetedFileMeta(existingTarget, directMeta) : directMeta);
+      this.targetedFiles.set(
+        newKey,
+        existingTarget
+          ? mergeTargetedFileMeta(existingTarget, directMeta)
+          : directMeta,
+      );
       migrated = true;
     }
 
     const oldPrefix = `${oldKey}/`;
     const newPrefix = `${newKey}/`;
-    for (const [existingKey, existingMeta] of Array.from(this.targetedFiles.entries())) {
+    for (const [existingKey, existingMeta] of Array.from(
+      this.targetedFiles.entries(),
+    )) {
       if (existingKey.startsWith(oldPrefix)) {
         const suffix = existingKey.slice(oldPrefix.length);
         const migratedKey = `${newPrefix}${suffix}`;
@@ -496,7 +597,9 @@ class StateStore {
         const existingTarget = this.targetedFiles.get(migratedKey);
         this.targetedFiles.set(
           migratedKey,
-          existingTarget ? mergeTargetedFileMeta(existingTarget, existingMeta) : existingMeta
+          existingTarget
+            ? mergeTargetedFileMeta(existingTarget, existingMeta)
+            : existingMeta,
         );
         migrated = true;
       }
@@ -518,7 +621,10 @@ class StateStore {
       case 'chat_clear': {
         if (payload && payload.scope === 'broadcast') {
           this.state.chatHistory = this.state.chatHistory.filter(
-            (m) => m && typeof m.targetId === 'string' && m.targetId.trim().length > 0
+            (m) =>
+              m &&
+              typeof m.targetId === 'string' &&
+              m.targetId.trim().length > 0,
           );
         } else {
           this.state.chatHistory = [];
@@ -534,11 +640,18 @@ class StateStore {
         break;
       }
       case 'clipboard_delete': {
-        const id = typeof payload === 'string'
-          ? payload
-          : (payload && typeof payload === 'object' && typeof payload.id === 'string' ? payload.id : '');
+        const id =
+          typeof payload === 'string'
+            ? payload
+            : payload &&
+                typeof payload === 'object' &&
+                typeof payload.id === 'string'
+              ? payload.id
+              : '';
         if (!id) return;
-        this.state.clipboardHistory = this.state.clipboardHistory.filter((c) => c && c.id !== id);
+        this.state.clipboardHistory = this.state.clipboardHistory.filter(
+          (c) => c && c.id !== id,
+        );
         break;
       }
       case 'clipboard_clear': {
@@ -547,22 +660,33 @@ class StateStore {
       }
       case 'device_upsert': {
         if (!payload || typeof payload !== 'object') return;
-        const incomingId = typeof payload.deviceId === 'string' && payload.deviceId.trim()
-          ? payload.deviceId.trim()
-          : (typeof payload.id === 'string' && payload.id.trim() ? payload.id.trim() : '');
+        const incomingId =
+          typeof payload.deviceId === 'string' && payload.deviceId.trim()
+            ? payload.deviceId.trim()
+            : typeof payload.id === 'string' && payload.id.trim()
+              ? payload.id.trim()
+              : '';
         const existingIdx = this.state.knownDevices.findIndex((d) => {
           const existingId = d.deviceId || d.id;
           if (incomingId && existingId) return existingId === incomingId;
           if (incomingId || existingId) return false;
-          return Boolean(payload.ip && payload.os && d.ip === payload.ip && d.os === payload.os);
+          return Boolean(
+            payload.ip &&
+            payload.os &&
+            d.ip === payload.ip &&
+            d.os === payload.os,
+          );
         });
-        const existing = existingIdx >= 0 ? this.state.knownDevices[existingIdx] : null;
+        const existing =
+          existingIdx >= 0 ? this.state.knownDevices[existingIdx] : null;
         const mergedRaw = {
-          ...(existing || {}),
+          ...existing,
           ...payload,
           roomAlias: Object.prototype.hasOwnProperty.call(payload, 'roomAlias')
             ? sanitizeRoomAlias(payload.roomAlias)
-            : (existing ? sanitizeRoomAlias(existing.roomAlias) : null),
+            : existing
+              ? sanitizeRoomAlias(existing.roomAlias)
+              : null,
           isPinned: Object.prototype.hasOwnProperty.call(payload, 'isPinned')
             ? Boolean(payload.isPinned)
             : Boolean(existing?.isPinned),
@@ -581,32 +705,47 @@ class StateStore {
           this.state.knownDevices.push(normalized);
         }
         if (this.state.knownDevices.length > MAX_ROOM_DIRECTORY_ENTRIES) {
-          this.state.knownDevices = pruneRoomDirectoryEntries(this.state.knownDevices, MAX_ROOM_DIRECTORY_ENTRIES);
+          this.state.knownDevices = pruneRoomDirectoryEntries(
+            this.state.knownDevices,
+            MAX_ROOM_DIRECTORY_ENTRIES,
+          );
         }
         this._invalidateRoomDirectoryCache();
         break;
       }
       case 'room_directory_update': {
         if (!payload || typeof payload !== 'object') return;
-        const targetId = typeof payload.deviceId === 'string' ? payload.deviceId.trim() : '';
+        const targetId =
+          typeof payload.deviceId === 'string' ? payload.deviceId.trim() : '';
         if (!targetId || !isSafeDeviceKey(targetId)) return;
         const existingIdx = this.state.knownDevices.findIndex(
-          (d) => (d.deviceId || d.id) === targetId
+          (d) => (d.deviceId || d.id) === targetId,
         );
-        const existing = existingIdx >= 0 ? this.state.knownDevices[existingIdx] : null;
+        const existing =
+          existingIdx >= 0 ? this.state.knownDevices[existingIdx] : null;
         const mergedRaw = {
-          ...(existing || {}),
+          ...existing,
           id: targetId,
           deviceId: targetId,
-          name: existing?.name || payload.lastKnownName || payload.name || 'Office Device',
-          lastKnownName: existing?.lastKnownName || payload.lastKnownName || payload.name || 'Office Device',
+          name:
+            existing?.name ||
+            payload.lastKnownName ||
+            payload.name ||
+            'Office Device',
+          lastKnownName:
+            existing?.lastKnownName ||
+            payload.lastKnownName ||
+            payload.name ||
+            'Office Device',
           os: existing?.os || payload.os || 'Browser',
           ...(payload.ip && !existing?.ip ? { ip: payload.ip } : {}),
           lastSeen: existing?.lastSeen || payload.lastSeenAt || Date.now(),
           lastSeenAt: existing?.lastSeenAt || payload.lastSeenAt || Date.now(),
           roomAlias: Object.prototype.hasOwnProperty.call(payload, 'roomAlias')
             ? sanitizeRoomAlias(payload.roomAlias)
-            : (existing ? sanitizeRoomAlias(existing.roomAlias) : null),
+            : existing
+              ? sanitizeRoomAlias(existing.roomAlias)
+              : null,
           isPinned: Object.prototype.hasOwnProperty.call(payload, 'isPinned')
             ? Boolean(payload.isPinned)
             : Boolean(existing?.isPinned),
@@ -619,29 +758,37 @@ class StateStore {
           this.state.knownDevices.push(normalized);
         }
         if (this.state.knownDevices.length > MAX_ROOM_DIRECTORY_ENTRIES) {
-          this.state.knownDevices = pruneRoomDirectoryEntries(this.state.knownDevices, MAX_ROOM_DIRECTORY_ENTRIES);
+          this.state.knownDevices = pruneRoomDirectoryEntries(
+            this.state.knownDevices,
+            MAX_ROOM_DIRECTORY_ENTRIES,
+          );
         }
         this._invalidateRoomDirectoryCache();
         break;
       }
       case 'room_directory_remove': {
         if (!payload || typeof payload !== 'object') return;
-        const targetId = typeof payload.deviceId === 'string' ? payload.deviceId.trim() : '';
+        const targetId =
+          typeof payload.deviceId === 'string' ? payload.deviceId.trim() : '';
         if (!targetId) return;
         this.state.knownDevices = this.state.knownDevices.filter(
-          (d) => (d.deviceId || d.id) !== targetId
+          (d) => (d.deviceId || d.id) !== targetId,
         );
         this._invalidateRoomDirectoryCache();
         break;
       }
       case 'targeted_download': {
         if (!payload || typeof payload !== 'object') return;
-        const rawKey = typeof payload.key === 'string' ? payload.key : payload.filename;
+        const rawKey =
+          typeof payload.key === 'string' ? payload.key : payload.filename;
         const key = this.normalizeTargetedKey(rawKey);
         if (!key) return;
         const existing = this.targetedFiles.get(key);
         if (existing && typeof existing === 'object') {
-          if (typeof payload.downloadCount === 'number' && Number.isFinite(payload.downloadCount)) {
+          if (
+            typeof payload.downloadCount === 'number' &&
+            Number.isFinite(payload.downloadCount)
+          ) {
             existing.downloadCount = payload.downloadCount;
           } else {
             existing.downloadCount = (existing.downloadCount || 0) + 1;
@@ -678,8 +825,14 @@ class StateStore {
         entry = JSON.parse(line);
       } catch (err) {
         // Ignore truncated trailing line from a mid-write crash
-        if (i === lines.length - 1 || (i === lines.length - 2 && lines[lines.length - 1] === '')) {
-          console.warn('[StateStore] Ignoring truncated trailing WAL entry:', err.message);
+        if (
+          i === lines.length - 1 ||
+          (i === lines.length - 2 && lines[lines.length - 1] === '')
+        ) {
+          console.warn(
+            '[StateStore] Ignoring truncated trailing WAL entry:',
+            err.message,
+          );
           break;
         }
         console.warn('[StateStore] Skipping corrupt WAL entry:', err.message);
@@ -713,17 +866,29 @@ class StateStore {
 
     // One-time automatic migration from legacy uploads directory if present
     if (this.legacyUploadsDir) {
-      const legacyPath = path.join(this.legacyUploadsDir, '.airbridge_state.json');
+      const legacyPath = path.join(
+        this.legacyUploadsDir,
+        '.airbridge_state.json',
+      );
       try {
         const rawLegacy = fs.readFileSync(legacyPath, 'utf8');
-        fs.writeFileSync(this.stateFilePath, rawLegacy, { mode: 0o600, flag: 'wx' });
+        fs.writeFileSync(this.stateFilePath, rawLegacy, {
+          mode: 0o600,
+          flag: 'wx',
+        });
         try {
           fs.unlinkSync(legacyPath);
-        } catch (_) {}
-        console.log('[StateStore] Migrated legacy state file from uploads directory to:', this.stateFilePath);
+        } catch {}
+        console.log(
+          '[StateStore] Migrated legacy state file from uploads directory to:',
+          this.stateFilePath,
+        );
       } catch (err) {
         if (err.code !== 'ENOENT' && err.code !== 'EEXIST') {
-          console.warn('[StateStore] Failed to migrate legacy state:', err.message);
+          console.warn(
+            '[StateStore] Failed to migrate legacy state:',
+            err.message,
+          );
         }
       }
     }
@@ -746,11 +911,15 @@ class StateStore {
         this._deviceIdentitySecret = parsed.deviceIdentitySecret;
         loadedDeviceIdentitySecret = true;
       }
-      if (Array.isArray(parsed.chatHistory)) this.state.chatHistory = parsed.chatHistory;
-      if (Array.isArray(parsed.clipboardHistory)) this.state.clipboardHistory = parsed.clipboardHistory;
+      if (Array.isArray(parsed.chatHistory))
+        this.state.chatHistory = parsed.chatHistory;
+      if (Array.isArray(parsed.clipboardHistory))
+        this.state.clipboardHistory = parsed.clipboardHistory;
       const rawDirectory = Array.isArray(parsed.roomDirectory)
         ? parsed.roomDirectory
-        : (Array.isArray(parsed.knownDevices) ? parsed.knownDevices : null);
+        : Array.isArray(parsed.knownDevices)
+          ? parsed.knownDevices
+          : null;
       if (rawDirectory) {
         const hydrated = [];
         const seenIds = new Set();
@@ -760,10 +929,14 @@ class StateStore {
           seenIds.add(normalized.deviceId);
           hydrated.push(normalized);
         }
-        this.state.knownDevices = pruneRoomDirectoryEntries(hydrated, MAX_ROOM_DIRECTORY_ENTRIES);
+        this.state.knownDevices = pruneRoomDirectoryEntries(
+          hydrated,
+          MAX_ROOM_DIRECTORY_ENTRIES,
+        );
         this._invalidateRoomDirectoryCache();
       }
-      if (Array.isArray(parsed.approvedDevices)) this.state.approvedDevices = parsed.approvedDevices;
+      if (Array.isArray(parsed.approvedDevices))
+        this.state.approvedDevices = parsed.approvedDevices;
       if (Array.isArray(parsed.targetedFiles)) {
         this.targetedFiles = new Map();
         for (const entry of parsed.targetedFiles) {
@@ -773,11 +946,14 @@ class StateStore {
             const existing = this.targetedFiles.get(normalizedKey);
             this.targetedFiles.set(
               normalizedKey,
-              existing ? mergeTargetedFileMeta(existing, entry[1]) : entry[1]
+              existing ? mergeTargetedFileMeta(existing, entry[1]) : entry[1],
             );
           }
         }
-      } else if (parsed.targetedFiles && typeof parsed.targetedFiles === 'object') {
+      } else if (
+        parsed.targetedFiles &&
+        typeof parsed.targetedFiles === 'object'
+      ) {
         this.targetedFiles = new Map();
         for (const [rawKey, meta] of Object.entries(parsed.targetedFiles)) {
           const normalizedKey = this.normalizeTargetedKey(rawKey);
@@ -785,7 +961,7 @@ class StateStore {
           const existing = this.targetedFiles.get(normalizedKey);
           this.targetedFiles.set(
             normalizedKey,
-            existing ? mergeTargetedFileMeta(existing, meta) : meta
+            existing ? mergeTargetedFileMeta(existing, meta) : meta,
           );
         }
       }
@@ -802,49 +978,77 @@ class StateStore {
       }
       this.pruneExpiredTargetedFiles();
       if (parsed.officeSecurity && typeof parsed.officeSecurity === 'object') {
-        this.state.officeSecurity.enabled = Boolean(parsed.officeSecurity.enabled);
+        this.state.officeSecurity.enabled = Boolean(
+          parsed.officeSecurity.enabled,
+        );
         if (parsed.officeSecurity.pin) {
           this.state.officeSecurity.pin = String(parsed.officeSecurity.pin);
         }
-        this.state.officeSecurity.requireApproval = Boolean(parsed.officeSecurity.requireApproval);
+        this.state.officeSecurity.requireApproval = Boolean(
+          parsed.officeSecurity.requireApproval,
+        );
       }
       if (parsed.roomSettings && typeof parsed.roomSettings === 'object') {
-        if (typeof parsed.roomSettings.roomName === 'string' && parsed.roomSettings.roomName.trim()) {
-          this.state.roomSettings.roomName = parsed.roomSettings.roomName.trim().slice(0, 40);
+        if (
+          typeof parsed.roomSettings.roomName === 'string' &&
+          parsed.roomSettings.roomName.trim()
+        ) {
+          this.state.roomSettings.roomName = parsed.roomSettings.roomName
+            .trim()
+            .slice(0, 40);
         }
         const maxP = parseInt(parsed.roomSettings.maxParticipants, 10);
         if (!isNaN(maxP) && maxP >= 0 && maxP <= 100) {
           this.state.roomSettings.maxParticipants = maxP;
         }
         if (typeof parsed.roomSettings.allowUploads === 'boolean') {
-          this.state.roomSettings.allowUploads = parsed.roomSettings.allowUploads;
+          this.state.roomSettings.allowUploads =
+            parsed.roomSettings.allowUploads;
         }
         if (typeof parsed.roomSettings.allowChat === 'boolean') {
           this.state.roomSettings.allowChat = parsed.roomSettings.allowChat;
         }
         if (typeof parsed.roomSettings.allowClipboard === 'boolean') {
-          this.state.roomSettings.allowClipboard = parsed.roomSettings.allowClipboard;
+          this.state.roomSettings.allowClipboard =
+            parsed.roomSettings.allowClipboard;
         }
         if (
           typeof parsed.roomSettings.collisionPolicy === 'string' &&
-          VALID_COLLISION_POLICIES.has(parsed.roomSettings.collisionPolicy.trim().toLowerCase())
+          VALID_COLLISION_POLICIES.has(
+            parsed.roomSettings.collisionPolicy.trim().toLowerCase(),
+          )
         ) {
-          this.state.roomSettings.collisionPolicy = parsed.roomSettings.collisionPolicy.trim().toLowerCase();
+          this.state.roomSettings.collisionPolicy =
+            parsed.roomSettings.collisionPolicy.trim().toLowerCase();
         }
         if (typeof parsed.roomSettings.requireReceiveReview === 'boolean') {
-          this.state.roomSettings.requireReceiveReview = parsed.roomSettings.requireReceiveReview;
+          this.state.roomSettings.requireReceiveReview =
+            parsed.roomSettings.requireReceiveReview;
         }
       }
-      if (parsed.networkSettings && typeof parsed.networkSettings === 'object') {
-        this.state.networkSettings = normalizeNetworkSettings(parsed.networkSettings);
+      if (
+        parsed.networkSettings &&
+        typeof parsed.networkSettings === 'object'
+      ) {
+        this.state.networkSettings = normalizeNetworkSettings(
+          parsed.networkSettings,
+        );
       }
-      if (typeof parsed.vaultDestination === 'string' && parsed.vaultDestination.trim()) {
+      if (
+        typeof parsed.vaultDestination === 'string' &&
+        parsed.vaultDestination.trim()
+      ) {
         this.state.vaultDestination = parsed.vaultDestination.trim();
       }
-      console.log(`[StateStore] Loaded state: ${this.state.chatHistory.length} chats, ${this.state.clipboardHistory.length} clipboard items, ${this.state.approvedDevices.length} approved devices.`);
+      console.log(
+        `[StateStore] Loaded state: ${this.state.chatHistory.length} chats, ${this.state.clipboardHistory.length} clipboard items, ${this.state.approvedDevices.length} approved devices.`,
+      );
     } catch (err) {
       if (err.code !== 'ENOENT') {
-        console.warn('[StateStore] Error reading state file, starting fresh:', err.message);
+        console.warn(
+          '[StateStore] Error reading state file, starting fresh:',
+          err.message,
+        );
       }
     }
 
@@ -854,27 +1058,41 @@ class StateStore {
       try {
         const tempFile = path.join(
           this.appDataDir,
-          `.airbridge_state_init_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
+          `.airbridge_state_init_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`,
         );
-        fs.writeFileSync(tempFile, this._serializeState(snapshotSeq), { mode: 0o600 });
+        fs.writeFileSync(tempFile, this._serializeState(snapshotSeq), {
+          mode: 0o600,
+        });
         if (process.platform !== 'win32') {
-          try { fs.chmodSync(tempFile, 0o600); } catch (_) {}
+          try {
+            fs.chmodSync(tempFile, 0o600);
+          } catch {}
         }
         fs.renameSync(tempFile, this.stateFilePath);
         if (process.platform !== 'win32') {
-          try { fs.chmodSync(this.stateFilePath, 0o600); } catch (_) {}
+          try {
+            fs.chmodSync(this.stateFilePath, 0o600);
+          } catch {}
         }
       } catch (err) {
-        console.warn('[StateStore] Failed to persist initial device identity secret:', err.message);
+        console.warn(
+          '[StateStore] Failed to persist initial device identity secret:',
+          err.message,
+        );
       }
     }
 
     // Replay any uncompacted WAL entries (compacting WAL first, then active WAL)
-    const replayedCompacting = this._replayWalFile(this.walCompactingPath, snapshotSeq);
+    const replayedCompacting = this._replayWalFile(
+      this.walCompactingPath,
+      snapshotSeq,
+    );
     const replayedActive = this._replayWalFile(this.walFilePath, snapshotSeq);
     this.walEntryCount = replayedCompacting + replayedActive;
     if (this.walEntryCount > 0) {
-      console.log(`[StateStore] Replayed ${this.walEntryCount} WAL mutation(s) on startup.`);
+      console.log(
+        `[StateStore] Replayed ${this.walEntryCount} WAL mutation(s) on startup.`,
+      );
     }
   }
 
@@ -943,9 +1161,12 @@ class StateStore {
     }
     const results = [];
     for (const raw of source) {
-      const entry = (raw && typeof raw === 'object' && normalizedRoomDirectoryEntries.has(raw))
-        ? raw
-        : normalizeRoomDirectoryEntry(raw);
+      const entry =
+        raw &&
+        typeof raw === 'object' &&
+        normalizedRoomDirectoryEntries.has(raw)
+          ? raw
+          : normalizeRoomDirectoryEntry(raw);
       if (!entry) continue;
       results.push({
         deviceId: entry.deviceId,
@@ -971,7 +1192,10 @@ class StateStore {
     if (Object.prototype.hasOwnProperty.call(updates, 'isPinned')) {
       payload.isPinned = Boolean(updates.isPinned);
     }
-    if (typeof updates.lastKnownName === 'string' && updates.lastKnownName.trim()) {
+    if (
+      typeof updates.lastKnownName === 'string' &&
+      updates.lastKnownName.trim()
+    ) {
       payload.lastKnownName = updates.lastKnownName.trim().slice(0, 80);
     }
     if (typeof updates.os === 'string' && updates.os.trim()) {
@@ -988,19 +1212,28 @@ class StateStore {
 
   removeRoomDirectoryEntry(deviceId) {
     if (!isSafeDeviceKey(deviceId)) return Promise.resolve();
-    return this.appendMutation('room_directory_remove', { deviceId: deviceId.trim() });
+    return this.appendMutation('room_directory_remove', {
+      deviceId: deviceId.trim(),
+    });
   }
 
   recordTargetedDownload(key, downloadCount) {
     const normalizedKey = this.normalizeTargetedKey(key);
     if (!normalizedKey) return Promise.resolve();
-    return this.appendMutation('targeted_download', { key: normalizedKey, downloadCount });
+    return this.appendMutation('targeted_download', {
+      key: normalizedKey,
+      downloadCount,
+    });
   }
 
   _enqueueWalFlush() {
     if (!this._walBatchPromise) {
-      this._walBatchPromise = Promise.resolve().then(() => this._drainWalBuffer());
-      this.writeQueue = this.writeQueue.catch(() => {}).then(() => this._walBatchPromise);
+      this._walBatchPromise = Promise.resolve().then(() =>
+        this._drainWalBuffer(),
+      );
+      this.writeQueue = this.writeQueue
+        .catch(() => {})
+        .then(() => this._walBatchPromise);
     }
     return this._walBatchPromise;
   }
@@ -1022,7 +1255,9 @@ class StateStore {
       } catch (err) {
         if (err && err.code === 'ENOENT') {
           fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
-          await fs.promises.appendFile(this.walFilePath, chunk, { mode: 0o600 });
+          await fs.promises.appendFile(this.walFilePath, chunk, {
+            mode: 0o600,
+          });
         } else {
           throw err;
         }
@@ -1031,7 +1266,7 @@ class StateStore {
         try {
           await fs.promises.chmod(this.walFilePath, 0o600);
           this._walModeEnsured = true;
-        } catch (_) {}
+        } catch {}
       }
     };
 
@@ -1061,7 +1296,10 @@ class StateStore {
           .catch(() => {})
           .then(() => this._runCompaction())
           .catch((err) => {
-            console.error('[StateStore] Background compaction failed:', err.message);
+            console.error(
+              '[StateStore] Background compaction failed:',
+              err.message,
+            );
           });
         this.writeQueue = this.writeQueue.catch(() => {}).then(() => trigger);
       } else {
@@ -1113,11 +1351,19 @@ class StateStore {
     return JSON.stringify({
       walSeq,
       deviceIdentitySecret: this._deviceIdentitySecret,
-      chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
-      clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
-      knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
+      chatHistory: Array.isArray(this.state.chatHistory)
+        ? this.state.chatHistory
+        : [],
+      clipboardHistory: Array.isArray(this.state.clipboardHistory)
+        ? this.state.clipboardHistory
+        : [],
+      knownDevices: Array.isArray(this.state.knownDevices)
+        ? this.state.knownDevices
+        : [],
       roomDirectory: this.getRoomDirectory(),
-      approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
+      approvedDevices: Array.isArray(this.state.approvedDevices)
+        ? this.state.approvedDevices
+        : [],
       targetedFiles: Array.from(this.targetedFiles.entries()),
       knownDeviceIps: this._serializeKnownDeviceIps(),
       officeSecurity: {
@@ -1131,15 +1377,21 @@ class StateStore {
         allowUploads: this.state.roomSettings?.allowUploads !== false,
         allowChat: this.state.roomSettings?.allowChat !== false,
         allowClipboard: this.state.roomSettings?.allowClipboard !== false,
-        collisionPolicy: VALID_COLLISION_POLICIES.has(this.state.roomSettings?.collisionPolicy)
+        collisionPolicy: VALID_COLLISION_POLICIES.has(
+          this.state.roomSettings?.collisionPolicy,
+        )
           ? this.state.roomSettings.collisionPolicy
           : DEFAULT_COLLISION_POLICY,
-        requireReceiveReview: Boolean(this.state.roomSettings?.requireReceiveReview),
+        requireReceiveReview: Boolean(
+          this.state.roomSettings?.requireReceiveReview,
+        ),
       },
       networkSettings: normalizeNetworkSettings(this.state.networkSettings),
-      vaultDestination: typeof this.state.vaultDestination === 'string' && this.state.vaultDestination.trim()
-        ? this.state.vaultDestination.trim()
-        : null,
+      vaultDestination:
+        typeof this.state.vaultDestination === 'string' &&
+        this.state.vaultDestination.trim()
+          ? this.state.vaultDestination.trim()
+          : null,
     });
   }
 
@@ -1170,9 +1422,14 @@ class StateStore {
               err.code === 'EPERM' ||
               err.code === 'ENOTSUP')
           ) {
-            const activeRaw = await fs.promises.readFile(this.walFilePath, 'utf8');
+            const activeRaw = await fs.promises.readFile(
+              this.walFilePath,
+              'utf8',
+            );
             if (activeRaw) {
-              await fs.promises.appendFile(this.walCompactingPath, activeRaw, { mode: 0o600 });
+              await fs.promises.appendFile(this.walCompactingPath, activeRaw, {
+                mode: 0o600,
+              });
             }
             await fs.promises.unlink(this.walFilePath);
           } else {
@@ -1200,7 +1457,7 @@ class StateStore {
 
     const tempFile = path.join(
       this.appDataDir,
-      `.airbridge_state_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
+      `.airbridge_state_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`,
     );
 
     await fs.promises.writeFile(tempFile, serialized, { mode: 0o600 });
@@ -1208,7 +1465,7 @@ class StateStore {
       if (process.platform !== 'win32') {
         await fs.promises.chmod(tempFile, 0o600);
       }
-    } catch (_) {}
+    } catch {}
 
     await fs.promises.rename(tempFile, this.stateFilePath);
 
@@ -1216,7 +1473,7 @@ class StateStore {
       if (process.platform !== 'win32') {
         await fs.promises.chmod(this.stateFilePath, 0o600);
       }
-    } catch (_) {}
+    } catch {}
 
     try {
       await fs.promises.unlink(this.walCompactingPath);
@@ -1245,7 +1502,10 @@ class StateStore {
           await this._compactSnapshot();
         } while (this._compactQueued || this._snapshotDirty);
       } catch (err) {
-        console.error('[StateStore] Error saving persistent state:', err.message);
+        console.error(
+          '[StateStore] Error saving persistent state:',
+          err.message,
+        );
       } finally {
         this._compactInFlight = null;
       }
@@ -1267,7 +1527,9 @@ class StateStore {
         this._pendingSavePromise = null;
         return this._runCompaction();
       });
-      this.writeQueue = this.writeQueue.catch(() => {}).then(() => this._pendingSavePromise);
+      this.writeQueue = this.writeQueue
+        .catch(() => {})
+        .then(() => this._pendingSavePromise);
     }
     return this._pendingSavePromise;
   }
@@ -1304,7 +1566,11 @@ class StateStore {
     await this._walWritePromise.catch(() => {});
     if (this._flushHooks && this._flushHooks.size > 0) {
       await Promise.all(
-        Array.from(this._flushHooks).map((fn) => Promise.resolve().then(() => fn()).catch(() => {}))
+        Array.from(this._flushHooks).map((fn) =>
+          Promise.resolve()
+            .then(() => fn())
+            .catch(() => {}),
+        ),
       );
     }
   }

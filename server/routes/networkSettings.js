@@ -1,5 +1,9 @@
 const express = require('express');
-const { isHostRequest, recordSecurityEvent, getNormalizedRemoteAddress } = require('../middleware/auth');
+const {
+  isHostRequest,
+  recordSecurityEvent,
+  getNormalizedRemoteAddress,
+} = require('../middleware/auth');
 const {
   normalizeNetworkSettings,
   validateNetworkSettingsPayload,
@@ -8,21 +12,19 @@ const {
 
 function createNetworkSettingsRouter(options) {
   const router = express.Router();
-  const {
-    stateStore,
-    getNetworkIps,
-    getHttpPort,
-    getHttpsPort,
-    broadcast,
-  } = options;
+  const { stateStore, getNetworkIps, getHttpPort, getHttpsPort, broadcast } =
+    options;
 
   function getActiveRuntime(req) {
-    const configuredHttpPort = typeof getHttpPort === 'function' ? getHttpPort() : 5050;
-    const configuredHttpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const configuredHttpPort =
+      typeof getHttpPort === 'function' ? getHttpPort() : 5050;
+    const configuredHttpsPort =
+      typeof getHttpsPort === 'function' ? getHttpsPort() : null;
     const isEncrypted = Boolean(req?.socket?.encrypted);
     const localPort = req?.socket?.localPort || null;
-    const httpPort = (!isEncrypted && localPort) ? localPort : configuredHttpPort;
-    const httpsPort = (isEncrypted && localPort) ? localPort : configuredHttpsPort;
+    const httpPort = !isEncrypted && localPort ? localPort : configuredHttpPort;
+    const httpsPort =
+      isEncrypted && localPort ? localPort : configuredHttpsPort;
     return {
       httpPort: Number(httpPort) || 5050,
       httpsPort: httpsPort ? Number(httpsPort) : null,
@@ -47,7 +49,9 @@ function createNetworkSettingsRouter(options) {
 
   router.get('/network-settings', (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can view network settings' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can view network settings' });
     }
 
     const state = stateStore.getState();
@@ -58,7 +62,9 @@ function createNetworkSettingsRouter(options) {
 
   router.post('/network-settings', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can modify network settings' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can modify network settings' });
     }
 
     const state = stateStore.getState();
@@ -85,7 +91,9 @@ function createNetworkSettingsRouter(options) {
         primaryIp: net.primaryIp,
         allIps: net.allIps,
         url: `http://${net.primaryIp}:${activeRuntime.httpPort}`,
-        httpsUrl: activeRuntime.httpsPort ? `https://${net.primaryIp}:${activeRuntime.httpsPort}` : undefined,
+        httpsUrl: activeRuntime.httpsPort
+          ? `https://${net.primaryIp}:${activeRuntime.httpsPort}`
+          : undefined,
       });
     }
 

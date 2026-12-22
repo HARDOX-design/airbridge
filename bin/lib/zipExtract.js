@@ -37,7 +37,7 @@ function computeCrc32(buf, prevCrc = 0) {
     for (let i = 0; i < 256; i += 1) {
       let c = i;
       for (let j = 0; j < 8; j += 1) {
-        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
       }
       fallbackCrcTable[i] = c >>> 0;
     }
@@ -126,7 +126,9 @@ class AsyncByteReader {
     if (n === 0) return Buffer.alloc(0);
     const ok = await this.ensure(n);
     if (!ok) {
-      throw new Error(`Unexpected end of ZIP archive (needed ${n} bytes, got ${this.buffered}).`);
+      throw new Error(
+        `Unexpected end of ZIP archive (needed ${n} bytes, got ${this.buffered}).`,
+      );
     }
     return this._consume(n);
   }
@@ -294,7 +296,9 @@ async function openOutputFileStream(destPath, overwrite) {
       fileStream.destroy();
     }
     if (err && err.code === 'EEXIST') {
-      const existsErr = new Error(`Destination file already exists: ${destPath}. Pass --overwrite to replace it.`);
+      const existsErr = new Error(
+        `Destination file already exists: ${destPath}. Pass --overwrite to replace it.`,
+      );
       existsErr.code = 'EEXIST';
       throw existsErr;
     }
@@ -324,26 +328,45 @@ async function closeOutputFileStream(fileStream) {
   });
 }
 
-async function readAndVerifyDataDescriptor(reader, expectedCrc, actualCompSize, actualUncompSize, useZip64) {
+async function readAndVerifyDataDescriptor(
+  reader,
+  expectedCrc,
+  actualCompSize,
+  actualUncompSize,
+  useZip64,
+) {
   const sigPeek = await reader.peekExact(4);
   if (!sigPeek) {
-    throw new Error('Unexpected end of ZIP archive while reading data descriptor.');
+    throw new Error(
+      'Unexpected end of ZIP archive while reading data descriptor.',
+    );
   }
   const hasSig = sigPeek.readUInt32LE(0) === SIG_DATA_DESCRIPTOR;
-  const is64 = useZip64 || actualCompSize >= 0xffffffffn || actualUncompSize >= 0xffffffffn;
+  const is64 =
+    useZip64 ||
+    actualCompSize >= 0xffffffffn ||
+    actualUncompSize >= 0xffffffffn;
   const ddLen = (hasSig ? 4 : 0) + 4 + (is64 ? 16 : 8);
   const ddBuf = await reader.readExact(ddLen);
   const off = hasSig ? 4 : 0;
 
   const ddCrc = ddBuf.readUInt32LE(off);
-  const ddCompSize = is64 ? ddBuf.readBigUInt64LE(off + 4) : BigInt(ddBuf.readUInt32LE(off + 4));
-  const ddUncompSize = is64 ? ddBuf.readBigUInt64LE(off + 12) : BigInt(ddBuf.readUInt32LE(off + 8));
+  const ddCompSize = is64
+    ? ddBuf.readBigUInt64LE(off + 4)
+    : BigInt(ddBuf.readUInt32LE(off + 4));
+  const ddUncompSize = is64
+    ? ddBuf.readBigUInt64LE(off + 12)
+    : BigInt(ddBuf.readUInt32LE(off + 8));
 
-  if (ddCrc !== (expectedCrc >>> 0)) {
-    throw new Error(`ZIP CRC-32 mismatch in data descriptor (expected 0x${ddCrc.toString(16)}, got 0x${(expectedCrc >>> 0).toString(16)}).`);
+  if (ddCrc !== expectedCrc >>> 0) {
+    throw new Error(
+      `ZIP CRC-32 mismatch in data descriptor (expected 0x${ddCrc.toString(16)}, got 0x${(expectedCrc >>> 0).toString(16)}).`,
+    );
   }
   if (ddCompSize !== actualCompSize || ddUncompSize !== actualUncompSize) {
-    throw new Error(`ZIP size mismatch in data descriptor (declared ${ddCompSize}/${ddUncompSize}, actual ${actualCompSize}/${actualUncompSize}).`);
+    throw new Error(
+      `ZIP size mismatch in data descriptor (declared ${ddCompSize}/${ddUncompSize}, actual ${actualCompSize}/${actualUncompSize}).`,
+    );
   }
 }
 
@@ -356,7 +379,9 @@ async function extractStoredFixedLength(reader, fileStream, expectedSize) {
     const maxTake = remaining > 65536n ? 65536 : Number(remaining);
     const chunk = await reader.readChunk(maxTake);
     if (!chunk) {
-      throw new Error('Unexpected end of ZIP archive while reading stored entry data.');
+      throw new Error(
+        'Unexpected end of ZIP archive while reading stored entry data.',
+      );
     }
     crc = computeCrc32(chunk, crc);
     await writeChunkWithBackpressure(fileStream, chunk);
@@ -393,7 +418,9 @@ async function extractStoredUnknownLength(reader, fileStream, preferZip64) {
     }
 
     if (buf.length === 0) {
-      throw new Error('Unexpected end of ZIP archive while scanning for stored data descriptor.');
+      throw new Error(
+        'Unexpected end of ZIP archive while scanning for stored data descriptor.',
+      );
     }
 
     const sigIdx = buf.indexOf(DATA_DESCRIPTOR_SIG_BUF);
@@ -408,7 +435,9 @@ async function extractStoredUnknownLength(reader, fileStream, preferZip64) {
         buf = buf.subarray(safeLen);
       } else {
         // EOF reached without finding data descriptor
-        throw new Error('Unexpected end of ZIP archive: missing data descriptor for stored entry.');
+        throw new Error(
+          'Unexpected end of ZIP archive: missing data descriptor for stored entry.',
+        );
       }
       continue;
     }
@@ -429,17 +458,22 @@ async function extractStoredUnknownLength(reader, fileStream, preferZip64) {
       buf = Buffer.concat([buf, next]);
     }
 
-    const tryLengths = preferZip64 || written >= 0xffffffffn ? [24, 16] : [16, 24];
+    const tryLengths =
+      preferZip64 || written >= 0xffffffffn ? [24, 16] : [16, 24];
     let matchedLen = 0;
 
     for (const ddLen of tryLengths) {
       if (buf.length < ddLen) continue;
       const is64 = ddLen === 24;
       const ddCrc = buf.readUInt32LE(4);
-      const ddComp = is64 ? buf.readBigUInt64LE(8) : BigInt(buf.readUInt32LE(8));
-      const ddUncomp = is64 ? buf.readBigUInt64LE(16) : BigInt(buf.readUInt32LE(12));
+      const ddComp = is64
+        ? buf.readBigUInt64LE(8)
+        : BigInt(buf.readUInt32LE(8));
+      const ddUncomp = is64
+        ? buf.readBigUInt64LE(16)
+        : BigInt(buf.readUInt32LE(12));
 
-      if (ddCrc === (crc >>> 0) && ddComp === written && ddUncomp === written) {
+      if (ddCrc === crc >>> 0 && ddComp === written && ddUncomp === written) {
         if (buf.length >= ddLen + 4) {
           const nextSig = buf.readUInt32LE(ddLen);
           if (!isValidNextZipSignature(nextSig)) {
@@ -469,16 +503,11 @@ async function extractStoredUnknownLength(reader, fileStream, preferZip64) {
 }
 
 async function extractDeflateEntry(reader, fileStream, options) {
-  const {
-    hasDataDescriptor,
-    declaredCompSize,
-    declaredUncompSize,
-  } = options;
+  const { hasDataDescriptor, declaredCompSize, declaredUncompSize } = options;
 
   const hasKnownCompSize = !hasDataDescriptor;
-  const maxUncompSize = (!hasDataDescriptor || declaredUncompSize > 0n)
-    ? declaredUncompSize
-    : null;
+  const maxUncompSize =
+    !hasDataDescriptor || declaredUncompSize > 0n ? declaredUncompSize : null;
 
   const inflater = zlib.createInflateRaw();
   let crc = 0;
@@ -492,7 +521,7 @@ async function extractDeflateEntry(reader, fileStream, options) {
     uncompWritten += BigInt(outChunk.length);
     if (maxUncompSize !== null && uncompWritten > maxUncompSize) {
       const sizeErr = new Error(
-        `ZIP entry exceeds declared uncompressed size (declared ${maxUncompSize}, received ${uncompWritten}).`
+        `ZIP entry exceeds declared uncompressed size (declared ${maxUncompSize}, received ${uncompWritten}).`,
       );
       inflateError = sizeErr;
       inflater.destroy(sizeErr);
@@ -500,20 +529,22 @@ async function extractDeflateEntry(reader, fileStream, options) {
     }
     crc = computeCrc32(outChunk, crc);
     inflater.pause();
-    writeChain = writeChain.then(async () => {
-      if (inflateError || fileStream.destroyed) return;
-      await writeChunkWithBackpressure(fileStream, outChunk);
-      if (!inflateError && !inflater.destroyed) {
-        inflater.resume();
-      }
-    }).catch((err) => {
-      if (!inflateError) {
-        inflateError = err;
-      }
-      if (!inflater.destroyed) {
-        inflater.destroy(err);
-      }
-    });
+    writeChain = writeChain
+      .then(async () => {
+        if (inflateError || fileStream.destroyed) return;
+        await writeChunkWithBackpressure(fileStream, outChunk);
+        if (!inflateError && !inflater.destroyed) {
+          inflater.resume();
+        }
+      })
+      .catch((err) => {
+        if (!inflateError) {
+          inflateError = err;
+        }
+        if (!inflater.destroyed) {
+          inflater.destroy(err);
+        }
+      });
   };
 
   let resolveEnd;
@@ -559,14 +590,18 @@ async function extractDeflateEntry(reader, fileStream, options) {
       }
 
       const maxRead = hasKnownCompSize
-        ? (remainingComp > 65536n ? 65536 : Number(remainingComp))
+        ? remainingComp > 65536n
+          ? 65536
+          : Number(remainingComp)
         : 65536;
       const chunk = await reader.readChunk(maxRead);
       if (!chunk) {
         inflater.end();
         await endPromise;
         if (!inflateEnded && !inflateError) {
-          throw new Error('Unexpected end of ZIP archive during DEFLATE decompression.');
+          throw new Error(
+            'Unexpected end of ZIP archive during DEFLATE decompression.',
+          );
         }
         break;
       }
@@ -617,10 +652,13 @@ async function extractDeflateEntry(reader, fileStream, options) {
     const unused = totalFed - consumedComp;
     if (unused > 0n) {
       trimConsumedChunks();
-      const merged = fedChunks.length === 1 ? fedChunks[0] : Buffer.concat(fedChunks);
+      const merged =
+        fedChunks.length === 1 ? fedChunks[0] : Buffer.concat(fedChunks);
       const skipInMerged = Number(consumedComp - fedStartOffset);
       if (skipInMerged < 0 || skipInMerged > merged.length) {
-        throw new Error('Internal ZIP stream alignment error after DEFLATE entry.');
+        throw new Error(
+          'Internal ZIP stream alignment error after DEFLATE entry.',
+        );
       }
       const leftover = merged.subarray(skipInMerged);
       if (leftover.length > 0) {
@@ -630,12 +668,12 @@ async function extractDeflateEntry(reader, fileStream, options) {
 
     if (hasKnownCompSize && consumedComp !== declaredCompSize) {
       throw new Error(
-        `ZIP DEFLATE compressed size mismatch (declared ${declaredCompSize}, consumed ${consumedComp}).`
+        `ZIP DEFLATE compressed size mismatch (declared ${declaredCompSize}, consumed ${consumedComp}).`,
       );
     }
     if (maxUncompSize !== null && uncompWritten !== maxUncompSize) {
       throw new Error(
-        `ZIP DEFLATE uncompressed size mismatch (declared ${maxUncompSize}, actual ${uncompWritten}).`
+        `ZIP DEFLATE uncompressed size mismatch (declared ${maxUncompSize}, actual ${uncompWritten}).`,
       );
     }
 
@@ -679,17 +717,25 @@ async function validateCentralDirectoryAndDrain(reader, extractedByPath) {
             // Ignore cleanup errors
           }
         }
-        throw new Error(`Unsafe symlink entry rejected in ZIP archive: ${rawName}`);
+        throw new Error(
+          `Unsafe symlink entry rejected in ZIP archive: ${rawName}`,
+        );
       }
       continue;
     }
 
-    if (sig === SIG_ZIP64_EOCD || sig === SIG_ZIP64_EOCD_LOCATOR || sig === SIG_EOCD) {
+    if (
+      sig === SIG_ZIP64_EOCD ||
+      sig === SIG_ZIP64_EOCD_LOCATOR ||
+      sig === SIG_EOCD
+    ) {
       await reader.drain();
       break;
     }
 
-    throw new Error(`Unexpected ZIP signature after entries: 0x${sig.toString(16)}`);
+    throw new Error(
+      `Unexpected ZIP signature after entries: 0x${sig.toString(16)}`,
+    );
   }
 }
 
@@ -703,9 +749,10 @@ async function extractZipStream(options) {
     resolveSafeOutputPath,
   } = options;
 
-  const iterable = stream && typeof stream.getReader === 'function'
-    ? Readable.fromWeb(stream)
-    : stream;
+  const iterable =
+    stream && typeof stream.getReader === 'function'
+      ? Readable.fromWeb(stream)
+      : stream;
 
   const reader = new AsyncByteReader(iterable);
   const downloaded = [];
@@ -715,17 +762,25 @@ async function extractZipStream(options) {
     while (true) {
       const sigPeek = await reader.peekExact(4);
       if (!sigPeek) {
-        throw new Error('Unexpected end of ZIP archive before Central Directory.');
+        throw new Error(
+          'Unexpected end of ZIP archive before Central Directory.',
+        );
       }
       const sig = sigPeek.readUInt32LE(0);
 
-      if (sig === SIG_CENTRAL_DIR_HEADER || sig === SIG_EOCD || sig === SIG_ZIP64_EOCD) {
+      if (
+        sig === SIG_CENTRAL_DIR_HEADER ||
+        sig === SIG_EOCD ||
+        sig === SIG_ZIP64_EOCD
+      ) {
         await validateCentralDirectoryAndDrain(reader, extractedByPath);
         break;
       }
 
       if (sig !== SIG_LOCAL_FILE_HEADER) {
-        throw new Error(`Invalid ZIP local file header signature: 0x${sig.toString(16)}`);
+        throw new Error(
+          `Invalid ZIP local file header signature: 0x${sig.toString(16)}`,
+        );
       }
 
       const lfh = await reader.readExact(30);
@@ -745,26 +800,31 @@ async function extractZipStream(options) {
       }
 
       const nameBuf = await reader.readExact(nameLen);
-      const extraBuf = extraLen > 0 ? await reader.readExact(extraLen) : Buffer.alloc(0);
+      const extraBuf =
+        extraLen > 0 ? await reader.readExact(extraLen) : Buffer.alloc(0);
       const rawName = nameBuf.toString('utf8');
 
-      const { hasZip64, uncompressedSize, compressedSize } = parseZip64ExtraField(
-        extraBuf,
-        rawUncompSize,
-        rawCompSize
-      );
+      const { hasZip64, uncompressedSize, compressedSize } =
+        parseZip64ExtraField(extraBuf, rawUncompSize, rawCompSize);
       const hasDataDescriptor = (flags & FLAG_DATA_DESCRIPTOR) !== 0;
 
       // Directory entry (trailing slash)
       if (rawName.endsWith('/')) {
         const trimmedDir = rawName.replace(/\/+$/, '');
         if (!trimmedDir) {
-          throw new Error(`Unsafe empty/root directory path rejected in ZIP archive: ${rawName}`);
+          throw new Error(
+            `Unsafe empty/root directory path rejected in ZIP archive: ${rawName}`,
+          );
         }
-        const { destPath: dirDestPath } = resolveSafeOutputPath(outDir, trimmedDir);
+        const { destPath: dirDestPath } = resolveSafeOutputPath(
+          outDir,
+          trimmedDir,
+        );
         await ensureDir(dirDestPath);
         if (method === METHOD_STORED && compressedSize > 0n) {
-          throw new Error(`Unexpected non-empty directory entry in ZIP archive: ${rawName}`);
+          throw new Error(
+            `Unexpected non-empty directory entry in ZIP archive: ${rawName}`,
+          );
         }
         if (hasDataDescriptor) {
           await readAndVerifyDataDescriptor(reader, 0, 0n, 0n, hasZip64);
@@ -777,32 +837,47 @@ async function extractZipStream(options) {
       const { destPath } = resolveSafeOutputPath(outDir, safeRel);
       await ensureDir(path.dirname(destPath));
 
-      const { fileStream, createdFile } = await openOutputFileStream(destPath, overwrite);
+      const { fileStream, createdFile } = await openOutputFileStream(
+        destPath,
+        overwrite,
+      );
       let entryResult;
 
       try {
         if (method === METHOD_STORED) {
           if (!hasDataDescriptor && compressedSize !== uncompressedSize) {
             throw new Error(
-              `Invalid stored ZIP entry "${safeRel}": compressed size (${compressedSize}) differs from uncompressed size (${uncompressedSize}).`
+              `Invalid stored ZIP entry "${safeRel}": compressed size (${compressedSize}) differs from uncompressed size (${uncompressedSize}).`,
             );
           }
 
-          if (hasDataDescriptor && compressedSize === 0n && uncompressedSize === 0n) {
-            entryResult = await extractStoredUnknownLength(reader, fileStream, hasZip64);
+          if (
+            hasDataDescriptor &&
+            compressedSize === 0n &&
+            uncompressedSize === 0n
+          ) {
+            entryResult = await extractStoredUnknownLength(
+              reader,
+              fileStream,
+              hasZip64,
+            );
           } else {
-            entryResult = await extractStoredFixedLength(reader, fileStream, compressedSize);
+            entryResult = await extractStoredFixedLength(
+              reader,
+              fileStream,
+              compressedSize,
+            );
             if (hasDataDescriptor) {
               await readAndVerifyDataDescriptor(
                 reader,
                 entryResult.crc,
                 entryResult.compSize,
                 entryResult.uncompSize,
-                hasZip64
+                hasZip64,
               );
-            } else if (entryResult.crc !== (lfhCrc >>> 0)) {
+            } else if (entryResult.crc !== lfhCrc >>> 0) {
               throw new Error(
-                `ZIP CRC-32 mismatch for "${safeRel}" (expected 0x${lfhCrc.toString(16)}, got 0x${entryResult.crc.toString(16)}).`
+                `ZIP CRC-32 mismatch for "${safeRel}" (expected 0x${lfhCrc.toString(16)}, got 0x${entryResult.crc.toString(16)}).`,
               );
             }
           }
@@ -818,11 +893,11 @@ async function extractZipStream(options) {
               entryResult.crc,
               entryResult.compSize,
               entryResult.uncompSize,
-              hasZip64
+              hasZip64,
             );
-          } else if (entryResult.crc !== (lfhCrc >>> 0)) {
+          } else if (entryResult.crc !== lfhCrc >>> 0) {
             throw new Error(
-              `ZIP CRC-32 mismatch for "${safeRel}" (expected 0x${lfhCrc.toString(16)}, got 0x${entryResult.crc.toString(16)}).`
+              `ZIP CRC-32 mismatch for "${safeRel}" (expected 0x${lfhCrc.toString(16)}, got 0x${entryResult.crc.toString(16)}).`,
             );
           }
         }

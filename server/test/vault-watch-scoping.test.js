@@ -8,7 +8,9 @@ const express = require('express');
 const multer = require('multer');
 const { createFilesRouter } = require('../routes/files');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-vault-watch-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-vault-watch-test-'),
+);
 const UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 const CHUNKS_TEMP_DIR = path.join(TEST_ROOT_DIR, 'chunks');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -17,7 +19,7 @@ fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true });
 after(() => {
   try {
     fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
-  } catch (_) {}
+  } catch {}
 });
 
 function createHarness() {
@@ -104,11 +106,17 @@ describe('Vault fs.watch scoped vault_changed broadcasts', () => {
       assert.equal(broadcasts.length, 1);
       assert.equal(broadcasts[0].type, 'vault_changed');
       assert.equal(broadcasts[0].fullRefresh, false);
-      assert.deepEqual([...broadcasts[0].affectedFolders].sort(), ['folder_a', 'folder_b']);
+      assert.deepEqual([...broadcasts[0].affectedFolders].sort(), [
+        'folder_a',
+        'folder_b',
+      ]);
 
       // Verify only folder_a and folder_b are re-scanned, while folder_c stays cached
       const readdirCalls = [];
-      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+      fs.promises.readdir = async function instrumentedReaddir(
+        targetPath,
+        ...args
+      ) {
         readdirCalls.push(path.resolve(String(targetPath)));
         return originalReaddir.call(this, targetPath, ...args);
       };
@@ -120,9 +128,18 @@ describe('Vault fs.watch scoped vault_changed broadcasts', () => {
       assert.equal(body.files.find((f) => f.name === 'folder_b')?.fileCount, 2);
       assert.equal(body.files.find((f) => f.name === 'folder_c')?.fileCount, 1);
 
-      assert.equal(readdirCalls.filter((p) => p === path.resolve(folderA)).length, 1);
-      assert.equal(readdirCalls.filter((p) => p === path.resolve(folderB)).length, 1);
-      assert.equal(readdirCalls.filter((p) => p === path.resolve(folderC)).length, 0);
+      assert.equal(
+        readdirCalls.filter((p) => p === path.resolve(folderA)).length,
+        1,
+      );
+      assert.equal(
+        readdirCalls.filter((p) => p === path.resolve(folderB)).length,
+        1,
+      );
+      assert.equal(
+        readdirCalls.filter((p) => p === path.resolve(folderC)).length,
+        0,
+      );
     } finally {
       fs.promises.readdir = originalReaddir;
       await new Promise((resolve) => server.close(resolve));
@@ -167,7 +184,10 @@ describe('Vault fs.watch scoped vault_changed broadcasts', () => {
       assert.deepEqual(broadcasts[0].affectedFolders, []);
 
       const readdirCalls = [];
-      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+      fs.promises.readdir = async function instrumentedReaddir(
+        targetPath,
+        ...args
+      ) {
         readdirCalls.push(path.resolve(String(targetPath)));
         return originalReaddir.call(this, targetPath, ...args);
       };
@@ -175,7 +195,7 @@ describe('Vault fs.watch scoped vault_changed broadcasts', () => {
       await fetch(`${baseUrl}/api/files`);
       assert.ok(
         readdirCalls.includes(path.resolve(folderD)),
-        'Expected folder_d cache to be cleared on fullRefresh'
+        'Expected folder_d cache to be cleared on fullRefresh',
       );
     } finally {
       fs.promises.readdir = originalReaddir;

@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const PARITY_SCRIPT = path.join(REPO_ROOT, 'scripts', 'check-version-parity.mjs');
+const PARITY_SCRIPT = path.join(
+  REPO_ROOT,
+  'scripts',
+  'check-version-parity.mjs',
+);
 const PACKAGE_SCRIPT = path.join(REPO_ROOT, 'scripts', 'package-extension.mjs');
 const TEMPLATE_PATH = path.join(REPO_ROOT, 'scripts', 'INSTALL.txt.template');
 
@@ -19,7 +23,9 @@ function createFixtureRepo(versions) {
   fs.mkdirSync(path.join(dir, 'frontend'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'extension', 'assets'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'extension', 'icons'), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'AirBridge.app', 'Contents'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'AirBridge.app', 'Contents'), {
+    recursive: true,
+  });
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
 
   fs.writeFileSync(
@@ -36,7 +42,11 @@ function createFixtureRepo(versions) {
   );
   fs.writeFileSync(
     path.join(dir, 'extension', 'manifest.json'),
-    JSON.stringify({ manifest_version: 3, name: 'AirBridge', version: versions.extension }, null, 2),
+    JSON.stringify(
+      { manifest_version: 3, name: 'AirBridge', version: versions.extension },
+      null,
+      2,
+    ),
   );
   fs.writeFileSync(
     path.join(dir, 'AirBridge.app', 'Contents', 'Info.plist'),
@@ -50,12 +60,27 @@ function createFixtureRepo(versions) {
 `,
   );
 
-  fs.writeFileSync(path.join(dir, 'extension', 'assets', 'dashboard.js'), 'console.log("fresh");\n');
-  fs.writeFileSync(path.join(dir, 'extension', 'assets', 'dashboard.css'), 'body { color: #000; }\n');
-  fs.writeFileSync(path.join(dir, 'extension', 'icons', 'airbridge-16.png'), 'pngdata');
+  fs.writeFileSync(
+    path.join(dir, 'extension', 'assets', 'dashboard.js'),
+    'console.log("fresh");\n',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'extension', 'assets', 'dashboard.css'),
+    'body { color: #000; }\n',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'extension', 'icons', 'airbridge-16.png'),
+    'pngdata',
+  );
   fs.writeFileSync(path.join(dir, 'extension', 'background.js'), '// worker\n');
-  fs.writeFileSync(path.join(dir, 'extension', 'install-host-macos.command'), '#!/bin/bash\n');
-  fs.copyFileSync(TEMPLATE_PATH, path.join(dir, 'scripts', 'INSTALL.txt.template'));
+  fs.writeFileSync(
+    path.join(dir, 'extension', 'install-host-macos.command'),
+    '#!/bin/bash\n',
+  );
+  fs.copyFileSync(
+    TEMPLATE_PATH,
+    path.join(dir, 'scripts', 'INSTALL.txt.template'),
+  );
 
   return dir;
 }
@@ -123,10 +148,14 @@ test('check-version-parity supports GITHUB_REF_NAME env var and rejects invalid 
     plist: '2.0.0',
   });
   try {
-    const okResult = runParity(['--root', fixture], { GITHUB_REF_NAME: 'v2.0.0' });
+    const okResult = runParity(['--root', fixture], {
+      GITHUB_REF_NAME: 'v2.0.0',
+    });
     assert.equal(okResult.status, 0, okResult.stderr || okResult.stdout);
 
-    const badTagResult = runParity(['--root', fixture], { GITHUB_REF_NAME: '2.0.0' });
+    const badTagResult = runParity(['--root', fixture], {
+      GITHUB_REF_NAME: '2.0.0',
+    });
     assert.notEqual(badTagResult.status, 0);
     assert.match(badTagResult.stderr, /must start with "v"/);
   } finally {
@@ -146,7 +175,15 @@ test('package-extension builds versioned ZIP without macOS helper and matching S
   try {
     const result = spawnSync(
       process.execPath,
-      [PACKAGE_SCRIPT, '--version', '1.3.0', '--out-dir', outDir, '--root', fixture],
+      [
+        PACKAGE_SCRIPT,
+        '--version',
+        '1.3.0',
+        '--out-dir',
+        outDir,
+        '--root',
+        fixture,
+      ],
       { encoding: 'utf8' },
     );
     assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -156,31 +193,47 @@ test('package-extension builds versioned ZIP without macOS helper and matching S
     assert.ok(fs.existsSync(zipPath), 'ZIP archive should exist');
     assert.ok(fs.existsSync(checksumsPath), 'SHA256SUMS.txt should exist');
 
-    const listing = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' })
+    const listing = execFileSync('unzip', ['-Z1', zipPath], {
+      encoding: 'utf8',
+    })
       .trim()
       .split('\n');
     assert.ok(listing.includes('AirBridge-Extension-v1.3.0/manifest.json'));
-    assert.ok(listing.includes('AirBridge-Extension-v1.3.0/assets/dashboard.js'));
-    assert.ok(listing.includes('AirBridge-Extension-v1.3.0/assets/dashboard.css'));
+    assert.ok(
+      listing.includes('AirBridge-Extension-v1.3.0/assets/dashboard.js'),
+    );
+    assert.ok(
+      listing.includes('AirBridge-Extension-v1.3.0/assets/dashboard.css'),
+    );
     assert.ok(listing.includes('AirBridge-Extension-v1.3.0/INSTALL.txt'));
     assert.ok(
       !listing.some((entry) => entry.includes('install-host-macos.command')),
       'ZIP must not include install-host-macos.command',
     );
 
-    const installTxt = execFileSync('unzip', ['-p', zipPath, 'AirBridge-Extension-v1.3.0/INSTALL.txt'], {
-      encoding: 'utf8',
-    });
+    const installTxt = execFileSync(
+      'unzip',
+      ['-p', zipPath, 'AirBridge-Extension-v1.3.0/INSTALL.txt'],
+      {
+        encoding: 'utf8',
+      },
+    );
     assert.match(installTxt, /VERSION 1\.3\.0/);
     assert.match(installTxt, /AirBridge-Extension-v1\.3\.0/);
-    assert.ok(!installTxt.includes('{{VERSION}}'), 'Template placeholders must be replaced');
+    assert.ok(
+      !installTxt.includes('{{VERSION}}'),
+      'Template placeholders must be replaced',
+    );
 
     const expectedHash = crypto
       .createHash('sha256')
       .update(fs.readFileSync(zipPath))
       .digest('hex');
     const checksumsContent = fs.readFileSync(checksumsPath, 'utf8');
-    assert.equal(checksumsContent, `${expectedHash}  AirBridge-Extension-v1.3.0.zip\n`);
+    assert.equal(
+      checksumsContent,
+      `${expectedHash}  AirBridge-Extension-v1.3.0.zip\n`,
+    );
 
     const shaCheck = spawnSync('sha256sum', ['-c', 'SHA256SUMS.txt'], {
       cwd: outDir,

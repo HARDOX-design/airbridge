@@ -50,21 +50,29 @@ function parseArgs(argv) {
 }
 
 function resolveExpectedVersion(options) {
-  const rawTag = options.tag ?? (options.version ? null : process.env.GITHUB_REF_NAME || null);
+  const rawTag =
+    options.tag ??
+    (options.version ? null : process.env.GITHUB_REF_NAME || null);
   if (rawTag !== null) {
     if (!rawTag.startsWith('v')) {
-      throw new Error(`Release tag "${rawTag}" must start with "v" (for example, v1.1.0)`);
+      throw new Error(
+        `Release tag "${rawTag}" must start with "v" (for example, v1.1.0)`,
+      );
     }
     const stripped = rawTag.slice(1);
     if (!VERSION_PATTERN.test(stripped)) {
-      throw new Error(`Release tag "${rawTag}" does not contain a valid version`);
+      throw new Error(
+        `Release tag "${rawTag}" does not contain a valid version`,
+      );
     }
     return { expected: stripped, source: `tag (${rawTag})` };
   }
 
   if (options.version !== null) {
     if (!VERSION_PATTERN.test(options.version)) {
-      throw new Error(`Expected version "${options.version}" is not a valid version`);
+      throw new Error(
+        `Expected version "${options.version}" is not a valid version`,
+      );
     }
     return { expected: options.version, source: '--version' };
   }
@@ -104,13 +112,26 @@ function main() {
   const { expected, source } = resolveExpectedVersion(options);
 
   const manifests = [
-    { path: 'package.json', read: () => readJsonVersion(options.root, 'package.json') },
-    { path: 'server/package.json', read: () => readJsonVersion(options.root, 'server/package.json') },
-    { path: 'frontend/package.json', read: () => readJsonVersion(options.root, 'frontend/package.json') },
-    { path: 'extension/manifest.json', read: () => readJsonVersion(options.root, 'extension/manifest.json') },
+    {
+      path: 'package.json',
+      read: () => readJsonVersion(options.root, 'package.json'),
+    },
+    {
+      path: 'server/package.json',
+      read: () => readJsonVersion(options.root, 'server/package.json'),
+    },
+    {
+      path: 'frontend/package.json',
+      read: () => readJsonVersion(options.root, 'frontend/package.json'),
+    },
+    {
+      path: 'extension/manifest.json',
+      read: () => readJsonVersion(options.root, 'extension/manifest.json'),
+    },
     {
       path: 'AirBridge.app/Contents/Info.plist',
-      read: () => readPlistVersion(options.root, 'AirBridge.app/Contents/Info.plist'),
+      read: () =>
+        readPlistVersion(options.root, 'AirBridge.app/Contents/Info.plist'),
     },
   ];
 
@@ -120,7 +141,9 @@ function main() {
   }));
 
   const targetVersion = expected ?? results[0].version;
-  const targetLabel = expected ? `${targetVersion} from ${source}` : `${targetVersion} (package.json)`;
+  const targetLabel = expected
+    ? `${targetVersion} from ${source}`
+    : `${targetVersion} (package.json)`;
 
   const mismatches = results.filter((entry) => entry.version !== targetVersion);
 
@@ -133,12 +156,16 @@ function main() {
   if (mismatches.length > 0) {
     console.error('\nVersion parity check failed. Mismatched manifests:');
     for (const entry of mismatches) {
-      console.error(`  - ${entry.path}: found "${entry.version}", expected "${targetVersion}"`);
+      console.error(
+        `  - ${entry.path}: found "${entry.version}", expected "${targetVersion}"`,
+      );
     }
     process.exit(1);
   }
 
-  console.log(`\nAll ${results.length} manifests match version ${targetVersion}.`);
+  console.log(
+    `\nAll ${results.length} manifests match version ${targetVersion}.`,
+  );
 }
 
 try {

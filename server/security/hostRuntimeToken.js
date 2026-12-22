@@ -17,7 +17,10 @@ function getHostTokenFilePath(appDataDir, port) {
   const safePort = normalizePortNumber(port);
   if (!appDataDir || !safePort) return null;
   const resolvedDir = path.resolve(appDataDir);
-  const filePath = path.resolve(resolvedDir, `${HOST_TOKEN_PREFIX}${safePort}${HOST_TOKEN_SUFFIX}`);
+  const filePath = path.resolve(
+    resolvedDir,
+    `${HOST_TOKEN_PREFIX}${safePort}${HOST_TOKEN_SUFFIX}`,
+  );
   if (!filePath.startsWith(resolvedDir + path.sep)) {
     return null;
   }
@@ -34,19 +37,20 @@ function writeHostRuntimeToken({ appDataDir, port, token, pid = process.pid }) {
   fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
   try {
     fs.chmodSync(resolvedDir, 0o700);
-  } catch (_) {}
+  } catch {}
 
-  const payload = JSON.stringify({
-    version: 1,
-    pid,
-    port: normalizePortNumber(port),
-    token,
-    updatedAt: Date.now(),
-  }) + '\n';
+  const payload =
+    JSON.stringify({
+      version: 1,
+      pid,
+      port: normalizePortNumber(port),
+      token,
+      updatedAt: Date.now(),
+    }) + '\n';
 
   const tmpPath = path.resolve(
     resolvedDir,
-    `.host-token-${normalizePortNumber(port)}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`
+    `.host-token-${normalizePortNumber(port)}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`,
   );
   if (!tmpPath.startsWith(resolvedDir + path.sep)) {
     return null;
@@ -58,17 +62,19 @@ function writeHostRuntimeToken({ appDataDir, port, token, pid = process.pid }) {
     fs.writeFileSync(fd, payload, 'utf8');
     try {
       fs.fchmodSync(fd, 0o600);
-    } catch (_) {}
+    } catch {}
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch (_) {}
+      try {
+        fs.closeSync(fd);
+      } catch {}
     }
   }
 
   fs.renameSync(tmpPath, filePath);
   try {
     fs.chmodSync(filePath, 0o600);
-  } catch (_) {}
+  } catch {}
   return filePath;
 }
 
@@ -90,7 +96,9 @@ function removeHostRuntimeToken({ appDataDir, port, pid = process.pid }) {
     }
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch (_) {}
+      try {
+        fs.closeSync(fd);
+      } catch {}
     }
   }
 

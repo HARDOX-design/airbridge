@@ -6,7 +6,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-range-preview-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-range-preview-test-'),
+);
 const UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
@@ -16,8 +18,12 @@ const { createFilesRouter } = require('../routes/files');
 const { createShareLink } = require('../security/shareLinks');
 
 after(async () => {
-  try { await stateStore?.flush?.(); } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.flush?.();
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 async function withServer(fn) {
@@ -49,7 +55,7 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
         assert.equal(res.status, 206, `${prefix} should return 206`);
         assert.equal(
           res.headers.get('content-range'),
-          `bytes 0-${PREVIEW_MAX_BYTES - 1}/${largeSize}`
+          `bytes 0-${PREVIEW_MAX_BYTES - 1}/${largeSize}`,
         );
         const body = Buffer.from(await res.arrayBuffer());
         assert.equal(body.byteLength, PREVIEW_MAX_BYTES);
@@ -68,10 +74,14 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
         const res = await fetch(`${baseUrl}${prefix}/small-preview.txt`, {
           headers: { Range: PREVIEW_RANGE },
         });
-        assert.equal(res.status, 206, `${prefix} should clamp rangeEnd and return 206`);
+        assert.equal(
+          res.status,
+          206,
+          `${prefix} should clamp rangeEnd and return 206`,
+        );
         assert.equal(
           res.headers.get('content-range'),
-          `bytes 0-${smallBuf.byteLength - 1}/${smallBuf.byteLength}`
+          `bytes 0-${smallBuf.byteLength - 1}/${smallBuf.byteLength}`,
         );
         const body = await res.text();
         assert.equal(body, smallText);
@@ -80,18 +90,29 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
   });
 
   it('returns 416 with Content-Range: bytes */0 for ranged requests on 0-byte files, and 200 without Range', async () => {
-    fs.writeFileSync(path.join(UPLOADS_DIR, 'empty-preview.txt'), Buffer.alloc(0));
+    fs.writeFileSync(
+      path.join(UPLOADS_DIR, 'empty-preview.txt'),
+      Buffer.alloc(0),
+    );
 
     await withServer(async (baseUrl) => {
       for (const prefix of ['/api/files-raw', '/api/files']) {
         const rangedRes = await fetch(`${baseUrl}${prefix}/empty-preview.txt`, {
           headers: { Range: PREVIEW_RANGE },
         });
-        assert.equal(rangedRes.status, 416, `${prefix} should return 416 on 0-byte ranged request`);
+        assert.equal(
+          rangedRes.status,
+          416,
+          `${prefix} should return 416 on 0-byte ranged request`,
+        );
         assert.equal(rangedRes.headers.get('content-range'), 'bytes */0');
 
         const fullRes = await fetch(`${baseUrl}${prefix}/empty-preview.txt`);
-        assert.equal(fullRes.status, 200, `${prefix} should return 200 on 0-byte non-ranged request`);
+        assert.equal(
+          fullRes.status,
+          200,
+          `${prefix} should return 200 on 0-byte non-ranged request`,
+        );
         assert.equal(await fullRes.text(), '');
       }
     });
@@ -142,7 +163,7 @@ describe('Bounded Range preview & EOF clamping in handleServeFile', () => {
       assert.equal(res.status, 206);
       assert.equal(
         res.headers.get('content-range'),
-        `bytes 0-${PREVIEW_MAX_BYTES - 1}/${fullBuf.byteLength}`
+        `bytes 0-${PREVIEW_MAX_BYTES - 1}/${fullBuf.byteLength}`,
       );
       const bytes = new Uint8Array(await res.arrayBuffer());
       assert.equal(bytes.byteLength, PREVIEW_MAX_BYTES);
@@ -159,29 +180,44 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
   const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
   it('skips blocking SHA-256 on cold GET, HEAD, and Range requests without X-Request-Content-SHA256: 1, and passively seeds on full GET', async () => {
-    const content = Buffer.from('AirBridge non-blocking default download payload\n'.repeat(100), 'utf8');
+    const content = Buffer.from(
+      'AirBridge non-blocking default download payload\n'.repeat(100),
+      'utf8',
+    );
     const expectedHash = sha256(content);
     fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-cold-default.bin'), content);
 
     await withServer(async (baseUrl) => {
       // Cold HEAD without opt-in header does not block or attach X-Content-SHA256
-      const coldHead = await fetch(`${baseUrl}/api/files/sha-cold-default.bin`, { method: 'HEAD' });
+      const coldHead = await fetch(
+        `${baseUrl}/api/files/sha-cold-default.bin`,
+        { method: 'HEAD' },
+      );
       assert.equal(coldHead.status, 200);
       assert.equal(coldHead.headers.get('x-content-sha256'), null);
-      assert.equal(coldHead.headers.get('content-length'), String(content.byteLength));
+      assert.equal(
+        coldHead.headers.get('content-length'),
+        String(content.byteLength),
+      );
 
       // Cold HEAD EVEN WITH X-Request-Content-SHA256: 1 must never block or compute SHA-256
-      const coldOptInHead = await fetch(`${baseUrl}/api/files/sha-cold-default.bin`, {
-        method: 'HEAD',
-        headers: { 'X-Request-Content-SHA256': '1' },
-      });
+      const coldOptInHead = await fetch(
+        `${baseUrl}/api/files/sha-cold-default.bin`,
+        {
+          method: 'HEAD',
+          headers: { 'X-Request-Content-SHA256': '1' },
+        },
+      );
       assert.equal(coldOptInHead.status, 200);
       assert.equal(coldOptInHead.headers.get('x-content-sha256'), null);
 
       // Cold Range without opt-in header streams immediately without X-Content-SHA256
-      const coldRange = await fetch(`${baseUrl}/api/files-ranged/sha-cold-default.bin`, {
-        headers: { Range: 'bytes=0-127' },
-      });
+      const coldRange = await fetch(
+        `${baseUrl}/api/files-ranged/sha-cold-default.bin`,
+        {
+          headers: { Range: 'bytes=0-127' },
+        },
+      );
       assert.equal(coldRange.status, 206);
       assert.equal(coldRange.headers.get('x-content-sha256'), null);
       const slice = Buffer.from(await coldRange.arrayBuffer());
@@ -199,20 +235,29 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       await new Promise((resolve) => setTimeout(resolve, 40));
 
       // Subsequent HEAD and Range requests without opt-in header now receive the cached X-Content-SHA256
-      const warmHead = await fetch(`${baseUrl}/api/files/sha-cold-default.bin`, { method: 'HEAD' });
+      const warmHead = await fetch(
+        `${baseUrl}/api/files/sha-cold-default.bin`,
+        { method: 'HEAD' },
+      );
       assert.equal(warmHead.status, 200);
       assert.equal(warmHead.headers.get('x-content-sha256'), expectedHash);
 
-      const warmRange = await fetch(`${baseUrl}/api/files-ranged/sha-cold-default.bin`, {
-        headers: { Range: 'bytes=0-127' },
-      });
+      const warmRange = await fetch(
+        `${baseUrl}/api/files-ranged/sha-cold-default.bin`,
+        {
+          headers: { Range: 'bytes=0-127' },
+        },
+      );
       assert.equal(warmRange.status, 206);
       assert.equal(warmRange.headers.get('x-content-sha256'), expectedHash);
     });
   });
 
   it('computes and returns X-Content-SHA256 on opt-in GET and Range requests for /api/files/ and /api/files-ranged/', async () => {
-    const content = Buffer.from('AirBridge SHA-256 opt-in verification payload\n'.repeat(100), 'utf8');
+    const content = Buffer.from(
+      'AirBridge SHA-256 opt-in verification payload\n'.repeat(100),
+      'utf8',
+    );
     const expectedHash = sha256(content);
     fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-sample.bin'), content);
 
@@ -241,23 +286,34 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
         assert.equal(body.compare(content), 0);
 
         // Warm HEAD and ranged HEAD now return cached X-Content-SHA256 without recomputing
-        const headRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, { method: 'HEAD' });
+        const headRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, {
+          method: 'HEAD',
+        });
         assert.equal(headRes.status, 200);
         assert.equal(headRes.headers.get('x-content-sha256'), expectedHash);
-        assert.equal(headRes.headers.get('content-length'), String(content.byteLength));
+        assert.equal(
+          headRes.headers.get('content-length'),
+          String(content.byteLength),
+        );
 
         const rangeHeadRes = await fetch(`${baseUrl}${prefix}/sha-sample.bin`, {
           method: 'HEAD',
           headers: { Range: 'bytes=0-127' },
         });
         assert.equal(rangeHeadRes.status, 206);
-        assert.equal(rangeHeadRes.headers.get('x-content-sha256'), expectedHash);
+        assert.equal(
+          rangeHeadRes.headers.get('x-content-sha256'),
+          expectedHash,
+        );
       }
     });
   });
 
   it('never blocks share-link GET or HEAD downloads on SHA-256 even when X-Request-Content-SHA256: 1 is sent', async () => {
-    const content = Buffer.from('AirBridge share-link non-blocking payload\n'.repeat(50), 'utf8');
+    const content = Buffer.from(
+      'AirBridge share-link non-blocking payload\n'.repeat(50),
+      'utf8',
+    );
     const expectedHash = sha256(content);
     fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-share-cold.bin'), content);
 
@@ -269,19 +325,25 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
     });
 
     await withServer(async (baseUrl) => {
-      const shareRange = await fetch(`${baseUrl}/api/share/${created.token}/download`, {
-        headers: {
-          Range: 'bytes=0-63',
-          'X-Request-Content-SHA256': '1',
+      const shareRange = await fetch(
+        `${baseUrl}/api/share/${created.token}/download`,
+        {
+          headers: {
+            Range: 'bytes=0-63',
+            'X-Request-Content-SHA256': '1',
+          },
         },
-      });
+      );
       assert.equal(shareRange.status, 206);
       assert.equal(shareRange.headers.get('x-content-sha256'), null);
 
-      const shareHead = await fetch(`${baseUrl}/api/share/${created.token}/download`, {
-        method: 'HEAD',
-        headers: { 'X-Request-Content-SHA256': '1' },
-      });
+      const shareHead = await fetch(
+        `${baseUrl}/api/share/${created.token}/download`,
+        {
+          method: 'HEAD',
+          headers: { 'X-Request-Content-SHA256': '1' },
+        },
+      );
       assert.equal(shareHead.status, 200);
       assert.equal(shareHead.headers.get('x-content-sha256'), null);
 
@@ -295,9 +357,12 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       assert.equal(warmRes.status, 206);
       assert.equal(warmRes.headers.get('x-content-sha256'), expectedHash);
 
-      const warmShareHead = await fetch(`${baseUrl}/api/share/${created.token}/download`, {
-        method: 'HEAD',
-      });
+      const warmShareHead = await fetch(
+        `${baseUrl}/api/share/${created.token}/download`,
+        {
+          method: 'HEAD',
+        },
+      );
       assert.equal(warmShareHead.status, 200);
       assert.equal(warmShareHead.headers.get('x-content-sha256'), expectedHash);
     });
@@ -315,7 +380,9 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       assert.equal(getRes.headers.get('x-content-sha256'), emptyHash);
       assert.equal((await getRes.arrayBuffer()).byteLength, 0);
 
-      const headRes = await fetch(`${baseUrl}/api/files/sha-empty.bin`, { method: 'HEAD' });
+      const headRes = await fetch(`${baseUrl}/api/files/sha-empty.bin`, {
+        method: 'HEAD',
+      });
       assert.equal(headRes.status, 200);
       assert.equal(headRes.headers.get('x-content-sha256'), emptyHash);
     });
@@ -340,7 +407,9 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
 
       // Edit with different size -> non-opt-in HEAD must invalidate stale entry and omit header
       fs.writeFileSync(filePath, v2);
-      const staleHead = await fetch(`${baseUrl}/api/files/sha-mutable.txt`, { method: 'HEAD' });
+      const staleHead = await fetch(`${baseUrl}/api/files/sha-mutable.txt`, {
+        method: 'HEAD',
+      });
       assert.equal(staleHead.status, 200);
       assert.equal(staleHead.headers.get('x-content-sha256'), null);
 
@@ -354,7 +423,9 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       fs.writeFileSync(filePath, v3);
       const future = new Date(Date.now() + 5000);
       fs.utimesSync(filePath, future, future);
-      const staleHead2 = await fetch(`${baseUrl}/api/files/sha-mutable.txt`, { method: 'HEAD' });
+      const staleHead2 = await fetch(`${baseUrl}/api/files/sha-mutable.txt`, {
+        method: 'HEAD',
+      });
       assert.equal(staleHead2.status, 200);
       assert.equal(staleHead2.headers.get('x-content-sha256'), null);
 
@@ -367,9 +438,15 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
   });
 
   it('seeds persistent digest cache on batch and parallel uploads so digests survive server restarts without re-hashing', async () => {
-    const batchPayload = Buffer.from('batch-uploaded-verified-payload-content', 'utf8');
+    const batchPayload = Buffer.from(
+      'batch-uploaded-verified-payload-content',
+      'utf8',
+    );
     const batchHash = sha256(batchPayload);
-    const parallelPayload = Buffer.from('parallel-uploaded-verified-payload-content', 'utf8');
+    const parallelPayload = Buffer.from(
+      'parallel-uploaded-verified-payload-content',
+      'utf8',
+    );
     const parallelHash = sha256(parallelPayload);
 
     await withServer(async (baseUrl) => {
@@ -384,7 +461,9 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       assert.equal(batchRes.status, 200);
 
       // Immediately warm on HEAD without opt-in header
-      const batchHead = await fetch(`${baseUrl}/api/files/batch-seeded.bin`, { method: 'HEAD' });
+      const batchHead = await fetch(`${baseUrl}/api/files/batch-seeded.bin`, {
+        method: 'HEAD',
+      });
       assert.equal(batchHead.status, 200);
       assert.equal(batchHead.headers.get('x-content-sha256'), batchHash);
 
@@ -404,7 +483,10 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       });
       assert.equal(chunkRes.status, 200);
 
-      const parallelHead = await fetch(`${baseUrl}/api/files/parallel-seeded.bin`, { method: 'HEAD' });
+      const parallelHead = await fetch(
+        `${baseUrl}/api/files/parallel-seeded.bin`,
+        { method: 'HEAD' },
+      );
       assert.equal(parallelHead.status, 200);
       assert.equal(parallelHead.headers.get('x-content-sha256'), parallelHash);
     });
@@ -432,18 +514,32 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
     restartedApp.use('/api', restartedRouter);
 
     const restartedServer = http.createServer(restartedApp);
-    await new Promise((resolve) => restartedServer.listen(0, '127.0.0.1', resolve));
+    await new Promise((resolve) =>
+      restartedServer.listen(0, '127.0.0.1', resolve),
+    );
     const { port } = restartedServer.address();
     const restartedBaseUrl = `http://127.0.0.1:${port}`;
     try {
       // HEAD never hashes on miss, so receiving X-Content-SHA256 proves hydration from persistent cache
-      const restartedBatchHead = await fetch(`${restartedBaseUrl}/api/files/batch-seeded.bin`, { method: 'HEAD' });
+      const restartedBatchHead = await fetch(
+        `${restartedBaseUrl}/api/files/batch-seeded.bin`,
+        { method: 'HEAD' },
+      );
       assert.equal(restartedBatchHead.status, 200);
-      assert.equal(restartedBatchHead.headers.get('x-content-sha256'), batchHash);
+      assert.equal(
+        restartedBatchHead.headers.get('x-content-sha256'),
+        batchHash,
+      );
 
-      const restartedParallelHead = await fetch(`${restartedBaseUrl}/api/files/parallel-seeded.bin`, { method: 'HEAD' });
+      const restartedParallelHead = await fetch(
+        `${restartedBaseUrl}/api/files/parallel-seeded.bin`,
+        { method: 'HEAD' },
+      );
       assert.equal(restartedParallelHead.status, 200);
-      assert.equal(restartedParallelHead.headers.get('x-content-sha256'), parallelHash);
+      assert.equal(
+        restartedParallelHead.headers.get('x-content-sha256'),
+        parallelHash,
+      );
     } finally {
       await restartedRouter.flushDigestCache();
       await new Promise((resolve) => restartedServer.close(resolve));
@@ -461,7 +557,9 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       assert.equal(getRes.status, 200);
       assert.equal(getRes.headers.get('x-content-sha256'), null);
 
-      const headRes = await fetch(`${baseUrl}/api/files-raw/sha-preview.txt`, { method: 'HEAD' });
+      const headRes = await fetch(`${baseUrl}/api/files-raw/sha-preview.txt`, {
+        method: 'HEAD',
+      });
       assert.equal(headRes.status, 200);
       assert.equal(headRes.headers.get('x-content-sha256'), null);
     });
@@ -472,19 +570,27 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
     fs.writeFileSync(path.join(UPLOADS_DIR, 'sha-cors.txt'), content);
 
     await withServer(async (baseUrl) => {
-      const preflightRes = await fetch(`${baseUrl}/api/files-ranged/sha-cors.txt`, {
-        method: 'OPTIONS',
-        headers: {
-          Origin: baseUrl,
-          'Access-Control-Request-Method': 'GET',
-          'Access-Control-Request-Headers': 'Range, X-Request-Content-SHA256',
+      const preflightRes = await fetch(
+        `${baseUrl}/api/files-ranged/sha-cors.txt`,
+        {
+          method: 'OPTIONS',
+          headers: {
+            Origin: baseUrl,
+            'Access-Control-Request-Method': 'GET',
+            'Access-Control-Request-Headers': 'Range, X-Request-Content-SHA256',
+          },
         },
-      });
+      );
       assert.equal(preflightRes.status, 204);
-      const allowed = (preflightRes.headers.get('access-control-allow-headers') || '')
+      const allowed = (
+        preflightRes.headers.get('access-control-allow-headers') || ''
+      )
         .split(',')
         .map((h) => h.trim().toLowerCase());
-      assert.ok(allowed.includes('x-request-content-sha256'), `Expected X-Request-Content-SHA256 in ${allowed}`);
+      assert.ok(
+        allowed.includes('x-request-content-sha256'),
+        `Expected X-Request-Content-SHA256 in ${allowed}`,
+      );
       assert.ok(allowed.includes('range'), `Expected Range in ${allowed}`);
 
       const res = await fetch(`${baseUrl}/api/files/sha-cors.txt`, {
@@ -497,8 +603,14 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       const exposed = (res.headers.get('access-control-expose-headers') || '')
         .split(',')
         .map((h) => h.trim().toLowerCase());
-      assert.ok(exposed.includes('content-range'), `Expected Content-Range in ${exposed}`);
-      assert.ok(exposed.includes('x-content-sha256'), `Expected X-Content-SHA256 in ${exposed}`);
+      assert.ok(
+        exposed.includes('content-range'),
+        `Expected Content-Range in ${exposed}`,
+      );
+      assert.ok(
+        exposed.includes('x-content-sha256'),
+        `Expected X-Content-SHA256 in ${exposed}`,
+      );
     });
   });
 });

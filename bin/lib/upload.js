@@ -57,12 +57,16 @@ async function collectUploadItems(inputPaths, cwd = process.cwd()) {
     const baseName = path.basename(resolved);
     if (stat.isDirectory()) {
       if (baseName.startsWith('.')) {
-        throw new Error(`Hidden dot-prefixed directories are not supported by AirBridge: ${rawInput}`);
+        throw new Error(
+          `Hidden dot-prefixed directories are not supported by AirBridge: ${rawInput}`,
+        );
       }
       await walkDirectory(resolved, baseName, items, skippedHidden);
     } else if (stat.isFile()) {
       if (baseName.startsWith('.')) {
-        throw new Error(`Hidden dot-prefixed files are not supported by AirBridge: ${rawInput}`);
+        throw new Error(
+          `Hidden dot-prefixed files are not supported by AirBridge: ${rawInput}`,
+        );
       }
       items.push({
         fullPath: resolved,
@@ -124,7 +128,9 @@ async function uploadItems(options) {
   }
 
   if (!response.ok) {
-    const reason = (payload && payload.error) || `Upload failed with HTTP ${response.status}`;
+    const reason =
+      (payload && payload.error) ||
+      `Upload failed with HTTP ${response.status}`;
     const err = new Error(reason);
     err.statusCode = response.status;
     throw err;

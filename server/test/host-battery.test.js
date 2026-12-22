@@ -11,12 +11,12 @@ const { createInfoRouter } = require('../routes/info');
 
 const MAC_CHARGING_OUTPUT = [
   "Now drawing from 'AC Power'",
-  " -InternalBattery-0 (id=1234567)\t84%; charging; 0:42 remaining present: true",
+  ' -InternalBattery-0 (id=1234567)\t84%; charging; 0:42 remaining present: true',
 ].join('\n');
 
 const MAC_DISCHARGING_OUTPUT = [
   "Now drawing from 'Battery Power'",
-  " -InternalBattery-0 (id=1234567)\t63%; discharging; 4:15 remaining present: true",
+  ' -InternalBattery-0 (id=1234567)\t63%; discharging; 4:15 remaining present: true',
 ].join('\n');
 
 const WINDOWS_CHARGING_OUTPUT = JSON.stringify({
@@ -49,9 +49,13 @@ describe('Host Battery Provider', () => {
     });
 
     const burst1 = Promise.all(
-      Array.from({ length: 20 }, () => provider.getHostBattery())
+      Array.from({ length: 20 }, () => provider.getHostBattery()),
     );
-    assert.equal(execCalls, 1, 'Expected 20 concurrent calls to invoke execFile once');
+    assert.equal(
+      execCalls,
+      1,
+      'Expected 20 concurrent calls to invoke execFile once',
+    );
     assert.equal(seenOptions[0].cmd, 'pmset');
     assert.deepEqual(seenOptions[0].args, ['-g', 'batt']);
     assert.equal(seenOptions[0].opts.timeout, DEFAULT_MAC_TIMEOUT_MS);
@@ -93,7 +97,12 @@ describe('Host Battery Provider', () => {
       execFile: (cmd, args, opts, cb) => {
         execCalls += 1;
         seenCalls.push({ cmd, args, opts });
-        cb(null, execCalls === 1 ? WINDOWS_CHARGING_OUTPUT : WINDOWS_DISCHARGING_OUTPUT);
+        cb(
+          null,
+          execCalls === 1
+            ? WINDOWS_CHARGING_OUTPUT
+            : WINDOWS_DISCHARGING_OUTPUT,
+        );
       },
     });
 
@@ -159,7 +168,11 @@ describe('Host Battery Provider', () => {
 
     currentTime += 4999;
     assert.equal(await provider.getHostBattery(), null);
-    assert.equal(callIndex, 1, 'Expected null result to be served from errorTtlMs cache');
+    assert.equal(
+      callIndex,
+      1,
+      'Expected null result to be served from errorTtlMs cache',
+    );
 
     // 2. Timeout error after errorTtlMs clears in-flight promise and resolves to null
     currentTime += 1;
@@ -178,7 +191,10 @@ describe('Host Battery Provider', () => {
 
     // 5. Recovery after errorTtlMs succeeds
     currentTime += 5000;
-    assert.deepEqual(await provider.getHostBattery(), { level: 84, charging: true });
+    assert.deepEqual(await provider.getHostBattery(), {
+      level: 84,
+      charging: true,
+    });
     assert.equal(callIndex, 5);
   });
 
@@ -208,7 +224,7 @@ describe('Host Battery Provider', () => {
 
     assert.equal(provider.getCachedHostBattery(), null);
     const results = await Promise.all(
-      Array.from({ length: 5 }, () => provider.getHostBattery())
+      Array.from({ length: 5 }, () => provider.getHostBattery()),
     );
     assert.deepEqual(results, [null, null, null, null, null]);
     assert.equal(execCalls, 0);
@@ -239,7 +255,10 @@ describe('Host Battery Provider', () => {
     const cached = provider.getCachedHostBattery();
     assert.deepEqual(cached, { level: 84, charging: true });
     cached.level = 5;
-    assert.deepEqual(provider.getCachedHostBattery(), { level: 84, charging: true });
+    assert.deepEqual(provider.getCachedHostBattery(), {
+      level: 84,
+      charging: true,
+    });
 
     // After TTL expires, cache is cold again
     currentTime += 30000;
@@ -267,25 +286,32 @@ describe('Host Battery Provider', () => {
     });
 
     const testApp = express();
-    testApp.use('/api', createInfoRouter({
-      getNetworkIps: () => ({ primaryIp: '127.0.0.1', ips: ['127.0.0.1'], allInterfaces: [] }),
-      PORT: 5050,
-      getHttpPort: () => 5050,
-      getHttpsPort: () => null,
-      getCertInfo: () => ({ available: false }),
-      getMdnsInfo: () => ({ enabled: false }),
-      getSanitizedHostname: () => 'TestHost',
-      isWindows: false,
-      isMac: true,
-      isLinux: false,
-      getSanitizedDownloadsDir: () => '~/Downloads/AirBridge',
-      getUniqueDevices: () => [],
-      getWsClientCount: () => 0,
-      maxWsClients: 100,
-      stateStore: { getState: () => ({}) },
-      getHostBattery: () => provider.getHostBattery(),
-      getDiskSpaceInfo: () => null,
-    }));
+    testApp.use(
+      '/api',
+      createInfoRouter({
+        getNetworkIps: () => ({
+          primaryIp: '127.0.0.1',
+          ips: ['127.0.0.1'],
+          allInterfaces: [],
+        }),
+        PORT: 5050,
+        getHttpPort: () => 5050,
+        getHttpsPort: () => null,
+        getCertInfo: () => ({ available: false }),
+        getMdnsInfo: () => ({ enabled: false }),
+        getSanitizedHostname: () => 'TestHost',
+        isWindows: false,
+        isMac: true,
+        isLinux: false,
+        getSanitizedDownloadsDir: () => '~/Downloads/AirBridge',
+        getUniqueDevices: () => [],
+        getWsClientCount: () => 0,
+        maxWsClients: 100,
+        stateStore: { getState: () => ({}) },
+        getHostBattery: () => provider.getHostBattery(),
+        getDiskSpaceInfo: () => null,
+      }),
+    );
 
     const server = http.createServer(testApp);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -294,16 +320,20 @@ describe('Host Battery Provider', () => {
 
     try {
       const burst1 = await Promise.all(
-        Array.from({ length: 20 }, () => fetch(url).then((r) => r.json()))
+        Array.from({ length: 20 }, () => fetch(url).then((r) => r.json())),
       );
       const burst2 = await Promise.all(
-        Array.from({ length: 20 }, () => fetch(url).then((r) => r.json()))
+        Array.from({ length: 20 }, () => fetch(url).then((r) => r.json())),
       );
 
       for (const body of [...burst1, ...burst2]) {
         assert.deepEqual(body, { battery: { level: 84, charging: true } });
       }
-      assert.equal(execCalls, 1, `Expected 1 subprocess spawn across 2 bursts of 20 requests, got ${execCalls}`);
+      assert.equal(
+        execCalls,
+        1,
+        `Expected 1 subprocess spawn across 2 bursts of 20 requests, got ${execCalls}`,
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

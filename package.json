@@ -21,6 +21,9 @@
     "check:server": "npm --prefix server run check",
     "check:extension": "node scripts/check-syntax.mjs bin extension native-host scripts",
     "check:versions": "node scripts/check-version-parity.mjs",
+    "lint:non-frontend": "oxlint --deny-warnings bin server extension native-host scripts",
+    "format:check": "prettier --check \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"extension/**/*.{js,cjs,mjs}\" \"native-host/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",
+    "format": "prettier --write \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"extension/**/*.{js,cjs,mjs}\" \"native-host/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",
     "hooks:install": "git config core.hooksPath .githooks",
     "package:extension": "node scripts/package-extension.mjs",
     "test:cli": "cd bin && node --test",
@@ -46,6 +49,9 @@
     "peer-to-peer"
   ],
   "author": "",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "oxlint": "^1.98.0",
+    "prettier": "^3.10.3"
+  }
 }
-

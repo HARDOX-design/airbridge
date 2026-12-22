@@ -5,7 +5,9 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-preflight-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-preflight-'),
+);
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_PREFLIGHT_TIMEOUT_MS = '350';
@@ -45,10 +47,19 @@ function peerHeaders(deviceId, extra = {}) {
   };
 }
 
-async function uploadStandardFile(baseUrl, relPath, content, { headers = {}, preflightToken = null } = {}) {
+async function uploadStandardFile(
+  baseUrl,
+  relPath,
+  content,
+  { headers = {}, preflightToken = null } = {},
+) {
   const form = new FormData();
   form.append('paths', JSON.stringify([relPath]));
-  form.append('files', new Blob([content], { type: 'text/plain' }), path.basename(relPath));
+  form.append(
+    'files',
+    new Blob([content], { type: 'text/plain' }),
+    path.basename(relPath),
+  );
   const mergedHeaders = { ...headers };
   if (preflightToken) {
     mergedHeaders['x-airbridge-preflight-token'] = preflightToken;
@@ -60,17 +71,20 @@ async function uploadStandardFile(baseUrl, relPath, content, { headers = {}, pre
   });
 }
 
-async function uploadParallelChunk(baseUrl, {
-  fileId,
-  chunkIndex = 0,
-  totalChunks = 1,
-  chunkSize = null,
-  fileSize = null,
-  relativePath,
-  payload,
-  headers = {},
-  preflightToken = null,
-}) {
+async function uploadParallelChunk(
+  baseUrl,
+  {
+    fileId,
+    chunkIndex = 0,
+    totalChunks = 1,
+    chunkSize = null,
+    fileSize = null,
+    relativePath,
+    payload,
+    headers = {},
+    preflightToken = null,
+  },
+) {
   const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
   const form = new FormData();
   form.append('fileId', fileId);
@@ -102,7 +116,9 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       // Non-colliding preflight returns immediate approved token
       const preRes = await fetch(`${baseUrl}/api/upload-preflight`, {
         method: 'POST',
-        headers: peerHeaders('dev_fast_1', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_fast_1', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({
           sender: 'Pixel 9',
           files: [{ relativePath: 'fresh_notes.txt', size: 12 }],
@@ -115,17 +131,30 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       assert.equal(preData.collisionCount, 0);
 
       // Upload succeeds with immediate token
-      const upRes = await uploadStandardFile(baseUrl, 'fresh_notes.txt', 'hello world!', {
-        headers: peerHeaders('dev_fast_1'),
-        preflightToken: preData.transferToken,
-      });
+      const upRes = await uploadStandardFile(
+        baseUrl,
+        'fresh_notes.txt',
+        'hello world!',
+        {
+          headers: peerHeaders('dev_fast_1'),
+          preflightToken: preData.transferToken,
+        },
+      );
       assert.equal(upRes.status, 200);
-      assert.equal(fs.readFileSync(path.join(serverModule.UPLOADS_DIR, 'fresh_notes.txt'), 'utf8'), 'hello world!');
+      assert.equal(
+        fs.readFileSync(
+          path.join(serverModule.UPLOADS_DIR, 'fresh_notes.txt'),
+          'utf8',
+        ),
+        'hello world!',
+      );
 
       // Non-host peer cannot toggle requireReceiveReview
       const peerToggle = await fetch(`${baseUrl}/api/office/room-settings`, {
         method: 'POST',
-        headers: peerHeaders('dev_fast_1', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_fast_1', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ requireReceiveReview: true }),
       });
       assert.equal(peerToggle.status, 403);
@@ -141,13 +170,17 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       assert.equal(toggleData.roomSettings.requireReceiveReview, true);
 
       await stateStore.flush();
-      const reloaded = new StateStore({ appDataDir: process.env.AIRBRIDGE_DATA_DIR });
+      const reloaded = new StateStore({
+        appDataDir: process.env.AIRBRIDGE_DATA_DIR,
+      });
       assert.equal(reloaded.getState().roomSettings.requireReceiveReview, true);
 
       // With requireReceiveReview on, even a non-colliding file returns pending
       const pendingRes = await fetch(`${baseUrl}/api/upload-preflight`, {
         method: 'POST',
-        headers: peerHeaders('dev_fast_1', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_fast_1', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({
           sender: 'Pixel 9',
           files: [{ relativePath: 'brand_new.txt', size: 5 }],
@@ -160,9 +193,14 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       assert.equal(pendingData.transferToken, undefined);
 
       // Direct upload without a preflight token is rejected while requireReceiveReview is enabled
-      const bypassStandard = await uploadStandardFile(baseUrl, 'bypass_standard.txt', 'nope', {
-        headers: peerHeaders('dev_fast_1'),
-      });
+      const bypassStandard = await uploadStandardFile(
+        baseUrl,
+        'bypass_standard.txt',
+        'nope',
+        {
+          headers: peerHeaders('dev_fast_1'),
+        },
+      );
       assert.equal(bypassStandard.status, 403);
 
       const bypassParallel = await uploadParallelChunk(baseUrl, {
@@ -196,16 +234,30 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
 
     // Seed existing colliding files in both default uploadsDir and overrideDir
     fs.mkdirSync(path.join(uploadsDir, 'Design_Assets'), { recursive: true });
-    fs.writeFileSync(path.join(uploadsDir, 'Design_Assets', 'hero.png'), 'old_default_hero');
+    fs.writeFileSync(
+      path.join(uploadsDir, 'Design_Assets', 'hero.png'),
+      'old_default_hero',
+    );
     fs.mkdirSync(path.join(overrideDir, 'Design_Assets'), { recursive: true });
-    fs.writeFileSync(path.join(overrideDir, 'Design_Assets', 'hero.png'), 'existing_override_hero');
-    fs.writeFileSync(path.join(overrideDir, 'skip_me.txt'), 'keep_original_skip');
-    fs.writeFileSync(path.join(overrideDir, 'replace_me.bin'), 'old_binary_data');
+    fs.writeFileSync(
+      path.join(overrideDir, 'Design_Assets', 'hero.png'),
+      'existing_override_hero',
+    );
+    fs.writeFileSync(
+      path.join(overrideDir, 'skip_me.txt'),
+      'keep_original_skip',
+    );
+    fs.writeFileSync(
+      path.join(overrideDir, 'replace_me.bin'),
+      'old_binary_data',
+    );
 
     try {
       const preRes = await fetch(`${baseUrl}/api/upload-preflight`, {
         method: 'POST',
-        headers: peerHeaders('dev_peer_review', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_peer_review', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({
           sender: 'Pixel 9',
           files: [
@@ -223,100 +275,167 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       const sessionId = preData.sessionId;
 
       // Non-host peer cannot approve preflight session
-      const peerDecision = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {
-        method: 'POST',
-        headers: peerHeaders('dev_peer_review', { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ approved: true }),
-      });
+      const peerDecision = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: peerHeaders('dev_peer_review', {
+            'Content-Type': 'application/json',
+          }),
+          body: JSON.stringify({ approved: true }),
+        },
+      );
       assert.equal(peerDecision.status, 403);
 
       // Host decision rejects symlink and hidden-path destination overrides
-      const symDecision = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ approved: true, destinationOverride: symlinkDir }),
-      });
+      const symDecision = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            approved: true,
+            destinationOverride: symlinkDir,
+          }),
+        },
+      );
       assert.equal(symDecision.status, 400);
 
-      const hiddenDecision = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ approved: true, destinationOverride: hiddenDir }),
-      });
+      const hiddenDecision = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            approved: true,
+            destinationOverride: hiddenDir,
+          }),
+        },
+      );
       assert.equal(hiddenDecision.status, 400);
 
-      const systemDirDecision = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ approved: true, destinationOverride: '/etc' }),
-      });
+      const systemDirDecision = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ approved: true, destinationOverride: '/etc' }),
+        },
+      );
       assert.equal(systemDirDecision.status, 400);
 
       // Host approves with valid overrideDir, rename for Q4_Roadmap.pdf, and per-file conflict actions
-      const approveRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          approved: true,
-          destinationOverride: overrideDir,
-          renames: {
-            'Q4_Roadmap.pdf': 'Q4_Roadmap_v2.pdf',
-          },
-          conflictActions: {
-            'Design_Assets/hero.png': 'keep_both',
-            'skip_me.txt': 'skip',
-            'replace_me.bin': 'replace',
-          },
-        }),
-      });
+      const approveRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            approved: true,
+            destinationOverride: overrideDir,
+            renames: {
+              'Q4_Roadmap.pdf': 'Q4_Roadmap_v2.pdf',
+            },
+            conflictActions: {
+              'Design_Assets/hero.png': 'keep_both',
+              'skip_me.txt': 'skip',
+              'replace_me.bin': 'replace',
+            },
+          }),
+        },
+      );
       assert.equal(approveRes.status, 200);
       const approveData = await approveRes.json();
       assert.equal(approveData.status, 'approved');
       assert.ok(approveData.transferToken);
 
       // Sender polls status and receives approved token + decisions
-      const statusRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/status`, {
-        headers: peerHeaders('dev_peer_review'),
-      });
+      const statusRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/status`,
+        {
+          headers: peerHeaders('dev_peer_review'),
+        },
+      );
       assert.equal(statusRes.status, 200);
       const statusData = await statusRes.json();
       assert.equal(statusData.status, 'approved');
       assert.equal(statusData.transferToken, approveData.transferToken);
 
       // Wrong peer cannot use another peer's transferToken
-      const stolenRes = await uploadStandardFile(baseUrl, 'Q4_Roadmap.pdf', 'stolen', {
-        headers: peerHeaders('dev_attacker'),
-        preflightToken: approveData.transferToken,
-      });
+      const stolenRes = await uploadStandardFile(
+        baseUrl,
+        'Q4_Roadmap.pdf',
+        'stolen',
+        {
+          headers: peerHeaders('dev_attacker'),
+          preflightToken: approveData.transferToken,
+        },
+      );
       assert.equal(stolenRes.status, 403);
 
       // 1. Standard upload: keep_both for Design_Assets/hero.png -> hero (2).png in overrideDir
-      const heroRes = await uploadStandardFile(baseUrl, 'Design_Assets/hero.png', 'new_hero_payload', {
-        headers: peerHeaders('dev_peer_review'),
-        preflightToken: approveData.transferToken,
-      });
+      const heroRes = await uploadStandardFile(
+        baseUrl,
+        'Design_Assets/hero.png',
+        'new_hero_payload',
+        {
+          headers: peerHeaders('dev_peer_review'),
+          preflightToken: approveData.transferToken,
+        },
+      );
       assert.equal(heroRes.status, 200);
-      assert.equal(fs.readFileSync(path.join(overrideDir, 'Design_Assets', 'hero.png'), 'utf8'), 'existing_override_hero');
-      assert.equal(fs.readFileSync(path.join(overrideDir, 'Design_Assets', 'hero (2).png'), 'utf8'), 'new_hero_payload');
+      assert.equal(
+        fs.readFileSync(
+          path.join(overrideDir, 'Design_Assets', 'hero.png'),
+          'utf8',
+        ),
+        'existing_override_hero',
+      );
+      assert.equal(
+        fs.readFileSync(
+          path.join(overrideDir, 'Design_Assets', 'hero (2).png'),
+          'utf8',
+        ),
+        'new_hero_payload',
+      );
 
       // 2. Standard upload: renamed Q4_Roadmap.pdf -> Q4_Roadmap_v2.pdf in overrideDir
-      const renameRes = await uploadStandardFile(baseUrl, 'Q4_Roadmap.pdf', 'roadmap_v2_pdf', {
-        headers: peerHeaders('dev_peer_review'),
-        preflightToken: approveData.transferToken,
-      });
+      const renameRes = await uploadStandardFile(
+        baseUrl,
+        'Q4_Roadmap.pdf',
+        'roadmap_v2_pdf',
+        {
+          headers: peerHeaders('dev_peer_review'),
+          preflightToken: approveData.transferToken,
+        },
+      );
       assert.equal(renameRes.status, 200);
-      assert.equal(fs.existsSync(path.join(overrideDir, 'Q4_Roadmap.pdf')), false);
-      assert.equal(fs.readFileSync(path.join(overrideDir, 'Q4_Roadmap_v2.pdf'), 'utf8'), 'roadmap_v2_pdf');
+      assert.equal(
+        fs.existsSync(path.join(overrideDir, 'Q4_Roadmap.pdf')),
+        false,
+      );
+      assert.equal(
+        fs.readFileSync(path.join(overrideDir, 'Q4_Roadmap_v2.pdf'), 'utf8'),
+        'roadmap_v2_pdf',
+      );
 
       // 3. Standard upload: skip for skip_me.txt -> original untouched
-      const skipRes = await uploadStandardFile(baseUrl, 'skip_me.txt', 'overwritten_nope', {
-        headers: peerHeaders('dev_peer_review'),
-        preflightToken: approveData.transferToken,
-      });
+      const skipRes = await uploadStandardFile(
+        baseUrl,
+        'skip_me.txt',
+        'overwritten_nope',
+        {
+          headers: peerHeaders('dev_peer_review'),
+          preflightToken: approveData.transferToken,
+        },
+      );
       assert.equal(skipRes.status, 200);
       const skipData = await skipRes.json();
       assert.equal(skipData.skippedFiles.length, 1);
-      assert.equal(fs.readFileSync(path.join(overrideDir, 'skip_me.txt'), 'utf8'), 'keep_original_skip');
+      assert.equal(
+        fs.readFileSync(path.join(overrideDir, 'skip_me.txt'), 'utf8'),
+        'keep_original_skip',
+      );
 
       // 4. Parallel upload: replace for replace_me.bin -> overwrites in overrideDir
       const parallelRes = await uploadParallelChunk(baseUrl, {
@@ -327,7 +446,10 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
         preflightToken: approveData.transferToken,
       });
       assert.equal(parallelRes.status, 200);
-      assert.equal(fs.readFileSync(path.join(overrideDir, 'replace_me.bin'), 'utf8'), 'new_binary_data');
+      assert.equal(
+        fs.readFileSync(path.join(overrideDir, 'replace_me.bin'), 'utf8'),
+        'new_binary_data',
+      );
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
     }
@@ -356,7 +478,7 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       const status = await manager.getSessionStatus(
         created.sessionId,
         { deviceId: 'dev_timeout_1', clientIp: '10.0.0.5', isHost: false },
-        1000
+        1000,
       );
       assert.equal(status.ok, true);
       assert.equal(status.status, 'expired');
@@ -371,31 +493,52 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
 
       // Zero .part files created in tempDir
       const entries = fs.readdirSync(tempDir);
-      assert.equal(entries.some((name) => name.endsWith('.part')), false);
+      assert.equal(
+        entries.some((name) => name.endsWith('.part')),
+        false,
+      );
     } finally {
       manager.dispose();
     }
   });
 
   it('returns stable errorCode fields alongside English error strings for localization', async () => {
-    const { validatePreflightRename, validateSessionDestinationOverride, PREFLIGHT_ERROR_CODES } = require('../lib/uploadPreflight');
+    const {
+      validatePreflightRename,
+      validateSessionDestinationOverride,
+      PREFLIGHT_ERROR_CODES,
+    } = require('../lib/uploadPreflight');
 
     const emptyRename = validatePreflightRename('report.pdf', '   ');
     assert.equal(emptyRename.ok, false);
     assert.equal(emptyRename.errorCode, PREFLIGHT_ERROR_CODES.RENAME_EMPTY);
     assert.equal(emptyRename.error, 'Filename cannot be empty');
 
-    const backslashRename = validatePreflightRename('report.pdf', 'dir\\file.pdf');
+    const backslashRename = validatePreflightRename(
+      'report.pdf',
+      'dir\\file.pdf',
+    );
     assert.equal(backslashRename.ok, false);
-    assert.equal(backslashRename.errorCode, PREFLIGHT_ERROR_CODES.RENAME_BACKSLASH);
+    assert.equal(
+      backslashRename.errorCode,
+      PREFLIGHT_ERROR_CODES.RENAME_BACKSLASH,
+    );
 
     const reservedRename = validatePreflightRename('report.pdf', 'CON.txt');
     assert.equal(reservedRename.ok, false);
-    assert.equal(reservedRename.errorCode, PREFLIGHT_ERROR_CODES.RENAME_RESERVED_NAME);
+    assert.equal(
+      reservedRename.errorCode,
+      PREFLIGHT_ERROR_CODES.RENAME_RESERVED_NAME,
+    );
 
-    const hiddenDest = await validateSessionDestinationOverride('/tmp/.secret-folder');
+    const hiddenDest = await validateSessionDestinationOverride(
+      '/tmp/.secret-folder',
+    );
     assert.equal(hiddenDest.ok, false);
-    assert.equal(hiddenDest.errorCode, PREFLIGHT_ERROR_CODES.DESTINATION_HIDDEN);
+    assert.equal(
+      hiddenDest.errorCode,
+      PREFLIGHT_ERROR_CODES.DESTINATION_HIDDEN,
+    );
 
     const manager = createUploadPreflightManager({ pendingTimeoutMs: 120 });
     try {
@@ -404,18 +547,29 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
         destinationDir: TEST_ROOT_DIR,
       });
       assert.equal(emptyManifest.ok, false);
-      assert.equal(emptyManifest.errorCode, PREFLIGHT_ERROR_CODES.MANIFEST_EMPTY);
+      assert.equal(
+        emptyManifest.errorCode,
+        PREFLIGHT_ERROR_CODES.MANIFEST_EMPTY,
+      );
 
       const missingSession = await manager.resolvePreflightSession({
         sessionId: 'nonexistent-session',
         approved: true,
       });
       assert.equal(missingSession.ok, false);
-      assert.equal(missingSession.errorCode, PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND);
+      assert.equal(
+        missingSession.errorCode,
+        PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND,
+      );
 
-      const badToken = manager.verifyTransferToken('bad-token', null, { required: true });
+      const badToken = manager.verifyTransferToken('bad-token', null, {
+        required: true,
+      });
       assert.equal(badToken.ok, false);
-      assert.equal(badToken.errorCode, PREFLIGHT_ERROR_CODES.TOKEN_INVALID_OR_EXPIRED);
+      assert.equal(
+        badToken.errorCode,
+        PREFLIGHT_ERROR_CODES.TOKEN_INVALID_OR_EXPIRED,
+      );
     } finally {
       manager.dispose();
     }
@@ -423,14 +577,23 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
 
   it('extractPreflightToken and getPreflightRequester handle header/body tokens and simulated peer identity', () => {
     assert.equal(
-      extractPreflightToken({ headers: { 'x-airbridge-preflight-token': '  hdr-token  ' }, body: { preflightToken: 'body-token' } }),
-      'hdr-token'
+      extractPreflightToken({
+        headers: { 'x-airbridge-preflight-token': '  hdr-token  ' },
+        body: { preflightToken: 'body-token' },
+      }),
+      'hdr-token',
     );
     assert.equal(
-      extractPreflightToken({ headers: {}, body: { preflightToken: '  body-token  ' } }),
-      'body-token'
+      extractPreflightToken({
+        headers: {},
+        body: { preflightToken: '  body-token  ' },
+      }),
+      'body-token',
     );
-    assert.equal(extractPreflightToken({ headers: {}, body: { preflightToken: 123 } }), '');
+    assert.equal(
+      extractPreflightToken({ headers: {}, body: { preflightToken: 123 } }),
+      '',
+    );
     assert.equal(extractPreflightToken(null), '');
 
     const hostReq = {
@@ -466,9 +629,15 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
     try {
       // 1. No token when requireReceiveReview is false passes through with fallback collisionPolicy
       const noTokenAllowed = verifyUploadPreflightRequest({
-        req: { headers: peerHeaders('dev_helper_1'), socket: { remoteAddress: '127.0.0.1' } },
+        req: {
+          headers: peerHeaders('dev_helper_1'),
+          socket: { remoteAddress: '127.0.0.1' },
+        },
         uploadPreflightManager: manager,
-        stateStore: makeStateStore({ requireReceiveReview: false, collisionPolicy: 'overwrite' }),
+        stateStore: makeStateStore({
+          requireReceiveReview: false,
+          collisionPolicy: 'overwrite',
+        }),
         rawRelPath: 'docs/readme.txt',
       });
       assert.equal(noTokenAllowed.ok, true);
@@ -480,14 +649,23 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
 
       // 2. Missing required token when requireReceiveReview is true -> 403
       const missingRequired = verifyUploadPreflightRequest({
-        req: { headers: peerHeaders('dev_helper_1'), socket: { remoteAddress: '127.0.0.1' } },
+        req: {
+          headers: peerHeaders('dev_helper_1'),
+          socket: { remoteAddress: '127.0.0.1' },
+        },
         uploadPreflightManager: manager,
-        stateStore: makeStateStore({ requireReceiveReview: true, collisionPolicy: 'auto_suffix' }),
+        stateStore: makeStateStore({
+          requireReceiveReview: true,
+          collisionPolicy: 'auto_suffix',
+        }),
         rawRelPath: 'docs/readme.txt',
       });
       assert.equal(missingRequired.ok, false);
       assert.equal(missingRequired.status, 403);
-      assert.equal(missingRequired.error, 'Host receive review approval is required before uploading');
+      assert.equal(
+        missingRequired.error,
+        'Host receive review approval is required before uploading',
+      );
 
       // 3. Create & approve session with folder override, rename, and conflict action
       const created = await manager.createPreflightSession({
@@ -518,16 +696,24 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       // 4. Header token resolves approved folder, rename, and conflict policy
       const headerVerified = verifyUploadPreflightRequest({
         req: {
-          headers: peerHeaders('dev_helper_1', { 'x-airbridge-preflight-token': token }),
+          headers: peerHeaders('dev_helper_1', {
+            'x-airbridge-preflight-token': token,
+          }),
           socket: { remoteAddress: '127.0.0.1' },
         },
         uploadPreflightManager: manager,
-        stateStore: makeStateStore({ requireReceiveReview: true, collisionPolicy: 'skip' }),
+        stateStore: makeStateStore({
+          requireReceiveReview: true,
+          collisionPolicy: 'skip',
+        }),
         rawRelPath: 'report.pdf',
       });
       assert.equal(headerVerified.ok, true);
       assert.ok(headerVerified.session);
-      assert.equal(headerVerified.uploadsRoot, fs.realpathSync.native(overrideDir));
+      assert.equal(
+        headerVerified.uploadsRoot,
+        fs.realpathSync.native(overrideDir),
+      );
       assert.equal(headerVerified.relativePath, 'report_final.pdf');
       assert.equal(headerVerified.policy, 'overwrite');
 
@@ -539,37 +725,56 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
           socket: { remoteAddress: '127.0.0.1' },
         },
         uploadPreflightManager: manager,
-        stateStore: makeStateStore({ requireReceiveReview: true, collisionPolicy: 'skip' }),
+        stateStore: makeStateStore({
+          requireReceiveReview: true,
+          collisionPolicy: 'skip',
+        }),
         rawRelPath: 'notes.txt',
       });
       assert.equal(bodyVerified.ok, true);
-      assert.equal(bodyVerified.uploadsRoot, fs.realpathSync.native(overrideDir));
+      assert.equal(
+        bodyVerified.uploadsRoot,
+        fs.realpathSync.native(overrideDir),
+      );
       assert.equal(bodyVerified.relativePath, 'notes.txt');
       assert.equal(bodyVerified.policy, 'skip');
 
       // 6. Cross-client simulated peer cannot reuse another client's token -> 403
       const wrongPeer = verifyUploadPreflightRequest({
         req: {
-          headers: peerHeaders('dev_helper_other', { 'x-airbridge-preflight-token': token }),
+          headers: peerHeaders('dev_helper_other', {
+            'x-airbridge-preflight-token': token,
+          }),
           socket: { remoteAddress: '127.0.0.1' },
         },
         uploadPreflightManager: manager,
-        stateStore: makeStateStore({ requireReceiveReview: true, collisionPolicy: 'auto_suffix' }),
+        stateStore: makeStateStore({
+          requireReceiveReview: true,
+          collisionPolicy: 'auto_suffix',
+        }),
         rawRelPath: 'report.pdf',
       });
       assert.equal(wrongPeer.ok, false);
       assert.equal(wrongPeer.status, 403);
-      assert.equal(wrongPeer.error, 'Forbidden: preflight token belongs to another client');
+      assert.equal(
+        wrongPeer.error,
+        'Forbidden: preflight token belongs to another client',
+      );
 
       // 7. Expired approved session -> 410
       await new Promise((resolve) => setTimeout(resolve, 110));
       const expiredRes = verifyUploadPreflightRequest({
         req: {
-          headers: peerHeaders('dev_helper_1', { 'x-airbridge-preflight-token': token }),
+          headers: peerHeaders('dev_helper_1', {
+            'x-airbridge-preflight-token': token,
+          }),
           socket: { remoteAddress: '127.0.0.1' },
         },
         uploadPreflightManager: manager,
-        stateStore: makeStateStore({ requireReceiveReview: true, collisionPolicy: 'auto_suffix' }),
+        stateStore: makeStateStore({
+          requireReceiveReview: true,
+          collisionPolicy: 'auto_suffix',
+        }),
         rawRelPath: 'report.pdf',
       });
       assert.equal(expiredRes.ok, false);
@@ -589,10 +794,13 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       ok: true,
       relativePath: 'folder/new.txt',
     });
-    assert.deepEqual(validatePreflightRename('folder/old.txt', 'nested/sub/new.txt'), {
-      ok: true,
-      relativePath: 'nested/sub/new.txt',
-    });
+    assert.deepEqual(
+      validatePreflightRename('folder/old.txt', 'nested/sub/new.txt'),
+      {
+        ok: true,
+        relativePath: 'nested/sub/new.txt',
+      },
+    );
 
     const invalidCases = [
       null,
@@ -619,7 +827,11 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
     ];
     for (const bad of invalidCases) {
       const res = validatePreflightRename('folder/old.txt', bad);
-      assert.equal(res.ok, false, `Expected ${JSON.stringify(bad)} to be rejected`);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
       assert.equal(typeof res.error, 'string');
     }
   });
@@ -635,13 +847,18 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
     fs.mkdirSync(hiddenDir, { recursive: true });
 
     // Default uploadsDir has preview_conflict.txt; altDir has preview_other.txt instead
-    fs.writeFileSync(path.join(uploadsDir, 'preview_conflict.txt'), 'existing_default');
+    fs.writeFileSync(
+      path.join(uploadsDir, 'preview_conflict.txt'),
+      'existing_default',
+    );
     fs.writeFileSync(path.join(altDir, 'preview_other.txt'), 'existing_alt');
 
     try {
       const preRes = await fetch(`${baseUrl}/api/upload-preflight`, {
         method: 'POST',
-        headers: peerHeaders('dev_preview_1', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_preview_1', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({
           sender: 'MacBook Pro',
           files: [
@@ -657,80 +874,126 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       const sessionId = preData.sessionId;
 
       // Non-host peer is forbidden from calling preview
-      const peerPreview = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
-        method: 'POST',
-        headers: peerHeaders('dev_preview_1', { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({}),
-      });
+      const peerPreview = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/preview`,
+        {
+          method: 'POST',
+          headers: peerHeaders('dev_preview_1', {
+            'Content-Type': 'application/json',
+          }),
+          body: JSON.stringify({}),
+        },
+      );
       assert.equal(peerPreview.status, 403);
 
       // Renaming colliding file clears the collision in default directory
-      const renamePreviewRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          renames: { 'preview_conflict.txt': 'preview_conflict_v2.txt' },
-        }),
-      });
+      const renamePreviewRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/preview`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            renames: { 'preview_conflict.txt': 'preview_conflict_v2.txt' },
+          }),
+        },
+      );
       assert.equal(renamePreviewRes.status, 200);
       const renamePreview = await renamePreviewRes.json();
       assert.equal(renamePreview.success, true);
       assert.equal(renamePreview.collisionCount, 0);
-      assert.equal(renamePreview.files.find((f) => f.relativePath === 'preview_conflict.txt').hasCollision, false);
-      assert.equal(renamePreview.files.find((f) => f.relativePath === 'preview_other.txt').hasCollision, false);
+      assert.equal(
+        renamePreview.files.find(
+          (f) => f.relativePath === 'preview_conflict.txt',
+        ).hasCollision,
+        false,
+      );
+      assert.equal(
+        renamePreview.files.find((f) => f.relativePath === 'preview_other.txt')
+          .hasCollision,
+        false,
+      );
 
       // Overriding save folder to altDir flips collision to preview_other.txt
-      const folderPreviewRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          destinationOverride: altDir,
-          renames: {},
-        }),
-      });
+      const folderPreviewRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/preview`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            destinationOverride: altDir,
+            renames: {},
+          }),
+        },
+      );
       assert.equal(folderPreviewRes.status, 200);
       const folderPreview = await folderPreviewRes.json();
       assert.equal(folderPreview.success, true);
       assert.equal(folderPreview.collisionCount, 1);
-      assert.equal(folderPreview.files.find((f) => f.relativePath === 'preview_conflict.txt').hasCollision, false);
-      assert.equal(folderPreview.files.find((f) => f.relativePath === 'preview_other.txt').hasCollision, true);
+      assert.equal(
+        folderPreview.files.find(
+          (f) => f.relativePath === 'preview_conflict.txt',
+        ).hasCollision,
+        false,
+      );
+      assert.equal(
+        folderPreview.files.find((f) => f.relativePath === 'preview_other.txt')
+          .hasCollision,
+        true,
+      );
 
       // Invalid destination override and invalid rename return 400 without resolving the session
-      const badFolderRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ destinationOverride: hiddenDir }),
-      });
+      const badFolderRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/preview`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ destinationOverride: hiddenDir }),
+        },
+      );
       assert.equal(badFolderRes.status, 400);
 
-      const badRenameRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ renames: { 'preview_conflict.txt': '../escape.txt' } }),
-      });
+      const badRenameRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/preview`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            renames: { 'preview_conflict.txt': '../escape.txt' },
+          }),
+        },
+      );
       assert.equal(badRenameRes.status, 400);
 
       // Session is still pending and can be approved
-      const statusBeforeApprove = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/status`, {
-        headers: peerHeaders('dev_preview_1'),
-      });
+      const statusBeforeApprove = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/status`,
+        {
+          headers: peerHeaders('dev_preview_1'),
+        },
+      );
       assert.equal(statusBeforeApprove.status, 200);
       const statusData = await statusBeforeApprove.json();
       assert.equal(statusData.status, 'pending');
 
-      const approveRes = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/decision`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ approved: true, destinationOverride: altDir }),
-      });
+      const approveRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ approved: true, destinationOverride: altDir }),
+        },
+      );
       assert.equal(approveRes.status, 200);
 
       // Previewing an already-approved session returns 409
-      const afterApprovePreview = await fetch(`${baseUrl}/api/upload-preflight/${sessionId}/preview`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({}),
-      });
+      const afterApprovePreview = await fetch(
+        `${baseUrl}/api/upload-preflight/${sessionId}/preview`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({}),
+        },
+      );
       assert.equal(afterApprovePreview.status, 409);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
@@ -746,7 +1009,9 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       // 1. Small batch returns HTTP 200 with freeDiskBytes and availableUploadBytes
       const okRes = await fetch(`${baseUrl}/api/upload-preflight`, {
         method: 'POST',
-        headers: peerHeaders('dev_quota_1', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_quota_1', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({
           sender: 'Pixel 9',
           files: [{ relativePath: 'small_quota_check.txt', size: 1024 }],
@@ -761,12 +1026,15 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
 
       // 2. Oversized multi-file batch exceeds availableUploadBytes and returns HTTP 507
       const partA = Math.floor(okData.availableUploadBytes / 2) + 1024 * 1024;
-      const partB = Math.ceil(okData.availableUploadBytes / 2) + 2 * 1024 * 1024;
+      const partB =
+        Math.ceil(okData.availableUploadBytes / 2) + 2 * 1024 * 1024;
       const requiredBytes = partA + partB;
 
       const overRes = await fetch(`${baseUrl}/api/upload-preflight`, {
         method: 'POST',
-        headers: peerHeaders('dev_quota_1', { 'Content-Type': 'application/json' }),
+        headers: peerHeaders('dev_quota_1', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({
           sender: 'Pixel 9',
           files: [

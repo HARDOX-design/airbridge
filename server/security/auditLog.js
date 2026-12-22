@@ -27,7 +27,10 @@ function recordSecurityEvent(type, { ip = '', detail = '' } = {}) {
  * Returns most recent security events (newest first).
  */
 function getSecurityEvents(limit = 50) {
-  const safeLimit = Math.max(1, Math.min(MAX_SECURITY_EVENTS, Number(limit) || 50));
+  const safeLimit = Math.max(
+    1,
+    Math.min(MAX_SECURITY_EVENTS, Number(limit) || 50),
+  );
   return securityEvents.slice(-safeLimit).reverse();
 }
 

@@ -8,10 +8,14 @@ const express = require('express');
 
 const { createUploadPreflightManager } = require('../lib/uploadPreflight');
 const { resolveVaultRealRootAsync } = require('../lib/uploadPaths');
-const { resolveVaultRealRootAsync: vaultResolveVaultRealRootAsync } = require('../security/vaultPaths');
+const {
+  resolveVaultRealRootAsync: vaultResolveVaultRealRootAsync,
+} = require('../security/vaultPaths');
 const { createFilesRouter } = require('../routes/files');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-canon-cache-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-canon-cache-'),
+);
 
 after(() => {
   try {
@@ -34,7 +38,10 @@ function createFsSpy() {
   const trackRealpath = (targetPath) => {
     counts.realpathTotal++;
     const resolved = path.resolve(String(targetPath));
-    counts.realpathRootCalls.set(resolved, (counts.realpathRootCalls.get(resolved) || 0) + 1);
+    counts.realpathRootCalls.set(
+      resolved,
+      (counts.realpathRootCalls.get(resolved) || 0) + 1,
+    );
   };
 
   fs.promises.lstat = function (...args) {
@@ -81,10 +88,15 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
     const totalFiles = dirCount * filesPerDir;
 
     for (let d = 0; d < dirCount; d++) {
-      fs.mkdirSync(path.join(uploadsRoot, 'nested', 'deep', `dir_${d}`), { recursive: true });
+      fs.mkdirSync(path.join(uploadsRoot, 'nested', 'deep', `dir_${d}`), {
+        recursive: true,
+      });
     }
     // Seed one existing colliding file
-    fs.writeFileSync(path.join(uploadsRoot, 'nested', 'deep', 'dir_1', 'item_5.txt'), 'existing');
+    fs.writeFileSync(
+      path.join(uploadsRoot, 'nested', 'deep', 'dir_1', 'item_5.txt'),
+      'existing',
+    );
 
     const manifest = [];
     for (let i = 0; i < totalFiles; i++) {
@@ -125,7 +137,8 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
       assert.equal(spy.counts.access, 0);
 
       // Root realpath resolved exactly once
-      const rootCalls = spy.counts.realpathRootCalls.get(path.resolve(uploadsRoot)) || 0;
+      const rootCalls =
+        spy.counts.realpathRootCalls.get(path.resolve(uploadsRoot)) || 0;
       assert.equal(rootCalls, 1);
 
       // Unique directories: 'nested', 'nested/deep', plus 4 leaf dirs = 6 unique dirs
@@ -190,7 +203,10 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
       });
       assert.equal(secondRes.ok, false);
       assert.equal(secondRes.status, 403);
-      assert.equal(secondRes.error, 'Access denied: symbolic links are not allowed');
+      assert.equal(
+        secondRes.error,
+        'Access denied: symbolic links are not allowed',
+      );
     } finally {
       spy.restore();
       manager.dispose();
@@ -201,8 +217,12 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
     const defaultRoot = path.join(TEST_ROOT_DIR, 'upload-default-root');
     const overrideRoot = path.join(TEST_ROOT_DIR, 'upload-override-root');
     const chunksDir = path.join(TEST_ROOT_DIR, 'upload-chunks');
-    fs.mkdirSync(path.join(defaultRoot, 'alpha', 'beta', 'dir_0'), { recursive: true });
-    fs.mkdirSync(path.join(defaultRoot, 'alpha', 'beta', 'dir_1'), { recursive: true });
+    fs.mkdirSync(path.join(defaultRoot, 'alpha', 'beta', 'dir_0'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(defaultRoot, 'alpha', 'beta', 'dir_1'), {
+      recursive: true,
+    });
     fs.mkdirSync(path.join(overrideRoot, 'custom', 'sub'), { recursive: true });
     fs.mkdirSync(chunksDir, { recursive: true });
 
@@ -316,9 +336,15 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
       assert.equal(data.success, true);
 
       // Exact ordering preserved for uploadedFiles and skippedFiles
-      assert.deepEqual(data.files.map((f) => f.relativePath), expectedOrder);
+      assert.deepEqual(
+        data.files.map((f) => f.relativePath),
+        expectedOrder,
+      );
       assert.equal(data.skippedFiles.length, 1);
-      assert.equal(data.skippedFiles[0].relativePath, 'alpha/beta/dir_0/already.txt');
+      assert.equal(
+        data.skippedFiles[0].relativePath,
+        'alpha/beta/dir_0/already.txt',
+      );
       assert.equal(data.skippedFiles[0].skipped, true);
 
       // Skipped temp file was cleaned up
@@ -331,16 +357,28 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
       assert.equal(tempExists, false);
 
       // Targeted file side effects applied in exact req.files order
-      assert.deepEqual(targetedCalls.map((c) => c.relPath), expectedOrder);
+      assert.deepEqual(
+        targetedCalls.map((c) => c.relPath),
+        expectedOrder,
+      );
 
       // Root realpath called exactly once per unique destination root
-      assert.equal(spy.counts.realpathRootCalls.get(path.resolve(defaultRoot)) || 0, 1);
-      assert.equal(spy.counts.realpathRootCalls.get(path.resolve(overrideRoot)) || 0, 1);
+      assert.equal(
+        spy.counts.realpathRootCalls.get(path.resolve(defaultRoot)) || 0,
+        1,
+      );
+      assert.equal(
+        spy.counts.realpathRootCalls.get(path.resolve(overrideRoot)) || 0,
+        1,
+      );
 
       // Bounded lstat: 16 uploaded files + 4 unique dirs in defaultRoot + 2 unique dirs in overrideRoot = 22
       // (+1 lstat above for tempExists check)
       const uniqueDirsTotal = 4 + 2;
-      assert.equal(spy.counts.lstat, expectedOrder.length + uniqueDirsTotal + 1);
+      assert.equal(
+        spy.counts.lstat,
+        expectedOrder.length + uniqueDirsTotal + 1,
+      );
     } finally {
       spy.restore();
       await new Promise((resolve) => server.close(resolve));
@@ -350,7 +388,10 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
 
 describe('resolveVaultRealRootAsync', () => {
   it('re-exports the shared helper from vaultPaths through uploadPaths', () => {
-    assert.strictEqual(resolveVaultRealRootAsync, vaultResolveVaultRealRootAsync);
+    assert.strictEqual(
+      resolveVaultRealRootAsync,
+      vaultResolveVaultRealRootAsync,
+    );
   });
 
   it('resolves existing root directories to their canonical real path', async () => {
@@ -370,7 +411,10 @@ describe('resolveVaultRealRootAsync', () => {
 
     const regularFile = path.join(TEST_ROOT_DIR, 'not-a-dir.txt');
     fs.writeFileSync(regularFile, 'file');
-    assert.equal(await resolveVaultRealRootAsync(path.join(regularFile, 'child')), null);
+    assert.equal(
+      await resolveVaultRealRootAsync(path.join(regularFile, 'child')),
+      null,
+    );
 
     for (const code of ['ENOENT', 'ENOTDIR']) {
       const err = Object.assign(new Error(`simulated ${code}`), { code });
@@ -381,7 +425,10 @@ describe('resolveVaultRealRootAsync', () => {
           },
         },
       };
-      assert.equal(await resolveVaultRealRootAsync('/simulated/root', fakeFs), null);
+      assert.equal(
+        await resolveVaultRealRootAsync('/simulated/root', fakeFs),
+        null,
+      );
     }
   });
 
@@ -397,7 +444,7 @@ describe('resolveVaultRealRootAsync', () => {
       };
       await assert.rejects(
         () => resolveVaultRealRootAsync('/simulated/root', fakeFs),
-        (caught) => caught === err && caught.code === code
+        (caught) => caught === err && caught.code === code,
       );
     }
   });

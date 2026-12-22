@@ -17,23 +17,43 @@ function writeFile(rootDir, relPath, content) {
 
 function createFixture() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-syntax-'));
-  writeFile(tmpDir, 'bin/airbridge.js', '#!/usr/bin/env node\nconst cli = true;\n');
-  writeFile(tmpDir, 'server/index.js', 'const ok = true;\nmodule.exports = { ok };\n');
+  writeFile(
+    tmpDir,
+    'bin/airbridge.js',
+    '#!/usr/bin/env node\nconst cli = true;\n',
+  );
+  writeFile(
+    tmpDir,
+    'server/index.js',
+    'const ok = true;\nmodule.exports = { ok };\n',
+  );
   writeFile(tmpDir, 'server/test/sample.test.js', 'const x = 1 + 1;\n');
   writeFile(tmpDir, 'extension/background.js', 'const ready = true;\n');
   writeFile(tmpDir, 'extension/popup.js', 'const popup = true;\n');
-  writeFile(tmpDir, 'extension/manifest.json', '{"manifest_version": 3, "name": "AirBridge"}\n');
+  writeFile(
+    tmpDir,
+    'extension/manifest.json',
+    '{"manifest_version": 3, "name": "AirBridge"}\n',
+  );
   writeFile(tmpDir, 'native-host/host.cjs', 'module.exports = () => true;\n');
-  writeFile(tmpDir, 'native-host/install.cjs', 'module.exports = () => true;\n');
+  writeFile(
+    tmpDir,
+    'native-host/install.cjs',
+    'module.exports = () => true;\n',
+  );
   writeFile(tmpDir, 'scripts/helper.mjs', 'export const ok = true;\n');
   return tmpDir;
 }
 
 function runCheck(rootDir, extraArgs = []) {
-  return execFileSync(process.execPath, [CHECK_SCRIPT, '--root', rootDir, ...extraArgs], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  return execFileSync(
+    process.execPath,
+    [CHECK_SCRIPT, '--root', rootDir, ...extraArgs],
+    {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
 }
 
 test('passes on valid JS/CJS/MJS files and valid extension/manifest.json', (t) => {
@@ -41,7 +61,10 @@ test('passes on valid JS/CJS/MJS files and valid extension/manifest.json', (t) =
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 8 JS\/CJS\/MJS file\(s\) and 1 JSON manifest\(s\)\./);
+  assert.match(
+    output,
+    /Syntax check passed: 8 JS\/CJS\/MJS file\(s\) and 1 JSON manifest\(s\)\./,
+  );
 });
 
 test('skips generated build outputs and node_modules', (t) => {
@@ -54,7 +77,10 @@ test('skips generated build outputs and node_modules', (t) => {
   writeFile(tmpDir, 'frontend/dist/index.js', 'const broken = ;\n');
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 8 JS\/CJS\/MJS file\(s\) and 1 JSON manifest\(s\)\./);
+  assert.match(
+    output,
+    /Syntax check passed: 8 JS\/CJS\/MJS file\(s\) and 1 JSON manifest\(s\)\./,
+  );
 });
 
 test('fails on syntax errors in bin, server, extension, or native-host', (t) => {
@@ -87,6 +113,7 @@ test('fails on invalid JSON in extension/manifest.json', (t) => {
 
   assert.throws(
     () => runCheck(tmpDir),
-    (error) => error.status === 1 && error.stderr.includes('extension/manifest.json'),
+    (error) =>
+      error.status === 1 && error.stderr.includes('extension/manifest.json'),
   );
 });

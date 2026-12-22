@@ -2,7 +2,9 @@ const express = require('express');
 const { isHostRequest, getClientDeviceId } = require('../middleware/auth');
 
 function isPrivateChatMessage(msg) {
-  return Boolean(msg && typeof msg.targetId === 'string' && msg.targetId.trim().length > 0);
+  return Boolean(
+    msg && typeof msg.targetId === 'string' && msg.targetId.trim().length > 0,
+  );
 }
 
 function isChatMessageVisibleToClient(msg, clientId) {
@@ -10,12 +12,17 @@ function isChatMessageVisibleToClient(msg, clientId) {
   if (!isPrivateChatMessage(msg)) return true;
   if (typeof clientId !== 'string' || !clientId.trim()) return false;
   const normalizedClientId = clientId.trim();
-  return msg.fromId === normalizedClientId || msg.targetId.trim() === normalizedClientId;
+  return (
+    msg.fromId === normalizedClientId ||
+    msg.targetId.trim() === normalizedClientId
+  );
 }
 
 function filterChatHistoryForClient(chatHistory, clientId) {
   if (!Array.isArray(chatHistory)) return [];
-  return chatHistory.filter((msg) => isChatMessageVisibleToClient(msg, clientId));
+  return chatHistory.filter((msg) =>
+    isChatMessageVisibleToClient(msg, clientId),
+  );
 }
 
 function createChatRouter(options) {
@@ -25,12 +32,16 @@ function createChatRouter(options) {
   router.get('/', (req, res) => {
     const state = stateStore.getState();
     const clientId = getClientDeviceId(req);
-    res.json({ messages: filterChatHistoryForClient(state.chatHistory, clientId) });
+    res.json({
+      messages: filterChatHistoryForClient(state.chatHistory, clientId),
+    });
   });
 
   router.post('/clear', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can clear chat history' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can clear chat history' });
     }
     if (typeof stateStore.recordChatClear === 'function') {
       await stateStore.recordChatClear({ scope: 'broadcast' });

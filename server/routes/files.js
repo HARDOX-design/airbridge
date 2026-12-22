@@ -10,7 +10,10 @@ const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { FileDigestCache } = require('../lib/digestCache');
-const { normalizeCollisionPolicy, placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
+const {
+  normalizeCollisionPolicy,
+  placeParallelFileWithPolicy,
+} = require('../lib/collisionPolicy');
 const {
   resolveOwnedParallelTransfer,
   assertTransferOwner,
@@ -28,8 +31,22 @@ const {
   hasHiddenPathSegment,
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
-const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isRestrictedTargetedMeta, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
-const { invalidateShareLinksForPath, invalidateShareLinksForPaths } = require('../security/shareLinks');
+const {
+  AIRBRIDGE_EXTENSION_ORIGIN,
+  isHostRequest,
+  isLoopbackAddress,
+  getClientDeviceId,
+  getNormalizedRemoteAddress,
+  extractVerifiedSession,
+  isCurrentSession,
+  isRestrictedTargetedMeta,
+  isClientPermittedForFile: checkClientPermittedForFile,
+  recordSecurityEvent,
+} = require('../middleware/auth');
+const {
+  invalidateShareLinksForPath,
+  invalidateShareLinksForPaths,
+} = require('../security/shareLinks');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -50,7 +67,15 @@ const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunk
 const MAX_TOTAL_CHUNKS = 1000000;
 const MAX_BULK_DELETE_FILES = 500;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
-const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '.js', '.mjs']);
+const UNSAFE_INLINE_EXTS = new Set([
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.svg',
+  '.xml',
+  '.js',
+  '.mjs',
+]);
 const DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL = 64;
 const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
@@ -69,20 +94,24 @@ const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
 const CATALOG_SCAN_CONCURRENCY = 8;
 
-
 function resolvePositiveInt(value, envVar, fallback) {
-  const candidate = value !== undefined ? Number(value) : Number(process.env[envVar]);
+  const candidate =
+    value !== undefined ? Number(value) : Number(process.env[envVar]);
   return Number.isInteger(candidate) && candidate > 0 ? candidate : fallback;
 }
 
-function buildTargetedTopLevelSet(targetedFiles, normalizeKey = normalizeTargetedFileKey) {
+function buildTargetedTopLevelSet(
+  targetedFiles,
+  normalizeKey = normalizeTargetedFileKey,
+) {
   const topLevel = new Set();
   if (!targetedFiles || targetedFiles.size === 0) return topLevel;
   for (const key of targetedFiles.keys()) {
     const normalizedKey = normalizeKey(key);
     if (!normalizedKey) continue;
     const slashIdx = normalizedKey.indexOf('/');
-    const segment = slashIdx === -1 ? normalizedKey : normalizedKey.slice(0, slashIdx);
+    const segment =
+      slashIdx === -1 ? normalizedKey : normalizedKey.slice(0, slashIdx);
     if (segment) {
       topLevel.add(segment);
     }
@@ -109,11 +138,13 @@ function createFilesRouter(options) {
     digestCache: injectedDigestCache,
   } = options;
 
-  const uploadPreflightManager = injectedPreflightManager || createUploadPreflightManager();
+  const uploadPreflightManager =
+    injectedPreflightManager || createUploadPreflightManager();
 
-  const resolveUploadsDir = typeof getUploadsDir === 'function'
-    ? () => getUploadsDir()
-    : () => UPLOADS_DIR;
+  const resolveUploadsDir =
+    typeof getUploadsDir === 'function'
+      ? () => getUploadsDir()
+      : () => UPLOADS_DIR;
 
   let cachedFilesList = null;
   let lastFilesListTime = 0;
@@ -146,7 +177,10 @@ function createFilesRouter(options) {
       if (entry.generation !== cacheGeneration) return true;
       if (entry.dirPath === rootDir) return true;
       for (const dirKey of affectedDirKeys) {
-        if (entry.dirPath === dirKey || entry.dirPath.startsWith(dirKey + path.sep)) {
+        if (
+          entry.dirPath === dirKey ||
+          entry.dirPath.startsWith(dirKey + path.sep)
+        ) {
           return true;
         }
       }
@@ -233,14 +267,18 @@ function createFilesRouter(options) {
       return;
     }
 
-    const targets = (Array.isArray(affectedFolders) || affectedFolders instanceof Set)
-      ? affectedFolders
-      : [affectedFolders];
+    const targets =
+      Array.isArray(affectedFolders) || affectedFolders instanceof Set
+        ? affectedFolders
+        : [affectedFolders];
     const rootDir = path.resolve(resolveUploadsDir());
     const affectedDirKeys = [];
     for (const folder of targets) {
       if (typeof folder !== 'string' || !folder.trim()) continue;
-      const topFolder = folder.replace(/\\/g, '/').replace(/^\/+/, '').split('/')[0];
+      const topFolder = folder
+        .replace(/\\/g, '/')
+        .replace(/^\/+/, '')
+        .split('/')[0];
       if (!topFolder || topFolder === '.' || topFolder === '..') continue;
       const dirKey = path.resolve(rootDir, topFolder);
       affectedDirKeys.push(dirKey);
@@ -250,13 +288,21 @@ function createFilesRouter(options) {
   }
 
   // Live watch active uploads directory so files dropped directly in Finder/Explorer appear immediately on all LAN devices
-  const shouldWatchVault = !process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test' && !process.env.AIRBRIDGE_DATA_DIR;
-  const watchVaultFn = typeof options.watchVault === 'function'
-    ? options.watchVault
-    : (shouldWatchVault ? fs.watch : null);
-  const vaultWatchDebounceMs = Number.isInteger(options.vaultWatchDebounceMs) && options.vaultWatchDebounceMs >= 0
-    ? options.vaultWatchDebounceMs
-    : 250;
+  const shouldWatchVault =
+    !process.env.NODE_TEST_CONTEXT &&
+    process.env.NODE_ENV !== 'test' &&
+    !process.env.AIRBRIDGE_DATA_DIR;
+  const watchVaultFn =
+    typeof options.watchVault === 'function'
+      ? options.watchVault
+      : shouldWatchVault
+        ? fs.watch
+        : null;
+  const vaultWatchDebounceMs =
+    Number.isInteger(options.vaultWatchDebounceMs) &&
+    options.vaultWatchDebounceMs >= 0
+      ? options.vaultWatchDebounceMs
+      : 250;
 
   let currentWatcher = null;
   const pendingWatchedFolders = new Set();
@@ -272,7 +318,7 @@ function createFilesRouter(options) {
     if (currentWatcher) {
       try {
         currentWatcher.close();
-      } catch (_) {}
+      } catch {}
       currentWatcher = null;
     }
   }
@@ -283,67 +329,82 @@ function createFilesRouter(options) {
     const watchedRoot = path.resolve(dirPath);
 
     try {
-      const watcher = watchVaultFn(watchedRoot, { recursive: true }, (_eventType, filename) => {
-        if (path.resolve(resolveUploadsDir()) !== watchedRoot) return;
-        const nameStr = filename ? String(filename).replace(/\\/g, '/').replace(/^\/+/, '') : '';
-        if (nameStr) {
-          const base = path.posix.basename(nameStr);
-          if (base.startsWith('.') || base.endsWith('.part') || base === 'Thumbs.db') return;
-
-          let topFolder = getTopFolderFromRelativePath(nameStr, false);
-          if (!topFolder) {
-            const candidatePath = path.resolve(watchedRoot, nameStr);
-            let isDir = dirStatsCache.has(candidatePath);
-            if (!isDir) {
-              try {
-                isDir = fs.statSync(candidatePath).isDirectory();
-              } catch (_) {}
-            }
-            if (isDir) {
-              topFolder = getTopFolderFromRelativePath(nameStr, true);
-            }
-          }
-          if (topFolder) {
-            pendingWatchedFolders.add(topFolder);
-          }
-        } else {
-          pendingFullRefresh = true;
-        }
-
-        if (vaultWatchTimer) clearTimeout(vaultWatchTimer);
-        vaultWatchTimer = setTimeout(() => {
-          vaultWatchTimer = null;
-          const affectedFolders = Array.from(pendingWatchedFolders);
-          const fullRefresh = pendingFullRefresh;
-          pendingWatchedFolders.clear();
-          pendingFullRefresh = false;
-
+      const watcher = watchVaultFn(
+        watchedRoot,
+        { recursive: true },
+        (_eventType, filename) => {
           if (path.resolve(resolveUploadsDir()) !== watchedRoot) return;
-          if (Date.now() - lastHttpMutationAt < 400) return;
-          cacheGeneration++;
-          cachedFilesList = null;
-          inflightFilesListPromise = null;
-          if (fullRefresh) {
-            clearFolderCatalog(null);
-            clearStoredZipPlans(null);
-          } else {
-            const invalidDirKeys = [];
-            for (const topFolder of affectedFolders) {
-              const dirKey = path.resolve(watchedRoot, topFolder);
-              invalidDirKeys.push(dirKey);
+          const nameStr = filename
+            ? String(filename).replace(/\\/g, '/').replace(/^\/+/, '')
+            : '';
+          if (nameStr) {
+            const base = path.posix.basename(nameStr);
+            if (
+              base.startsWith('.') ||
+              base.endsWith('.part') ||
+              base === 'Thumbs.db'
+            )
+              return;
+
+            let topFolder = getTopFolderFromRelativePath(nameStr, false);
+            if (!topFolder) {
+              const candidatePath = path.resolve(watchedRoot, nameStr);
+              let isDir = dirStatsCache.has(candidatePath);
+              if (!isDir) {
+                try {
+                  isDir = fs.statSync(candidatePath).isDirectory();
+                } catch {}
+              }
+              if (isDir) {
+                topFolder = getTopFolderFromRelativePath(nameStr, true);
+              }
             }
-            clearFolderCatalog(invalidDirKeys);
-            clearStoredZipPlans(invalidDirKeys);
+            if (topFolder) {
+              pendingWatchedFolders.add(topFolder);
+            }
+          } else {
+            pendingFullRefresh = true;
           }
-          if (typeof broadcast === 'function') {
-            broadcast({ type: 'vault_changed', affectedFolders, fullRefresh });
-          }
-        }, vaultWatchDebounceMs);
-        vaultWatchTimer.unref?.();
-      });
+
+          if (vaultWatchTimer) clearTimeout(vaultWatchTimer);
+          vaultWatchTimer = setTimeout(() => {
+            vaultWatchTimer = null;
+            const affectedFolders = Array.from(pendingWatchedFolders);
+            const fullRefresh = pendingFullRefresh;
+            pendingWatchedFolders.clear();
+            pendingFullRefresh = false;
+
+            if (path.resolve(resolveUploadsDir()) !== watchedRoot) return;
+            if (Date.now() - lastHttpMutationAt < 400) return;
+            cacheGeneration++;
+            cachedFilesList = null;
+            inflightFilesListPromise = null;
+            if (fullRefresh) {
+              clearFolderCatalog(null);
+              clearStoredZipPlans(null);
+            } else {
+              const invalidDirKeys = [];
+              for (const topFolder of affectedFolders) {
+                const dirKey = path.resolve(watchedRoot, topFolder);
+                invalidDirKeys.push(dirKey);
+              }
+              clearFolderCatalog(invalidDirKeys);
+              clearStoredZipPlans(invalidDirKeys);
+            }
+            if (typeof broadcast === 'function') {
+              broadcast({
+                type: 'vault_changed',
+                affectedFolders,
+                fullRefresh,
+              });
+            }
+          }, vaultWatchDebounceMs);
+          vaultWatchTimer.unref?.();
+        },
+      );
       watcher?.unref?.();
       currentWatcher = watcher;
-    } catch (_) {}
+    } catch {}
   }
 
   function handleVaultDestinationChanged(nextDir) {
@@ -369,7 +430,10 @@ function createFilesRouter(options) {
 
   async function getFreeDiskBytes() {
     const now = Date.now();
-    if (cachedFreeDiskBytes !== null && (now - cachedFreeDiskAt) < DISK_SPACE_CACHE_TTL_MS) {
+    if (
+      cachedFreeDiskBytes !== null &&
+      now - cachedFreeDiskAt < DISK_SPACE_CACHE_TTL_MS
+    ) {
       return cachedFreeDiskBytes;
     }
     if (inflightDiskSpacePromise) {
@@ -385,7 +449,7 @@ function createFilesRouter(options) {
           cachedFreeDiskAt = Date.now();
         }
         return freeBytes;
-      } catch (_) {
+      } catch {
         return null;
       } finally {
         if (inflightDiskSpacePromise === promise) {
@@ -399,13 +463,19 @@ function createFilesRouter(options) {
 
   function getCachedDiskSpaceInfo() {
     const now = Date.now();
-    if (cachedFreeDiskBytes === null || (now - cachedFreeDiskAt) >= DISK_SPACE_CACHE_TTL_MS) {
+    if (
+      cachedFreeDiskBytes === null ||
+      now - cachedFreeDiskAt >= DISK_SPACE_CACHE_TTL_MS
+    ) {
       return null;
     }
     return {
       freeDiskBytes: cachedFreeDiskBytes,
       minFreeDiskBytes: MIN_FREE_DISK_BYTES,
-      availableUploadBytes: Math.max(0, cachedFreeDiskBytes - MIN_FREE_DISK_BYTES),
+      availableUploadBytes: Math.max(
+        0,
+        cachedFreeDiskBytes - MIN_FREE_DISK_BYTES,
+      ),
     };
   }
 
@@ -423,23 +493,34 @@ function createFilesRouter(options) {
     const freeBytes = await getFreeDiskBytes();
     if (freeBytes === null) return true;
     const needed = Math.max(0, Number(requiredBytes) || 0);
-    return (freeBytes - needed) >= MIN_FREE_DISK_BYTES;
+    return freeBytes - needed >= MIN_FREE_DISK_BYTES;
   }
 
   async function checkDiskQuotaMiddleware(req, res, next) {
-    const contentLength = parseInt(req.headers['content-length'] || '0', 10) || 0;
+    const contentLength =
+      parseInt(req.headers['content-length'] || '0', 10) || 0;
     if (!(await hasSufficientDiskSpace(contentLength))) {
-      return res.status(507).json({ error: 'Insufficient disk space on host storage' });
+      return res
+        .status(507)
+        .json({ error: 'Insufficient disk space on host storage' });
     }
     next();
   }
 
   function checkUploadAllowedMiddleware(req, res, next) {
     const state = stateStore.getState();
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isSimulatedPeer = Boolean(
+      req.headers && req.headers['x-airbridge-simulated-peer'],
+    );
     const isHost = isHostRequest(req) && !isSimulatedPeer;
-    if (!isHost && state.roomSettings && state.roomSettings.allowUploads === false) {
-      return res.status(403).json({ error: 'File uploads are disabled by the room host' });
+    if (
+      !isHost &&
+      state.roomSettings &&
+      state.roomSettings.allowUploads === false
+    ) {
+      return res
+        .status(403)
+        .json({ error: 'File uploads are disabled by the room host' });
     }
     next();
   }
@@ -453,12 +534,17 @@ function createFilesRouter(options) {
 
     if (reqBody.recipients) {
       try {
-        const parsed = typeof reqBody.recipients === 'string' ? JSON.parse(reqBody.recipients) : reqBody.recipients;
+        const parsed =
+          typeof reqBody.recipients === 'string'
+            ? JSON.parse(reqBody.recipients)
+            : reqBody.recipients;
         if (Array.isArray(parsed) && parsed.length > 0) {
-          targetRecipients = parsed.map((id) => String(id).trim()).filter(Boolean);
+          targetRecipients = parsed
+            .map((id) => String(id).trim())
+            .filter(Boolean);
           if (targetRecipients.length === 0) targetRecipients = null;
         }
-      } catch (_) {}
+      } catch {}
     }
 
     if (reqBody.maxDownloads) {
@@ -479,7 +565,9 @@ function createFilesRouter(options) {
       recipientIds: targetRecipients || [],
       maxDownloads: maxDownloads || null,
       downloadCount: 0,
-      expiresAt: expiresMinutes ? Date.now() + expiresMinutes * 60 * 1000 : null,
+      expiresAt: expiresMinutes
+        ? Date.now() + expiresMinutes * 60 * 1000
+        : null,
     };
   }
 
@@ -488,11 +576,14 @@ function createFilesRouter(options) {
     if (stateStore && typeof stateStore.normalizeTargetedKey === 'function') {
       return stateStore.normalizeTargetedKey(targetKey);
     }
-    return normalizeTargetedFileKey(targetKey, { caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive) });
+    return normalizeTargetedFileKey(targetKey, {
+      caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+    });
   }
 
   function getDownloadGrantKey(req, targetKey) {
-    const devId = getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
+    const devId =
+      getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
     const canonicalKey = normalizeGrantTargetKey(targetKey);
     return `${devId}|${canonicalKey}`;
   }
@@ -513,8 +604,14 @@ function createFilesRouter(options) {
     const grantKey = getDownloadGrantKey(req, access.targetKey);
     const grant = activeDownloadGrants.get(grantKey);
 
-    if (range && grant && grant.expiresAt > Date.now() &&
-        !grant.ranges.some(([start, end]) => range.start <= end && range.end >= start)) {
+    if (
+      range &&
+      grant &&
+      grant.expiresAt > Date.now() &&
+      !grant.ranges.some(
+        ([start, end]) => range.start <= end && range.end >= start,
+      )
+    ) {
       grant.ranges.push([range.start, range.end]);
       grant.expiresAt = Date.now() + DOWNLOAD_GRANT_TTL_MS;
       return true;
@@ -525,12 +622,16 @@ function createFilesRouter(options) {
     }
 
     targetInfo.downloadCount = (targetInfo.downloadCount || 0) + 1;
-    if (range) activeDownloadGrants.set(grantKey, {
-      expiresAt: Date.now() + DOWNLOAD_GRANT_TTL_MS,
-      ranges: [[range.start, range.end]],
-    });
+    if (range)
+      activeDownloadGrants.set(grantKey, {
+        expiresAt: Date.now() + DOWNLOAD_GRANT_TTL_MS,
+        ranges: [[range.start, range.end]],
+      });
     if (typeof stateStore.recordTargetedDownload === 'function') {
-      stateStore.recordTargetedDownload(access.targetKey, targetInfo.downloadCount);
+      stateStore.recordTargetedDownload(
+        access.targetKey,
+        targetInfo.downloadCount,
+      );
     } else {
       stateStore.save();
     }
@@ -544,17 +645,25 @@ function createFilesRouter(options) {
       try {
         const st = await fs.promises.stat(dirKey);
         effectiveMtimeMs = st.mtimeMs;
-      } catch (_) {
+      } catch {
         effectiveMtimeMs = 0;
       }
     }
 
     const cached = dirStatsCache.get(dirKey);
     const now = Date.now();
-    if (cached && cached.mtimeMs === effectiveMtimeMs && now - cached.cachedAt < FOLDER_CATALOG_CACHE_TTL_MS) {
+    if (
+      cached &&
+      cached.mtimeMs === effectiveMtimeMs &&
+      now - cached.cachedAt < FOLDER_CATALOG_CACHE_TTL_MS
+    ) {
       dirStatsCache.delete(dirKey);
       dirStatsCache.set(dirKey, cached);
-      return { count: cached.count, totalBytes: cached.totalBytes, entries: cached.entries };
+      return {
+        count: cached.count,
+        totalBytes: cached.totalBytes,
+        entries: cached.entries,
+      };
     }
 
     const existing = inflightDirStats.get(dirKey);
@@ -571,7 +680,9 @@ function createFilesRouter(options) {
         for (let i = 0; i < entries.length; i++) {
           const e = entries[i];
           totalBytes += e.size;
-          const relFromUploads = path.relative(ROOT, e.fullPath).replace(/\\/g, '/');
+          const relFromUploads = path
+            .relative(ROOT, e.fullPath)
+            .replace(/\\/g, '/');
           e.relFromUploads = relFromUploads;
           e.normalizedKey = normalizeGrantTargetKey(relFromUploads);
         }
@@ -614,7 +725,13 @@ function createFilesRouter(options) {
     }));
   }
 
-  async function collectPermittedArchiveEntriesAsync(dirPath, req, precollectedEntries = null, rootMtimeMs = null, options = {}) {
+  async function collectPermittedArchiveEntriesAsync(
+    dirPath,
+    req,
+    precollectedEntries = null,
+    rootMtimeMs = null,
+    options = {},
+  ) {
     const excludeAllTargeted = Boolean(options && options.excludeAllTargeted);
     const permitted = [];
     let excludedCount = 0;
@@ -622,12 +739,17 @@ function createFilesRouter(options) {
     const rootWithSep = ROOT.endsWith(path.sep) ? ROOT : ROOT + path.sep;
     const isPosixSep = path.sep === '/';
     const canonicalDir = await canonicalizeVaultPathAsync(ROOT, dirPath);
-    const entries = precollectedEntries ?? (await getDirectoryStatsAsync(dirPath, rootMtimeMs)).entries;
+    const entries =
+      precollectedEntries ??
+      (await getDirectoryStatsAsync(dirPath, rootMtimeMs)).entries;
     if (!canonicalDir.ok) {
       return { permitted: [], excludedCount: entries.length };
     }
     const canonicalDirRel = canonicalDir.relFromUploads || '';
-    const targetedMap = stateStore && stateStore.targetedFiles instanceof Map ? stateStore.targetedFiles : null;
+    const targetedMap =
+      stateStore && stateStore.targetedFiles instanceof Map
+        ? stateStore.targetedFiles
+        : null;
 
     const YIELD_BATCH_SIZE = 128;
     for (let i = 0; i < entries.length; i++) {
@@ -635,25 +757,37 @@ function createFilesRouter(options) {
         await new Promise((resolve) => setImmediate(resolve));
       }
       const entry = entries[i];
-      const entryArchiveRel = String(entry.archiveName || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      const entryArchiveRel = String(entry.archiveName || '')
+        .replace(/\\/g, '/')
+        .replace(/^\/+/, '');
       let relFromUploads = entry.relFromUploads;
       if (entryArchiveRel) {
-        relFromUploads = canonicalDirRel ? `${canonicalDirRel}/${entryArchiveRel}` : entryArchiveRel;
+        relFromUploads = canonicalDirRel
+          ? `${canonicalDirRel}/${entryArchiveRel}`
+          : entryArchiveRel;
       } else if (!relFromUploads) {
         const rawRel = entry.fullPath.startsWith(rootWithSep)
           ? entry.fullPath.slice(rootWithSep.length)
           : path.relative(ROOT, entry.fullPath);
         relFromUploads = isPosixSep ? rawRel : rawRel.replace(/\\/g, '/');
       }
-      const lookupKey = normalizeGrantTargetKey(relFromUploads) || entry.normalizedKey;
-      const isTargeted = !targetedMap || !lookupKey || targetedMap.has(lookupKey);
+      const lookupKey =
+        normalizeGrantTargetKey(relFromUploads) || entry.normalizedKey;
+      const isTargeted =
+        !targetedMap || !lookupKey || targetedMap.has(lookupKey);
       let access;
       if (excludeAllTargeted) {
         access = isTargeted
-          ? { permitted: false, reason: 'Targeted files cannot be accessed via public share links' }
+          ? {
+              permitted: false,
+              reason:
+                'Targeted files cannot be accessed via public share links',
+            }
           : { permitted: true };
       } else {
-        access = isTargeted ? isClientPermittedForFile(req, relFromUploads) : { permitted: true };
+        access = isTargeted
+          ? isClientPermittedForFile(req, relFromUploads)
+          : { permitted: true };
       }
       if (access.permitted) {
         permitted.push({
@@ -673,7 +807,13 @@ function createFilesRouter(options) {
     return { permitted, excludedCount };
   }
 
-  async function getOrBuildStoredZipPlan({ dirPath, prefixDir = '', permissionScope = 'all', entries = null, dirMtimeMs = null }) {
+  async function getOrBuildStoredZipPlan({
+    dirPath,
+    prefixDir = '',
+    permissionScope = 'all',
+    entries = null,
+    dirMtimeMs = null,
+  }) {
     const resolvedDir = path.resolve(dirPath);
     const generation = cacheGeneration;
     const cacheKey = `${resolvedDir}\0${prefixDir}\0${generation}\0${permissionScope}`;
@@ -698,9 +838,13 @@ function createFilesRouter(options) {
     const inflightEntry = { dirPath: resolvedDir, generation, promise: null };
     inflightEntry.promise = (async () => {
       try {
-        const resolvedEntries = entries !== null
-          ? entries
-          : applyArchivePrefix((await getDirectoryStatsAsync(dirPath, dirMtimeMs)).entries, prefixDir);
+        const resolvedEntries =
+          entries !== null
+            ? entries
+            : applyArchivePrefix(
+                (await getDirectoryStatsAsync(dirPath, dirMtimeMs)).entries,
+                prefixDir,
+              );
         let totalRawBytes = 0;
         for (let i = 0; i < resolvedEntries.length; i++) {
           totalRawBytes += Number(resolvedEntries[i].size) || 0;
@@ -715,7 +859,10 @@ function createFilesRouter(options) {
           cachedAt: nowDone,
           lastAccessedAt: nowDone,
         };
-        if (generation === cacheGeneration && inflightStoredZipPlans.get(cacheKey) === inflightEntry) {
+        if (
+          generation === cacheGeneration &&
+          inflightStoredZipPlans.get(cacheKey) === inflightEntry
+        ) {
           pruneExpiredStoredZipPlans(nowDone);
           while (storedZipPlanCache.size >= STORED_ZIP_PLAN_CACHE_MAX) {
             const oldestKey = storedZipPlanCache.keys().next().value;
@@ -737,7 +884,8 @@ function createFilesRouter(options) {
   }
 
   function hasTargetedEntriesForRel(rawRel) {
-    if (!stateStore.targetedFiles || stateStore.targetedFiles.size === 0) return false;
+    if (!stateStore.targetedFiles || stateStore.targetedFiles.size === 0)
+      return false;
     if (!rawRel) return true;
     const rel = normalizeGrantTargetKey(rawRel);
     if (!rel) return false;
@@ -752,7 +900,8 @@ function createFilesRouter(options) {
   }
 
   async function hasTargetedEntriesInDir(dirPath) {
-    if (!stateStore.targetedFiles || stateStore.targetedFiles.size === 0) return false;
+    if (!stateStore.targetedFiles || stateStore.targetedFiles.size === 0)
+      return false;
     const ROOT = path.resolve(resolveUploadsDir());
     const canonicalDir = await canonicalizeVaultPathAsync(ROOT, dirPath);
     const rawRel = canonicalDir.ok
@@ -768,84 +917,108 @@ function createFilesRouter(options) {
    * Checks download limits and expiration.
    */
   function isClientPermittedForFile(req, fileKey) {
-    return checkClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant);
+    return checkClientPermittedForFile(
+      req,
+      stateStore,
+      fileKey,
+      hasActiveDownloadGrant,
+    );
   }
 
   // Two-phase upload preflight: checks root & nested collisions and triggers host review when needed
-  router.post('/upload-preflight', checkUploadAllowedMiddleware, async (req, res) => {
-    try {
-      const body = req.body || {};
-      const requester = getPreflightRequester(req);
-      const state = stateStore.getState();
-      const requireReceiveReview = Boolean(state?.roomSettings?.requireReceiveReview);
-      const activeDir = path.resolve(resolveUploadsDir());
+  router.post(
+    '/upload-preflight',
+    checkUploadAllowedMiddleware,
+    async (req, res) => {
+      try {
+        const body = req.body || {};
+        const requester = getPreflightRequester(req);
+        const state = stateStore.getState();
+        const requireReceiveReview = Boolean(
+          state?.roomSettings?.requireReceiveReview,
+        );
+        const activeDir = path.resolve(resolveUploadsDir());
 
-      const filesList = Array.isArray(body.files) ? body.files : null;
-      let diskSpace = null;
-      if (filesList && filesList.length > 0) {
-        let totalRequestedBytes = 0;
-        for (const fileEntry of filesList) {
-          const rawSize = Number(fileEntry && fileEntry.size);
-          if (Number.isFinite(rawSize) && rawSize > 0) {
-            totalRequestedBytes += rawSize;
+        const filesList = Array.isArray(body.files) ? body.files : null;
+        let diskSpace = null;
+        if (filesList && filesList.length > 0) {
+          let totalRequestedBytes = 0;
+          for (const fileEntry of filesList) {
+            const rawSize = Number(fileEntry && fileEntry.size);
+            if (Number.isFinite(rawSize) && rawSize > 0) {
+              totalRequestedBytes += rawSize;
+            }
+          }
+          const sufficient = await hasSufficientDiskSpace(totalRequestedBytes);
+          diskSpace = await getDiskSpaceInfo();
+          if (!sufficient) {
+            return res.status(507).json({
+              error: 'Insufficient disk space on host storage',
+              freeDiskBytes: diskSpace ? diskSpace.freeDiskBytes : null,
+              availableUploadBytes: diskSpace
+                ? diskSpace.availableUploadBytes
+                : 0,
+              requiredBytes: totalRequestedBytes,
+            });
           }
         }
-        const sufficient = await hasSufficientDiskSpace(totalRequestedBytes);
-        diskSpace = await getDiskSpaceInfo();
-        if (!sufficient) {
-          return res.status(507).json({
-            error: 'Insufficient disk space on host storage',
-            freeDiskBytes: diskSpace ? diskSpace.freeDiskBytes : null,
-            availableUploadBytes: diskSpace ? diskSpace.availableUploadBytes : 0,
-            requiredBytes: totalRequestedBytes,
+
+        const result = await uploadPreflightManager.createPreflightSession({
+          files: body.files,
+          sender:
+            typeof body.sender === 'string' && body.sender.trim()
+              ? body.sender.trim()
+              : 'Unknown Device',
+          deviceId: requester.deviceId,
+          clientIp: requester.clientIp,
+          isHost: requester.isHost,
+          destinationDir: activeDir,
+          requireReceiveReview,
+        });
+
+        if (!result.ok) {
+          return res.status(result.status || 400).json({
+            error: result.error,
+            ...(result.errorCode ? { errorCode: result.errorCode } : {}),
           });
         }
-      }
 
-      const result = await uploadPreflightManager.createPreflightSession({
-        files: body.files,
-        sender: typeof body.sender === 'string' && body.sender.trim() ? body.sender.trim() : 'Unknown Device',
-        deviceId: requester.deviceId,
-        clientIp: requester.clientIp,
-        isHost: requester.isHost,
-        destinationDir: activeDir,
-        requireReceiveReview,
-      });
+        if (result.status === 'pending' && typeof broadcast === 'function') {
+          broadcast({
+            type: 'incoming_transfer_review',
+            session: result.reviewPayload,
+          });
+        }
 
-      if (!result.ok) {
-        return res.status(result.status || 400).json({
-          error: result.error,
-          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        return res.json({
+          success: true,
+          status: result.status,
+          sessionId: result.sessionId,
+          ...(result.transferToken
+            ? { transferToken: result.transferToken }
+            : {}),
+          ...(result.destinationDisplay
+            ? { destinationDisplay: result.destinationDisplay }
+            : {}),
+          expiresAt: result.expiresAt,
+          ...(result.timeoutMs ? { timeoutMs: result.timeoutMs } : {}),
+          collisionCount: result.collisionCount,
+          files: result.files,
+          ...(diskSpace
+            ? {
+                freeDiskBytes: diskSpace.freeDiskBytes,
+                availableUploadBytes: diskSpace.availableUploadBytes,
+              }
+            : {}),
         });
+      } catch (err) {
+        console.error('Error in /api/upload-preflight:', err);
+        return res
+          .status(500)
+          .json({ error: 'Failed to run upload preflight' });
       }
-
-      if (result.status === 'pending' && typeof broadcast === 'function') {
-        broadcast({
-          type: 'incoming_transfer_review',
-          session: result.reviewPayload,
-        });
-      }
-
-      return res.json({
-        success: true,
-        status: result.status,
-        sessionId: result.sessionId,
-        ...(result.transferToken ? { transferToken: result.transferToken } : {}),
-        ...(result.destinationDisplay ? { destinationDisplay: result.destinationDisplay } : {}),
-        expiresAt: result.expiresAt,
-        ...(result.timeoutMs ? { timeoutMs: result.timeoutMs } : {}),
-        collisionCount: result.collisionCount,
-        files: result.files,
-        ...(diskSpace ? {
-          freeDiskBytes: diskSpace.freeDiskBytes,
-          availableUploadBytes: diskSpace.availableUploadBytes,
-        } : {}),
-      });
-    } catch (err) {
-      console.error('Error in /api/upload-preflight:', err);
-      return res.status(500).json({ error: 'Failed to run upload preflight' });
-    }
-  });
+    },
+  );
 
   // Sender polls or long-polls preflight decision status
   router.get('/upload-preflight/:sessionId/status', async (req, res) => {
@@ -855,17 +1028,25 @@ function createFilesRouter(options) {
         return res.status(400).json({ error: 'Missing sessionId' });
       }
       const requester = getPreflightRequester(req);
-      const rawWaitMs = req.query && req.query.waitMs !== undefined ? Number(req.query.waitMs) : 0;
-      const waitMs = !Number.isFinite(rawWaitMs) || rawWaitMs <= 0
-        ? 0
-        : rawWaitMs <= 250
-          ? 250
-          : rawWaitMs <= 1000
-            ? 1000
-            : rawWaitMs <= 5000
-              ? 5000
-              : 15000;
-      const result = await uploadPreflightManager.getSessionStatus(sessionId, requester, waitMs);
+      const rawWaitMs =
+        req.query && req.query.waitMs !== undefined
+          ? Number(req.query.waitMs)
+          : 0;
+      const waitMs =
+        !Number.isFinite(rawWaitMs) || rawWaitMs <= 0
+          ? 0
+          : rawWaitMs <= 250
+            ? 250
+            : rawWaitMs <= 1000
+              ? 1000
+              : rawWaitMs <= 5000
+                ? 5000
+                : 15000;
+      const result = await uploadPreflightManager.getSessionStatus(
+        sessionId,
+        requester,
+        waitMs,
+      );
       if (!result.ok) {
         return res.status(result.status || 404).json({
           error: result.error,
@@ -878,14 +1059,18 @@ function createFilesRouter(options) {
       });
     } catch (err) {
       console.error('Error in /api/upload-preflight/:sessionId/status:', err);
-      return res.status(500).json({ error: 'Failed to check preflight status' });
+      return res
+        .status(500)
+        .json({ error: 'Failed to check preflight status' });
     }
   });
 
   // Strictly host-only collision preview endpoint for pending incoming transfer reviews
   router.post('/upload-preflight/:sessionId/preview', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can preview incoming transfer collisions' });
+      return res.status(403).json({
+        error: 'Only the host machine can preview incoming transfer collisions',
+      });
     }
     try {
       const sessionId = String(req.params.sessionId || '').trim();
@@ -893,9 +1078,10 @@ function createFilesRouter(options) {
         return res.status(400).json({ error: 'Missing sessionId' });
       }
       const body = req.body || {};
-      const destinationOverride = typeof body.destinationOverride === 'string'
-        ? body.destinationOverride.trim()
-        : null;
+      const destinationOverride =
+        typeof body.destinationOverride === 'string'
+          ? body.destinationOverride.trim()
+          : null;
 
       const result = await uploadPreflightManager.previewPreflightSession({
         sessionId,
@@ -913,7 +1099,9 @@ function createFilesRouter(options) {
       });
     } catch (err) {
       console.error('Error in /api/upload-preflight/:sessionId/preview:', err);
-      return res.status(500).json({ error: 'Failed to preview transfer collisions' });
+      return res
+        .status(500)
+        .json({ error: 'Failed to preview transfer collisions' });
     }
   });
 
@@ -922,7 +1110,8 @@ function createFilesRouter(options) {
     if (!isHostRequest(req, true)) {
       return res.status(403).json({
         errorCode: 'PREFLIGHT_HOST_ONLY_DECISION',
-        error: 'Only the host machine can approve or decline incoming transfers',
+        error:
+          'Only the host machine can approve or decline incoming transfers',
       });
     }
     try {
@@ -932,9 +1121,10 @@ function createFilesRouter(options) {
       }
       const body = req.body || {};
       const approved = Boolean(body.approved);
-      const destinationOverride = typeof body.destinationOverride === 'string'
-        ? body.destinationOverride.trim()
-        : null;
+      const destinationOverride =
+        typeof body.destinationOverride === 'string'
+          ? body.destinationOverride.trim()
+          : null;
 
       const result = await uploadPreflightManager.resolvePreflightSession({
         sessionId,
@@ -965,290 +1155,371 @@ function createFilesRouter(options) {
       });
     } catch (err) {
       console.error('Error in /api/upload-preflight/:sessionId/decision:', err);
-      return res.status(500).json({ error: 'Failed to process transfer decision' });
+      return res
+        .status(500)
+        .json({ error: 'Failed to process transfer decision' });
     }
   });
 
   // Upload endpoint (supports targeted recipient list, ephemeral limits, and collisionPolicy)
-  router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), async (req, res) => {
-    if (!Array.isArray(req.files) || req.files.length === 0) {
-      return res.status(400).json({ error: 'No files uploaded' });
-    }
-
-    const metaMap = uploadCollisionMeta ? uploadCollisionMeta.get(req) : null;
-    const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
-    const activeUploadsDir = path.resolve(resolveUploadsDir());
-
-    if (!(await hasSufficientDiskSpace())) {
-      await Promise.all(req.files.map(async (f) => {
-        if (!f || !f.path) return;
-        const resolvedPath = path.resolve(f.path);
-        const rel = path.relative(activeUploadsDir, resolvedPath);
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && resolvedPath.startsWith(activeUploadsDir + path.sep)) {
-          await fs.promises.unlink(resolvedPath).catch(() => {});
-        } else if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
-          await fs.promises.unlink(resolvedPath).catch(() => {});
-        }
-      }));
-      return res.status(507).json({ error: 'Insufficient disk space on host storage' });
-    }
-
-    let expectedSha256s = null;
-    if (req.body && req.body.expectedSha256s !== undefined && req.body.expectedSha256s !== '') {
-      let parsedSha256s = null;
-      try {
-        parsedSha256s = typeof req.body.expectedSha256s === 'string'
-          ? JSON.parse(req.body.expectedSha256s)
-          : req.body.expectedSha256s;
-      } catch (_) {
-        parsedSha256s = null;
+  router.post(
+    '/upload',
+    checkUploadAllowedMiddleware,
+    checkDiskQuotaMiddleware,
+    upload.array('files'),
+    async (req, res) => {
+      if (!Array.isArray(req.files) || req.files.length === 0) {
+        return res.status(400).json({ error: 'No files uploaded' });
       }
-      if (!Array.isArray(parsedSha256s)) {
-        await cleanupBatchUploadFiles(req.files, {
-          metaMap,
-          activeUploadsDir,
-          safeChunksDir,
-        });
-        return res.status(400).json({ error: 'Invalid expectedSha256s format' });
+
+      const metaMap = uploadCollisionMeta ? uploadCollisionMeta.get(req) : null;
+      const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
+      const activeUploadsDir = path.resolve(resolveUploadsDir());
+
+      if (!(await hasSufficientDiskSpace())) {
+        await Promise.all(
+          req.files.map(async (f) => {
+            if (!f || !f.path) return;
+            const resolvedPath = path.resolve(f.path);
+            const rel = path.relative(activeUploadsDir, resolvedPath);
+            if (
+              rel &&
+              !rel.startsWith('..') &&
+              !path.isAbsolute(rel) &&
+              resolvedPath.startsWith(activeUploadsDir + path.sep)
+            ) {
+              await fs.promises.unlink(resolvedPath).catch(() => {});
+            } else if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
+              await fs.promises.unlink(resolvedPath).catch(() => {});
+            }
+          }),
+        );
+        return res
+          .status(507)
+          .json({ error: 'Insufficient disk space on host storage' });
       }
-      expectedSha256s = parsedSha256s;
-    }
 
-    const verifiedSha256ByPath = new Map();
-    if (expectedSha256s) {
-      let checksumFailed = false;
-      const fallbackChecks = [];
-      for (let i = 0; i < req.files.length; i++) {
-        const file = req.files[i];
-        if (!file || !file.path) continue;
-        const skipEntry = metaMap ? metaMap.get(file.filename) : null;
-        if (skipEntry && skipEntry.skipped) continue;
-
-        const rawExpected = i < expectedSha256s.length ? expectedSha256s[i] : null;
-        const expected = typeof rawExpected === 'string' ? rawExpected.trim() : '';
-        if (!expected) continue;
-
-        const resolvedFilePath = path.resolve(file.path);
-        const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
-        const fileUploadsRoot = path.resolve(fileMeta?.uploadsRoot || activeUploadsDir);
-        if (!resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
-          checksumFailed = true;
-          break;
+      let expectedSha256s = null;
+      if (
+        req.body &&
+        req.body.expectedSha256s !== undefined &&
+        req.body.expectedSha256s !== ''
+      ) {
+        let parsedSha256s = null;
+        try {
+          parsedSha256s =
+            typeof req.body.expectedSha256s === 'string'
+              ? JSON.parse(req.body.expectedSha256s)
+              : req.body.expectedSha256s;
+        } catch {
+          parsedSha256s = null;
         }
-        if (typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(file.sha256)) {
-          if (file.sha256.toLowerCase() !== expected.toLowerCase()) {
+        if (!Array.isArray(parsedSha256s)) {
+          await cleanupBatchUploadFiles(req.files, {
+            metaMap,
+            activeUploadsDir,
+            safeChunksDir,
+          });
+          return res
+            .status(400)
+            .json({ error: 'Invalid expectedSha256s format' });
+        }
+        expectedSha256s = parsedSha256s;
+      }
+
+      const verifiedSha256ByPath = new Map();
+      if (expectedSha256s) {
+        let checksumFailed = false;
+        const fallbackChecks = [];
+        for (let i = 0; i < req.files.length; i++) {
+          const file = req.files[i];
+          if (!file || !file.path) continue;
+          const skipEntry = metaMap ? metaMap.get(file.filename) : null;
+          if (skipEntry && skipEntry.skipped) continue;
+
+          const rawExpected =
+            i < expectedSha256s.length ? expectedSha256s[i] : null;
+          const expected =
+            typeof rawExpected === 'string' ? rawExpected.trim() : '';
+          if (!expected) continue;
+
+          const resolvedFilePath = path.resolve(file.path);
+          const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
+          const fileUploadsRoot = path.resolve(
+            fileMeta?.uploadsRoot || activeUploadsDir,
+          );
+          if (!resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
             checksumFailed = true;
             break;
           }
-          verifiedSha256ByPath.set(resolvedFilePath, file.sha256.toLowerCase());
-        } else {
-          fallbackChecks.push({
-            resolvedFilePath,
-            fileUploadsRoot,
-            expected: expected.toLowerCase(),
-          });
-        }
-      }
-
-      if (!checksumFailed && fallbackChecks.length > 0) {
-        await mapWithConcurrency(fallbackChecks, BATCH_FS_CONCURRENCY, async ({ resolvedFilePath, fileUploadsRoot, expected }) => {
-          if (checksumFailed) return;
-          if (!resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
-            checksumFailed = true;
-            return;
-          }
-          const actualSha256 = await computeFileSha256(resolvedFilePath);
-          if (actualSha256.toLowerCase() !== expected) {
-            checksumFailed = true;
+          if (
+            typeof file.sha256 === 'string' &&
+            /^[a-f0-9]{64}$/i.test(file.sha256)
+          ) {
+            if (file.sha256.toLowerCase() !== expected.toLowerCase()) {
+              checksumFailed = true;
+              break;
+            }
+            verifiedSha256ByPath.set(
+              resolvedFilePath,
+              file.sha256.toLowerCase(),
+            );
           } else {
-            verifiedSha256ByPath.set(resolvedFilePath, actualSha256.toLowerCase());
+            fallbackChecks.push({
+              resolvedFilePath,
+              fileUploadsRoot,
+              expected: expected.toLowerCase(),
+            });
           }
-        });
-      }
-
-      if (checksumFailed) {
-        await cleanupBatchUploadFiles(req.files, {
-          metaMap,
-          activeUploadsDir,
-          safeChunksDir,
-        });
-        return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
-      }
-    }
-
-    const targetedMeta = parseTargetedOptions(req.body);
-    const uploadedFiles = [];
-    const skippedFiles = [];
-    const rootContextByPath = new Map();
-    const getRootContext = (rootDir) => {
-      const resolvedRoot = path.resolve(rootDir);
-      let ctx = rootContextByPath.get(resolvedRoot);
-      if (!ctx) {
-        ctx = {
-          realRootPromise: resolveVaultRealRootAsync(resolvedRoot).catch(() => null),
-          verifiedDirs: new Set(),
-        };
-        rootContextByPath.set(resolvedRoot, ctx);
-      }
-      return ctx;
-    };
-
-    const processedFiles = await mapWithConcurrency(req.files, BATCH_FS_CONCURRENCY, async (file) => {
-      const resolvedFilePath = path.resolve(file.path);
-      const skipEntry = metaMap ? metaMap.get(file.filename) : null;
-      if (skipEntry && skipEntry.skipped) {
-        if (resolvedFilePath.startsWith(safeChunksDir + path.sep)) {
-          await fs.promises.unlink(resolvedFilePath).catch(() => {});
         }
-        const existingRel = skipEntry.existingRelPath || file.originalname;
-        return {
-          skipped: true,
-          record: {
-            name: skipEntry.existingFileName || path.basename(existingRel),
-            originalName: file.originalname,
-            relativePath: existingRel,
-            skipped: true,
-            collisionAction: 'skip',
-          },
-        };
-      }
 
-      const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
-      const fileUploadsRoot = path.resolve(fileMeta?.uploadsRoot || activeUploadsDir);
-      const rootCtx = getRootContext(fileUploadsRoot);
-      const realRoot = await rootCtx.realRootPromise;
-      const canonical = await canonicalizeVaultPathAsync(fileUploadsRoot, resolvedFilePath, {
-        realRoot,
-        verifiedDirs: rootCtx.verifiedDirs,
-      });
-      const relFromUploads = (canonical.ok && canonical.relFromUploads)
-        ? canonical.relFromUploads
-        : path.relative(fileUploadsRoot, resolvedFilePath).replace(/\\/g, '/');
-      const isInsideFolder = relFromUploads.includes('/');
-      const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
+        if (!checksumFailed && fallbackChecks.length > 0) {
+          await mapWithConcurrency(
+            fallbackChecks,
+            BATCH_FS_CONCURRENCY,
+            async ({ resolvedFilePath, fileUploadsRoot, expected }) => {
+              if (checksumFailed) return;
+              if (!resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
+                checksumFailed = true;
+                return;
+              }
+              const actualSha256 = await computeFileSha256(resolvedFilePath);
+              if (actualSha256.toLowerCase() !== expected) {
+                checksumFailed = true;
+              } else {
+                verifiedSha256ByPath.set(
+                  resolvedFilePath,
+                  actualSha256.toLowerCase(),
+                );
+              }
+            },
+          );
+        }
 
-      const uploadedDigest = verifiedSha256ByPath.get(resolvedFilePath) ||
-        (typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(file.sha256)
-          ? file.sha256.toLowerCase()
-          : null);
-      if (uploadedDigest && fileUploadsRoot === path.resolve(resolveUploadsDir())) {
-        const uploadedStat = await fs.promises.stat(resolvedFilePath).catch(() => null);
-        if (uploadedStat && uploadedStat.isFile()) {
-          seedFileSha256Cache(relFromUploads, uploadedStat, uploadedDigest);
+        if (checksumFailed) {
+          await cleanupBatchUploadFiles(req.files, {
+            metaMap,
+            activeUploadsDir,
+            safeChunksDir,
+          });
+          return res
+            .status(400)
+            .json({ error: 'Checksum mismatch: file corrupted in transit' });
         }
       }
 
-      return {
-        skipped: false,
-        relFromUploads,
-        file,
-        fileMeta,
-        topFolder,
+      const targetedMeta = parseTargetedOptions(req.body);
+      const uploadedFiles = [];
+      const skippedFiles = [];
+      const rootContextByPath = new Map();
+      const getRootContext = (rootDir) => {
+        const resolvedRoot = path.resolve(rootDir);
+        let ctx = rootContextByPath.get(resolvedRoot);
+        if (!ctx) {
+          ctx = {
+            realRootPromise: resolveVaultRealRootAsync(resolvedRoot).catch(
+              () => null,
+            ),
+            verifiedDirs: new Set(),
+          };
+          rootContextByPath.set(resolvedRoot, ctx);
+        }
+        return ctx;
       };
-    });
 
-    const targetedRelPaths = [];
-    for (const item of processedFiles) {
-      if (item.skipped) {
-        skippedFiles.push(item.record);
-        continue;
+      const processedFiles = await mapWithConcurrency(
+        req.files,
+        BATCH_FS_CONCURRENCY,
+        async (file) => {
+          const resolvedFilePath = path.resolve(file.path);
+          const skipEntry = metaMap ? metaMap.get(file.filename) : null;
+          if (skipEntry && skipEntry.skipped) {
+            if (resolvedFilePath.startsWith(safeChunksDir + path.sep)) {
+              await fs.promises.unlink(resolvedFilePath).catch(() => {});
+            }
+            const existingRel = skipEntry.existingRelPath || file.originalname;
+            return {
+              skipped: true,
+              record: {
+                name: skipEntry.existingFileName || path.basename(existingRel),
+                originalName: file.originalname,
+                relativePath: existingRel,
+                skipped: true,
+                collisionAction: 'skip',
+              },
+            };
+          }
+
+          const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
+          const fileUploadsRoot = path.resolve(
+            fileMeta?.uploadsRoot || activeUploadsDir,
+          );
+          const rootCtx = getRootContext(fileUploadsRoot);
+          const realRoot = await rootCtx.realRootPromise;
+          const canonical = await canonicalizeVaultPathAsync(
+            fileUploadsRoot,
+            resolvedFilePath,
+            {
+              realRoot,
+              verifiedDirs: rootCtx.verifiedDirs,
+            },
+          );
+          const relFromUploads =
+            canonical.ok && canonical.relFromUploads
+              ? canonical.relFromUploads
+              : path
+                  .relative(fileUploadsRoot, resolvedFilePath)
+                  .replace(/\\/g, '/');
+          const isInsideFolder = relFromUploads.includes('/');
+          const topFolder = isInsideFolder
+            ? relFromUploads.split('/')[0]
+            : null;
+
+          const uploadedDigest =
+            verifiedSha256ByPath.get(resolvedFilePath) ||
+            (typeof file.sha256 === 'string' &&
+            /^[a-f0-9]{64}$/i.test(file.sha256)
+              ? file.sha256.toLowerCase()
+              : null);
+          if (
+            uploadedDigest &&
+            fileUploadsRoot === path.resolve(resolveUploadsDir())
+          ) {
+            const uploadedStat = await fs.promises
+              .stat(resolvedFilePath)
+              .catch(() => null);
+            if (uploadedStat && uploadedStat.isFile()) {
+              seedFileSha256Cache(relFromUploads, uploadedStat, uploadedDigest);
+            }
+          }
+
+          return {
+            skipped: false,
+            relFromUploads,
+            file,
+            fileMeta,
+            topFolder,
+          };
+        },
+      );
+
+      const targetedRelPaths = [];
+      for (const item of processedFiles) {
+        if (item.skipped) {
+          skippedFiles.push(item.record);
+          continue;
+        }
+
+        const { file, fileMeta, relFromUploads, topFolder } = item;
+        if (targetedMeta && stateStore.setTargetedFile) {
+          const clonedMeta = {
+            recipientIds: [...targetedMeta.recipientIds],
+            maxDownloads: targetedMeta.maxDownloads,
+            downloadCount: 0,
+            expiresAt: targetedMeta.expiresAt,
+          };
+          stateStore.setTargetedFile(relFromUploads, clonedMeta);
+          targetedRelPaths.push(relFromUploads);
+        }
+
+        uploadedFiles.push({
+          name: file.filename,
+          originalName: file.originalname,
+          relativePath: relFromUploads,
+          folder: topFolder,
+          size: file.size,
+          mimetype: file.mimetype,
+          path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
+          uploadedAt: Date.now(),
+          targeted: Boolean(
+            targetedMeta && targetedMeta.recipientIds.length > 0,
+          ),
+          collisionAction: fileMeta?.suffixed
+            ? 'auto_suffix'
+            : fileMeta?.policy || 'none',
+        });
       }
 
-      const { file, fileMeta, relFromUploads, topFolder } = item;
-      if (targetedMeta && stateStore.setTargetedFile) {
-        const clonedMeta = {
-          recipientIds: [...targetedMeta.recipientIds],
-          maxDownloads: targetedMeta.maxDownloads,
-          downloadCount: 0,
-          expiresAt: targetedMeta.expiresAt,
-        };
-        stateStore.setTargetedFile(relFromUploads, clonedMeta);
-        targetedRelPaths.push(relFromUploads);
+      if (targetedRelPaths.length > 0) {
+        invalidateShareLinksForPaths(targetedRelPaths, {
+          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+        });
       }
 
-      uploadedFiles.push({
-        name: file.filename,
-        originalName: file.originalname,
-        relativePath: relFromUploads,
-        folder: topFolder,
-        size: file.size,
-        mimetype: file.mimetype,
-        path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-        uploadedAt: Date.now(),
-        targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
-        collisionAction: fileMeta?.suffixed ? 'auto_suffix' : (fileMeta?.policy || 'none'),
-      });
-    }
-
-    if (targetedRelPaths.length > 0) {
-      invalidateShareLinksForPaths(targetedRelPaths, {
-        caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-      });
-    }
-
-    if (targetedMeta && uploadedFiles.length > 0) {
-      stateStore.save();
-    }
-    if (uploadedFiles.length > 0) {
-      const inActiveVault = uploadedFiles.filter((f) => {
-        const matchingFile = req.files.find((rf) => rf.filename === f.name);
-        const fMeta = matchingFile && metaMap ? metaMap.get(path.resolve(matchingFile.path)) : null;
-        return !fMeta?.uploadsRoot || path.resolve(fMeta.uploadsRoot) === activeUploadsDir;
-      });
-      if (inActiveVault.length > 0) {
-        invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
-        const senderDeviceId = getClientDeviceId(req);
-        broadcastFilesUploaded(inActiveVault, req.body.sender || 'Unknown Device', senderDeviceId);
+      if (targetedMeta && uploadedFiles.length > 0) {
+        stateStore.save();
       }
-    }
+      if (uploadedFiles.length > 0) {
+        const inActiveVault = uploadedFiles.filter((f) => {
+          const matchingFile = req.files.find((rf) => rf.filename === f.name);
+          const fMeta =
+            matchingFile && metaMap
+              ? metaMap.get(path.resolve(matchingFile.path))
+              : null;
+          return (
+            !fMeta?.uploadsRoot ||
+            path.resolve(fMeta.uploadsRoot) === activeUploadsDir
+          );
+        });
+        if (inActiveVault.length > 0) {
+          invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
+          const senderDeviceId = getClientDeviceId(req);
+          broadcastFilesUploaded(
+            inActiveVault,
+            req.body.sender || 'Unknown Device',
+            senderDeviceId,
+          );
+        }
+      }
 
-    res.json({
-      success: true,
-      files: uploadedFiles,
-      ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
-    });
-  });
+      res.json({
+        success: true,
+        files: uploadedFiles,
+        ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
+      });
+    },
+  );
 
   // Parallel Chunk Upload
   const maxActiveTransfersGlobal = resolvePositiveInt(
     options.maxActiveTransfersGlobal,
     'AIRBRIDGE_MAX_ACTIVE_TRANSFERS_GLOBAL',
-    DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL
+    DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL,
   );
   const maxActiveTransfersPerIp = resolvePositiveInt(
     options.maxActiveTransfersPerIp,
     'AIRBRIDGE_MAX_ACTIVE_TRANSFERS_PER_IP',
-    DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP
+    DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP,
   );
   const parallelTransferIdleTimeoutMs = resolvePositiveInt(
     options.parallelTransferIdleTimeoutMs,
     'AIRBRIDGE_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS',
-    DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS
+    DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS,
   );
   const parallelTransferPausedTimeoutMs = resolvePositiveInt(
     options.parallelTransferPausedTimeoutMs,
     'AIRBRIDGE_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS',
-    DEFAULT_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS
+    DEFAULT_PARALLEL_TRANSFER_PAUSED_TIMEOUT_MS,
   );
   const parallelTransferCleanupIntervalMs = resolvePositiveInt(
     options.parallelTransferCleanupIntervalMs,
     'AIRBRIDGE_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS',
-    DEFAULT_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS
+    DEFAULT_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS,
   );
   const newTransferRateWindowMs = resolvePositiveInt(
     options.newTransferRateWindowMs,
     'AIRBRIDGE_NEW_TRANSFER_RATE_WINDOW_MS',
-    DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS
+    DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS,
   );
   const maxNewTransfersPerIp = resolvePositiveInt(
     options.maxNewTransfersPerIp,
     'AIRBRIDGE_MAX_NEW_TRANSFERS_PER_IP',
-    DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW
+    DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW,
   );
   const maxAbortedTransfers = resolvePositiveInt(
     options.maxAbortedTransfers,
     'AIRBRIDGE_MAX_ABORTED_TRANSFERS',
-    DEFAULT_MAX_ABORTED_TRANSFERS
+    DEFAULT_MAX_ABORTED_TRANSFERS,
   );
 
   const activeTransfers = new Map();
@@ -1294,12 +1565,16 @@ function createFilesRouter(options) {
   function getTransferOwner(req) {
     const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
     const isHost = isHostRequest(req);
-    const ownerIp = (isHost && isLoopbackAddress(clientIp)) ? 'loopback' : clientIp;
+    const ownerIp =
+      isHost && isLoopbackAddress(clientIp) ? 'loopback' : clientIp;
     const deviceId = getClientDeviceId(req) || null;
     const verifiedSession = extractVerifiedSession(req);
-    const sessionId = (verifiedSession && isCurrentSession(verifiedSession) && typeof verifiedSession.sessionId === 'string')
-      ? verifiedSession.sessionId
-      : null;
+    const sessionId =
+      verifiedSession &&
+      isCurrentSession(verifiedSession) &&
+      typeof verifiedSession.sessionId === 'string'
+        ? verifiedSession.sessionId
+        : null;
     return {
       clientIp,
       ownerIp,
@@ -1315,7 +1590,11 @@ function createFilesRouter(options) {
     if (Boolean(record.isHost) !== caller.isHost) {
       return false;
     }
-    const recordOwnerIp = record.ownerIp || ((record.isHost && isLoopbackAddress(record.clientIp)) ? 'loopback' : record.clientIp);
+    const recordOwnerIp =
+      record.ownerIp ||
+      (record.isHost && isLoopbackAddress(record.clientIp)
+        ? 'loopback'
+        : record.clientIp);
     if (recordOwnerIp !== caller.ownerIp) {
       return false;
     }
@@ -1366,10 +1645,13 @@ function createFilesRouter(options) {
       if (now - t.completedAt > 10 * 60 * 1000) completedTransfers.delete(id);
     }
     for (const [id, t] of abortedTransfers.entries()) {
-      if (now - t.abortedAt > ABORTED_TRANSFER_TTL_MS) abortedTransfers.delete(id);
+      if (now - t.abortedAt > ABORTED_TRANSFER_TTL_MS)
+        abortedTransfers.delete(id);
     }
     for (const [id, t] of activeTransfers.entries()) {
-      const idleLimit = t.paused ? parallelTransferPausedTimeoutMs : parallelTransferIdleTimeoutMs;
+      const idleLimit = t.paused
+        ? parallelTransferPausedTimeoutMs
+        : parallelTransferIdleTimeoutMs;
       if (now - t.lastActivity > idleLimit && t.activeWrites === 0) {
         activeTransfers.delete(id);
         fs.promises.unlink(t.partPath).catch(() => {});
@@ -1420,7 +1702,12 @@ function createFilesRouter(options) {
       if (!matchesTempChunkForFileId(entryName, safeFileId)) continue;
       const candidatePath = path.resolve(safeChunksDir, entryName);
       const rel = path.relative(safeChunksDir, candidatePath);
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !candidatePath.startsWith(safeChunksDir + path.sep)) {
+      if (
+        !rel ||
+        rel.startsWith('..') ||
+        path.isAbsolute(rel) ||
+        !candidatePath.startsWith(safeChunksDir + path.sep)
+      ) {
         continue;
       }
       try {
@@ -1430,7 +1717,10 @@ function createFilesRouter(options) {
         removedCount++;
       } catch (err) {
         if (!err || err.code !== 'ENOENT') {
-          console.warn(`[UploadAbort] Could not delete temp chunk ${entryName}:`, err.message);
+          console.warn(
+            `[UploadAbort] Could not delete temp chunk ${entryName}:`,
+            err.message,
+          );
         }
       }
     }
@@ -1439,10 +1729,17 @@ function createFilesRouter(options) {
 
   async function unlinkPartPathSafely(partPath, transferUploadsRoot = null) {
     if (!partPath || typeof partPath !== 'string') return false;
-    const uploadsRoot = path.resolve(transferUploadsRoot || resolveUploadsDir());
+    const uploadsRoot = path.resolve(
+      transferUploadsRoot || resolveUploadsDir(),
+    );
     const resolvedPart = path.resolve(partPath);
     const rel = path.relative(uploadsRoot, resolvedPart);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedPart.startsWith(uploadsRoot + path.sep)) {
+    if (
+      !rel ||
+      rel.startsWith('..') ||
+      path.isAbsolute(rel) ||
+      !resolvedPart.startsWith(uploadsRoot + path.sep)
+    ) {
       return false;
     }
     if (!resolvedPart.endsWith('.part')) {
@@ -1476,7 +1773,7 @@ function createFilesRouter(options) {
       body.chunkIndex !== undefined &&
       body.totalChunks !== undefined &&
       body.filename !== undefined &&
-      body.filename !== ''
+      body.filename !== '',
     );
   }
 
@@ -1493,13 +1790,22 @@ function createFilesRouter(options) {
       expectedSha256,
     } = body || {};
 
-    if (!fileId || chunkIndex === undefined || totalChunks === undefined || !filename) {
-      throw createHttpError(400, 'Missing or invalid parallel chunk upload parameters');
+    if (
+      !fileId ||
+      chunkIndex === undefined ||
+      totalChunks === undefined ||
+      !filename
+    ) {
+      throw createHttpError(
+        400,
+        'Missing or invalid parallel chunk upload parameters',
+      );
     }
 
     const cIndex = Number(chunkIndex);
     const tChunks = Number(totalChunks);
-    const cSize = chunkSize !== undefined ? Number(chunkSize) : (16 * 1024 * 1024);
+    const cSize =
+      chunkSize !== undefined ? Number(chunkSize) : 16 * 1024 * 1024;
     const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
     const declaredSize = fileSize === undefined ? null : Number(fileSize);
     const requestedRelativePath = String(relativePath || filename);
@@ -1507,7 +1813,11 @@ function createFilesRouter(options) {
     if (safeFileId.length < 4 || safeFileId.length > 128) {
       throw createHttpError(400, 'Invalid fileId format');
     }
-    if (!Number.isInteger(tChunks) || tChunks < 1 || tChunks > MAX_TOTAL_CHUNKS) {
+    if (
+      !Number.isInteger(tChunks) ||
+      tChunks < 1 ||
+      tChunks > MAX_TOTAL_CHUNKS
+    ) {
       throw createHttpError(400, 'Invalid totalChunks value');
     }
     if (!Number.isInteger(cIndex) || cIndex < 0 || cIndex >= tChunks) {
@@ -1516,10 +1826,19 @@ function createFilesRouter(options) {
     if (!Number.isInteger(cSize) || cSize < 1 || cSize > MAX_CHUNK_SIZE_BYTES) {
       throw createHttpError(400, 'Invalid chunkSize value');
     }
-    if (declaredSize !== null && (typeof fileSize !== 'string' || fileSize.trim() === '' || !Number.isSafeInteger(declaredSize) || declaredSize < 0)) {
+    if (
+      declaredSize !== null &&
+      (typeof fileSize !== 'string' ||
+        fileSize.trim() === '' ||
+        !Number.isSafeInteger(declaredSize) ||
+        declaredSize < 0)
+    ) {
       throw createHttpError(400, 'Invalid fileSize value');
     }
-    if (declaredSize !== null && tChunks !== Math.max(1, Math.ceil(declaredSize / cSize))) {
+    if (
+      declaredSize !== null &&
+      tChunks !== Math.max(1, Math.ceil(declaredSize / cSize))
+    ) {
       throw createHttpError(400, 'Chunk count does not match fileSize');
     }
 
@@ -1527,8 +1846,12 @@ function createFilesRouter(options) {
     if (!Number.isSafeInteger(position) || position < 0) {
       throw createHttpError(400, 'Invalid chunk byte offset');
     }
-    const expectedChunkSize = declaredSize !== null ? Math.min(cSize, declaredSize - position) : cSize;
-    if (expectedChunkSize < 0 || !Number.isSafeInteger(position + expectedChunkSize)) {
+    const expectedChunkSize =
+      declaredSize !== null ? Math.min(cSize, declaredSize - position) : cSize;
+    if (
+      expectedChunkSize < 0 ||
+      !Number.isSafeInteger(position + expectedChunkSize)
+    ) {
       throw createHttpError(400, 'Invalid chunk byte offset');
     }
     const isLegacyFinalChunk = declaredSize === null && cIndex === tChunks - 1;
@@ -1557,7 +1880,10 @@ function createFilesRouter(options) {
       transfer.requestedRelativePath !== meta.requestedRelativePath ||
       transfer.fileSize !== meta.declaredSize
     ) {
-      throw createHttpError(409, 'Conflicting upload parameters for active fileId');
+      throw createHttpError(
+        409,
+        'Conflicting upload parameters for active fileId',
+      );
     }
     if (transfer.finalizing) {
       throw createHttpError(409, 'Transfer already finalizing');
@@ -1565,7 +1891,16 @@ function createFilesRouter(options) {
   }
 
   async function getOrInitTransfer(req, meta) {
-    const { safeFileId, tChunks, cSize, filename, requestedRelativePath, sender, declaredSize, expectedSha256 } = meta;
+    const {
+      safeFileId,
+      tChunks,
+      cSize,
+      filename,
+      requestedRelativePath,
+      sender,
+      declaredSize,
+      expectedSha256,
+    } = meta;
 
     if (isAbortedForRequest(safeFileId, req)) {
       throw createHttpError(410, 'Upload was cancelled');
@@ -1614,7 +1949,10 @@ function createFilesRouter(options) {
         completed.relativePath !== requestedRelativePath ||
         completed.fileSize !== declaredSize
       ) {
-        throw createHttpError(409, 'Conflicting upload parameters for completed fileId');
+        throw createHttpError(
+          409,
+          'Conflicting upload parameters for completed fileId',
+        );
       }
       return { transfer: null, completed };
     }
@@ -1626,24 +1964,30 @@ function createFilesRouter(options) {
       throw createHttpError(
         429,
         'Too many concurrent parallel uploads from this device. Please wait for active uploads to finish.',
-        { retryAfterSeconds: 2 }
+        { retryAfterSeconds: 2 },
       );
     }
-    if ((activeTransfers.size + inflightTransferInits.size) >= maxActiveTransfersGlobal) {
+    if (
+      activeTransfers.size + inflightTransferInits.size >=
+      maxActiveTransfersGlobal
+    ) {
       throw createHttpError(
         503,
         'Server is at maximum concurrent parallel upload capacity. Please retry shortly.',
-        { retryAfterSeconds: 2 }
+        { retryAfterSeconds: 2 },
       );
     }
     const recentTransfers = pruneNewTransferTimestamps(clientIp, now);
     if (recentTransfers.length >= maxNewTransfersPerIp) {
       const oldestTs = recentTransfers[0] || now;
-      const retryAfterSeconds = Math.max(1, Math.ceil((oldestTs + newTransferRateWindowMs - now) / 1000));
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldestTs + newTransferRateWindowMs - now) / 1000),
+      );
       throw createHttpError(
         429,
         'Too many new parallel uploads started recently. Please wait a moment and retry.',
-        { retryAfterSeconds }
+        { retryAfterSeconds },
       );
     }
 
@@ -1657,7 +2001,7 @@ function createFilesRouter(options) {
       promise: null,
     };
     initEntry.promise = (async () => {
-      if (!(await hasSufficientDiskSpace(declaredSize ?? (tChunks * cSize)))) {
+      if (!(await hasSufficientDiskSpace(declaredSize ?? tChunks * cSize))) {
         throw createHttpError(507, 'Insufficient disk space on host storage');
       }
 
@@ -1680,38 +2024,78 @@ function createFilesRouter(options) {
         preflightCollisionPolicy = preflight.approvedFile.policy;
       }
 
-      const cleanRel = path.normalize(effectiveRelInput).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+      const cleanRel = path
+        .normalize(effectiveRelInput)
+        .replace(/\\/g, '/')
+        .replace(/^(\.\.[/\\])+/, '')
+        .replace(/^\/+/, '');
       const resolvedFinalPath = path.resolve(ROOT, cleanRel);
       const rel = path.relative(ROOT, resolvedFinalPath);
 
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedFinalPath.startsWith(ROOT + path.sep)) {
+      if (
+        !rel ||
+        rel.startsWith('..') ||
+        path.isAbsolute(rel) ||
+        !resolvedFinalPath.startsWith(ROOT + path.sep)
+      ) {
         throw createHttpError(403, 'Access denied: Path traversal detected');
       }
       if (hasHiddenPathSegment(cleanRel) || hasHiddenPathSegment(rel)) {
-        throw createHttpError(403, 'Access denied: hidden dot-prefixed paths are not allowed');
+        throw createHttpError(
+          403,
+          'Access denied: hidden dot-prefixed paths are not allowed',
+        );
       }
 
       const targetDir = path.dirname(resolvedFinalPath);
       const dirRel = path.relative(ROOT, targetDir);
-      if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
+      if (
+        targetDir !== ROOT &&
+        (!dirRel ||
+          dirRel.startsWith('..') ||
+          path.isAbsolute(dirRel) ||
+          !targetDir.startsWith(ROOT + path.sep))
+      ) {
         throw createHttpError(403, 'Access denied: Invalid directory');
       }
 
       const baseName = path.basename(resolvedFinalPath);
-      const canonicalFinal = await canonicalizeVaultPathAsync(ROOT, resolvedFinalPath);
+      const canonicalFinal = await canonicalizeVaultPathAsync(
+        ROOT,
+        resolvedFinalPath,
+      );
       if (!canonicalFinal.ok) {
         if (canonicalFinal.symlinkBlocked) {
-          recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload chunk final path blocked: ${cleanRel.slice(0, 80)}` });
-          throw createHttpError(403, 'Access denied: symbolic links are not allowed');
+          recordSecurityEvent('symlink_blocked', {
+            ip: getNormalizedRemoteAddress(req),
+            detail: `Upload chunk final path blocked: ${cleanRel.slice(0, 80)}`,
+          });
+          throw createHttpError(
+            403,
+            'Access denied: symbolic links are not allowed',
+          );
         }
         throw createHttpError(403, 'Access denied: Path traversal detected');
       }
-      const normalizedRel = canonicalFinal.relFromUploads || rel.replace(/\\/g, '/');
-      const activeCollisionPolicy = preflightCollisionPolicy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
-      if ((normalizedRel.includes('/') || activeCollisionPolicy === 'overwrite') && canonicalFinal.exists) {
+      const normalizedRel =
+        canonicalFinal.relFromUploads || rel.replace(/\\/g, '/');
+      const activeCollisionPolicy =
+        preflightCollisionPolicy ||
+        normalizeCollisionPolicy(
+          stateStore.getState()?.roomSettings?.collisionPolicy,
+        );
+      if (
+        (normalizedRel.includes('/') ||
+          activeCollisionPolicy === 'overwrite') &&
+        canonicalFinal.exists
+      ) {
         const access = isClientPermittedForFile(req, normalizedRel);
         if (!access.permitted) {
-          throw createHttpError(403, access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
+          throw createHttpError(
+            403,
+            access.reason ||
+              "Forbidden: cannot overwrite another recipient's targeted file",
+          );
         }
       }
 
@@ -1720,17 +2104,34 @@ function createFilesRouter(options) {
       }
       await fs.promises.mkdir(targetDir, { recursive: true });
 
-      const partPath = path.resolve(targetDir, `.${baseName}.${safeFileId}.part`);
+      const partPath = path.resolve(
+        targetDir,
+        `.${baseName}.${safeFileId}.part`,
+      );
       if (!(await isSafeVaultPathAsync(ROOT, partPath))) {
-        recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload temp part path blocked: ${baseName.slice(0, 80)}` });
-        throw createHttpError(403, 'Access denied: symbolic links are not allowed');
+        recordSecurityEvent('symlink_blocked', {
+          ip: getNormalizedRemoteAddress(req),
+          detail: `Upload temp part path blocked: ${baseName.slice(0, 80)}`,
+        });
+        throw createHttpError(
+          403,
+          'Access denied: symbolic links are not allowed',
+        );
       }
       const partRel = path.relative(ROOT, partPath);
-      if (!partRel || partRel.startsWith('..') || path.isAbsolute(partRel) || !partPath.startsWith(ROOT + path.sep)) {
+      if (
+        !partRel ||
+        partRel.startsWith('..') ||
+        path.isAbsolute(partRel) ||
+        !partPath.startsWith(ROOT + path.sep)
+      ) {
         throw createHttpError(403, 'Access denied: Invalid temp path');
       }
 
-      const initHandle = await fs.promises.open(partPath, fs.constants.O_RDWR | fs.constants.O_CREAT);
+      const initHandle = await fs.promises.open(
+        partPath,
+        fs.constants.O_RDWR | fs.constants.O_CREAT,
+      );
       try {
         // Immediately release descriptor so idle transfers hold zero OS file descriptors.
       } finally {
@@ -1796,14 +2197,20 @@ function createFilesRouter(options) {
     let remainingBuffers = buffers;
     let currentOffset = offset;
     while (remainingBuffers.length > 0) {
-      const { bytesWritten } = await fileHandle.writev(remainingBuffers, currentOffset);
+      const { bytesWritten } = await fileHandle.writev(
+        remainingBuffers,
+        currentOffset,
+      );
       if (bytesWritten <= 0) {
         throw new Error('Short write to destination file');
       }
       currentOffset += bytesWritten;
       let toSkip = bytesWritten;
       let idx = 0;
-      while (idx < remainingBuffers.length && toSkip >= remainingBuffers[idx].length) {
+      while (
+        idx < remainingBuffers.length &&
+        toSkip >= remainingBuffers[idx].length
+      ) {
         toSkip -= remainingBuffers[idx].length;
         idx++;
       }
@@ -1811,7 +2218,10 @@ function createFilesRouter(options) {
         break;
       }
       if (toSkip > 0) {
-        remainingBuffers = [remainingBuffers[idx].subarray(toSkip), ...remainingBuffers.slice(idx + 1)];
+        remainingBuffers = [
+          remainingBuffers[idx].subarray(toSkip),
+          ...remainingBuffers.slice(idx + 1),
+        ];
       } else {
         remainingBuffers = remainingBuffers.slice(idx);
       }
@@ -1832,15 +2242,22 @@ function createFilesRouter(options) {
 
         let streamEnded = Boolean(file.stream.readableEnded);
         let streamTruncated = false;
-        const onEnd = () => { streamEnded = true; };
-        const onLimit = () => { streamTruncated = true; };
+        const onEnd = () => {
+          streamEnded = true;
+        };
+        const onLimit = () => {
+          streamTruncated = true;
+        };
         file.stream.once('end', onEnd);
         file.stream.once('limit', onLimit);
 
-        const isRequestAborted = () => Boolean(
-          req.aborted || (req.destroyed && !req.readableEnded && !req.complete)
-        );
-        const isStreamComplete = () => Boolean(streamEnded || file.stream.readableEnded);
+        const isRequestAborted = () =>
+          Boolean(
+            req.aborted ||
+            (req.destroyed && !req.readableEnded && !req.complete),
+          );
+        const isStreamComplete = () =>
+          Boolean(streamEnded || file.stream.readableEnded);
 
         (async () => {
           // Standard path: metadata fields precede the chunk stream
@@ -1864,7 +2281,10 @@ function createFilesRouter(options) {
             if (resolved.completed) {
               let bytesRead = 0;
               let oversized = false;
-              const maxAllowed = Math.min(meta.expectedChunkSize, MAX_CHUNK_SIZE_BYTES);
+              const maxAllowed = Math.min(
+                meta.expectedChunkSize,
+                MAX_CHUNK_SIZE_BYTES,
+              );
               for await (const chunk of file.stream) {
                 bytesRead += chunk.length;
                 if (bytesRead > maxAllowed) {
@@ -1872,13 +2292,26 @@ function createFilesRouter(options) {
                 }
               }
               if (streamTruncated || oversized) {
-                return finish(createHttpError(400, 'Chunk byte length does not match its expected file range'));
+                return finish(
+                  createHttpError(
+                    400,
+                    'Chunk byte length does not match its expected file range',
+                  ),
+                );
               }
               if (!isStreamComplete() || isRequestAborted()) {
                 return finish(createHttpError(499, 'Request aborted'));
               }
-              if (!meta.isLegacyFinalChunk && bytesRead !== meta.expectedChunkSize) {
-                return finish(createHttpError(400, 'Chunk byte length does not match its expected file range'));
+              if (
+                !meta.isLegacyFinalChunk &&
+                bytesRead !== meta.expectedChunkSize
+              ) {
+                return finish(
+                  createHttpError(
+                    400,
+                    'Chunk byte length does not match its expected file range',
+                  ),
+                );
               }
               directChunkResults.set(req, {
                 alreadyCompleted: true,
@@ -1892,7 +2325,10 @@ function createFilesRouter(options) {
             }
 
             const { transfer } = resolved;
-            const maxAllowedBytes = Math.min(meta.expectedChunkSize, MAX_CHUNK_SIZE_BYTES);
+            const maxAllowedBytes = Math.min(
+              meta.expectedChunkSize,
+              MAX_CHUNK_SIZE_BYTES,
+            );
             let fileHandle = null;
             let bytesWritten = 0;
             let flushedBytes = 0;
@@ -1905,13 +2341,19 @@ function createFilesRouter(options) {
             transfer.pausedAt = null;
             transfer.lastActivity = Date.now();
             try {
-              if (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) {
+              if (
+                transfer.aborted ||
+                isAbortedForRequest(meta.safeFileId, req)
+              ) {
                 file.stream.resume();
                 return finish(createHttpError(410, 'Upload was cancelled'));
               }
               fileHandle = await fs.promises.open(transfer.partPath, 'r+');
               for await (const chunk of file.stream) {
-                if (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) {
+                if (
+                  transfer.aborted ||
+                  isAbortedForRequest(meta.safeFileId, req)
+                ) {
                   continue;
                 }
                 if (oversized || streamTruncated) {
@@ -1927,24 +2369,47 @@ function createFilesRouter(options) {
                 pendingBytes += chunk.length;
                 bytesWritten += chunk.length;
                 if (pendingBytes >= DIRECT_WRITE_BATCH_BYTES) {
-                  await writeBuffersFully(fileHandle, pendingBuffers, meta.position + flushedBytes);
+                  await writeBuffersFully(
+                    fileHandle,
+                    pendingBuffers,
+                    meta.position + flushedBytes,
+                  );
                   flushedBytes += pendingBytes;
                   pendingBuffers = [];
                   pendingBytes = 0;
                 }
               }
-              if (!transfer.aborted && !isAbortedForRequest(meta.safeFileId, req) && !oversized && !streamTruncated && pendingBuffers.length > 0) {
-                await writeBuffersFully(fileHandle, pendingBuffers, meta.position + flushedBytes);
+              if (
+                !transfer.aborted &&
+                !isAbortedForRequest(meta.safeFileId, req) &&
+                !oversized &&
+                !streamTruncated &&
+                pendingBuffers.length > 0
+              ) {
+                await writeBuffersFully(
+                  fileHandle,
+                  pendingBuffers,
+                  meta.position + flushedBytes,
+                );
               }
             } finally {
               if (fileHandle) {
-                try { await fileHandle.close(); } catch (_) {}
+                try {
+                  await fileHandle.close();
+                } catch {}
               }
               transfer.activeWrites--;
               transfer.lastActivity = Date.now();
-              if ((transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) && transfer.activeWrites === 0) {
+              if (
+                (transfer.aborted ||
+                  isAbortedForRequest(meta.safeFileId, req)) &&
+                transfer.activeWrites === 0
+              ) {
                 activeTransfers.delete(meta.safeFileId);
-                await unlinkPartPathSafely(transfer.partPath, transfer.uploadsRoot).catch(() => {});
+                await unlinkPartPathSafely(
+                  transfer.partPath,
+                  transfer.uploadsRoot,
+                ).catch(() => {});
               }
             }
 
@@ -1953,7 +2418,11 @@ function createFilesRouter(options) {
             }
 
             const cleanupIfEmptyTransfer = async () => {
-              if (transfer.received.size === 0 && transfer.activeWrites === 0 && !transfer.finalizing) {
+              if (
+                transfer.received.size === 0 &&
+                transfer.activeWrites === 0 &&
+                !transfer.finalizing
+              ) {
                 activeTransfers.delete(meta.safeFileId);
                 await fs.promises.unlink(transfer.partPath).catch(() => {});
               }
@@ -1961,7 +2430,9 @@ function createFilesRouter(options) {
 
             if (streamTruncated) {
               await cleanupIfEmptyTransfer();
-              return finish(createHttpError(400, 'Chunk exceeds maximum allowed size'));
+              return finish(
+                createHttpError(400, 'Chunk exceeds maximum allowed size'),
+              );
             }
             if (!isStreamComplete() || isRequestAborted()) {
               await cleanupIfEmptyTransfer();
@@ -1971,9 +2442,19 @@ function createFilesRouter(options) {
               await cleanupIfEmptyTransfer();
               return finish(createHttpError(400, 'Invalid chunk byte offset'));
             }
-            if (oversized || bytesWritten > meta.expectedChunkSize || (!meta.isLegacyFinalChunk && bytesWritten !== meta.expectedChunkSize)) {
+            if (
+              oversized ||
+              bytesWritten > meta.expectedChunkSize ||
+              (!meta.isLegacyFinalChunk &&
+                bytesWritten !== meta.expectedChunkSize)
+            ) {
               await cleanupIfEmptyTransfer();
-              return finish(createHttpError(400, 'Chunk byte length does not match its expected file range'));
+              return finish(
+                createHttpError(
+                  400,
+                  'Chunk byte length does not match its expected file range',
+                ),
+              );
             }
 
             directChunkResults.set(req, {
@@ -2008,7 +2489,10 @@ function createFilesRouter(options) {
               tempHandle = await fs.promises.open(tempPath, 'wx', 0o600);
             } catch (err) {
               if (err && err.code === 'ENOENT') {
-                await fs.promises.mkdir(safeChunksDir, { recursive: true, mode: 0o700 });
+                await fs.promises.mkdir(safeChunksDir, {
+                  recursive: true,
+                  mode: 0o700,
+                });
                 tempHandle = await fs.promises.open(tempPath, 'wx', 0o600);
               } else {
                 throw err;
@@ -2029,7 +2513,11 @@ function createFilesRouter(options) {
               pendingBytes += chunk.length;
               bytesWritten += chunk.length;
               if (pendingBytes >= DIRECT_WRITE_BATCH_BYTES) {
-                await writeBuffersFully(tempHandle, pendingBuffers, flushedBytes);
+                await writeBuffersFully(
+                  tempHandle,
+                  pendingBuffers,
+                  flushedBytes,
+                );
                 flushedBytes += pendingBytes;
                 pendingBuffers = [];
                 pendingBytes = 0;
@@ -2040,20 +2528,26 @@ function createFilesRouter(options) {
             }
           } catch (err) {
             if (tempHandle) {
-              try { await tempHandle.close(); } catch (_) {}
+              try {
+                await tempHandle.close();
+              } catch {}
               tempHandle = null;
             }
             await fs.promises.unlink(tempPath).catch(() => {});
             return finish(err);
           } finally {
             if (tempHandle) {
-              try { await tempHandle.close(); } catch (_) {}
+              try {
+                await tempHandle.close();
+              } catch {}
             }
           }
 
           if (streamTruncated || oversized) {
             await fs.promises.unlink(tempPath).catch(() => {});
-            return finish(createHttpError(400, 'Chunk exceeds maximum allowed size'));
+            return finish(
+              createHttpError(400, 'Chunk exceeds maximum allowed size'),
+            );
           }
           if (!isStreamComplete() || isRequestAborted()) {
             await fs.promises.unlink(tempPath).catch(() => {});
@@ -2068,20 +2562,27 @@ function createFilesRouter(options) {
             directWritten: false,
             isTempStaged: true,
           });
-        })().catch((err) => {
-          try { file.stream.resume(); } catch (_) {}
-          finish(err);
-        }).finally(() => {
-          file.stream.removeListener('end', onEnd);
-          file.stream.removeListener('limit', onLimit);
-        });
+        })()
+          .catch((err) => {
+            try {
+              file.stream.resume();
+            } catch {}
+            finish(err);
+          })
+          .finally(() => {
+            file.stream.removeListener('end', onEnd);
+            file.stream.removeListener('limit', onLimit);
+          });
       },
 
       _removeFile(_req, file, cb) {
         if (file && file.isTempStaged && file.path) {
           const resolvedTemp = path.resolve(file.path);
           if (resolvedTemp.startsWith(safeChunksDir + path.sep)) {
-            fs.promises.unlink(resolvedTemp).catch(() => {}).finally(() => cb(null));
+            fs.promises
+              .unlink(resolvedTemp)
+              .catch(() => {})
+              .finally(() => cb(null));
             return;
           }
         }
@@ -2090,17 +2591,32 @@ function createFilesRouter(options) {
     };
   }
 
-  const parallelChunkUpload = chunkUpload || multer({
-    storage: createDirectChunkStorage(),
-    limits: { fileSize: MAX_CHUNK_SIZE_BYTES },
-    fileHwm: 1024 * 1024,
-  });
+  const parallelChunkUpload =
+    chunkUpload ||
+    multer({
+      storage: createDirectChunkStorage(),
+      limits: { fileSize: MAX_CHUNK_SIZE_BYTES },
+      fileHwm: 1024 * 1024,
+    });
 
   function sendParallelChunkError(res, err) {
-    if (err && err.retryAfterSeconds && Number.isFinite(err.retryAfterSeconds) && !res.headersSent) {
-      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(err.retryAfterSeconds))));
+    if (
+      err &&
+      err.retryAfterSeconds &&
+      Number.isFinite(err.retryAfterSeconds) &&
+      !res.headersSent
+    ) {
+      res.setHeader(
+        'Retry-After',
+        String(Math.max(1, Math.ceil(err.retryAfterSeconds))),
+      );
     }
-    if (err && err.httpStatus && err.httpStatus >= 400 && err.httpStatus < 600) {
+    if (
+      err &&
+      err.httpStatus &&
+      err.httpStatus >= 400 &&
+      err.httpStatus < 600
+    ) {
       if (err.httpStatus === 499) {
         if (!res.headersSent) res.status(499).end();
         return true;
@@ -2115,7 +2631,9 @@ function createFilesRouter(options) {
     parallelChunkUpload.single('chunk')(req, res, (err) => {
       if (!err) return next();
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({ error: 'Chunk exceeds maximum allowed size' });
+        return res
+          .status(400)
+          .json({ error: 'Chunk exceeds maximum allowed size' });
       }
       if (sendParallelChunkError(res, err)) {
         return;
@@ -2123,7 +2641,12 @@ function createFilesRouter(options) {
       if (err.status && err.status >= 400 && err.status < 600) {
         return res.status(err.status).json({ error: err.message });
       }
-      if (err.message === 'Request aborted' || err.message === 'Request closed' || err.code === 'ECONNRESET' || err.type === 'request.aborted') {
+      if (
+        err.message === 'Request aborted' ||
+        err.message === 'Request closed' ||
+        err.code === 'ECONNRESET' ||
+        err.type === 'request.aborted'
+      ) {
         if (!res.headersSent) return res.status(499).end();
         return;
       }
@@ -2131,285 +2654,411 @@ function createFilesRouter(options) {
     });
   }
 
-  router.post('/upload-parallel', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, parallelChunkUploadMiddleware, async (req, res) => {
-    const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
-    const directResult = directChunkResults.get(req) || null;
-    directChunkResults.delete(req);
-    const isDirectWritten = Boolean(req.file && req.file.directWritten && directResult);
-    const chunkFileName = (!isDirectWritten && req.file && req.file.path) ? path.basename(req.file.path) : '';
-    const safeChunkPath = chunkFileName ? path.resolve(safeChunksDir, chunkFileName) : '';
-    const isChunkValid = isDirectWritten || (chunkFileName.length > 0 && safeChunkPath.startsWith(safeChunksDir + path.sep));
+  router.post(
+    '/upload-parallel',
+    checkUploadAllowedMiddleware,
+    checkDiskQuotaMiddleware,
+    parallelChunkUploadMiddleware,
+    async (req, res) => {
+      const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
+      const directResult = directChunkResults.get(req) || null;
+      directChunkResults.delete(req);
+      const isDirectWritten = Boolean(
+        req.file && req.file.directWritten && directResult,
+      );
+      const chunkFileName =
+        !isDirectWritten && req.file && req.file.path
+          ? path.basename(req.file.path)
+          : '';
+      const safeChunkPath = chunkFileName
+        ? path.resolve(safeChunksDir, chunkFileName)
+        : '';
+      const isChunkValid =
+        isDirectWritten ||
+        (chunkFileName.length > 0 &&
+          safeChunkPath.startsWith(safeChunksDir + path.sep));
 
-    const cleanupTempChunk = async () => {
-      if (!isDirectWritten && chunkFileName.length > 0 && safeChunkPath.startsWith(safeChunksDir + path.sep)) {
-        await fs.promises.unlink(safeChunkPath).catch(() => {});
-      }
-    };
-
-    try {
-      if (!req.file || !isChunkValid) {
-        await cleanupTempChunk();
-        return res.status(400).json({ error: 'Missing or invalid parallel chunk upload parameters' });
-      }
-
-      if (isDirectWritten && directResult.alreadyCompleted) {
-        return res.json({ success: true, completed: true, file: directResult.completedFile });
-      }
-
-      let meta;
-      let transfer;
-
-      if (isDirectWritten) {
-        meta = directResult.parsedMeta;
-        transfer = directResult.transfer;
-        // Apply any late-arriving optional metadata fields (e.g., recipients or expectedSha256 appended after chunk)
-        if (!transfer.targetedMeta) {
-          transfer.targetedMeta = parseTargetedOptions(req.body);
+      const cleanupTempChunk = async () => {
+        if (
+          !isDirectWritten &&
+          chunkFileName.length > 0 &&
+          safeChunkPath.startsWith(safeChunksDir + path.sep)
+        ) {
+          await fs.promises.unlink(safeChunkPath).catch(() => {});
         }
-        if (!transfer.expectedSha256 && req.body && req.body.expectedSha256) {
-          transfer.expectedSha256 = String(req.body.expectedSha256).trim();
-        }
-        if (!transfer.senderDeviceId) {
-          transfer.senderDeviceId = getClientDeviceId(req);
-        }
-      } else {
-        meta = parseChunkMetadata(req.body);
-        if (!Number.isSafeInteger(meta.position + req.file.size)) {
+      };
+
+      try {
+        if (!req.file || !isChunkValid) {
           await cleanupTempChunk();
-          return res.status(400).json({ error: 'Invalid chunk byte offset' });
-        }
-        if (req.file.size > meta.expectedChunkSize || (!meta.isLegacyFinalChunk && req.file.size !== meta.expectedChunkSize)) {
-          await cleanupTempChunk();
-          return res.status(400).json({ error: 'Chunk byte length does not match its expected file range' });
+          return res.status(400).json({
+            error: 'Missing or invalid parallel chunk upload parameters',
+          });
         }
 
-        const resolved = await getOrInitTransfer(req, meta);
-        if (resolved.completed) {
-          await cleanupTempChunk();
-          return res.json({ success: true, completed: true, file: resolved.completed.file });
+        if (isDirectWritten && directResult.alreadyCompleted) {
+          return res.json({
+            success: true,
+            completed: true,
+            file: directResult.completedFile,
+          });
         }
-        transfer = resolved.transfer;
 
-        let fileHandle = null;
-        transfer.activeWrites++;
-        try {
-          fileHandle = await fs.promises.open(transfer.partPath, 'r+');
-          await pipeline(
-            fs.createReadStream(safeChunkPath, { highWaterMark: 1024 * 1024 }),
-            fileHandle.createWriteStream({
-              start: meta.position,
-              autoClose: true,
-              highWaterMark: 1024 * 1024,
-            })
-          );
-        } finally {
-          if (fileHandle) {
-            try { await fileHandle.close(); } catch (_) {}
+        let meta;
+        let transfer;
+
+        if (isDirectWritten) {
+          meta = directResult.parsedMeta;
+          transfer = directResult.transfer;
+          // Apply any late-arriving optional metadata fields (e.g., recipients or expectedSha256 appended after chunk)
+          if (!transfer.targetedMeta) {
+            transfer.targetedMeta = parseTargetedOptions(req.body);
           }
-          transfer.activeWrites--;
-          await cleanupTempChunk();
-          if ((transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) && transfer.activeWrites === 0) {
-            activeTransfers.delete(meta.safeFileId);
-            await unlinkPartPathSafely(transfer.partPath, transfer.uploadsRoot).catch(() => {});
+          if (!transfer.expectedSha256 && req.body && req.body.expectedSha256) {
+            transfer.expectedSha256 = String(req.body.expectedSha256).trim();
           }
-        }
-      }
-
-      const { safeFileId, cIndex, tChunks, position, isLegacyFinalChunk } = meta;
-
-      if (transfer.aborted || isAbortedForRequest(safeFileId, req)) {
-        if (transfer.activeWrites === 0) {
-          activeTransfers.delete(safeFileId);
-          await unlinkPartPathSafely(transfer.partPath, transfer.uploadsRoot).catch(() => {});
-        }
-        return res.status(410).json({ error: 'Upload was cancelled' });
-      }
-
-      transfer.received.add(cIndex);
-      if (isLegacyFinalChunk) transfer.expectedSize = position + req.file.size;
-      transfer.paused = false;
-      transfer.pausedAt = null;
-      transfer.lastActivity = Date.now();
-
-      if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing) {
-        transfer.finalizing = true;
-        const uploadsRoot = path.resolve(transfer.uploadsRoot || resolveUploadsDir());
-        const partPath = path.resolve(transfer.partPath);
-        let finalDest = path.resolve(transfer.resolvedFinalPath);
-        if (!partPath.startsWith(uploadsRoot + path.sep) || !finalDest.startsWith(uploadsRoot + path.sep)) {
-          activeTransfers.delete(safeFileId);
-          return res.status(403).json({ error: 'Access denied: Path traversal detected' });
-        }
-
-        const partStat = await fs.promises.stat(partPath);
-        const actualSize = partStat.size;
-        if (actualSize !== transfer.expectedSize) {
-          activeTransfers.delete(safeFileId);
-          await fs.promises.unlink(partPath).catch(() => {});
-          return res.status(400).json({ error: 'Uploaded file size does not match the expected complete file' });
-        }
-
-        const isInsideFolder = transfer.relativePath.includes('/');
-        const collisionPolicy = transfer.preflightCollisionPolicy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
-
-        if (isInsideFolder || collisionPolicy === 'overwrite') {
-          const canonicalDest = await canonicalizeVaultPathAsync(uploadsRoot, finalDest);
-          if (!canonicalDest.ok) {
-            activeTransfers.delete(safeFileId);
-            await fs.promises.unlink(partPath).catch(() => {});
-            return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
+          if (!transfer.senderDeviceId) {
+            transfer.senderDeviceId = getClientDeviceId(req);
           }
-          if (canonicalDest.exists) {
-            const authRelPath = canonicalDest.relFromUploads || transfer.relativePath;
-            const access = isClientPermittedForFile(req, authRelPath);
-            if (!access.permitted) {
-              activeTransfers.delete(safeFileId);
-              await fs.promises.unlink(partPath).catch(() => {});
-              return res.status(403).json({ error: access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file' });
+        } else {
+          meta = parseChunkMetadata(req.body);
+          if (!Number.isSafeInteger(meta.position + req.file.size)) {
+            await cleanupTempChunk();
+            return res.status(400).json({ error: 'Invalid chunk byte offset' });
+          }
+          if (
+            req.file.size > meta.expectedChunkSize ||
+            (!meta.isLegacyFinalChunk &&
+              req.file.size !== meta.expectedChunkSize)
+          ) {
+            await cleanupTempChunk();
+            return res.status(400).json({
+              error: 'Chunk byte length does not match its expected file range',
+            });
+          }
+
+          const resolved = await getOrInitTransfer(req, meta);
+          if (resolved.completed) {
+            await cleanupTempChunk();
+            return res.json({
+              success: true,
+              completed: true,
+              file: resolved.completed.file,
+            });
+          }
+          transfer = resolved.transfer;
+
+          let fileHandle = null;
+          transfer.activeWrites++;
+          try {
+            fileHandle = await fs.promises.open(transfer.partPath, 'r+');
+            await pipeline(
+              fs.createReadStream(safeChunkPath, {
+                highWaterMark: 1024 * 1024,
+              }),
+              fileHandle.createWriteStream({
+                start: meta.position,
+                autoClose: true,
+                highWaterMark: 1024 * 1024,
+              }),
+            );
+          } finally {
+            if (fileHandle) {
+              try {
+                await fileHandle.close();
+              } catch {}
+            }
+            transfer.activeWrites--;
+            await cleanupTempChunk();
+            if (
+              (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) &&
+              transfer.activeWrites === 0
+            ) {
+              activeTransfers.delete(meta.safeFileId);
+              await unlinkPartPathSafely(
+                transfer.partPath,
+                transfer.uploadsRoot,
+              ).catch(() => {});
             }
           }
         }
 
-        let verifiedSha256 = null;
-        if (transfer.expectedSha256) {
-          const actualSha256 = await computeFileSha256(partPath);
-          if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
+        const { safeFileId, cIndex, tChunks, position, isLegacyFinalChunk } =
+          meta;
+
+        if (transfer.aborted || isAbortedForRequest(safeFileId, req)) {
+          if (transfer.activeWrites === 0) {
             activeTransfers.delete(safeFileId);
-            await fs.promises.unlink(partPath).catch(() => {});
-            return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
+            await unlinkPartPathSafely(
+              transfer.partPath,
+              transfer.uploadsRoot,
+            ).catch(() => {});
           }
-          verifiedSha256 = actualSha256.toLowerCase();
+          return res.status(410).json({ error: 'Upload was cancelled' });
         }
 
-        const placement = await placeParallelFileWithPolicy({
-          uploadsRoot,
-          partPath,
-          targetDir: transfer.targetDir,
-          baseName: transfer.baseName,
-          finalDest,
-          policy: collisionPolicy,
-        });
-        finalDest = placement.finalDest;
+        transfer.received.add(cIndex);
+        if (isLegacyFinalChunk)
+          transfer.expectedSize = position + req.file.size;
+        transfer.paused = false;
+        transfer.pausedAt = null;
+        transfer.lastActivity = Date.now();
 
-        if (placement.skipped) {
-          const canonicalExisting = await canonicalizeVaultPathAsync(uploadsRoot, finalDest);
-          const relFromUploads = (canonicalExisting.ok && canonicalExisting.relFromUploads)
-            ? canonicalExisting.relFromUploads
-            : path.relative(uploadsRoot, finalDest).replace(/\\/g, '/');
-          const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
+        if (
+          transfer.received.size >= tChunks &&
+          transfer.activeWrites === 0 &&
+          !transfer.finalizing
+        ) {
+          transfer.finalizing = true;
+          const uploadsRoot = path.resolve(
+            transfer.uploadsRoot || resolveUploadsDir(),
+          );
+          const partPath = path.resolve(transfer.partPath);
+          let finalDest = path.resolve(transfer.resolvedFinalPath);
+          if (
+            !partPath.startsWith(uploadsRoot + path.sep) ||
+            !finalDest.startsWith(uploadsRoot + path.sep)
+          ) {
+            activeTransfers.delete(safeFileId);
+            return res
+              .status(403)
+              .json({ error: 'Access denied: Path traversal detected' });
+          }
+
+          const partStat = await fs.promises.stat(partPath);
+          const actualSize = partStat.size;
+          if (actualSize !== transfer.expectedSize) {
+            activeTransfers.delete(safeFileId);
+            await fs.promises.unlink(partPath).catch(() => {});
+            return res.status(400).json({
+              error:
+                'Uploaded file size does not match the expected complete file',
+            });
+          }
+
+          const isInsideFolder = transfer.relativePath.includes('/');
+          const collisionPolicy =
+            transfer.preflightCollisionPolicy ||
+            normalizeCollisionPolicy(
+              stateStore.getState()?.roomSettings?.collisionPolicy,
+            );
+
+          if (isInsideFolder || collisionPolicy === 'overwrite') {
+            const canonicalDest = await canonicalizeVaultPathAsync(
+              uploadsRoot,
+              finalDest,
+            );
+            if (!canonicalDest.ok) {
+              activeTransfers.delete(safeFileId);
+              await fs.promises.unlink(partPath).catch(() => {});
+              return res.status(403).json({
+                error: 'Access denied: symbolic links are not allowed',
+              });
+            }
+            if (canonicalDest.exists) {
+              const authRelPath =
+                canonicalDest.relFromUploads || transfer.relativePath;
+              const access = isClientPermittedForFile(req, authRelPath);
+              if (!access.permitted) {
+                activeTransfers.delete(safeFileId);
+                await fs.promises.unlink(partPath).catch(() => {});
+                return res.status(403).json({
+                  error:
+                    access.reason ||
+                    "Forbidden: cannot overwrite another recipient's targeted file",
+                });
+              }
+            }
+          }
+
+          let verifiedSha256 = null;
+          if (transfer.expectedSha256) {
+            const actualSha256 = await computeFileSha256(partPath);
+            if (
+              actualSha256.toLowerCase() !==
+              transfer.expectedSha256.toLowerCase()
+            ) {
+              activeTransfers.delete(safeFileId);
+              await fs.promises.unlink(partPath).catch(() => {});
+              return res.status(400).json({
+                error: 'Checksum mismatch: file corrupted in transit',
+              });
+            }
+            verifiedSha256 = actualSha256.toLowerCase();
+          }
+
+          const placement = await placeParallelFileWithPolicy({
+            uploadsRoot,
+            partPath,
+            targetDir: transfer.targetDir,
+            baseName: transfer.baseName,
+            finalDest,
+            policy: collisionPolicy,
+          });
+          finalDest = placement.finalDest;
+
+          if (placement.skipped) {
+            const canonicalExisting = await canonicalizeVaultPathAsync(
+              uploadsRoot,
+              finalDest,
+            );
+            const relFromUploads =
+              canonicalExisting.ok && canonicalExisting.relFromUploads
+                ? canonicalExisting.relFromUploads
+                : path.relative(uploadsRoot, finalDest).replace(/\\/g, '/');
+            const topFolder = isInsideFolder
+              ? relFromUploads.split('/')[0]
+              : null;
+            const storedName = path.basename(finalDest);
+            let existingSize = transfer.expectedSize;
+            try {
+              existingSize = (await fs.promises.stat(finalDest)).size;
+            } catch {}
+            const skippedFileInfo = {
+              name: storedName,
+              originalName: transfer.filename,
+              relativePath: relFromUploads,
+              folder: topFolder,
+              size: existingSize,
+              mimetype: req.file.mimetype || 'application/octet-stream',
+              path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
+              uploadedAt: Date.now(),
+              skipped: true,
+              collisionAction: 'skip',
+            };
+            completedTransfers.set(safeFileId, {
+              clientIp: transfer.clientIp,
+              ownerIp: transfer.ownerIp,
+              isHost: transfer.isHost,
+              deviceId: transfer.deviceId,
+              sessionId: transfer.sessionId,
+              filename: transfer.filename,
+              totalChunks: transfer.totalChunks,
+              chunkSize: transfer.chunkSize,
+              relativePath: transfer.requestedRelativePath,
+              fileSize: transfer.fileSize,
+              file: skippedFileInfo,
+              completedAt: Date.now(),
+            });
+            activeTransfers.delete(safeFileId);
+            return res.json({
+              success: true,
+              completed: true,
+              skipped: true,
+              file: skippedFileInfo,
+            });
+          }
+
+          const stats = await fs.promises.stat(finalDest);
+          const canonicalFinal = await canonicalizeVaultPathAsync(
+            uploadsRoot,
+            finalDest,
+          );
+          const relFromUploads =
+            canonicalFinal.ok && canonicalFinal.relFromUploads
+              ? canonicalFinal.relFromUploads
+              : path.relative(uploadsRoot, finalDest).replace(/\\/g, '/');
+          const topFolder = isInsideFolder
+            ? relFromUploads.split('/')[0]
+            : null;
           const storedName = path.basename(finalDest);
-          let existingSize = transfer.expectedSize;
-          try {
-            existingSize = (await fs.promises.stat(finalDest)).size;
-          } catch (_) {}
-          const skippedFileInfo = {
+
+          if (
+            verifiedSha256 &&
+            path.resolve(resolveUploadsDir()) === uploadsRoot
+          ) {
+            seedFileSha256Cache(relFromUploads, stats, verifiedSha256);
+          }
+
+          if (transfer.targetedMeta && stateStore.setTargetedFile) {
+            stateStore.setTargetedFile(relFromUploads, transfer.targetedMeta);
+            invalidateShareLinksForPath(relFromUploads, {
+              caseInsensitive: Boolean(
+                stateStore && stateStore.caseInsensitive,
+              ),
+            });
+            stateStore.save();
+          }
+
+          const fileInfo = {
             name: storedName,
             originalName: transfer.filename,
             relativePath: relFromUploads,
             folder: topFolder,
-            size: existingSize,
+            size: stats.size,
             mimetype: req.file.mimetype || 'application/octet-stream',
             path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
             uploadedAt: Date.now(),
-            skipped: true,
-            collisionAction: 'skip',
+            targeted: Boolean(
+              transfer.targetedMeta &&
+              transfer.targetedMeta.recipientIds.length > 0,
+            ),
+            collisionAction: placement.suffixed
+              ? 'auto_suffix'
+              : collisionPolicy,
           };
+
+          if (path.resolve(resolveUploadsDir()) === uploadsRoot) {
+            invalidateCache(topFolder ? [topFolder] : []);
+            broadcastFilesUploaded(
+              [fileInfo],
+              transfer.sender,
+              transfer.senderDeviceId || getClientDeviceId(req),
+            );
+          }
+
           completedTransfers.set(safeFileId, {
             clientIp: transfer.clientIp,
             ownerIp: transfer.ownerIp,
             isHost: transfer.isHost,
             deviceId: transfer.deviceId,
             sessionId: transfer.sessionId,
-            filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,
-            relativePath: transfer.requestedRelativePath, fileSize: transfer.fileSize, file: skippedFileInfo, completedAt: Date.now(),
+            filename: transfer.filename,
+            totalChunks: transfer.totalChunks,
+            chunkSize: transfer.chunkSize,
+            relativePath: transfer.requestedRelativePath,
+            fileSize: transfer.fileSize,
+            file: fileInfo,
+            completedAt: Date.now(),
           });
           activeTransfers.delete(safeFileId);
+
           return res.json({
             success: true,
             completed: true,
-            skipped: true,
-            file: skippedFileInfo,
+            file: fileInfo,
           });
         }
 
-        const stats = await fs.promises.stat(finalDest);
-        const canonicalFinal = await canonicalizeVaultPathAsync(uploadsRoot, finalDest);
-        const relFromUploads = (canonicalFinal.ok && canonicalFinal.relFromUploads)
-          ? canonicalFinal.relFromUploads
-          : path.relative(uploadsRoot, finalDest).replace(/\\/g, '/');
-        const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
-        const storedName = path.basename(finalDest);
-
-        if (verifiedSha256 && path.resolve(resolveUploadsDir()) === uploadsRoot) {
-          seedFileSha256Cache(relFromUploads, stats, verifiedSha256);
-        }
-
-        if (transfer.targetedMeta && stateStore.setTargetedFile) {
-          stateStore.setTargetedFile(relFromUploads, transfer.targetedMeta);
-          invalidateShareLinksForPath(relFromUploads, {
-            caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-          });
-          stateStore.save();
-        }
-
-        const fileInfo = {
-          name: storedName,
-          originalName: transfer.filename,
-          relativePath: relFromUploads,
-          folder: topFolder,
-          size: stats.size,
-          mimetype: req.file.mimetype || 'application/octet-stream',
-          path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-          uploadedAt: Date.now(),
-          targeted: Boolean(transfer.targetedMeta && transfer.targetedMeta.recipientIds.length > 0),
-          collisionAction: placement.suffixed ? 'auto_suffix' : collisionPolicy,
-        };
-
-        if (path.resolve(resolveUploadsDir()) === uploadsRoot) {
-          invalidateCache(topFolder ? [topFolder] : []);
-          broadcastFilesUploaded([fileInfo], transfer.sender, transfer.senderDeviceId || getClientDeviceId(req));
-        }
-
-        completedTransfers.set(safeFileId, {
-          clientIp: transfer.clientIp,
-          ownerIp: transfer.ownerIp,
-          isHost: transfer.isHost,
-          deviceId: transfer.deviceId,
-          sessionId: transfer.sessionId,
-          filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,
-          relativePath: transfer.requestedRelativePath, fileSize: transfer.fileSize, file: fileInfo, completedAt: Date.now(),
-        });
-        activeTransfers.delete(safeFileId);
-
-        return res.json({
+        res.json({
           success: true,
-          completed: true,
-          file: fileInfo,
+          completed: false,
+          chunkIndex: cIndex,
+          receivedCount: transfer.received.size,
+          totalChunks: tChunks,
         });
+      } catch (err) {
+        await cleanupTempChunk();
+        if (sendParallelChunkError(res, err)) {
+          return;
+        }
+        const failedId = String(req.body?.fileId || '').replace(
+          /[^a-zA-Z0-9_-]/g,
+          '',
+        );
+        const failedTransfer = activeTransfers.get(failedId);
+        if (
+          failedTransfer?.finalizing &&
+          isTransferOwner(failedTransfer, req)
+        ) {
+          activeTransfers.delete(failedId);
+          await fs.promises.unlink(failedTransfer.partPath).catch(() => {});
+        }
+        console.error('Error in /api/upload-parallel:', err);
+        res.status(500).json({ error: err.message });
       }
-
-      res.json({
-        success: true,
-        completed: false,
-        chunkIndex: cIndex,
-        receivedCount: transfer.received.size,
-        totalChunks: tChunks,
-      });
-    } catch (err) {
-      await cleanupTempChunk();
-      if (sendParallelChunkError(res, err)) {
-        return;
-      }
-      const failedId = String(req.body?.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-      const failedTransfer = activeTransfers.get(failedId);
-      if (failedTransfer?.finalizing && isTransferOwner(failedTransfer, req)) {
-        activeTransfers.delete(failedId);
-        await fs.promises.unlink(failedTransfer.partPath).catch(() => {});
-      }
-      console.error('Error in /api/upload-parallel:', err);
-      res.status(500).json({ error: err.message });
-    }
-  });
+    },
+  );
 
   async function handleAbortParallelUpload(req, res, rawFileId) {
     const lookup = resolveOwnedParallelTransfer({
@@ -2456,7 +3105,10 @@ function createFilesRouter(options) {
       active.aborted = true;
       activeTransfers.delete(safeFileId);
       if (active.activeWrites === 0) {
-        const removedPart = await unlinkPartPathSafely(active.partPath, active.uploadsRoot).catch(() => false);
+        const removedPart = await unlinkPartPathSafely(
+          active.partPath,
+          active.uploadsRoot,
+        ).catch(() => false);
         if (removedPart) removedCount++;
       }
     }
@@ -2465,7 +3117,9 @@ function createFilesRouter(options) {
       removedCount += await cleanupTempChunksInDir(safeFileId);
     } catch (err) {
       console.error('Error cleaning temp chunks during abort:', err);
-      return res.status(500).json({ error: 'Failed to clean temporary chunks' });
+      return res
+        .status(500)
+        .json({ error: 'Failed to clean temporary chunks' });
     }
 
     return res.status(200).json({
@@ -2475,24 +3129,86 @@ function createFilesRouter(options) {
     });
   }
 
-  router.get('/upload-parallel/:fileId/status', checkUploadAllowedMiddleware, (req, res) => {
-    const lookup = resolveOwnedParallelTransfer({
-      rawFileId: req.params.fileId,
-      req,
-      activeTransfers,
-      inflightTransferInits,
-      completedTransfers,
-      validateStrictFileId,
-      isTransferOwner,
-      stopAtFirst: true,
-    });
-    if (!lookup.ok) {
-      return res.status(lookup.status).json({ error: lookup.error });
-    }
-    const { safeFileId, active, pendingInit, completed } = lookup;
+  router.get(
+    '/upload-parallel/:fileId/status',
+    checkUploadAllowedMiddleware,
+    (req, res) => {
+      const lookup = resolveOwnedParallelTransfer({
+        rawFileId: req.params.fileId,
+        req,
+        activeTransfers,
+        inflightTransferInits,
+        completedTransfers,
+        validateStrictFileId,
+        isTransferOwner,
+        stopAtFirst: true,
+      });
+      if (!lookup.ok) {
+        return res.status(lookup.status).json({ error: lookup.error });
+      }
+      const { safeFileId, active, pendingInit, completed } = lookup;
 
-    if (active) {
-      if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+      if (active) {
+        if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+          return res.status(200).json({
+            exists: false,
+            completed: false,
+            aborted: true,
+            receivedChunks: [],
+            totalChunks: 0,
+            chunkSize: 0,
+            fileSize: null,
+            paused: false,
+          });
+        }
+        const receivedChunks = Array.from(active.received).sort(
+          (a, b) => a - b,
+        );
+        return res.status(200).json({
+          exists: true,
+          completed: false,
+          aborted: false,
+          receivedChunks,
+          totalChunks: active.totalChunks,
+          chunkSize: active.chunkSize,
+          fileSize: active.fileSize,
+          paused: Boolean(active.paused),
+          pausedAt: active.pausedAt || null,
+        });
+      }
+
+      if (pendingInit) {
+        return res.status(200).json({
+          exists: true,
+          completed: false,
+          aborted: Boolean(pendingInit.aborted),
+          receivedChunks: [],
+          totalChunks: 0,
+          chunkSize: 0,
+          fileSize: null,
+          paused: false,
+        });
+      }
+
+      if (completed) {
+        const receivedChunks = Array.from(
+          { length: completed.totalChunks },
+          (_, idx) => idx,
+        );
+        return res.status(200).json({
+          exists: true,
+          completed: true,
+          aborted: false,
+          receivedChunks,
+          totalChunks: completed.totalChunks,
+          chunkSize: completed.chunkSize,
+          fileSize: completed.fileSize,
+          paused: false,
+          file: completed.file,
+        });
+      }
+
+      if (isAbortedForRequest(safeFileId, req)) {
         return res.status(200).json({
           exists: false,
           completed: false,
@@ -2504,203 +3220,202 @@ function createFilesRouter(options) {
           paused: false,
         });
       }
-      const receivedChunks = Array.from(active.received).sort((a, b) => a - b);
-      return res.status(200).json({
-        exists: true,
-        completed: false,
-        aborted: false,
-        receivedChunks,
-        totalChunks: active.totalChunks,
-        chunkSize: active.chunkSize,
-        fileSize: active.fileSize,
-        paused: Boolean(active.paused),
-        pausedAt: active.pausedAt || null,
-      });
-    }
 
-    if (pendingInit) {
-      return res.status(200).json({
-        exists: true,
-        completed: false,
-        aborted: Boolean(pendingInit.aborted),
-        receivedChunks: [],
-        totalChunks: 0,
-        chunkSize: 0,
-        fileSize: null,
-        paused: false,
-      });
-    }
-
-    if (completed) {
-      const receivedChunks = Array.from({ length: completed.totalChunks }, (_, idx) => idx);
-      return res.status(200).json({
-        exists: true,
-        completed: true,
-        aborted: false,
-        receivedChunks,
-        totalChunks: completed.totalChunks,
-        chunkSize: completed.chunkSize,
-        fileSize: completed.fileSize,
-        paused: false,
-        file: completed.file,
-      });
-    }
-
-    if (isAbortedForRequest(safeFileId, req)) {
       return res.status(200).json({
         exists: false,
         completed: false,
-        aborted: true,
+        aborted: false,
         receivedChunks: [],
         totalChunks: 0,
         chunkSize: 0,
         fileSize: null,
         paused: false,
       });
-    }
+    },
+  );
 
-    return res.status(200).json({
-      exists: false,
-      completed: false,
-      aborted: false,
-      receivedChunks: [],
-      totalChunks: 0,
-      chunkSize: 0,
-      fileSize: null,
-      paused: false,
-    });
-  });
+  router.post(
+    '/upload-parallel/:fileId/pause',
+    checkUploadAllowedMiddleware,
+    (req, res) => {
+      const lookup = resolveOwnedParallelTransfer({
+        rawFileId: req.params.fileId,
+        req,
+        activeTransfers,
+        inflightTransferInits,
+        completedTransfers,
+        validateStrictFileId,
+        isTransferOwner,
+        stopAtFirst: true,
+      });
+      if (!lookup.ok) {
+        return res.status(lookup.status).json({ error: lookup.error });
+      }
+      const { safeFileId, active, pendingInit, completed } = lookup;
 
-  router.post('/upload-parallel/:fileId/pause', checkUploadAllowedMiddleware, (req, res) => {
-    const lookup = resolveOwnedParallelTransfer({
-      rawFileId: req.params.fileId,
-      req,
-      activeTransfers,
-      inflightTransferInits,
-      completedTransfers,
-      validateStrictFileId,
-      isTransferOwner,
-      stopAtFirst: true,
-    });
-    if (!lookup.ok) {
-      return res.status(lookup.status).json({ error: lookup.error });
-    }
-    const { safeFileId, active, pendingInit, completed } = lookup;
+      if (active) {
+        if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+          return res.status(410).json({ error: 'Upload was cancelled' });
+        }
+        const now = Date.now();
+        active.paused = true;
+        active.pausedAt = now;
+        active.lastActivity = now;
+        return res.status(200).json({
+          success: true,
+          paused: true,
+          pausedAt: now,
+          ttlMs: parallelTransferPausedTimeoutMs,
+          receivedChunks: Array.from(active.received).sort((a, b) => a - b),
+          totalChunks: active.totalChunks,
+        });
+      }
 
-    if (active) {
-      if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+      if (pendingInit) {
+        return res.status(200).json({
+          success: true,
+          paused: true,
+          ttlMs: parallelTransferPausedTimeoutMs,
+          receivedChunks: [],
+          totalChunks: 0,
+        });
+      }
+
+      if (completed) {
+        return res.status(200).json({
+          success: true,
+          paused: false,
+          alreadyCompleted: true,
+        });
+      }
+
+      if (isAbortedForRequest(safeFileId, req)) {
         return res.status(410).json({ error: 'Upload was cancelled' });
       }
-      const now = Date.now();
-      active.paused = true;
-      active.pausedAt = now;
-      active.lastActivity = now;
-      return res.status(200).json({
-        success: true,
-        paused: true,
-        pausedAt: now,
-        ttlMs: parallelTransferPausedTimeoutMs,
-        receivedChunks: Array.from(active.received).sort((a, b) => a - b),
-        totalChunks: active.totalChunks,
-      });
-    }
 
-    if (pendingInit) {
-      return res.status(200).json({
-        success: true,
-        paused: true,
-        ttlMs: parallelTransferPausedTimeoutMs,
-        receivedChunks: [],
-        totalChunks: 0,
-      });
-    }
+      return res.status(404).json({ error: 'Active transfer not found' });
+    },
+  );
 
-    if (completed) {
-      return res.status(200).json({
-        success: true,
-        paused: false,
-        alreadyCompleted: true,
-      });
-    }
+  router.post(
+    '/upload-parallel/abort',
+    checkUploadAllowedMiddleware,
+    async (req, res) => {
+      const rawFileId = req.body?.fileId;
+      return handleAbortParallelUpload(req, res, rawFileId);
+    },
+  );
 
-    if (isAbortedForRequest(safeFileId, req)) {
-      return res.status(410).json({ error: 'Upload was cancelled' });
-    }
-
-    return res.status(404).json({ error: 'Active transfer not found' });
-  });
-
-  router.post('/upload-parallel/abort', checkUploadAllowedMiddleware, async (req, res) => {
-    const rawFileId = req.body?.fileId;
-    return handleAbortParallelUpload(req, res, rawFileId);
-  });
-
-  router.delete('/upload-parallel/:fileId', checkUploadAllowedMiddleware, async (req, res) => {
-    return handleAbortParallelUpload(req, res, req.params.fileId);
-  });
+  router.delete(
+    '/upload-parallel/:fileId',
+    checkUploadAllowedMiddleware,
+    async (req, res) => {
+      return handleAbortParallelUpload(req, res, req.params.fileId);
+    },
+  );
 
   // Instant Camera Snap
-  router.post('/upload-snap', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.single('file'), async (req, res) => {
-    try {
-      if (!req.file) {
-        return res.status(400).json({ error: 'No image uploaded' });
-      }
-
-      const activeUploadsDir = path.resolve(resolveUploadsDir());
-      if (!(await hasSufficientDiskSpace())) {
-        const safeUploadsDir = activeUploadsDir;
-        const snapFileName = path.basename(req.file ? (req.file.path || req.file.filename || '') : '');
-        const safeSnapPath = path.resolve(safeUploadsDir, snapFileName);
-        const isSnapValid = snapFileName.length > 0 && safeSnapPath.startsWith(safeUploadsDir + path.sep);
-        if (isSnapValid) {
-          await fs.promises.unlink(safeSnapPath).catch(() => {});
+  router.post(
+    '/upload-snap',
+    checkUploadAllowedMiddleware,
+    checkDiskQuotaMiddleware,
+    upload.single('file'),
+    async (req, res) => {
+      try {
+        if (!req.file) {
+          return res.status(400).json({ error: 'No image uploaded' });
         }
-        return res.status(507).json({ error: 'Insufficient disk space on host storage' });
+
+        const activeUploadsDir = path.resolve(resolveUploadsDir());
+        if (!(await hasSufficientDiskSpace())) {
+          const safeUploadsDir = activeUploadsDir;
+          const snapFileName = path.basename(
+            req.file ? req.file.path || req.file.filename || '' : '',
+          );
+          const safeSnapPath = path.resolve(safeUploadsDir, snapFileName);
+          const isSnapValid =
+            snapFileName.length > 0 &&
+            safeSnapPath.startsWith(safeUploadsDir + path.sep);
+          if (isSnapValid) {
+            await fs.promises.unlink(safeSnapPath).catch(() => {});
+          }
+          return res
+            .status(507)
+            .json({ error: 'Insufficient disk space on host storage' });
+        }
+
+        const canonicalSnap = await canonicalizeVaultPathAsync(
+          activeUploadsDir,
+          req.file.path,
+        );
+        const relFromUploads =
+          canonicalSnap.ok && canonicalSnap.relFromUploads
+            ? canonicalSnap.relFromUploads
+            : path
+                .relative(activeUploadsDir, req.file.path)
+                .replace(/\\/g, '/');
+        const targetedMeta = parseTargetedOptions(req.body);
+        if (targetedMeta && stateStore.setTargetedFile) {
+          stateStore.setTargetedFile(relFromUploads, targetedMeta);
+          invalidateShareLinksForPath(relFromUploads, {
+            caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+          });
+          stateStore.save();
+        }
+
+        const fileInfo = {
+          name: req.file.filename,
+          originalName: req.file.originalname,
+          relativePath: relFromUploads,
+          size: req.file.size,
+          mimetype: req.file.mimetype || 'image/jpeg',
+          path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
+          uploadedAt: Date.now(),
+          isSnap: true,
+          note: req.body.note || '',
+          targeted: Boolean(
+            targetedMeta && targetedMeta.recipientIds.length > 0,
+          ),
+        };
+
+        if (isMac) {
+          execFile(
+            'afplay',
+            [
+              '/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/payment_success.caf',
+            ],
+            (err) => {
+              if (err)
+                execFile(
+                  'afplay',
+                  ['/System/Library/Sounds/Ping.aiff'],
+                  () => {},
+                );
+            },
+          );
+        }
+
+        const snapRelFromUploads = req.file.path
+          ? path.relative(activeUploadsDir, req.file.path).replace(/\\/g, '/')
+          : '';
+        const snapTopFolder = getTopFolderFromRelativePath(
+          snapRelFromUploads,
+          false,
+        );
+        invalidateCache(snapTopFolder ? [snapTopFolder] : []);
+        broadcastFilesUploaded(
+          [fileInfo],
+          req.body.sender || 'Mobile Camera',
+          getClientDeviceId(req),
+        );
+
+        res.json({ success: true, file: fileInfo });
+      } catch (err) {
+        console.error('[Snap Upload Error]', err);
+        res.status(500).json({ error: err.message });
       }
-
-      const canonicalSnap = await canonicalizeVaultPathAsync(activeUploadsDir, req.file.path);
-      const relFromUploads = (canonicalSnap.ok && canonicalSnap.relFromUploads)
-        ? canonicalSnap.relFromUploads
-        : path.relative(activeUploadsDir, req.file.path).replace(/\\/g, '/');
-      const targetedMeta = parseTargetedOptions(req.body);
-      if (targetedMeta && stateStore.setTargetedFile) {
-        stateStore.setTargetedFile(relFromUploads, targetedMeta);
-        invalidateShareLinksForPath(relFromUploads, {
-          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-        });
-        stateStore.save();
-      }
-
-      const fileInfo = {
-        name: req.file.filename,
-        originalName: req.file.originalname,
-        relativePath: relFromUploads,
-        size: req.file.size,
-        mimetype: req.file.mimetype || 'image/jpeg',
-        path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-        uploadedAt: Date.now(),
-        isSnap: true,
-        note: req.body.note || '',
-        targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
-      };
-
-      if (isMac) {
-        execFile('afplay', ['/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/payment_success.caf'], (err) => {
-          if (err) execFile('afplay', ['/System/Library/Sounds/Ping.aiff'], () => { });
-        });
-      }
-
-      const snapRelFromUploads = req.file.path ? path.relative(activeUploadsDir, req.file.path).replace(/\\/g, '/') : '';
-      const snapTopFolder = getTopFolderFromRelativePath(snapRelFromUploads, false);
-      invalidateCache(snapTopFolder ? [snapTopFolder] : []);
-      broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera', getClientDeviceId(req));
-
-      res.json({ success: true, file: fileInfo });
-    } catch (err) {
-      console.error('[Snap Upload Error]', err);
-      res.status(500).json({ error: err.message });
-    }
-  });
+    },
+  );
 
   async function scanSharedFilesCatalog() {
     const uploadsDir = resolveUploadsDir();
@@ -2723,7 +3438,10 @@ function createFilesRouter(options) {
       try {
         const stats = await fs.promises.lstat(fullPath);
         if (stats.isDirectory()) {
-          const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
+          const dirStats = await getDirectoryStatsAsync(
+            fullPath,
+            stats.mtimeMs,
+          );
           records.push({
             item: {
               name: item,
@@ -2749,7 +3467,7 @@ function createFilesRouter(options) {
             dirStats: null,
           });
         }
-      } catch (e) {}
+      } catch {}
     });
 
     records.sort((a, b) => b.item.modifiedAt - a.item.modifiedAt);
@@ -2761,10 +3479,14 @@ function createFilesRouter(options) {
 
   function filterCatalogForPeer(req, records) {
     const filtered = [];
-    const targetedMap = stateStore && stateStore.targetedFiles instanceof Map ? stateStore.targetedFiles : null;
-    const targetedTopLevel = targetedMap && targetedMap.size > 0
-      ? buildTargetedTopLevelSet(targetedMap, normalizeGrantTargetKey)
-      : null;
+    const targetedMap =
+      stateStore && stateStore.targetedFiles instanceof Map
+        ? stateStore.targetedFiles
+        : null;
+    const targetedTopLevel =
+      targetedMap && targetedMap.size > 0
+        ? buildTargetedTopLevelSet(targetedMap, normalizeGrantTargetKey)
+        : null;
     for (let i = 0; i < records.length; i++) {
       const { item, dirStats } = records[i];
       if (item.isDirectory) {
@@ -2784,12 +3506,17 @@ function createFilesRouter(options) {
         const folderPrefix = `${item.name}/`;
         for (let j = 0; j < entries.length; j++) {
           const entry = entries[j];
-          if (targetedMap && entry.normalizedKey && !targetedMap.has(entry.normalizedKey)) {
+          if (
+            targetedMap &&
+            entry.normalizedKey &&
+            !targetedMap.has(entry.normalizedKey)
+          ) {
             permittedCount++;
             permittedBytes += Number(entry.size) || 0;
             continue;
           }
-          const relFromUploads = entry.relFromUploads || `${folderPrefix}${entry.archiveName}`;
+          const relFromUploads =
+            entry.relFromUploads || `${folderPrefix}${entry.archiveName}`;
           const access = isClientPermittedForFile(req, relFromUploads);
           if (access.permitted) {
             permittedCount++;
@@ -2822,13 +3549,19 @@ function createFilesRouter(options) {
 
   // List files (reuses shared async catalog for both host and peers, filtering targeted files in memory)
   router.get('/files', async (req, res) => {
-    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
+    const isHost =
+      isHostRequest(req) &&
+      !(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const hasTargeted = Boolean(
+      stateStore.targetedFiles && stateStore.targetedFiles.size > 0,
+    );
     const needsPeerFilter = !isHost && hasTargeted;
     const now = Date.now();
 
-    if (cachedFilesList && (now - lastFilesListTime < 5000)) {
-      const files = needsPeerFilter ? filterCatalogForPeer(req, cachedFilesList.records) : cachedFilesList.files;
+    if (cachedFilesList && now - lastFilesListTime < 5000) {
+      const files = needsPeerFilter
+        ? filterCatalogForPeer(req, cachedFilesList.records)
+        : cachedFilesList.files;
       return res.json({ files });
     }
 
@@ -2857,21 +3590,27 @@ function createFilesRouter(options) {
       }
 
       const catalog = await scanPromise;
-      const files = needsPeerFilter ? filterCatalogForPeer(req, catalog.records) : catalog.files;
+      const files = needsPeerFilter
+        ? filterCatalogForPeer(req, catalog.records)
+        : catalog.files;
       return res.json({ files });
-    } catch (err) {
+    } catch {
       res.status(500).json({ error: 'Failed to read directory' });
     }
   });
 
-  async function resolveSafeVaultEntry(req, rawInputPath, {
-    alreadyDecoded = false,
-    invalidPathMessage = 'Forbidden',
-    notFoundMessage = 'File not found',
-    expectedType = null,
-    wrongTypeMessage = 'Invalid target type',
-    symlinkDetailPrefix = 'Vault path blocked',
-  } = {}) {
+  async function resolveSafeVaultEntry(
+    req,
+    rawInputPath,
+    {
+      alreadyDecoded = false,
+      invalidPathMessage = 'Forbidden',
+      notFoundMessage = 'File not found',
+      expectedType = null,
+      wrongTypeMessage = 'Invalid target type',
+      symlinkDetailPrefix = 'Vault path blocked',
+    } = {},
+  ) {
     let reqPath;
     if (alreadyDecoded) {
       reqPath = String(rawInputPath || '');
@@ -2884,17 +3623,28 @@ function createFilesRouter(options) {
     }
 
     const ROOT = path.resolve(resolveUploadsDir());
-    const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+    const cleanPath = path
+      .normalize(reqPath)
+      .replace(/\\/g, '/')
+      .replace(/^(\.\.[/\\])+/, '')
+      .replace(/^\/+/, '');
     const fullPath = path.resolve(ROOT, cleanPath);
     const rel = path.relative(ROOT, fullPath);
 
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fullPath.startsWith(ROOT + path.sep)) {
+    if (
+      !rel ||
+      rel.startsWith('..') ||
+      path.isAbsolute(rel) ||
+      !fullPath.startsWith(ROOT + path.sep)
+    ) {
       return { ok: false, status: 403, error: invalidPathMessage };
     }
     if (hasHiddenPathSegment(rel)) {
       return { ok: false, status: 403, error: 'Forbidden' };
     }
-    const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath, { includeStat: true });
+    const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath, {
+      includeStat: true,
+    });
     if (!canonical.ok) {
       if (canonical.symlinkBlocked) {
         recordSecurityEvent('symlink_blocked', {
@@ -2908,7 +3658,8 @@ function createFilesRouter(options) {
       return { ok: false, status: 404, error: notFoundMessage };
     }
     const stat = canonical.stat;
-    const canonicalRelFromUploads = canonical.relFromUploads || rel.replace(/\\/g, '/');
+    const canonicalRelFromUploads =
+      canonical.relFromUploads || rel.replace(/\\/g, '/');
     if (hasHiddenPathSegment(canonicalRelFromUploads)) {
       return { ok: false, status: 403, error: 'Forbidden' };
     }
@@ -2930,10 +3681,15 @@ function createFilesRouter(options) {
     };
   }
 
-  const digestCache = injectedDigestCache || new FileDigestCache({
-    dataDir: stateStore && typeof stateStore.appDataDir === 'string' ? stateStore.appDataDir : null,
-    caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-  });
+  const digestCache =
+    injectedDigestCache ||
+    new FileDigestCache({
+      dataDir:
+        stateStore && typeof stateStore.appDataDir === 'string'
+          ? stateStore.appDataDir
+          : null,
+      caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+    });
   if (stateStore && typeof stateStore.registerFlushHook === 'function') {
     stateStore.registerFlushHook(() => digestCache.flush());
   }
@@ -2943,7 +3699,10 @@ function createFilesRouter(options) {
   // Hydrate hot in-memory SHA-256 cache from the persisted digest index on startup
   {
     const persistedEntries = digestCache.entries();
-    const startIdx = Math.max(0, persistedEntries.length - FILE_SHA256_CACHE_MAX);
+    const startIdx = Math.max(
+      0,
+      persistedEntries.length - FILE_SHA256_CACHE_MAX,
+    );
     for (let i = startIdx; i < persistedEntries.length; i++) {
       const [relKey, entry] = persistedEntries[i];
       fileSha256Cache.set(relKey, entry);
@@ -2964,7 +3723,11 @@ function createFilesRouter(options) {
   }
 
   function lookupCachedFileSha256(relFromUploads, stat) {
-    if (!stat || typeof stat.size !== 'number' || typeof stat.mtimeMs !== 'number') {
+    if (
+      !stat ||
+      typeof stat.size !== 'number' ||
+      typeof stat.mtimeMs !== 'number'
+    ) {
       return null;
     }
     const relKey = digestCache.normalizeKey(relFromUploads);
@@ -2997,11 +3760,16 @@ function createFilesRouter(options) {
   }
 
   function seedFileSha256Cache(relFromUploads, stat, digest) {
-    if (!stat || typeof stat.size !== 'number' || typeof stat.mtimeMs !== 'number') {
+    if (
+      !stat ||
+      typeof stat.size !== 'number' ||
+      typeof stat.mtimeMs !== 'number'
+    ) {
       return null;
     }
     const relKey = digestCache.normalizeKey(relFromUploads);
-    const normalized = typeof digest === 'string' ? digest.trim().toLowerCase() : '';
+    const normalized =
+      typeof digest === 'string' ? digest.trim().toLowerCase() : '';
     if (!relKey || !/^[a-f0-9]{64}$/.test(normalized)) {
       return null;
     }
@@ -3092,7 +3860,19 @@ function createFilesRouter(options) {
     return promise;
   }
 
-  async function handleServeFile(req, res, { inlineSafe = false, targetRelPath = null, skipTargetedCheck = false, excludeAllTargeted = false, cacheControl = null, onConsumeDownload = null, allowOnDemandSha256 = true } = {}) {
+  async function handleServeFile(
+    req,
+    res,
+    {
+      inlineSafe = false,
+      targetRelPath = null,
+      skipTargetedCheck = false,
+      excludeAllTargeted = false,
+      cacheControl = null,
+      onConsumeDownload = null,
+      allowOnDemandSha256 = true,
+    } = {},
+  ) {
     try {
       const resolved = await resolveSafeVaultEntry(
         req,
@@ -3102,7 +3882,7 @@ function createFilesRouter(options) {
           invalidPathMessage: 'Forbidden',
           notFoundMessage: 'File not found',
           symlinkDetailPrefix: 'Download path blocked',
-        }
+        },
       );
       if (!resolved.ok) {
         return res.status(resolved.status).json({ error: resolved.error });
@@ -3112,14 +3892,21 @@ function createFilesRouter(options) {
       const filename = path.basename(filePath);
       let access;
       if (excludeAllTargeted) {
-        const targetInfo = stateStore && typeof stateStore.getTargetedFile === 'function'
-          ? stateStore.getTargetedFile(relFromUploads)
-          : null;
+        const targetInfo =
+          stateStore && typeof stateStore.getTargetedFile === 'function'
+            ? stateStore.getTargetedFile(relFromUploads)
+            : null;
         access = isRestrictedTargetedMeta(targetInfo)
-          ? { permitted: false, reason: 'Targeted files cannot be accessed via public share links' }
+          ? {
+              permitted: false,
+              reason:
+                'Targeted files cannot be accessed via public share links',
+            }
           : { permitted: true };
       } else {
-        access = skipTargetedCheck ? { permitted: true } : isClientPermittedForFile(req, relFromUploads);
+        access = skipTargetedCheck
+          ? { permitted: true }
+          : isClientPermittedForFile(req, relFromUploads);
       }
       if (!access.permitted) {
         return res.status(403).json({ error: access.reason || 'Forbidden' });
@@ -3153,35 +3940,50 @@ function createFilesRouter(options) {
         }
       }
 
-      const parsedRange = rangeHeader ? { start: rangeStart, end: rangeEnd } : null;
+      const parsedRange = rangeHeader
+        ? { start: rangeStart, end: rangeEnd }
+        : null;
       if (typeof onConsumeDownload === 'function') {
         const allowed = onConsumeDownload(req, parsedRange);
         if (allowed === false) {
           if (res.headersSent) return;
-          return res.status(410).json({ error: 'This single-use share link has already been downloaded', status: 'exhausted' });
+          return res.status(410).json({
+            error: 'This single-use share link has already been downloaded',
+            status: 'exhausted',
+          });
         }
-      } else if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, parsedRange)) {
+      } else if (
+        req.method !== 'HEAD' &&
+        !consumeTargetedDownload(req, access, parsedRange)
+      ) {
         // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
         return res.status(403).json({ error: 'File download limit reached' });
       }
 
       res.socket?.setNoDelay?.(true);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', cacheControl || 'private, max-age=86400, no-transform');
+      res.setHeader(
+        'Cache-Control',
+        cacheControl || 'private, max-age=86400, no-transform',
+      );
 
       if (inlineSafe) {
         const ext = path.extname(filename).toLowerCase();
-        const allowExtensionPreview = ext === '.pdf' && isLoopbackAddress(getNormalizedRemoteAddress(req));
-        const frameAncestors = allowExtensionPreview ? ` frame-ancestors 'self' ${AIRBRIDGE_EXTENSION_ORIGIN};` : '';
+        const allowExtensionPreview =
+          ext === '.pdf' && isLoopbackAddress(getNormalizedRemoteAddress(req));
+        const frameAncestors = allowExtensionPreview
+          ? ` frame-ancestors 'self' ${AIRBRIDGE_EXTENSION_ORIGIN};`
+          : '';
         res.setHeader(
           'Content-Security-Policy',
-          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';" + frameAncestors
+          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';" +
+            frameAncestors,
         );
         if (UNSAFE_INLINE_EXTS.has(ext)) {
           res.setHeader('Content-Type', 'application/octet-stream');
           res.setHeader(
             'Content-Disposition',
-            `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+            `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
           );
         }
         return res.sendFile(filePath);
@@ -3191,9 +3993,15 @@ function createFilesRouter(options) {
       const wantsOnDemandSha256 =
         allowOnDemandSha256 &&
         req.method !== 'HEAD' &&
-        String((req.headers && req.headers['x-request-content-sha256']) || '').trim() === '1';
+        String(
+          (req.headers && req.headers['x-request-content-sha256']) || '',
+        ).trim() === '1';
       if (!contentSha256 && wantsOnDemandSha256) {
-        contentSha256 = await getCachedFileSha256(filePath, relFromUploads, stat);
+        contentSha256 = await getCachedFileSha256(
+          filePath,
+          relFromUploads,
+          stat,
+        );
         if (res.headersSent || res.destroyed) return;
       }
 
@@ -3204,13 +4012,16 @@ function createFilesRouter(options) {
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+        `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
       );
 
       if (req.method === 'HEAD') {
         if (rangeHeader) {
           res.status(206);
-          res.setHeader('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${fileSize}`);
+          res.setHeader(
+            'Content-Range',
+            `bytes ${rangeStart}-${rangeEnd}/${fileSize}`,
+          );
           res.setHeader('Content-Length', rangeEnd - rangeStart + 1);
         } else {
           res.setHeader('Content-Length', fileSize);
@@ -3218,11 +4029,18 @@ function createFilesRouter(options) {
         return res.end();
       }
 
-      const targetBytes = rangeHeader ? (rangeEnd - rangeStart + 1) : fileSize;
+      const targetBytes = rangeHeader ? rangeEnd - rangeStart + 1 : fileSize;
       const remoteIp = getNormalizedRemoteAddress(req);
-      const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      const wantsRangeCompress = Boolean((req.query && req.query.compress === '1') || (req.headers && req.headers['x-airbridge-compress'] === '1'));
-      const acceptEnc = String((req.headers && req.headers['accept-encoding']) || '').toLowerCase();
+      const isRemoteClient =
+        Boolean(remoteIp && !isLoopbackAddress(remoteIp)) ||
+        Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const wantsRangeCompress = Boolean(
+        (req.query && req.query.compress === '1') ||
+        (req.headers && req.headers['x-airbridge-compress'] === '1'),
+      );
+      const acceptEnc = String(
+        (req.headers && req.headers['accept-encoding']) || '',
+      ).toLowerCase();
       const shouldCompress =
         targetBytes >= 64 * 1024 &&
         isCompressiblePath(filename) &&
@@ -3230,9 +4048,15 @@ function createFilesRouter(options) {
 
       let compressEncoding = null;
       if (shouldCompress) {
-        if (typeof zlib.createZstdCompress === 'function' && acceptEnc.includes('zstd')) {
+        if (
+          typeof zlib.createZstdCompress === 'function' &&
+          acceptEnc.includes('zstd')
+        ) {
           compressEncoding = 'zstd';
-        } else if (acceptEnc.includes('gzip') && (rangeHeader || targetBytes <= 16 * 1024 * 1024)) {
+        } else if (
+          acceptEnc.includes('gzip') &&
+          (rangeHeader || targetBytes <= 16 * 1024 * 1024)
+        ) {
           // Skip slow gzip on large full-file HTTP streams so Content-Length and OS download speed stay maximal
           compressEncoding = 'gzip';
         }
@@ -3240,18 +4064,31 @@ function createFilesRouter(options) {
 
       let stream;
       if (rangeHeader) {
-        const streamHwm = Math.max(256 * 1024, Math.min(8 * 1024 * 1024, targetBytes));
+        const streamHwm = Math.max(
+          256 * 1024,
+          Math.min(8 * 1024 * 1024, targetBytes),
+        );
         res.status(206);
-        res.setHeader('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${fileSize}`);
+        res.setHeader(
+          'Content-Range',
+          `bytes ${rangeStart}-${rangeEnd}/${fileSize}`,
+        );
         if (compressEncoding) {
           res.setHeader('Content-Encoding', compressEncoding);
           res.setHeader('Vary', 'Accept-Encoding');
         } else {
           res.setHeader('Content-Length', targetBytes);
         }
-        stream = fs.createReadStream(filePath, { start: rangeStart, end: rangeEnd, highWaterMark: streamHwm });
+        stream = fs.createReadStream(filePath, {
+          start: rangeStart,
+          end: rangeEnd,
+          highWaterMark: streamHwm,
+        });
       } else {
-        const streamHwm = Math.max(256 * 1024, Math.min(8 * 1024 * 1024, fileSize || 65536));
+        const streamHwm = Math.max(
+          256 * 1024,
+          Math.min(8 * 1024 * 1024, fileSize || 65536),
+        );
         if (compressEncoding) {
           res.setHeader('Content-Encoding', compressEncoding);
           res.setHeader('Vary', 'Accept-Encoding');
@@ -3263,7 +4100,9 @@ function createFilesRouter(options) {
 
       let compressor = null;
       if (compressEncoding === 'zstd') {
-        compressor = zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } });
+        compressor = zlib.createZstdCompress({
+          params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 },
+        });
       } else if (compressEncoding === 'gzip') {
         compressor = zlib.createGzip({ level: 3, chunkSize: 512 * 1024 });
       }
@@ -3323,9 +4162,14 @@ function createFilesRouter(options) {
           passiveEnded = true;
           if (passiveAborted || passiveBytes !== expectedSize) return;
           const computed = passiveHash.digest('hex');
-          fs.promises.stat(filePath)
+          fs.promises
+            .stat(filePath)
             .then((postStat) => {
-              if (postStat.isFile() && postStat.size === expectedSize && postStat.mtimeMs === expectedMtimeMs) {
+              if (
+                postStat.isFile() &&
+                postStat.size === expectedSize &&
+                postStat.mtimeMs === expectedMtimeMs
+              ) {
                 seedFileSha256Cache(relFromUploads, postStat, computed);
               }
             })
@@ -3347,7 +4191,9 @@ function createFilesRouter(options) {
   router.get(/^\/files-ranged\/(.*)/, (req, res) => handleServeFile(req, res));
 
   // Raw file preview (sandboxed CSP + attachment fallback for scripting types)
-  router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
+  router.get(/^\/files-raw\/(.*)/, (req, res) =>
+    handleServeFile(req, res, { inlineSafe: true }),
+  );
 
   // Lightweight Grid View thumbnails (EXIF APP1 extraction + optional OS resizer; never consumes download credits)
   async function handleServeThumbnail(req, res) {
@@ -3390,7 +4236,10 @@ function createFilesRouter(options) {
       res.setHeader('Content-Type', result.contentType || 'image/jpeg');
       res.setHeader('Content-Length', result.buffer.length);
       res.setHeader('Cache-Control', 'private, max-age=86400');
-      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:;");
+      res.setHeader(
+        'Content-Security-Policy',
+        "sandbox; default-src 'none'; img-src 'self' data:;",
+      );
       return res.status(200).send(result.buffer);
     } catch (err) {
       console.error('[Thumbnail Serve Error]:', err);
@@ -3400,9 +4249,18 @@ function createFilesRouter(options) {
     }
   }
 
-  router.get(/^\/thumbnails\/(.*)/, (req, res) => handleServeThumbnail(req, res));
+  router.get(/^\/thumbnails\/(.*)/, (req, res) =>
+    handleServeThumbnail(req, res),
+  );
 
-  async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false, zipOptions = {}) {
+  async function streamZipFiltered(
+    req,
+    res,
+    dirPath,
+    downloadFilename,
+    enforceNonEmpty = false,
+    zipOptions = {},
+  ) {
     try {
       const {
         explicitEntries = null,
@@ -3414,22 +4272,44 @@ function createFilesRouter(options) {
         onConsumeDownload = null,
         dirMtimeMs = null,
       } = zipOptions || {};
-      const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
+      const isHost =
+        isHostRequest(req) &&
+        !(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const hasTargeted = Boolean(
+        stateStore.targetedFiles && stateStore.targetedFiles.size > 0,
+      );
       const hasExplicitEntries = Array.isArray(explicitEntries);
-      const shouldPrefixEntries = typeof prefixArchiveEntries === 'boolean'
-        ? prefixArchiveEntries
-        : enforceNonEmpty;
+      const shouldPrefixEntries =
+        typeof prefixArchiveEntries === 'boolean'
+          ? prefixArchiveEntries
+          : enforceNonEmpty;
       const forceStoreOnly = Boolean(storeOnly);
 
       let { permitted, excludedCount } = hasExplicitEntries
         ? { permitted: [...explicitEntries], excludedCount: 0 }
-        : (!excludeAllTargeted && (skipTargetedCheck || isHost)) || !hasTargeted || !(await hasTargetedEntriesInDir(dirPath))
+        : (!excludeAllTargeted && (skipTargetedCheck || isHost)) ||
+            !hasTargeted ||
+            !(await hasTargetedEntriesInDir(dirPath))
           ? { permitted: null, excludedCount: 0 }
-          : await collectPermittedArchiveEntriesAsync(dirPath, req, null, dirMtimeMs, { excludeAllTargeted });
+          : await collectPermittedArchiveEntriesAsync(
+              dirPath,
+              req,
+              null,
+              dirMtimeMs,
+              { excludeAllTargeted },
+            );
 
-      if (excludeAllTargeted && enforceNonEmpty && permitted !== null && excludedCount > 0 && permitted.length === 0) {
-        return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
+      if (
+        excludeAllTargeted &&
+        enforceNonEmpty &&
+        permitted !== null &&
+        excludedCount > 0 &&
+        permitted.length === 0
+      ) {
+        return res.status(403).json({
+          error:
+            'All files in this folder are targeted to specific recipients or expired',
+        });
       }
 
       let rangeInfo = null;
@@ -3448,7 +4328,10 @@ function createFilesRouter(options) {
         const allowed = onConsumeDownload(req, rangeInfo);
         if (allowed === false) {
           if (res.headersSent) return;
-          return res.status(410).json({ error: 'This single-use share link has already been downloaded', status: 'exhausted' });
+          return res.status(410).json({
+            error: 'This single-use share link has already been downloaded',
+            status: 'exhausted',
+          });
         }
       } else if (permitted !== null && req.method !== 'HEAD') {
         permitted = permitted.filter((entry) => {
@@ -3458,16 +4341,28 @@ function createFilesRouter(options) {
         });
       }
 
-      if (enforceNonEmpty && (excludeAllTargeted || (!skipTargetedCheck && !isHost)) && permitted !== null && excludedCount > 0 && permitted.length === 0) {
-        return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
+      if (
+        enforceNonEmpty &&
+        (excludeAllTargeted || (!skipTargetedCheck && !isHost)) &&
+        permitted !== null &&
+        excludedCount > 0 &&
+        permitted.length === 0
+      ) {
+        return res.status(403).json({
+          error:
+            'All files in this folder are targeted to specific recipients or expired',
+        });
       }
 
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="${encodeURIComponent(downloadFilename)}.zip"; filename*=UTF-8''${encodeURIComponent(downloadFilename)}.zip`
+        `attachment; filename="${encodeURIComponent(downloadFilename)}.zip"; filename*=UTF-8''${encodeURIComponent(downloadFilename)}.zip`,
       );
-      res.setHeader('Cache-Control', cacheControl || 'private, max-age=86400, no-transform');
+      res.setHeader(
+        'Cache-Control',
+        cacheControl || 'private, max-age=86400, no-transform',
+      );
       res.setHeader('X-Content-Type-Options', 'nosniff');
 
       // Fast path: use STORED ZIP with exact Content-Length & 206 byte ranges for Range probes,
@@ -3477,9 +4372,14 @@ function createFilesRouter(options) {
         const prefixDir = shouldPrefixEntries ? downloadFilename : '';
         const LARGE_FOLDER_STORED_THRESHOLD = 64 * 1024 * 1024;
         const remoteIp = getNormalizedRemoteAddress(req);
-        const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+        const isRemoteClient =
+          Boolean(remoteIp && !isLoopbackAddress(remoteIp)) ||
+          Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
         const compressParam = req.query && req.query.compress;
-        const hasRange = Boolean(rangeInfo || (typeof rawRangeHeader === 'string' && rawRangeHeader.length > 0));
+        const hasRange = Boolean(
+          rangeInfo ||
+          (typeof rawRangeHeader === 'string' && rawRangeHeader.length > 0),
+        );
         if (permitted !== null) {
           const zipEntries = [];
           let totalRawBytes = 0;
@@ -3488,21 +4388,29 @@ function createFilesRouter(options) {
             totalRawBytes += sizeNum;
             zipEntries.push({
               fullPath: entry.fullPath,
-              archiveName: shouldPrefixEntries ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName,
+              archiveName: shouldPrefixEntries
+                ? `${downloadFilename}/${entry.archiveName}`
+                : entry.archiveName,
               size: entry.size,
               mtimeMs: entry.mtimeMs,
             });
           }
-          const useCompression = !forceStoreOnly && !hasRange && (
-            compressParam === '1' ||
-            (compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD')
-          );
+          const useCompression =
+            !forceStoreOnly &&
+            !hasRange &&
+            (compressParam === '1' ||
+              (compressParam !== '0' &&
+                isRemoteClient &&
+                totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD &&
+                req.method !== 'HEAD'));
           if (useCompression) {
             await streamCompressedZipResponse(zipEntries, req, res);
           } else {
             const clientId = excludeAllTargeted
               ? 'public-share'
-              : (getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon');
+              : getClientDeviceId(req) ||
+                getNormalizedRemoteAddress(req) ||
+                'anon';
             const permHash = crypto.createHash('sha256');
             permHash.update(clientId);
             for (const e of zipEntries) {
@@ -3523,7 +4431,9 @@ function createFilesRouter(options) {
             await streamStoredZipResponse(zipPlan, req, res);
           }
         } else if (!hasRange && compressParam === '1') {
-          const baseEntries = (await getDirectoryStatsAsync(dirPath, dirMtimeMs)).entries;
+          const baseEntries = (
+            await getDirectoryStatsAsync(dirPath, dirMtimeMs)
+          ).entries;
           const zipEntries = applyArchivePrefix(baseEntries, prefixDir);
           await streamCompressedZipResponse(zipEntries, req, res);
         } else {
@@ -3533,9 +4443,13 @@ function createFilesRouter(options) {
             permissionScope: 'all',
             dirMtimeMs,
           });
-          const useCompression = !forceStoreOnly && !hasRange && (
-            compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD'
-          );
+          const useCompression =
+            !forceStoreOnly &&
+            !hasRange &&
+            compressParam !== '0' &&
+            isRemoteClient &&
+            totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD &&
+            req.method !== 'HEAD';
           if (useCompression) {
             const zipEntries = zipPlan.plan.map((item) => ({
               fullPath: item.fullPath,
@@ -3551,7 +4465,10 @@ function createFilesRouter(options) {
         return;
       }
 
-      const archive = new ZipArchive({ store: true, highWaterMark: 4 * 1024 * 1024 });
+      const archive = new ZipArchive({
+        store: true,
+        highWaterMark: 4 * 1024 * 1024,
+      });
       archive.on('error', (err) => {
         if (!res.headersSent) res.status(500).send({ error: err.message });
       });
@@ -3559,19 +4476,28 @@ function createFilesRouter(options) {
 
       if (permitted !== null) {
         for (const entry of permitted) {
-          const entryName = shouldPrefixEntries ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName;
+          const entryName = shouldPrefixEntries
+            ? `${downloadFilename}/${entry.archiveName}`
+            : entry.archiveName;
           archive.file(entry.fullPath, { name: entryName });
         }
       } else {
-        const baseEntries = (await getDirectoryStatsAsync(dirPath, dirMtimeMs)).entries;
-        const entries = applyArchivePrefix(baseEntries, shouldPrefixEntries ? downloadFilename : '');
-        for (const entry of entries) archive.file(entry.fullPath, { name: entry.archiveName });
+        const baseEntries = (await getDirectoryStatsAsync(dirPath, dirMtimeMs))
+          .entries;
+        const entries = applyArchivePrefix(
+          baseEntries,
+          shouldPrefixEntries ? downloadFilename : '',
+        );
+        for (const entry of entries)
+          archive.file(entry.fullPath, { name: entry.archiveName });
       }
 
       archive.finalize();
     } catch (err) {
       if (!res.headersSent) {
-        res.status(500).json({ error: err?.message || 'Failed to stream archive' });
+        res
+          .status(500)
+          .json({ error: err?.message || 'Failed to stream archive' });
       } else if (!res.destroyed) {
         res.destroy();
       }
@@ -3581,7 +4507,7 @@ function createFilesRouter(options) {
   const maxBatchZipPaths = resolvePositiveInt(
     options.maxBatchZipPaths,
     'AIRBRIDGE_MAX_BATCH_ZIP_PATHS',
-    DEFAULT_MAX_BATCH_ZIP_PATHS
+    DEFAULT_MAX_BATCH_ZIP_PATHS,
   );
 
   // Download a filtered batch of specific relative vault paths as a single store-only ZIP archive
@@ -3589,97 +4515,139 @@ function createFilesRouter(options) {
     try {
       const rawPaths = req.body && req.body.paths;
       if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
-        return res.status(400).json({ error: 'paths must be a non-empty array' });
+        return res
+          .status(400)
+          .json({ error: 'paths must be a non-empty array' });
       }
       if (rawPaths.length > maxBatchZipPaths) {
-        return res.status(400).json({ error: `Batch archive request exceeds maximum of ${maxBatchZipPaths} files` });
+        return res.status(400).json({
+          error: `Batch archive request exceeds maximum of ${maxBatchZipPaths} files`,
+        });
       }
 
       const ROOT = path.resolve(resolveUploadsDir());
       const realRoot = await resolveVaultRealRootAsync(ROOT);
       const verifiedDirs = new Set();
 
-      const validatedItems = await mapWithConcurrency(rawPaths, BATCH_FS_CONCURRENCY, async (rawPath) => {
-        if (typeof rawPath !== 'string' || !rawPath.trim()) {
-          return { ok: false, status: 400, error: 'Each requested path must be a non-empty string' };
-        }
+      const validatedItems = await mapWithConcurrency(
+        rawPaths,
+        BATCH_FS_CONCURRENCY,
+        async (rawPath) => {
+          if (typeof rawPath !== 'string' || !rawPath.trim()) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'Each requested path must be a non-empty string',
+            };
+          }
 
-        const normalizedRaw = rawPath.trim().replace(/\\/g, '/');
-        const segments = normalizedRaw.split('/');
-        if (
-          normalizedRaw.includes('\0') ||
-          normalizedRaw.startsWith('/') ||
-          /^[a-zA-Z]:/.test(normalizedRaw) ||
-          segments.some((seg) => seg === '..')
-        ) {
-          return { ok: false, status: 403, error: 'Access denied: Invalid file path' };
-        }
+          const normalizedRaw = rawPath.trim().replace(/\\/g, '/');
+          const segments = normalizedRaw.split('/');
+          if (
+            normalizedRaw.includes('\0') ||
+            normalizedRaw.startsWith('/') ||
+            /^[a-zA-Z]:/.test(normalizedRaw) ||
+            segments.some((seg) => seg === '..')
+          ) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Access denied: Invalid file path',
+            };
+          }
 
-        const resolvedPath = path.resolve(ROOT, normalizedRaw);
-        const relFromVault = path.relative(ROOT, resolvedPath).replace(/\\/g, '/');
-        if (!relFromVault || relFromVault.startsWith('..') || path.isAbsolute(relFromVault) || !resolvedPath.startsWith(ROOT + path.sep)) {
-          return { ok: false, status: 403, error: 'Access denied: Path traversal detected' };
-        }
-        if (hasHiddenPathSegment(relFromVault)) {
-          return { ok: false, status: 403, error: 'Forbidden' };
-        }
+          const resolvedPath = path.resolve(ROOT, normalizedRaw);
+          const relFromVault = path
+            .relative(ROOT, resolvedPath)
+            .replace(/\\/g, '/');
+          if (
+            !relFromVault ||
+            relFromVault.startsWith('..') ||
+            path.isAbsolute(relFromVault) ||
+            !resolvedPath.startsWith(ROOT + path.sep)
+          ) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Access denied: Path traversal detected',
+            };
+          }
+          if (hasHiddenPathSegment(relFromVault)) {
+            return { ok: false, status: 403, error: 'Forbidden' };
+          }
 
-        const canonical = await canonicalizeVaultPathAsync(ROOT, resolvedPath, {
-          realRoot,
-          verifiedDirs,
-          includeStat: true,
-        });
-        if (!canonical.ok) {
+          const canonical = await canonicalizeVaultPathAsync(
+            ROOT,
+            resolvedPath,
+            {
+              realRoot,
+              verifiedDirs,
+              includeStat: true,
+            },
+          );
+          if (!canonical.ok) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Forbidden',
+              symlinkDetail: canonical.symlinkBlocked
+                ? `Batch ZIP path blocked: ${relFromVault.slice(0, 80)}`
+                : null,
+            };
+          }
+          const canonicalRelFromVault =
+            canonical.relFromUploads || relFromVault;
+          const canonicalPath = canonical.canonicalFullPath || resolvedPath;
+          if (hasHiddenPathSegment(canonicalRelFromVault)) {
+            return { ok: false, status: 403, error: 'Forbidden' };
+          }
+
+          const access = isClientPermittedForFile(req, canonicalRelFromVault);
+          if (!access.permitted) {
+            return {
+              ok: false,
+              status: 403,
+              error: access.reason || 'Forbidden',
+            };
+          }
+
+          if (!canonical.exists || !canonical.stat) {
+            return { ok: true, missing: true, canonicalRelFromVault };
+          }
+
+          const st = canonical.stat;
+          if (st.isSymbolicLink()) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Forbidden',
+              symlinkDetail: `Batch ZIP symlink blocked: ${canonicalRelFromVault.slice(0, 80)}`,
+            };
+          }
+          if (!st.isFile()) {
+            return {
+              ok: false,
+              status: 400,
+              error: `Requested path is not a file: ${canonicalRelFromVault}`,
+            };
+          }
+
           return {
-            ok: false,
-            status: 403,
-            error: 'Forbidden',
-            symlinkDetail: canonical.symlinkBlocked ? `Batch ZIP path blocked: ${relFromVault.slice(0, 80)}` : null,
+            ok: true,
+            missing: false,
+            canonicalRelFromVault,
+            entry: {
+              fullPath: canonicalPath,
+              archiveName: canonicalRelFromVault,
+              relFromUploads: canonicalRelFromVault,
+              filename: path.basename(canonicalPath),
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+              access,
+            },
           };
-        }
-        const canonicalRelFromVault = canonical.relFromUploads || relFromVault;
-        const canonicalPath = canonical.canonicalFullPath || resolvedPath;
-        if (hasHiddenPathSegment(canonicalRelFromVault)) {
-          return { ok: false, status: 403, error: 'Forbidden' };
-        }
-
-        const access = isClientPermittedForFile(req, canonicalRelFromVault);
-        if (!access.permitted) {
-          return { ok: false, status: 403, error: access.reason || 'Forbidden' };
-        }
-
-        if (!canonical.exists || !canonical.stat) {
-          return { ok: true, missing: true, canonicalRelFromVault };
-        }
-
-        const st = canonical.stat;
-        if (st.isSymbolicLink()) {
-          return {
-            ok: false,
-            status: 403,
-            error: 'Forbidden',
-            symlinkDetail: `Batch ZIP symlink blocked: ${canonicalRelFromVault.slice(0, 80)}`,
-          };
-        }
-        if (!st.isFile()) {
-          return { ok: false, status: 400, error: `Requested path is not a file: ${canonicalRelFromVault}` };
-        }
-
-        return {
-          ok: true,
-          missing: false,
-          canonicalRelFromVault,
-          entry: {
-            fullPath: canonicalPath,
-            archiveName: canonicalRelFromVault,
-            relFromUploads: canonicalRelFromVault,
-            filename: path.basename(canonicalPath),
-            size: st.size,
-            mtimeMs: st.mtimeMs,
-            access,
-          },
-        };
-      });
+        },
+      );
 
       const seenPaths = new Set();
       const explicitEntries = [];
@@ -3700,29 +4668,43 @@ function createFilesRouter(options) {
       }
 
       if (explicitEntries.length === 0) {
-        return res.status(404).json({ error: 'None of the requested files were found' });
+        return res
+          .status(404)
+          .json({ error: 'None of the requested files were found' });
       }
 
-      const requestedName = typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
+      const requestedName =
+        typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
       const withoutZipExt = requestedName.toLowerCase().endsWith('.zip')
         ? requestedName.slice(0, -4)
         : requestedName;
       const sanitizedName = withoutZipExt.replace(/[^a-zA-Z0-9._-]/g, '_');
       let startIdx = 0;
       let endIdx = sanitizedName.length;
-      while (startIdx < endIdx && sanitizedName.charCodeAt(startIdx) === 95) startIdx += 1;
-      while (endIdx > startIdx && sanitizedName.charCodeAt(endIdx - 1) === 95) endIdx -= 1;
+      while (startIdx < endIdx && sanitizedName.charCodeAt(startIdx) === 95)
+        startIdx += 1;
+      while (endIdx > startIdx && sanitizedName.charCodeAt(endIdx - 1) === 95)
+        endIdx -= 1;
       const cleanedName = sanitizedName.slice(startIdx, endIdx).slice(0, 120);
       const downloadFilename = cleanedName || `AirBridge_Drop_${Date.now()}`;
 
-      return streamZipFiltered(req, res, resolveUploadsDir(), downloadFilename, true, {
-        explicitEntries,
-        prefixArchiveEntries: false,
-        storeOnly: true,
-      });
+      return streamZipFiltered(
+        req,
+        res,
+        resolveUploadsDir(),
+        downloadFilename,
+        true,
+        {
+          explicitEntries,
+          prefixArchiveEntries: false,
+          storeOnly: true,
+        },
+      );
     } catch (err) {
       if (!res.headersSent) {
-        return res.status(500).json({ error: err?.message || 'Failed to create batch archive' });
+        return res
+          .status(500)
+          .json({ error: err?.message || 'Failed to create batch archive' });
       }
       if (!res.destroyed) {
         res.destroy();
@@ -3750,7 +4732,9 @@ function createFilesRouter(options) {
       });
     } catch (err) {
       if (!res.headersSent) {
-        return res.status(500).json({ error: err?.message || 'Failed to stream archive' });
+        return res
+          .status(500)
+          .json({ error: err?.message || 'Failed to stream archive' });
       }
     }
   });
@@ -3762,33 +4746,65 @@ function createFilesRouter(options) {
       res,
       resolveUploadsDir(),
       'AirBridge_Files',
-      false
+      false,
     );
   });
 
   // Folder manifest for direct LocalSend-style multi-stream file-by-file download (bypasses ZIP packaging)
-  async function handleFolderManifest(req, res, dirPath, folderName, enforceNonEmpty, dirMtimeMs = null) {
+  async function handleFolderManifest(
+    req,
+    res,
+    dirPath,
+    folderName,
+    enforceNonEmpty,
+    dirMtimeMs = null,
+  ) {
     try {
       const ROOT = path.resolve(resolveUploadsDir());
-      const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-      const entries = (isHost || !hasTargeted || !(await hasTargetedEntriesInDir(dirPath)))
-        ? (await getDirectoryStatsAsync(dirPath, dirMtimeMs)).entries
-        : (await collectPermittedArchiveEntriesAsync(dirPath, req, null, dirMtimeMs)).permitted;
+      const isHost =
+        isHostRequest(req) &&
+        !(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const hasTargeted = Boolean(
+        stateStore.targetedFiles && stateStore.targetedFiles.size > 0,
+      );
+      const entries =
+        isHost || !hasTargeted || !(await hasTargetedEntriesInDir(dirPath))
+          ? (await getDirectoryStatsAsync(dirPath, dirMtimeMs)).entries
+          : (
+              await collectPermittedArchiveEntriesAsync(
+                dirPath,
+                req,
+                null,
+                dirMtimeMs,
+              )
+            ).permitted;
 
       if (enforceNonEmpty && !isHost && hasTargeted && entries.length === 0) {
-        return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
+        return res.status(403).json({
+          error:
+            'All files in this folder are targeted to specific recipients or expired',
+        });
       }
 
       let totalBytes = 0;
       const files = [];
       for (const e of entries) {
-        const relFromVault = path.relative(ROOT, e.fullPath).replace(/\\/g, '/');
-        if (!relFromVault || relFromVault.startsWith('..') || path.isAbsolute(relFromVault)) continue;
+        const relFromVault = path
+          .relative(ROOT, e.fullPath)
+          .replace(/\\/g, '/');
+        if (
+          !relFromVault ||
+          relFromVault.startsWith('..') ||
+          path.isAbsolute(relFromVault)
+        )
+          continue;
         const size = Number(e.size) || 0;
         totalBytes += size;
         files.push({
-          relativePath: String(e.archiveName || relFromVault).replace(/^\/+/, ''),
+          relativePath: String(e.archiveName || relFromVault).replace(
+            /^\/+/,
+            '',
+          ),
           size,
           url: `/api/files/${relFromVault.split('/').map(encodeURIComponent).join('/')}`,
         });
@@ -3796,7 +4812,9 @@ function createFilesRouter(options) {
 
       return res.json({ folderName, totalBytes, files });
     } catch (err) {
-      return res.status(500).json({ error: err?.message || 'Failed to build folder manifest' });
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to build folder manifest' });
     }
   }
 
@@ -3812,20 +4830,39 @@ function createFilesRouter(options) {
       if (!resolved.ok) {
         return res.status(resolved.status).json({ error: resolved.error });
       }
-      return handleFolderManifest(req, res, resolved.fullPath, path.basename(resolved.fullPath), true, resolved.stat.mtimeMs);
+      return handleFolderManifest(
+        req,
+        res,
+        resolved.fullPath,
+        path.basename(resolved.fullPath),
+        true,
+        resolved.stat.mtimeMs,
+      );
     } catch (err) {
-      return res.status(500).json({ error: err?.message || 'Failed to build folder manifest' });
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to build folder manifest' });
     }
   });
 
   router.get('/folder-manifest', (req, res) => {
-    return handleFolderManifest(req, res, resolveUploadsDir(), 'AirBridge_Files', false);
+    return handleFolderManifest(
+      req,
+      res,
+      resolveUploadsDir(),
+      'AirBridge_Files',
+      false,
+    );
   });
 
   // Delete files/folders
   function resolveVaultDeleteTarget(targetName) {
     const ROOT = path.resolve(resolveUploadsDir());
-    const cleanTarget = path.normalize(targetName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+    const cleanTarget = path
+      .normalize(targetName)
+      .replace(/\\/g, '/')
+      .replace(/^(\.\.[/\\])+/, '')
+      .replace(/^\/+/, '');
     const targetPath = path.resolve(ROOT, cleanTarget);
     const rel = path.relative(ROOT, targetPath);
     const relFromUploads = rel.replace(/\\/g, '/');
@@ -3839,34 +4876,53 @@ function createFilesRouter(options) {
 
     const { ROOT, targetPath, rel } = resolveVaultDeleteTarget(targetName);
 
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
-      throw new Error('Access denied: cannot delete outside root uploads folder');
+    if (
+      !rel ||
+      rel.startsWith('..') ||
+      path.isAbsolute(rel) ||
+      targetPath === ROOT ||
+      !targetPath.startsWith(ROOT + path.sep)
+    ) {
+      throw new Error(
+        'Access denied: cannot delete outside root uploads folder',
+      );
     }
     if (hasHiddenPathSegment(rel)) {
-      throw new Error('Access denied: hidden dot-prefixed paths are not allowed');
+      throw new Error(
+        'Access denied: hidden dot-prefixed paths are not allowed',
+      );
     }
 
-    const prevalidatedCanonical = deleteOptions && deleteOptions.prevalidatedCanonical;
+    const prevalidatedCanonical =
+      deleteOptions && deleteOptions.prevalidatedCanonical;
     let st;
     if (prevalidatedCanonical) {
       if (!prevalidatedCanonical.ok) {
         if (prevalidatedCanonical.symlinkBlocked) {
-          recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
+          recordSecurityEvent('symlink_blocked', {
+            detail: `Delete target blocked: ${String(targetName).slice(0, 80)}`,
+          });
           throw new Error('Access denied: symbolic links are not allowed');
         }
-        throw new Error('Access denied: cannot delete outside root uploads folder');
+        throw new Error(
+          'Access denied: cannot delete outside root uploads folder',
+        );
       }
       if (!prevalidatedCanonical.exists || !prevalidatedCanonical.stat) {
         return { deleted: false, topFolder: null };
       }
       st = prevalidatedCanonical.stat;
       if (st.isSymbolicLink()) {
-        recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
+        recordSecurityEvent('symlink_blocked', {
+          detail: `Delete target blocked: ${String(targetName).slice(0, 80)}`,
+        });
         throw new Error('Access denied: symbolic links are not allowed');
       }
     } else {
       if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
-        recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
+        recordSecurityEvent('symlink_blocked', {
+          detail: `Delete target blocked: ${String(targetName).slice(0, 80)}`,
+        });
         throw new Error('Access denied: symbolic links are not allowed');
       }
 
@@ -3880,11 +4936,17 @@ function createFilesRouter(options) {
       }
     }
 
-    const safeDeletePath = prevalidatedCanonical && prevalidatedCanonical.canonicalFullPath
-      ? path.resolve(prevalidatedCanonical.canonicalFullPath)
-      : targetPath;
-    if (safeDeletePath === ROOT || !safeDeletePath.startsWith(ROOT + path.sep)) {
-      throw new Error('Access denied: cannot delete outside root uploads folder');
+    const safeDeletePath =
+      prevalidatedCanonical && prevalidatedCanonical.canonicalFullPath
+        ? path.resolve(prevalidatedCanonical.canonicalFullPath)
+        : targetPath;
+    if (
+      safeDeletePath === ROOT ||
+      !safeDeletePath.startsWith(ROOT + path.sep)
+    ) {
+      throw new Error(
+        'Access denied: cannot delete outside root uploads folder',
+      );
     }
 
     const isDirectory = st.isDirectory();
@@ -3912,43 +4974,74 @@ function createFilesRouter(options) {
       return res.status(400).json({ error: 'Filename is required' });
     }
 
-    const { ROOT, targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(filename);
+    const { ROOT, targetPath, rel, relFromUploads } =
+      resolveVaultDeleteTarget(filename);
     if (hasHiddenPathSegment(rel)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
-    const isInsideVault = Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath !== ROOT && targetPath.startsWith(ROOT + path.sep));
+    const isInsideVault = Boolean(
+      rel &&
+      !rel.startsWith('..') &&
+      !path.isAbsolute(rel) &&
+      targetPath !== ROOT &&
+      targetPath.startsWith(ROOT + path.sep),
+    );
     const canonicalTarget = isInsideVault
-      ? await canonicalizeVaultPathAsync(ROOT, targetPath, { includeStat: true })
+      ? await canonicalizeVaultPathAsync(ROOT, targetPath, {
+          includeStat: true,
+        })
       : null;
-    const canonicalRelFromUploads = (canonicalTarget && canonicalTarget.ok && canonicalTarget.relFromUploads)
-      ? canonicalTarget.relFromUploads
-      : relFromUploads;
-    const canonicalTargetPath = (canonicalTarget && canonicalTarget.ok && canonicalTarget.canonicalFullPath)
-      ? canonicalTarget.canonicalFullPath
-      : targetPath;
+    const canonicalRelFromUploads =
+      canonicalTarget && canonicalTarget.ok && canonicalTarget.relFromUploads
+        ? canonicalTarget.relFromUploads
+        : relFromUploads;
+    const canonicalTargetPath =
+      canonicalTarget && canonicalTarget.ok && canonicalTarget.canonicalFullPath
+        ? canonicalTarget.canonicalFullPath
+        : targetPath;
 
     const canDeleteTarget = async () => {
-      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const isSimulatedPeer = Boolean(
+        req.headers && req.headers['x-airbridge-simulated-peer'],
+      );
       if (isHostRequest(req) && !isSimulatedPeer) return true;
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
+      if (
+        !rel ||
+        rel.startsWith('..') ||
+        path.isAbsolute(rel) ||
+        targetPath === ROOT ||
+        !targetPath.startsWith(ROOT + path.sep)
+      ) {
         return true; // Let deleteFileOrDirectory reject traversal normally
       }
       if (!canonicalTarget || !canonicalTarget.ok) return false;
       const safeCanonicalTargetPath = path.resolve(canonicalTargetPath);
-      if (safeCanonicalTargetPath === ROOT || !safeCanonicalTargetPath.startsWith(ROOT + path.sep)) {
+      if (
+        safeCanonicalTargetPath === ROOT ||
+        !safeCanonicalTargetPath.startsWith(ROOT + path.sep)
+      ) {
         return false;
       }
       const st = canonicalTarget.exists ? canonicalTarget.stat : null;
       if (st && st.isSymbolicLink()) return false;
       if (st && st.isDirectory()) {
-        return (await collectPermittedArchiveEntriesAsync(safeCanonicalTargetPath, req)).excludedCount === 0;
+        return (
+          (
+            await collectPermittedArchiveEntriesAsync(
+              safeCanonicalTargetPath,
+              req,
+            )
+          ).excludedCount === 0
+        );
       }
       return isClientPermittedForFile(req, canonicalRelFromUploads).permitted;
     };
 
     if (!(await canDeleteTarget())) {
-      return res.status(403).json({ error: 'Forbidden: cannot delete another recipient\'s targeted file' });
+      return res.status(403).json({
+        error: "Forbidden: cannot delete another recipient's targeted file",
+      });
     }
 
     try {
@@ -3970,7 +5063,9 @@ function createFilesRouter(options) {
       }
       return res.status(404).json({ error: 'File or directory not found' });
     } catch (err) {
-      return res.status(500).json({ error: err.message || 'Failed to delete file or folder' });
+      return res
+        .status(500)
+        .json({ error: err.message || 'Failed to delete file or folder' });
     }
   };
 
@@ -3999,74 +5094,107 @@ function createFilesRouter(options) {
     const ROOT = path.resolve(resolveUploadsDir());
     const realRoot = await resolveVaultRealRootAsync(ROOT);
     const verifiedDirs = new Set();
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isSimulatedPeer = Boolean(
+      req.headers && req.headers['x-airbridge-simulated-peer'],
+    );
     const isPeer = !isHostRequest(req) || isSimulatedPeer;
 
     // Phase 1: Single-pass canonicalize + permission check with bounded concurrency
-    const preparedItems = await mapWithConcurrency(uniqueFiles, BATCH_FS_CONCURRENCY, async (safeName, idx) => {
-      const { targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(safeName);
-      if (hasHiddenPathSegment(rel)) {
-        return { idx, status: 'error', safeName, error: 'Forbidden' };
-      }
-      const isInsideVault = Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath !== ROOT && targetPath.startsWith(ROOT + path.sep));
-      if (!isInsideVault) {
+    const preparedItems = await mapWithConcurrency(
+      uniqueFiles,
+      BATCH_FS_CONCURRENCY,
+      async (safeName, idx) => {
+        const { targetPath, rel, relFromUploads } =
+          resolveVaultDeleteTarget(safeName);
+        if (hasHiddenPathSegment(rel)) {
+          return { idx, status: 'error', safeName, error: 'Forbidden' };
+        }
+        const isInsideVault = Boolean(
+          rel &&
+          !rel.startsWith('..') &&
+          !path.isAbsolute(rel) &&
+          targetPath !== ROOT &&
+          targetPath.startsWith(ROOT + path.sep),
+        );
+        if (!isInsideVault) {
+          return {
+            idx,
+            status: 'error',
+            safeName,
+            error: isPeer
+              ? 'Forbidden'
+              : 'Access denied: cannot delete outside root uploads folder',
+          };
+        }
+
+        const canonicalTarget = await canonicalizeVaultPathAsync(
+          ROOT,
+          targetPath,
+          {
+            realRoot,
+            verifiedDirs,
+            includeStat: true,
+          },
+        );
+        const canonicalRelFromUploads =
+          canonicalTarget &&
+          canonicalTarget.ok &&
+          canonicalTarget.relFromUploads
+            ? canonicalTarget.relFromUploads
+            : relFromUploads;
+        const canonicalTargetPath =
+          canonicalTarget &&
+          canonicalTarget.ok &&
+          canonicalTarget.canonicalFullPath
+            ? canonicalTarget.canonicalFullPath
+            : targetPath;
+
+        if (isPeer) {
+          if (!canonicalTarget || !canonicalTarget.ok) {
+            return { idx, status: 'error', safeName, error: 'Forbidden' };
+          }
+          if (hasHiddenPathSegment(canonicalRelFromUploads)) {
+            return { idx, status: 'error', safeName, error: 'Forbidden' };
+          }
+          const st = canonicalTarget.exists ? canonicalTarget.stat : null;
+          if (st) {
+            if (st.isSymbolicLink()) {
+              return { idx, status: 'error', safeName, error: 'Forbidden' };
+            }
+            const allowed = st.isDirectory()
+              ? (
+                  await collectPermittedArchiveEntriesAsync(
+                    canonicalTargetPath,
+                    req,
+                  )
+                ).excludedCount === 0
+              : isClientPermittedForFile(req, canonicalRelFromUploads)
+                  .permitted;
+            if (!allowed) {
+              return { idx, status: 'error', safeName, error: 'Forbidden' };
+            }
+          }
+        }
+
+        const normKey =
+          typeof stateStore.normalizeTargetedKey === 'function'
+            ? stateStore.normalizeTargetedKey(canonicalRelFromUploads) ||
+              canonicalRelFromUploads
+            : canonicalRelFromUploads;
+
         return {
           idx,
-          status: 'error',
+          status: 'ready',
           safeName,
-          error: isPeer ? 'Forbidden' : 'Access denied: cannot delete outside root uploads folder',
+          canonicalTarget,
+          canonicalRelFromUploads,
+          normKey,
         };
-      }
-
-      const canonicalTarget = await canonicalizeVaultPathAsync(ROOT, targetPath, {
-        realRoot,
-        verifiedDirs,
-        includeStat: true,
-      });
-      const canonicalRelFromUploads = (canonicalTarget && canonicalTarget.ok && canonicalTarget.relFromUploads)
-        ? canonicalTarget.relFromUploads
-        : relFromUploads;
-      const canonicalTargetPath = (canonicalTarget && canonicalTarget.ok && canonicalTarget.canonicalFullPath)
-        ? canonicalTarget.canonicalFullPath
-        : targetPath;
-
-      if (isPeer) {
-        if (!canonicalTarget || !canonicalTarget.ok) {
-          return { idx, status: 'error', safeName, error: 'Forbidden' };
-        }
-        if (hasHiddenPathSegment(canonicalRelFromUploads)) {
-          return { idx, status: 'error', safeName, error: 'Forbidden' };
-        }
-        const st = canonicalTarget.exists ? canonicalTarget.stat : null;
-        if (st) {
-          if (st.isSymbolicLink()) {
-            return { idx, status: 'error', safeName, error: 'Forbidden' };
-          }
-          const allowed = st.isDirectory()
-            ? (await collectPermittedArchiveEntriesAsync(canonicalTargetPath, req)).excludedCount === 0
-            : isClientPermittedForFile(req, canonicalRelFromUploads).permitted;
-          if (!allowed) {
-            return { idx, status: 'error', safeName, error: 'Forbidden' };
-          }
-        }
-      }
-
-      const normKey = typeof stateStore.normalizeTargetedKey === 'function'
-        ? (stateStore.normalizeTargetedKey(canonicalRelFromUploads) || canonicalRelFromUploads)
-        : canonicalRelFromUploads;
-
-      return {
-        idx,
-        status: 'ready',
-        safeName,
-        canonicalTarget,
-        canonicalRelFromUploads,
-        normKey,
-      };
-    });
+      },
+    );
 
     // Phase 2: Partition independent items (parallel) vs overlapping parent-child / duplicate canonical items (sequential deepest-first)
-    const outcomes = new Array(uniqueFiles.length);
+    const outcomes = Array.from({ length: uniqueFiles.length });
     const readyItems = [];
     const keyCounts = new Map();
     for (const item of preparedItems) {
@@ -4106,9 +5234,12 @@ function createFilesRouter(options) {
 
     const executeDeleteItem = async (item) => {
       try {
-        const { deleted: ok, topFolder } = await deleteFileOrDirectory(item.safeName, {
-          prevalidatedCanonical: item.canonicalTarget,
-        });
+        const { deleted: ok, topFolder } = await deleteFileOrDirectory(
+          item.safeName,
+          {
+            prevalidatedCanonical: item.canonicalTarget,
+          },
+        );
         if (ok) {
           return {
             idx: item.idx,
@@ -4118,16 +5249,26 @@ function createFilesRouter(options) {
             topFolder,
           };
         }
-        return { idx: item.idx, status: 'error', safeName: item.safeName, error: 'Not found' };
+        return {
+          idx: item.idx,
+          status: 'error',
+          safeName: item.safeName,
+          error: 'Not found',
+        };
       } catch (err) {
-        return { idx: item.idx, status: 'error', safeName: item.safeName, error: err.message };
+        return {
+          idx: item.idx,
+          status: 'error',
+          safeName: item.safeName,
+          error: err.message,
+        };
       }
     };
 
     const independentOutcomes = await mapWithConcurrency(
       independentItems,
       BATCH_FS_CONCURRENCY,
-      executeDeleteItem
+      executeDeleteItem,
     );
     for (const outcome of independentOutcomes) {
       outcomes[outcome.idx] = outcome;
@@ -4136,13 +5277,19 @@ function createFilesRouter(options) {
     if (overlappingItems.length > 0) {
       // Delete deepest paths first so children are removed cleanly before their parent directory
       const sortedOverlapping = [...overlappingItems].sort((a, b) => {
-        const depthDiff = b.normKey.split('/').length - a.normKey.split('/').length;
+        const depthDiff =
+          b.normKey.split('/').length - a.normKey.split('/').length;
         return depthDiff !== 0 ? depthDiff : a.idx - b.idx;
       });
       const deletedCanonicalKeys = new Set();
       for (const item of sortedOverlapping) {
         if (deletedCanonicalKeys.has(item.normKey)) {
-          outcomes[item.idx] = { idx: item.idx, status: 'error', safeName: item.safeName, error: 'Not found' };
+          outcomes[item.idx] = {
+            idx: item.idx,
+            status: 'error',
+            safeName: item.safeName,
+            error: 'Not found',
+          };
           continue;
         }
         const outcome = await executeDeleteItem(item);
@@ -4208,12 +5355,20 @@ function createFilesRouter(options) {
   // System File Manager Reveal
   function openPathInSystemFileManager(targetPath, isDirectory, res) {
     if (isWindows) {
-      const explorerArgs = isDirectory ? [targetPath] : [`/select,${targetPath}`];
+      const explorerArgs = isDirectory
+        ? [targetPath]
+        : [`/select,${targetPath}`];
       execFile('explorer.exe', explorerArgs, (err) => {
         if (err && err.code !== 1) {
-          return res.status(500).json({ error: 'Failed to reveal in File Explorer' });
+          return res
+            .status(500)
+            .json({ error: 'Failed to reveal in File Explorer' });
         }
-        res.json({ success: true, opened: path.basename(targetPath), platform: 'windows' });
+        res.json({
+          success: true,
+          opened: path.basename(targetPath),
+          platform: 'windows',
+        });
       });
     } else if (isMac) {
       const openArgs = isDirectory ? [targetPath] : ['-R', targetPath];
@@ -4221,7 +5376,11 @@ function createFilesRouter(options) {
         if (err) {
           return res.status(500).json({ error: 'Failed to reveal in Finder' });
         }
-        res.json({ success: true, opened: path.basename(targetPath), platform: 'macos' });
+        res.json({
+          success: true,
+          opened: path.basename(targetPath),
+          platform: 'macos',
+        });
       });
     } else {
       const dirToOpen = isDirectory ? targetPath : path.dirname(targetPath);
@@ -4229,18 +5388,27 @@ function createFilesRouter(options) {
         if (err) {
           return res.status(500).json({ error: 'Failed to reveal file' });
         }
-        res.json({ success: true, opened: path.basename(targetPath), platform: 'linux' });
+        res.json({
+          success: true,
+          opened: path.basename(targetPath),
+          platform: 'linux',
+        });
       });
     }
   }
 
   const handleRevealInFileManager = async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can reveal files in local file manager' });
+      return res.status(403).json({
+        error: 'Only the host machine can reveal files in local file manager',
+      });
     }
 
     const ROOT = path.resolve(resolveUploadsDir());
-    const rawFilename = (req.body && typeof req.body.filename === 'string') ? req.body.filename.trim() : '';
+    const rawFilename =
+      req.body && typeof req.body.filename === 'string'
+        ? req.body.filename.trim()
+        : '';
 
     if (!rawFilename) {
       return openPathInSystemFileManager(ROOT, true, res);
@@ -4260,9 +5428,15 @@ function createFilesRouter(options) {
       if (!resolved.ok) {
         return res.status(resolved.status).json({ error: resolved.error });
       }
-      return openPathInSystemFileManager(resolved.fullPath, resolved.stat.isDirectory(), res);
+      return openPathInSystemFileManager(
+        resolved.fullPath,
+        resolved.stat.isDirectory(),
+        res,
+      );
     } catch (err) {
-      return res.status(500).json({ error: err?.message || 'Failed to inspect target path' });
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to inspect target path' });
     }
   };
 
@@ -4271,20 +5445,25 @@ function createFilesRouter(options) {
   // Switch active host save folder at runtime (strictly host-only)
   router.post('/vault/destination', async (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can change the save folder' });
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can change the save folder' });
     }
     if (!storageManager || typeof storageManager.setUploadsDir !== 'function') {
-      return res.status(501).json({ error: 'Dynamic save folder switching is not enabled' });
+      return res
+        .status(501)
+        .json({ error: 'Dynamic save folder switching is not enabled' });
     }
 
     const body = req.body || {};
-    const rawDestination = typeof body.destination === 'string'
-      ? body.destination
-      : typeof body.path === 'string'
-        ? body.path
-        : typeof body.directory === 'string'
-          ? body.directory
-          : '';
+    const rawDestination =
+      typeof body.destination === 'string'
+        ? body.destination
+        : typeof body.path === 'string'
+          ? body.path
+          : typeof body.directory === 'string'
+            ? body.directory
+            : '';
 
     const result = await storageManager.setUploadsDir(rawDestination);
     if (!result.ok) {
@@ -4319,18 +5498,23 @@ function createFilesRouter(options) {
   router.post('/files/rename', async (req, res) => {
     try {
       const body = req.body || {};
-      const rawSourcePath = typeof body.path === 'string'
-        ? body.path
-        : typeof body.filename === 'string'
-          ? body.filename
-          : typeof body.oldPath === 'string'
-            ? body.oldPath
-            : '';
+      const rawSourcePath =
+        typeof body.path === 'string'
+          ? body.path
+          : typeof body.filename === 'string'
+            ? body.filename
+            : typeof body.oldPath === 'string'
+              ? body.oldPath
+              : '';
 
       if (!rawSourcePath.trim()) {
         return res.status(400).json({ error: 'Source path is required' });
       }
-      if (rawSourcePath.includes('..') || path.isAbsolute(rawSourcePath) || rawSourcePath.includes('\0')) {
+      if (
+        rawSourcePath.includes('..') ||
+        path.isAbsolute(rawSourcePath) ||
+        rawSourcePath.includes('\0')
+      ) {
         return res.status(403).json({ error: 'Access denied: Invalid path' });
       }
 
@@ -4354,7 +5538,9 @@ function createFilesRouter(options) {
       const sourceFullPath = path.resolve(resolved.fullPath);
       const oldRel = resolved.relFromUploads;
       const isDirectory = resolved.stat.isDirectory();
-      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const isSimulatedPeer = Boolean(
+        req.headers && req.headers['x-airbridge-simulated-peer'],
+      );
       const isHost = isHostRequest(req) && !isSimulatedPeer;
 
       if (!sourceFullPath.startsWith(ROOT + path.sep)) {
@@ -4365,15 +5551,25 @@ function createFilesRouter(options) {
       if (!isHost) {
         if (isDirectory) {
           if (hasTargetedEntriesForRel(oldRel)) {
-            const { excludedCount } = await collectPermittedArchiveEntriesAsync(sourceFullPath, req, null, resolved.stat.mtimeMs);
+            const { excludedCount } = await collectPermittedArchiveEntriesAsync(
+              sourceFullPath,
+              req,
+              null,
+              resolved.stat.mtimeMs,
+            );
             if (excludedCount > 0) {
-              return res.status(403).json({ error: 'Forbidden: folder contains targeted files you do not have access to' });
+              return res.status(403).json({
+                error:
+                  'Forbidden: folder contains targeted files you do not have access to',
+              });
             }
           }
         } else {
           const access = isClientPermittedForFile(req, oldRel);
           if (!access.permitted) {
-            return res.status(403).json({ error: access.reason || 'Forbidden' });
+            return res
+              .status(403)
+              .json({ error: access.reason || 'Forbidden' });
           }
         }
       }
@@ -4382,20 +5578,29 @@ function createFilesRouter(options) {
       const currentLeafName = path.basename(sourceFullPath);
       const destFullPath = path.resolve(parentDir, newLeafName);
 
-      if (path.dirname(destFullPath) !== parentDir || !destFullPath.startsWith(ROOT + path.sep)) {
-        return res.status(403).json({ error: 'Access denied: Invalid destination path' });
+      if (
+        path.dirname(destFullPath) !== parentDir ||
+        !destFullPath.startsWith(ROOT + path.sep)
+      ) {
+        return res
+          .status(403)
+          .json({ error: 'Access denied: Invalid destination path' });
       }
       if (!(await isSafeVaultPathAsync(ROOT, destFullPath))) {
         recordSecurityEvent('symlink_blocked', {
           ip: getNormalizedRemoteAddress(req),
           detail: `Rename destination blocked: ${newLeafName.slice(0, 80)}`,
         });
-        return res.status(403).json({ error: 'Forbidden: symbolic links are not allowed' });
+        return res
+          .status(403)
+          .json({ error: 'Forbidden: symbolic links are not allowed' });
       }
 
       const newRel = path.relative(ROOT, destFullPath).replace(/\\/g, '/');
       if (hasHiddenPathSegment(newRel)) {
-        return res.status(403).json({ error: 'Forbidden: hidden dot-prefixed paths are not allowed' });
+        return res.status(403).json({
+          error: 'Forbidden: hidden dot-prefixed paths are not allowed',
+        });
       }
 
       if (currentLeafName === newLeafName) {
@@ -4411,7 +5616,7 @@ function createFilesRouter(options) {
 
       const isCaseOnlyRename = Boolean(
         stateStore.caseInsensitive &&
-        currentLeafName.toLowerCase() === newLeafName.toLowerCase()
+        currentLeafName.toLowerCase() === newLeafName.toLowerCase(),
       );
 
       if (!isCaseOnlyRename) {
@@ -4425,7 +5630,9 @@ function createFilesRouter(options) {
           }
         }
         if (destExists) {
-          return res.status(409).json({ error: 'An item with that name already exists' });
+          return res
+            .status(409)
+            .json({ error: 'An item with that name already exists' });
         }
       }
 
@@ -4490,21 +5697,28 @@ function createFilesRouter(options) {
       });
     } catch (err) {
       if (err && (err.code === 'EEXIST' || err.code === 'ENOTEMPTY')) {
-        return res.status(409).json({ error: 'An item with that name already exists' });
+        return res
+          .status(409)
+          .json({ error: 'An item with that name already exists' });
       }
       console.error('[Rename Error]', err);
-      return res.status(500).json({ error: err?.message || 'Failed to rename item' });
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to rename item' });
     }
   });
 
   // Open URL on host browser (host-only)
   router.post('/open-url', (req, res) => {
     if (!isHostRequest(req, true)) {
-      return res.status(403).json({ error: 'Only the host machine can open URLs in the host browser' });
+      return res.status(403).json({
+        error: 'Only the host machine can open URLs in the host browser',
+      });
     }
 
     const { url } = req.body || {};
-    if (!url || typeof url !== 'string') return res.status(400).json({ error: 'No URL provided' });
+    if (!url || typeof url !== 'string')
+      return res.status(400).json({ error: 'No URL provided' });
 
     let parsedUrl;
     try {
@@ -4514,14 +5728,24 @@ function createFilesRouter(options) {
     }
 
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      return res.status(400).json({ error: 'Only HTTP and HTTPS URLs are permitted' });
+      return res
+        .status(400)
+        .json({ error: 'Only HTTP and HTTPS URLs are permitted' });
     }
 
     if (isWindows) {
-      execFile('rundll32.exe', ['url.dll,FileProtocolHandler', parsedUrl.href], (err) => {
-        if (err) return res.status(500).json({ error: 'Failed to open URL' });
-        res.json({ success: true, opened: parsedUrl.href, platform: 'windows' });
-      });
+      execFile(
+        'rundll32.exe',
+        ['url.dll,FileProtocolHandler', parsedUrl.href],
+        (err) => {
+          if (err) return res.status(500).json({ error: 'Failed to open URL' });
+          res.json({
+            success: true,
+            opened: parsedUrl.href,
+            platform: 'windows',
+          });
+        },
+      );
     } else if (isMac) {
       execFile('open', ['--', parsedUrl.href], (err) => {
         if (err) return res.status(500).json({ error: 'Failed to open URL' });
@@ -4544,7 +5768,13 @@ function createFilesRouter(options) {
       cacheControl: 'no-store, no-cache, must-revalidate, private',
     });
 
-  router.streamScopedFolderZip = (req, res, dirPath, downloadFilename, options = {}) =>
+  router.streamScopedFolderZip = (
+    req,
+    res,
+    dirPath,
+    downloadFilename,
+    options = {},
+  ) =>
     streamZipFiltered(req, res, dirPath, downloadFilename, true, {
       ...options,
       excludeAllTargeted: true,
@@ -4553,7 +5783,13 @@ function createFilesRouter(options) {
 
   router.getDirectoryStatsAsync = getDirectoryStatsAsync;
 
-  router.streamScopedBundleZip = (req, res, explicitEntries, downloadFilename, options = {}) =>
+  router.streamScopedBundleZip = (
+    req,
+    res,
+    explicitEntries,
+    downloadFilename,
+    options = {},
+  ) =>
     streamZipFiltered(req, res, resolveUploadsDir(), downloadFilename, true, {
       ...options,
       explicitEntries,
@@ -4574,4 +5810,9 @@ function createFilesRouter(options) {
   return router;
 }
 
-module.exports = { createFilesRouter, MAX_BULK_DELETE_FILES, CATALOG_SCAN_CONCURRENCY, buildTargetedTopLevelSet };
+module.exports = {
+  createFilesRouter,
+  MAX_BULK_DELETE_FILES,
+  CATALOG_SCAN_CONCURRENCY,
+  buildTargetedTopLevelSet,
+};

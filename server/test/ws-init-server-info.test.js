@@ -5,19 +5,22 @@ const os = require('os');
 const path = require('path');
 const { WebSocket } = require('ws');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-ws-init-test-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-ws-init-test-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 process.env.NODE_ENV = 'test';
 
 const MAC_CHARGING_OUTPUT = [
   "Now drawing from 'AC Power'",
-  " -InternalBattery-0 (id=1234567)\t84%; charging; 0:42 remaining present: true",
+  ' -InternalBattery-0 (id=1234567)\t84%; charging; 0:42 remaining present: true',
 ].join('\n');
 
 // Inject a controllable host battery provider before server/index.js instantiates it
 const hostBatteryModule = require('../lib/hostBattery');
-const originalCreateHostBatteryProvider = hostBatteryModule.createHostBatteryProvider;
+const originalCreateHostBatteryProvider =
+  hostBatteryModule.createHostBatteryProvider;
 let batteryDelayMs = 120;
 let batteryExecCalls = 0;
 let activeBatteryProvider = null;
@@ -40,9 +43,14 @@ const auth = require('../middleware/auth');
 const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 
 after(async () => {
-  hostBatteryModule.createHostBatteryProvider = originalCreateHostBatteryProvider;
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  hostBatteryModule.createHostBatteryProvider =
+    originalCreateHostBatteryProvider;
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function closeSocket(ws) {
@@ -108,12 +116,22 @@ function connectSocket(url, options = {}) {
 
     ws.once('open', () => {
       clearTimeout(openTimer);
-      resolve({ ws, messages, waitForMessage, waitForNextMessage, getUpgradeHeaders: () => upgradeHeaders });
+      resolve({
+        ws,
+        messages,
+        waitForMessage,
+        waitForNextMessage,
+        getUpgradeHeaders: () => upgradeHeaders,
+      });
     });
     ws.once('unexpected-response', (_req, res) => {
       clearTimeout(openTimer);
       res.resume();
-      reject(Object.assign(new Error(`Unexpected HTTP ${res.statusCode}`), { statusCode: res.statusCode }));
+      reject(
+        Object.assign(new Error(`Unexpected HTTP ${res.statusCode}`), {
+          statusCode: res.statusCode,
+        }),
+      );
     });
     ws.once('error', (err) => {
       clearTimeout(openTimer);
@@ -138,12 +156,17 @@ describe('Enriched WebSocket init and async battery telemetry', () => {
       state.officeSecurity.requireApproval = false;
       state.approvedDevices = ['peer_existing_1'];
       state.pendingApprovalRequests = [
-        { id: 'peer_req_1', name: 'Phone', ip: '192.168.1.44', requestedAt: Date.now() },
+        {
+          id: 'peer_req_1',
+          name: 'Phone',
+          ip: '192.168.1.44',
+          requestedAt: Date.now(),
+        },
       ];
 
       // 1. Host connection receives full serverInfo + host-only security metadata + async disk_space_updated
       const hostConn = await connectSocket(
-        `ws://127.0.0.1:${port}/ws?id=host_init_1&name=HostMac&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`
+        `ws://127.0.0.1:${port}/ws?id=host_init_1&name=HostMac&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`,
       );
       sockets.push(hostConn.ws);
 
@@ -174,7 +197,9 @@ describe('Enriched WebSocket init and async battery telemetry', () => {
 
       // Cold disk space should arrive asynchronously via disk_space_updated (or already cached)
       if (!Number.isFinite(info.freeDiskBytes)) {
-        const diskMsg = await hostConn.waitForMessage((m) => m.type === 'disk_space_updated');
+        const diskMsg = await hostConn.waitForMessage(
+          (m) => m.type === 'disk_space_updated',
+        );
         assert.equal(Number.isFinite(diskMsg.freeDiskBytes), true);
         assert.equal(Number.isFinite(diskMsg.availableUploadBytes), true);
       }
@@ -184,39 +209,63 @@ describe('Enriched WebSocket init and async battery telemetry', () => {
       batteryExecCalls = 0;
 
       const firstUpdatePromise = hostConn.waitForNextMessage(
-        (m) => m.type === 'devices_update' && m.devices.some((d) => d.id === 'host_init_1' && d.name === 'HostMac-Renamed')
+        (m) =>
+          m.type === 'devices_update' &&
+          m.devices.some(
+            (d) => d.id === 'host_init_1' && d.name === 'HostMac-Renamed',
+          ),
       );
       const identifyStart = Date.now();
-      hostConn.ws.send(JSON.stringify({
-        type: 'identify',
-        payload: { id: 'host_init_1', name: 'HostMac-Renamed', os: 'macOS', battery: null },
-      }));
+      hostConn.ws.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: {
+            id: 'host_init_1',
+            name: 'HostMac-Renamed',
+            os: 'macOS',
+            battery: null,
+          },
+        }),
+      );
 
       const firstUpdate = await firstUpdatePromise;
       const identifyLatencyMs = Date.now() - identifyStart;
       assert.ok(
         identifyLatencyMs < 80,
-        `Expected non-blocking identify to complete well before 120ms cold pmset, took ${identifyLatencyMs}ms`
+        `Expected non-blocking identify to complete well before 120ms cold pmset, took ${identifyLatencyMs}ms`,
       );
-      const hostDevInitial = firstUpdate.devices.find((d) => d.id === 'host_init_1');
+      const hostDevInitial = firstUpdate.devices.find(
+        (d) => d.id === 'host_init_1',
+      );
       assert.equal(hostDevInitial.battery, null);
 
       const batteryBroadcast = await hostConn.waitForNextMessage(
-        (m) => m.type === 'devices_update' && m.devices.some((d) => d.id === 'host_init_1' && d.battery?.level === 84)
+        (m) =>
+          m.type === 'devices_update' &&
+          m.devices.some(
+            (d) => d.id === 'host_init_1' && d.battery?.level === 84,
+          ),
       );
-      const hostDevWithBattery = batteryBroadcast.devices.find((d) => d.id === 'host_init_1');
-      assert.deepEqual(hostDevWithBattery.battery, { level: 84, charging: true });
+      const hostDevWithBattery = batteryBroadcast.devices.find(
+        (d) => d.id === 'host_init_1',
+      );
+      assert.deepEqual(hostDevWithBattery.battery, {
+        level: 84,
+        charging: true,
+      });
       assert.equal(batteryExecCalls, 1);
 
       // 3. Fresh remote peer (no device cookie) gets minted deviceId + Set-Cookie + deviceToken in init,
       //    and never receives hostToken, approvedDevices, or pendingApprovalRequests
       const freshPeerConn = await connectSocket(
         `ws://127.0.0.1:${port}/ws?name=FreshPeer&pin=4826`,
-        { headers: { 'x-airbridge-simulated-peer': '1' } }
+        { headers: { 'x-airbridge-simulated-peer': '1' } },
       );
       sockets.push(freshPeerConn.ws);
 
-      const peerInit = await freshPeerConn.waitForMessage((m) => m.type === 'init');
+      const peerInit = await freshPeerConn.waitForMessage(
+        (m) => m.type === 'init',
+      );
       assert.equal(peerInit.isHost, false);
       assert.equal(peerInit.hostToken, undefined);
       assert.equal(peerInit.approvedDevices, undefined);
@@ -226,27 +275,51 @@ describe('Enriched WebSocket init and async battery telemetry', () => {
       assert.equal(peerInit.serverInfo.primaryIp, info.primaryIp);
       assert.equal(peerInit.serverInfo.port, port);
       assert.equal(peerInit.officeSecurity.pin, '4826');
-      assert.ok(typeof peerInit.deviceToken === 'string' && peerInit.deviceToken.length > 10, 'Expected minted deviceToken in init');
+      assert.ok(
+        typeof peerInit.deviceToken === 'string' &&
+          peerInit.deviceToken.length > 10,
+        'Expected minted deviceToken in init',
+      );
 
       const setCookie = freshPeerConn.getUpgradeHeaders()?.['set-cookie'];
-      const cookieList = Array.isArray(setCookie) ? setCookie : (setCookie ? [setCookie] : []);
-      const deviceCookie = cookieList.find((c) => c.startsWith('airbridge_device='));
-      assert.ok(deviceCookie, 'Expected airbridge_device Set-Cookie on fresh peer WS upgrade');
+      const cookieList = Array.isArray(setCookie)
+        ? setCookie
+        : setCookie
+          ? [setCookie]
+          : [];
+      const deviceCookie = cookieList.find((c) =>
+        c.startsWith('airbridge_device='),
+      );
+      assert.ok(
+        deviceCookie,
+        'Expected airbridge_device Set-Cookie on fresh peer WS upgrade',
+      );
 
       // Warm disk space cache should now be included directly in peerInit.serverInfo
       assert.equal(Number.isFinite(peerInit.serverInfo.freeDiskBytes), true);
-      assert.equal(Number.isFinite(peerInit.serverInfo.availableUploadBytes), true);
+      assert.equal(
+        Number.isFinite(peerInit.serverInfo.availableUploadBytes),
+        true,
+      );
 
       // 4. Client pushes battery_update asynchronously and triggers devices_update
       const peerBatteryUpdatePromise = hostConn.waitForNextMessage(
-        (m) => m.type === 'devices_update' && m.devices.some((d) => d.id === peerInit.clientId && d.battery?.level === 67)
+        (m) =>
+          m.type === 'devices_update' &&
+          m.devices.some(
+            (d) => d.id === peerInit.clientId && d.battery?.level === 67,
+          ),
       );
-      freshPeerConn.ws.send(JSON.stringify({
-        type: 'battery_update',
-        payload: { battery: { level: 67, charging: false } },
-      }));
+      freshPeerConn.ws.send(
+        JSON.stringify({
+          type: 'battery_update',
+          payload: { battery: { level: 67, charging: false } },
+        }),
+      );
       const peerBatteryUpdate = await peerBatteryUpdatePromise;
-      const peerDev = peerBatteryUpdate.devices.find((d) => d.id === peerInit.clientId);
+      const peerDev = peerBatteryUpdate.devices.find(
+        (d) => d.id === peerInit.clientId,
+      );
       assert.deepEqual(peerDev.battery, { level: 67, charging: false });
 
       // 5. Reconnecting with verified device cookie does NOT re-emit deviceToken in init
@@ -257,10 +330,12 @@ describe('Enriched WebSocket init and async battery telemetry', () => {
             'x-airbridge-simulated-peer': '1',
             cookie: deviceCookie.split(';')[0],
           },
-        }
+        },
       );
       sockets.push(returningPeerConn.ws);
-      const returningInit = await returningPeerConn.waitForMessage((m) => m.type === 'init');
+      const returningInit = await returningPeerConn.waitForMessage(
+        (m) => m.type === 'init',
+      );
       assert.equal(returningInit.clientId, peerInit.clientId);
       assert.equal(returningInit.deviceToken, undefined);
     } finally {

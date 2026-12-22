@@ -20,7 +20,7 @@ function isValidStat(stat) {
     Number.isInteger(stat.size) &&
     stat.size >= 0 &&
     typeof stat.mtimeMs === 'number' &&
-    Number.isFinite(stat.mtimeMs)
+    Number.isFinite(stat.mtimeMs),
   );
 }
 
@@ -31,19 +31,22 @@ function isValidStat(stat) {
  */
 class FileDigestCache {
   constructor(options = {}) {
-    this.dataDir = typeof options.dataDir === 'string' && options.dataDir.trim()
-      ? path.resolve(options.dataDir)
-      : null;
+    this.dataDir =
+      typeof options.dataDir === 'string' && options.dataDir.trim()
+        ? path.resolve(options.dataDir)
+        : null;
     this.cacheFilePath = this.dataDir
       ? path.join(this.dataDir, '.airbridge_sha256_cache.json')
       : null;
     this.caseInsensitive = Boolean(options.caseInsensitive);
-    this.maxEntries = Number.isInteger(options.maxEntries) && options.maxEntries > 0
-      ? options.maxEntries
-      : PERSISTENT_DIGEST_CACHE_MAX;
-    this.saveDebounceMs = Number.isFinite(options.saveDebounceMs) && options.saveDebounceMs >= 0
-      ? options.saveDebounceMs
-      : DEFAULT_SAVE_DEBOUNCE_MS;
+    this.maxEntries =
+      Number.isInteger(options.maxEntries) && options.maxEntries > 0
+        ? options.maxEntries
+        : PERSISTENT_DIGEST_CACHE_MAX;
+    this.saveDebounceMs =
+      Number.isFinite(options.saveDebounceMs) && options.saveDebounceMs >= 0
+        ? options.saveDebounceMs
+        : DEFAULT_SAVE_DEBOUNCE_MS;
 
     this.entriesMap = new Map();
     this._saveTimer = null;
@@ -59,7 +62,9 @@ class FileDigestCache {
   }
 
   normalizeKey(relPath) {
-    return normalizeTargetedFileKey(relPath, { caseInsensitive: this.caseInsensitive });
+    return normalizeTargetedFileKey(relPath, {
+      caseInsensitive: this.caseInsensitive,
+    });
   }
 
   get size() {
@@ -78,10 +83,18 @@ class FileDigestCache {
         const sha256 = normalizeSha256(item.sha256);
         const size = Number(item.size);
         const mtimeMs = Number(item.mtimeMs);
-        if (!key || !sha256 || !Number.isInteger(size) || size < 0 || !Number.isFinite(mtimeMs)) {
+        if (
+          !key ||
+          !sha256 ||
+          !Number.isInteger(size) ||
+          size < 0 ||
+          !Number.isFinite(mtimeMs)
+        ) {
           continue;
         }
-        const updatedAt = Number.isFinite(Number(item.updatedAt)) ? Number(item.updatedAt) : Date.now();
+        const updatedAt = Number.isFinite(Number(item.updatedAt))
+          ? Number(item.updatedAt)
+          : Date.now();
         if (this.entriesMap.has(key)) {
           this.entriesMap.delete(key);
         }
@@ -90,7 +103,10 @@ class FileDigestCache {
       this._enforceCap();
     } catch (err) {
       if (err && err.code !== 'ENOENT') {
-        console.warn('[DigestCache] Error loading persisted digest cache, starting fresh:', err.message);
+        console.warn(
+          '[DigestCache] Error loading persisted digest cache, starting fresh:',
+          err.message,
+        );
       }
     }
   }
@@ -177,7 +193,11 @@ class FileDigestCache {
    * Delete multiple relative paths (exact matches and nested children under directory prefixes).
    */
   deletePaths(relPaths) {
-    if (!relPaths || typeof relPaths[Symbol.iterator] !== 'function' || this.entriesMap.size === 0) {
+    if (
+      !relPaths ||
+      typeof relPaths[Symbol.iterator] !== 'function' ||
+      this.entriesMap.size === 0
+    ) {
       return false;
     }
     const keysToRemove = new Set();
@@ -267,7 +287,11 @@ class FileDigestCache {
    * Asynchronously prunes entries whose backing files no longer exist under uploadsDir.
    */
   async pruneMissingFiles(uploadsDir) {
-    if (!uploadsDir || typeof uploadsDir !== 'string' || this.entriesMap.size === 0) {
+    if (
+      !uploadsDir ||
+      typeof uploadsDir !== 'string' ||
+      this.entriesMap.size === 0
+    ) {
       return 0;
     }
     const resolvedRoot = path.resolve(uploadsDir);
@@ -281,7 +305,11 @@ class FileDigestCache {
       }
       try {
         const st = await fs.promises.stat(targetPath);
-        if (!st.isFile() || st.size !== entry.size || st.mtimeMs !== entry.mtimeMs) {
+        if (
+          !st.isFile() ||
+          st.size !== entry.size ||
+          st.mtimeMs !== entry.mtimeMs
+        ) {
           this.entriesMap.delete(key);
           removed++;
         }
@@ -338,20 +366,20 @@ class FileDigestCache {
     const serialized = this._serialize();
     const tempFile = path.join(
       this.dataDir,
-      `.airbridge_sha256_cache_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`
+      `.airbridge_sha256_cache_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`,
     );
     await fs.promises.writeFile(tempFile, serialized, { mode: 0o600 });
     try {
       if (process.platform !== 'win32') {
         await fs.promises.chmod(tempFile, 0o600);
       }
-    } catch (_) {}
+    } catch {}
     await fs.promises.rename(tempFile, this.cacheFilePath);
     try {
       if (process.platform !== 'win32') {
         await fs.promises.chmod(this.cacheFilePath, 0o600);
       }
-    } catch (_) {}
+    } catch {}
   }
 
   _triggerWrite() {
@@ -370,7 +398,10 @@ class FileDigestCache {
         } while (this._writeQueued || this._dirty);
       } catch (err) {
         if (err && err.code !== 'ENOENT') {
-          console.warn('[DigestCache] Error persisting digest cache:', err.message);
+          console.warn(
+            '[DigestCache] Error persisting digest cache:',
+            err.message,
+          );
         }
       } finally {
         this._writeInFlight = null;

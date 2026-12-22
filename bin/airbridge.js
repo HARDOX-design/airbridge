@@ -7,7 +7,11 @@ const { parseArgs, getHelpText } = require('./lib/args');
 const { ensureServerRunning, isLoopbackHost } = require('./lib/serverControl');
 const { collectUploadItems, uploadItems } = require('./lib/upload');
 const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
-const { readStdinText, pushClipboardText, fetchClipboardHistory } = require('./lib/clipboard');
+const {
+  readStdinText,
+  pushClipboardText,
+  fetchClipboardHistory,
+} = require('./lib/clipboard');
 const { listRemoteFiles, downloadTargets } = require('./lib/receive');
 const { fetchPeers } = require('./lib/wsPeers');
 const { sendDesktopNotification } = require('./lib/notify');
@@ -98,7 +102,7 @@ async function runCli(argv, io = {}) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
       } else {
         stdout.write(
-          `Context menu (${status.platform}): ${status.installed ? 'enabled' : 'disabled'}\n  ${status.path}\n`
+          `Context menu (${status.platform}): ${status.installed ? 'enabled' : 'disabled'}\n  ${status.path}\n`,
         );
       }
       return 0;
@@ -147,7 +151,9 @@ async function runCli(argv, io = {}) {
       });
 
       if (parsed.json) {
-        stdout.write(`${JSON.stringify({ files, serverStarted: serverState.started }, null, 2)}\n`);
+        stdout.write(
+          `${JSON.stringify({ files, serverStarted: serverState.started }, null, 2)}\n`,
+        );
       } else {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
@@ -157,8 +163,12 @@ async function runCli(argv, io = {}) {
         } else {
           for (const item of files) {
             if (item.isDirectory) {
-              const countLabel = Number.isFinite(item.fileCount) ? `${item.fileCount} file(s), ` : '';
-              stdout.write(`dir   ${item.name}/  (${countLabel}${formatBytes(item.size)})\n`);
+              const countLabel = Number.isFinite(item.fileCount)
+                ? `${item.fileCount} file(s), `
+                : '';
+              stdout.write(
+                `dir   ${item.name}/  (${countLabel}${formatBytes(item.size)})\n`,
+              );
             } else {
               stdout.write(`file  ${item.name}  (${formatBytes(item.size)})\n`);
             }
@@ -199,7 +209,9 @@ async function runCli(argv, io = {}) {
       }
 
       if (parsed.json) {
-        stdout.write(`${JSON.stringify({ ...result, serverStarted: serverState.started }, null, 2)}\n`);
+        stdout.write(
+          `${JSON.stringify({ ...result, serverStarted: serverState.started }, null, 2)}\n`,
+        );
       } else {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
@@ -208,18 +220,21 @@ async function runCli(argv, io = {}) {
           stdout.write(`No shared files to download from ${parsed.baseUrl}.\n`);
         } else {
           stdout.write(
-            `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`
+            `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
           );
           for (const file of result.files) {
-            stdout.write(`  - ${file.remotePath} (${formatBytes(file.size)})\n`);
+            stdout.write(
+              `  - ${file.remotePath} (${formatBytes(file.size)})\n`,
+            );
           }
         }
       }
 
       if (parsed.notify && result.files.length > 0) {
-        const msg = result.files.length === 1
-          ? `Received ${result.files[0].remotePath} (${formatBytes(result.totalBytes)})`
-          : `Received ${result.files.length} files (${formatBytes(result.totalBytes)})`;
+        const msg =
+          result.files.length === 1
+            ? `Received ${result.files[0].remotePath} (${formatBytes(result.totalBytes)})`
+            : `Received ${result.files.length} files (${formatBytes(result.totalBytes)})`;
         await sendDesktopNotification('AirBridge', msg);
       }
       return 0;
@@ -243,17 +258,25 @@ async function runCli(argv, io = {}) {
       });
 
       if (parsed.json) {
-        stdout.write(`${JSON.stringify({
-          peers: result.peers,
-          clientId: result.clientId,
-          serverStarted: serverState.started,
-        }, null, 2)}\n`);
+        stdout.write(
+          `${JSON.stringify(
+            {
+              peers: result.peers,
+              clientId: result.clientId,
+              serverStarted: serverState.started,
+            },
+            null,
+            2,
+          )}\n`,
+        );
       } else {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
         }
         if (result.peers.length === 0) {
-          stdout.write(`No other peers currently connected to ${parsed.baseUrl}.\n`);
+          stdout.write(
+            `No other peers currently connected to ${parsed.baseUrl}.\n`,
+          );
         } else {
           for (const peer of result.peers) {
             const parts = [
@@ -289,11 +312,17 @@ async function runCli(argv, io = {}) {
         });
 
         if (parsed.json) {
-          stdout.write(`${JSON.stringify({
-            items,
-            latest,
-            serverStarted: serverState.started,
-          }, null, 2)}\n`);
+          stdout.write(
+            `${JSON.stringify(
+              {
+                items,
+                latest,
+                serverStarted: serverState.started,
+              },
+              null,
+              2,
+            )}\n`,
+          );
           return 0;
         }
 
@@ -310,7 +339,9 @@ async function runCli(argv, io = {}) {
         text = await readStdinText(stdin);
       }
       if (typeof text !== 'string' || text.length === 0) {
-        throw new Error('Clipboard text is required. Pass -t "<text>" or pipe stdin with -t -.');
+        throw new Error(
+          'Clipboard text is required. Pass -t "<text>" or pipe stdin with -t -.',
+        );
       }
 
       const serverState = await ensureServerRunning({
@@ -331,17 +362,24 @@ async function runCli(argv, io = {}) {
       });
 
       if (parsed.json) {
-        stdout.write(`${JSON.stringify({ ...response, serverStarted: serverState.started }, null, 2)}\n`);
+        stdout.write(
+          `${JSON.stringify({ ...response, serverStarted: serverState.started }, null, 2)}\n`,
+        );
       } else {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
         }
         const preview = text.length > 80 ? `${text.slice(0, 77)}...` : text;
-        stdout.write(`Clipboard synced (${Buffer.byteLength(text, 'utf8')} B): ${preview.replace(/\r?\n/g, ' ')}\n`);
+        stdout.write(
+          `Clipboard synced (${Buffer.byteLength(text, 'utf8')} B): ${preview.replace(/\r?\n/g, ' ')}\n`,
+        );
       }
 
       if (parsed.notify) {
-        await sendDesktopNotification('AirBridge', 'Clipboard text synced to connected devices.');
+        await sendDesktopNotification(
+          'AirBridge',
+          'Clipboard text synced to connected devices.',
+        );
       }
       return 0;
     }
@@ -360,7 +398,9 @@ async function runCli(argv, io = {}) {
         env,
       });
 
-      const resolvedPaths = parsed.paths.map((rawPath) => path.resolve(cwd, rawPath));
+      const resolvedPaths = parsed.paths.map((rawPath) =>
+        path.resolve(cwd, rawPath),
+      );
       const hostToken = isLoopbackHost(parsed.host)
         ? readHostRuntimeToken(parsed.port, env)
         : null;
@@ -382,7 +422,11 @@ async function runCli(argv, io = {}) {
             : [];
         } catch (stageErr) {
           // Only fall back to multipart HTTP upload if the token file is stale (from a previous boot)
-          if (stageErr && stageErr.statusCode === 403 && /verified host token/i.test(stageErr.message)) {
+          if (
+            stageErr &&
+            stageErr.statusCode === 403 &&
+            /verified host token/i.test(stageErr.message)
+          ) {
             response = null;
           } else {
             throw stageErr;
@@ -402,33 +446,51 @@ async function runCli(argv, io = {}) {
         });
       }
 
-      const uploaded = Array.isArray(response && response.files) ? response.files : [];
-      const totalBytes = uploaded.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+      const uploaded = Array.isArray(response && response.files)
+        ? response.files
+        : [];
+      const totalBytes = uploaded.reduce(
+        (sum, file) => sum + (Number(file.size) || 0),
+        0,
+      );
 
       if (parsed.json) {
-        stdout.write(`${JSON.stringify({
-          ...response,
-          skippedHidden,
-          serverStarted: serverState.started,
-        }, null, 2)}\n`);
+        stdout.write(
+          `${JSON.stringify(
+            {
+              ...response,
+              skippedHidden,
+              serverStarted: serverState.started,
+            },
+            null,
+            2,
+          )}\n`,
+        );
       } else {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
         }
         const verb = response && response.staged ? 'Staged' : 'Uploaded';
-        stdout.write(`${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${parsed.baseUrl}:\n`);
+        stdout.write(
+          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${parsed.baseUrl}:\n`,
+        );
         for (const file of uploaded) {
-          stdout.write(`  - ${file.relativePath || file.name} (${formatBytes(file.size)})\n`);
+          stdout.write(
+            `  - ${file.relativePath || file.name} (${formatBytes(file.size)})\n`,
+          );
         }
         if (skippedHidden.length > 0) {
-          stdout.write(`Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`);
+          stdout.write(
+            `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
+          );
         }
       }
 
       if (parsed.notify) {
-        const msg = uploaded.length === 1
-          ? `Sent ${uploaded[0].relativePath || uploaded[0].name} (${formatBytes(totalBytes)})`
-          : `Sent ${uploaded.length} files (${formatBytes(totalBytes)})`;
+        const msg =
+          uploaded.length === 1
+            ? `Sent ${uploaded[0].relativePath || uploaded[0].name} (${formatBytes(totalBytes)})`
+            : `Sent ${uploaded.length} files (${formatBytes(totalBytes)})`;
         await sendDesktopNotification('AirBridge', msg);
       }
       return 0;

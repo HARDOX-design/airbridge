@@ -13,7 +13,11 @@ const {
   recordFailedPinAttempt,
 } = require('../middleware/auth');
 
-function makeReq({ url = '/ws', headers = {}, remoteAddress = '192.0.2.50' } = {}) {
+function makeReq({
+  url = '/ws',
+  headers = {},
+  remoteAddress = '192.0.2.50',
+} = {}) {
   return {
     url,
     headers,
@@ -38,7 +42,9 @@ describe('resolveWsRequestAuth', () => {
       url: '/ws?id=%20dev_abc%20&name=Laptop&pin=4321&simulatePeer=1',
       remoteAddress: '::ffff:192.0.2.50',
     });
-    const res = resolveWsRequestAuth(req, { officeSecurity: { enabled: false, pin: '4321' } });
+    const res = resolveWsRequestAuth(req, {
+      officeSecurity: { enabled: false, pin: '4321' },
+    });
 
     assert.equal(res.remoteIp, '192.0.2.50');
     assert.equal(res.cleanQueryId, 'dev_abc');
@@ -54,7 +60,7 @@ describe('resolveWsRequestAuth', () => {
 
     const badUrlRes = resolveWsRequestAuth(
       makeReq({ url: 'http://[::1', remoteAddress: '' }),
-      { officeSecurity: { enabled: false } }
+      { officeSecurity: { enabled: false } },
     );
     assert.equal(badUrlRes.remoteIp, 'local');
     assert.equal(badUrlRes.cleanQueryId, null);
@@ -70,14 +76,14 @@ describe('resolveWsRequestAuth', () => {
         url: `/ws?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}&id=host_1`,
         remoteAddress: '192.0.2.50',
       }),
-      state
+      state,
     );
     assert.equal(tokenHost.isHost, true);
     assert.equal(tokenHost.isSimulatedPeer, false);
 
     const loopbackHost = resolveWsRequestAuth(
       makeReq({ url: '/ws?id=host_2', remoteAddress: '127.0.0.1' }),
-      state
+      state,
     );
     assert.equal(loopbackHost.isHost, true);
 
@@ -87,7 +93,7 @@ describe('resolveWsRequestAuth', () => {
         headers: { 'x-airbridge-simulated-peer': '1' },
         remoteAddress: '127.0.0.1',
       }),
-      state
+      state,
     );
     assert.equal(simulatedByHeader.isSimulatedPeer, true);
     assert.equal(simulatedByHeader.isHost, false);
@@ -97,7 +103,7 @@ describe('resolveWsRequestAuth', () => {
         url: `/ws?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}&simulatePeer=1`,
         remoteAddress: '127.0.0.1',
       }),
-      state
+      state,
     );
     assert.equal(simulatedByQuery.isSimulatedPeer, true);
     assert.equal(simulatedByQuery.isHost, false);
@@ -109,10 +115,12 @@ describe('resolveWsRequestAuth', () => {
     const res = resolveWsRequestAuth(
       makeReq({
         url: '/ws?id=spoofed_id&pin=0000',
-        headers: { cookie: `airbridge_session=${encodeURIComponent(sessionToken)}` },
+        headers: {
+          cookie: `airbridge_session=${encodeURIComponent(sessionToken)}`,
+        },
         remoteAddress: '192.0.2.50',
       }),
-      state
+      state,
     );
 
     assert.equal(res.hasCookieAuth, true);
@@ -134,7 +142,7 @@ describe('resolveWsRequestAuth', () => {
     // Wrong PIN must not increment failedAttempts
     const wrongRes = resolveWsRequestAuth(
       makeReq({ url: '/ws?pin=0000', remoteAddress: ip }),
-      state
+      state,
     );
     assert.equal(wrongRes.hasValidQueryPin, false);
     assert.equal(getPinLockoutInfo(ip).remainingAttempts, 3);
@@ -142,7 +150,7 @@ describe('resolveWsRequestAuth', () => {
     // Valid PIN must not reset failedAttempts
     const validRes = resolveWsRequestAuth(
       makeReq({ url: '/ws?pin=2468', remoteAddress: ip }),
-      state
+      state,
     );
     assert.equal(validRes.hasValidQueryPin, true);
     assert.equal(getPinLockoutInfo(ip).remainingAttempts, 3);
@@ -156,13 +164,13 @@ describe('resolveWsRequestAuth', () => {
 
     const conflictingPeer = resolveWsRequestAuth(
       makeReq({ url: `/ws?id=${boundId}`, remoteAddress: '192.0.2.51' }),
-      state
+      state,
     );
     assert.equal(conflictingPeer.isDeviceBoundToOtherIp, true);
 
     const sameIpPeer = resolveWsRequestAuth(
       makeReq({ url: `/ws?id=${boundId}`, remoteAddress: '192.0.2.50' }),
-      state
+      state,
     );
     assert.equal(sameIpPeer.isDeviceBoundToOtherIp, false);
 
@@ -172,7 +180,7 @@ describe('resolveWsRequestAuth', () => {
         headers: { 'x-airbridge-device-token': issueDeviceToken(boundId) },
         remoteAddress: '192.0.2.51',
       }),
-      state
+      state,
     );
     assert.equal(verifiedPeer.verifiedDeviceId, boundId);
     assert.equal(verifiedPeer.isDeviceBoundToOtherIp, false);
@@ -182,7 +190,7 @@ describe('resolveWsRequestAuth', () => {
         url: `/ws?id=${boundId}&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`,
         remoteAddress: '192.0.2.51',
       }),
-      state
+      state,
     );
     assert.equal(hostPeer.isHost, true);
     assert.equal(hostPeer.isDeviceBoundToOtherIp, false);

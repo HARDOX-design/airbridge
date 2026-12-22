@@ -5,12 +5,19 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { FileDigestCache, PERSISTENT_DIGEST_CACHE_MAX } = require('../lib/digestCache');
+const {
+  FileDigestCache,
+  PERSISTENT_DIGEST_CACHE_MAX,
+} = require('../lib/digestCache');
 
-const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-digest-cache-test-'));
+const TEST_ROOT = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-digest-cache-test-'),
+);
 
 after(() => {
-  try { fs.rmSync(TEST_ROOT, { recursive: true, force: true }); } catch (_) {}
+  try {
+    fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+  } catch {}
 });
 
 function hashOf(text) {
@@ -19,7 +26,10 @@ function hashOf(text) {
 
 describe('FileDigestCache', () => {
   it('defaults to a bounded capacity larger than FILE_SHA256_CACHE_MAX (256)', () => {
-    assert.ok(PERSISTENT_DIGEST_CACHE_MAX > 256, `Expected capacity > 256, got ${PERSISTENT_DIGEST_CACHE_MAX}`);
+    assert.ok(
+      PERSISTENT_DIGEST_CACHE_MAX > 256,
+      `Expected capacity > 256, got ${PERSISTENT_DIGEST_CACHE_MAX}`,
+    );
   });
 
   it('persists entries across reloads and validates size and mtimeMs on read', async () => {
@@ -38,7 +48,10 @@ describe('FileDigestCache', () => {
     assert.equal(cache2.get('docs/report.pdf', stat), digest);
 
     // Editing size invalidates persisted entry
-    assert.equal(cache2.get('docs/report.pdf', { size: 2048, mtimeMs: stat.mtimeMs }), null);
+    assert.equal(
+      cache2.get('docs/report.pdf', { size: 2048, mtimeMs: stat.mtimeMs }),
+      null,
+    );
     assert.equal(cache2.size, 0);
     await cache2.flush();
 
@@ -48,13 +61,23 @@ describe('FileDigestCache', () => {
     // Editing mtimeMs invalidates persisted entry
     cache3.set('docs/report.pdf', stat, digest);
     await cache3.flush();
-    assert.equal(cache3.get('docs/report.pdf', { size: stat.size, mtimeMs: stat.mtimeMs + 1000 }), null);
+    assert.equal(
+      cache3.get('docs/report.pdf', {
+        size: stat.size,
+        mtimeMs: stat.mtimeMs + 1000,
+      }),
+      null,
+    );
     assert.equal(cache3.size, 0);
   });
 
   it('enforces maxEntries cap with LRU eviction', async () => {
     const dataDir = path.join(TEST_ROOT, 'lru-cap');
-    const cache = new FileDigestCache({ dataDir, maxEntries: 3, saveDebounceMs: 10 });
+    const cache = new FileDigestCache({
+      dataDir,
+      maxEntries: 3,
+      saveDebounceMs: 10,
+    });
     const stat = { size: 10, mtimeMs: 1000 };
 
     cache.set('a.bin', stat, hashOf('a'));

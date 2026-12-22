@@ -6,7 +6,9 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-session-memo-'));
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-session-memo-'),
+);
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
@@ -24,8 +26,12 @@ const {
 } = require('../middleware/auth');
 
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
 });
 
 function createServer() {
@@ -56,7 +62,7 @@ function withHmacCounter(fn) {
         (err) => {
           finish();
           throw err;
-        }
+        },
       );
     }
     return { value: out, count: finish() };
@@ -106,13 +112,21 @@ describe('Per-request session & device ID memoization', () => {
       // Evaluating 200 targeted files on the same req executes zero additional HMAC verifications
       let permittedCount = 0;
       for (let i = 0; i < 200; i++) {
-        const res = isClientPermittedForFile(req, mockStateStore, `folder/file_${i}.txt`);
+        const res = isClientPermittedForFile(
+          req,
+          mockStateStore,
+          `folder/file_${i}.txt`,
+        );
         if (res.permitted) permittedCount++;
       }
       assert.equal(permittedCount, 100);
     });
 
-    assert.equal(count, 1, `Expected exactly 1 HMAC verification for 200 targeted files on one req, got ${count}`);
+    assert.equal(
+      count,
+      1,
+      `Expected exactly 1 HMAC verification for 200 targeted files on one req, got ${count}`,
+    );
 
     // A separate request object must verify independently
     const req2 = {
@@ -126,7 +140,11 @@ describe('Per-request session & device ID memoization', () => {
       assert.equal(getClientDeviceId(req2), 'dev_memo_unit_1');
       assert.equal(getClientDeviceId(req2), 'dev_memo_unit_1');
     });
-    assert.equal(count2, 1, `Expected 1 HMAC verification for a distinct req object, got ${count2}`);
+    assert.equal(
+      count2,
+      1,
+      `Expected 1 HMAC verification for a distinct req object, got ${count2}`,
+    );
   });
 
   it('memoizes device identity tokens and negative lookups per request', () => {
@@ -140,11 +158,18 @@ describe('Per-request session & device ID memoization', () => {
 
     const { count } = withHmacCounter(() => {
       for (let i = 0; i < 50; i++) {
-        assert.equal(extractVerifiedDeviceToken(req)?.deviceId, 'dev_token_memo_1');
+        assert.equal(
+          extractVerifiedDeviceToken(req)?.deviceId,
+          'dev_token_memo_1',
+        );
         assert.equal(getClientDeviceId(req), 'dev_token_memo_1');
       }
     });
-    assert.equal(count, 1, `Expected 1 HMAC verification for device token across 50 calls, got ${count}`);
+    assert.equal(
+      count,
+      1,
+      `Expected 1 HMAC verification for device token across 50 calls, got ${count}`,
+    );
 
     // Invalid token should also be cached as null per req so repeated checks don't re-hash
     const badReq = {
@@ -158,31 +183,56 @@ describe('Per-request session & device ID memoization', () => {
         assert.equal(getClientDeviceId(badReq), null);
       }
     });
-    assert.equal(badCount, 1, `Expected 1 HMAC verification for invalid session cookie, got ${badCount}`);
+    assert.equal(
+      badCount,
+      1,
+      `Expected 1 HMAC verification for invalid session cookie, got ${badCount}`,
+    );
   });
 
   it('invalidates cached device IDs after revokeDeviceSessions, rotateSessions, and setDeviceIdentitySecret', () => {
     const tokenA = issueSession('10.0.0.60', 'dev_revoke_target');
-    const reqA = { headers: { cookie: `airbridge_session=${tokenA}` }, socket: { remoteAddress: '10.0.0.60' } };
+    const reqA = {
+      headers: { cookie: `airbridge_session=${tokenA}` },
+      socket: { remoteAddress: '10.0.0.60' },
+    };
     assert.equal(getClientDeviceId(reqA), 'dev_revoke_target');
 
     revokeDeviceSessions('dev_revoke_target');
-    assert.equal(getClientDeviceId(reqA), null, 'Revoked device session must not return cached deviceId');
+    assert.equal(
+      getClientDeviceId(reqA),
+      null,
+      'Revoked device session must not return cached deviceId',
+    );
 
     const tokenB = issueSession('10.0.0.61', 'dev_rotate_target');
-    const reqB = { headers: { cookie: `airbridge_session=${tokenB}` }, socket: { remoteAddress: '10.0.0.61' } };
+    const reqB = {
+      headers: { cookie: `airbridge_session=${tokenB}` },
+      socket: { remoteAddress: '10.0.0.61' },
+    };
     assert.equal(getClientDeviceId(reqB), 'dev_rotate_target');
 
     rotateSessions();
-    assert.equal(getClientDeviceId(reqB), null, 'Rotated session must not return cached deviceId');
+    assert.equal(
+      getClientDeviceId(reqB),
+      null,
+      'Rotated session must not return cached deviceId',
+    );
 
     const devToken = issueDeviceToken('dev_secret_rotate');
-    const reqC = { headers: { 'x-airbridge-device-token': devToken }, socket: { remoteAddress: '10.0.0.62' } };
+    const reqC = {
+      headers: { 'x-airbridge-device-token': devToken },
+      socket: { remoteAddress: '10.0.0.62' },
+    };
     assert.equal(getClientDeviceId(reqC), 'dev_secret_rotate');
 
     const newSecret = crypto.randomBytes(32).toString('hex');
     setDeviceIdentitySecret(newSecret);
-    assert.equal(getClientDeviceId(reqC), null, 'Device token signed with old secret must not return cached deviceId');
+    assert.equal(
+      getClientDeviceId(reqC),
+      null,
+      'Device token signed with old secret must not return cached deviceId',
+    );
   });
 
   it('keeps HMAC verification to 1 per HTTP request across /api/files, /api/folder-manifest, and /api/download-folder while preserving 403 and zero sync walks', async () => {
@@ -237,52 +287,93 @@ describe('Per-request session & device ID memoization', () => {
       const uploadsPrefix = uploadsRoot + path.sep;
       fs.readdirSync = function spyReaddirSync(target, ...args) {
         const resolved = path.resolve(String(target));
-        if (resolved === uploadsRoot || resolved.startsWith(uploadsPrefix)) syncWalkCalls++;
+        if (resolved === uploadsRoot || resolved.startsWith(uploadsPrefix))
+          syncWalkCalls++;
         return origReaddirSync.call(this, target, ...args);
       };
       fs.lstatSync = function spyLstatSync(target, ...args) {
-        if (path.resolve(String(target)).startsWith(uploadsPrefix)) syncWalkCalls++;
+        if (path.resolve(String(target)).startsWith(uploadsPrefix))
+          syncWalkCalls++;
         return origLstatSync.call(this, target, ...args);
       };
 
       // 1. GET /api/files
-      const { value: filesJson, count: filesHmac } = await withHmacCounter(async () => {
-        const res = await fetch(`${baseUrl}/api/files`, { headers: peerAHeaders });
-        assert.equal(res.status, 200);
-        return res.json();
-      });
-      assert.equal(filesHmac, 1, `GET /api/files should run HMAC once per request, got ${filesHmac}`);
-      assert.equal(filesJson.files.find((f) => f.name === targetedFolder)?.fileCount, 100);
-      assert.equal(filesJson.files.find((f) => f.name === untargetedFolder)?.fileCount, 50);
-      assert.equal(filesJson.files.some((f) => f.name === secretOnlyFolder), false);
+      const { value: filesJson, count: filesHmac } = await withHmacCounter(
+        async () => {
+          const res = await fetch(`${baseUrl}/api/files`, {
+            headers: peerAHeaders,
+          });
+          assert.equal(res.status, 200);
+          return res.json();
+        },
+      );
+      assert.equal(
+        filesHmac,
+        1,
+        `GET /api/files should run HMAC once per request, got ${filesHmac}`,
+      );
+      assert.equal(
+        filesJson.files.find((f) => f.name === targetedFolder)?.fileCount,
+        100,
+      );
+      assert.equal(
+        filesJson.files.find((f) => f.name === untargetedFolder)?.fileCount,
+        50,
+      );
+      assert.equal(
+        filesJson.files.some((f) => f.name === secretOnlyFolder),
+        false,
+      );
 
       // 2. GET /api/folder-manifest/:folder
-      const { value: manifestJson, count: manifestHmac } = await withHmacCounter(async () => {
-        const res = await fetch(`${baseUrl}/api/folder-manifest/${targetedFolder}`, { headers: peerAHeaders });
-        assert.equal(res.status, 200);
-        return res.json();
-      });
-      assert.equal(manifestHmac, 1, `GET /api/folder-manifest/* should run HMAC once per request, got ${manifestHmac}`);
+      const { value: manifestJson, count: manifestHmac } =
+        await withHmacCounter(async () => {
+          const res = await fetch(
+            `${baseUrl}/api/folder-manifest/${targetedFolder}`,
+            { headers: peerAHeaders },
+          );
+          assert.equal(res.status, 200);
+          return res.json();
+        });
+      assert.equal(
+        manifestHmac,
+        1,
+        `GET /api/folder-manifest/* should run HMAC once per request, got ${manifestHmac}`,
+      );
       assert.equal(manifestJson.files.length, 100);
 
       // 3. GET /api/folder-manifest (vault root)
-      const { value: rootManifestJson, count: rootManifestHmac } = await withHmacCounter(async () => {
-        const res = await fetch(`${baseUrl}/api/folder-manifest`, { headers: peerAHeaders });
-        assert.equal(res.status, 200);
-        return res.json();
-      });
-      assert.equal(rootManifestHmac, 1, `GET /api/folder-manifest should run HMAC once per request, got ${rootManifestHmac}`);
+      const { value: rootManifestJson, count: rootManifestHmac } =
+        await withHmacCounter(async () => {
+          const res = await fetch(`${baseUrl}/api/folder-manifest`, {
+            headers: peerAHeaders,
+          });
+          assert.equal(res.status, 200);
+          return res.json();
+        });
+      assert.equal(
+        rootManifestHmac,
+        1,
+        `GET /api/folder-manifest should run HMAC once per request, got ${rootManifestHmac}`,
+      );
       assert.equal(rootManifestJson.files.length, 150);
 
       // 4. GET /api/download-folder/:folder (HEAD)
       const { count: dlFolderHmac } = await withHmacCounter(async () => {
-        const res = await fetch(`${baseUrl}/api/download-folder/${targetedFolder}?compress=0`, {
-          method: 'HEAD',
-          headers: peerAHeaders,
-        });
+        const res = await fetch(
+          `${baseUrl}/api/download-folder/${targetedFolder}?compress=0`,
+          {
+            method: 'HEAD',
+            headers: peerAHeaders,
+          },
+        );
         assert.equal(res.status, 200);
       });
-      assert.equal(dlFolderHmac, 1, `GET /api/download-folder/* should run HMAC once per request, got ${dlFolderHmac}`);
+      assert.equal(
+        dlFolderHmac,
+        1,
+        `GET /api/download-folder/* should run HMAC once per request, got ${dlFolderHmac}`,
+      );
 
       // 5. GET /api/download-zip (HEAD)
       const { count: dlZipHmac } = await withHmacCounter(async () => {
@@ -292,20 +383,34 @@ describe('Per-request session & device ID memoization', () => {
         });
         assert.equal(res.status, 200);
       });
-      assert.equal(dlZipHmac, 1, `GET /api/download-zip should run HMAC once per request, got ${dlZipHmac}`);
+      assert.equal(
+        dlZipHmac,
+        1,
+        `GET /api/download-zip should run HMAC once per request, got ${dlZipHmac}`,
+      );
 
       // 6. HTTP 403 preserved when all folder files are excluded
-      const forbiddenManifest = await fetch(`${baseUrl}/api/folder-manifest/${secretOnlyFolder}`, {
-        headers: peerAHeaders,
-      });
+      const forbiddenManifest = await fetch(
+        `${baseUrl}/api/folder-manifest/${secretOnlyFolder}`,
+        {
+          headers: peerAHeaders,
+        },
+      );
       assert.equal(forbiddenManifest.status, 403);
 
-      const forbiddenZip = await fetch(`${baseUrl}/api/download-folder/${secretOnlyFolder}?compress=0`, {
-        headers: peerAHeaders,
-      });
+      const forbiddenZip = await fetch(
+        `${baseUrl}/api/download-folder/${secretOnlyFolder}?compress=0`,
+        {
+          headers: peerAHeaders,
+        },
+      );
       assert.equal(forbiddenZip.status, 403);
 
-      assert.equal(syncWalkCalls, 0, `Expected 0 sync fs.readdirSync/lstatSync calls across all routes, got ${syncWalkCalls}`);
+      assert.equal(
+        syncWalkCalls,
+        0,
+        `Expected 0 sync fs.readdirSync/lstatSync calls across all routes, got ${syncWalkCalls}`,
+      );
     } finally {
       fs.readdirSync = origReaddirSync;
       fs.lstatSync = origLstatSync;
