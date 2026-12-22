@@ -83,7 +83,7 @@ const {
   createSocketRateLimiter,
 } = require('./security');
 
-const { createInfoRouter } = require('./routes/info');
+const { createInfoRouter, createServerInfoBuilder } = require('./routes/info');
 const { createNetworkSettingsRouter } = require('./routes/networkSettings');
 const { createOfficeRouter } = require('./routes/office');
 const { createChatRouter, filterChatHistoryForClient } = require('./routes/chat');
@@ -188,6 +188,7 @@ function getNetworkIps() {
 // Cached host battery provider with single-flight coalescing and subprocess timeouts
 const hostBatteryProvider = createHostBatteryProvider();
 const getHostBattery = () => hostBatteryProvider.getHostBattery();
+const getCachedHostBattery = () => hostBatteryProvider.getCachedHostBattery();
 
 function sanitizeBattery(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -1126,6 +1127,7 @@ function handleUpgradeRequest(req, socket, head) {
     ...authInfo,
     hasPinAuth,
     issuedDeviceId: req._issuedDeviceId || null,
+    issuedDeviceToken: req._issuedDeviceToken || null,
   };
 
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -1163,7 +1165,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     isDeviceBoundToOtherIp,
     verifiedDeviceId,
     issuedDeviceId,
+    issuedDeviceToken,
   } = authInfo;
+  const mintedDeviceToken = issuedDeviceToken || req._issuedDeviceToken || null;
   const hasPinAuth = typeof authInfo.hasPinAuth === 'boolean'
     ? authInfo.hasPinAuth
     : (isHostClient || !state.officeSecurity?.enabled || hasCookieAuth || hasValidQueryPin);
@@ -1264,6 +1268,27 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
   function sendClientInit(targetWs) {
     const s = stateStore.getState();
+    const isAuthed = Boolean(ws.isHost || ws.isAuthenticated);
+    const cachedDiskSpace = (isAuthed && filesRouter && typeof filesRouter.getCachedDiskSpaceInfo === 'function')
+      ? filesRouter.getCachedDiskSpaceInfo()
+      : null;
+    const fullInfo = buildServerInfo({
+      req,
+      state: s,
+      isHost: ws.isHost,
+      isAuthed,
+      assignedDeviceId: clientId,
+      deviceTokenToReturn: mintedDeviceToken,
+      isPendingApproval: false,
+      diskSpace: cachedDiskSpace,
+    });
+    const {
+      hostToken: resolvedHostToken,
+      deviceToken: resolvedDeviceToken,
+      deviceId: _omittedDeviceId,
+      ...serverInfoPayload
+    } = fullInfo;
+
     targetWs.send(JSON.stringify({
       type: 'init',
       clientId,
@@ -1272,28 +1297,34 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       roomDirectory: getRoomDirectoryWithStatus(),
       chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(-200),
       clipboardHistory: s.clipboardHistory.slice(-50),
-      serverInfo: {
-        downloadsDir: getSanitizedDownloadsDir(),
-        hostname: getSanitizedHostname(),
-        platform: process.platform,
-        isWindows,
-        isMac,
-        isLinux,
-      },
+      serverInfo: serverInfoPayload,
       isHost: ws.isHost,
-      hostToken: ws.isHost ? BOOT_HOST_SECRET : undefined,
-      roomSettings: s.roomSettings || {
-        roomName: 'AirBridge Room',
-        maxParticipants: 0,
-        allowUploads: true,
-        allowChat: true,
-        allowClipboard: true,
-      },
-      officeSecurity: {
-        enabled: Boolean(s.officeSecurity?.enabled),
-        pin: (ws.isHost || ws.isAuthenticated) ? s.officeSecurity?.pin : undefined,
-      },
+      hostToken: resolvedHostToken,
+      ...(resolvedDeviceToken ? { deviceToken: resolvedDeviceToken } : {}),
+      roomSettings: fullInfo.roomSettings,
+      officeSecurity: fullInfo.officeSecurity,
+      ...(fullInfo.approvedDevices !== undefined ? { approvedDevices: fullInfo.approvedDevices } : {}),
+      ...(fullInfo.pendingApprovalRequests !== undefined ? { pendingApprovalRequests: fullInfo.pendingApprovalRequests } : {}),
     }));
+
+    if (!cachedDiskSpace && isAuthed && filesRouter && typeof filesRouter.getDiskSpaceInfo === 'function') {
+      Promise.resolve(filesRouter.getDiskSpaceInfo())
+        .then((diskSpace) => {
+          if (
+            targetWs.readyState === WebSocket.OPEN &&
+            diskSpace &&
+            Number.isFinite(diskSpace.freeDiskBytes) &&
+            Number.isFinite(diskSpace.availableUploadBytes)
+          ) {
+            targetWs.send(JSON.stringify({
+              type: 'disk_space_updated',
+              freeDiskBytes: diskSpace.freeDiskBytes,
+              availableUploadBytes: diskSpace.availableUploadBytes,
+            }));
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   ws.sendClientInit = () => sendClientInit(ws);
@@ -1409,8 +1440,14 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           if (requestedId && requestedId !== persistentId) break;
 
           let clientBattery = sanitizeBattery(payload.battery);
+          let shouldFetchHostBatteryAsync = false;
           if (!clientBattery && ws.isHost) {
-            clientBattery = sanitizeBattery(await getHostBattery());
+            const cachedBattery = getCachedHostBattery();
+            if (cachedBattery !== undefined) {
+              clientBattery = sanitizeBattery(cachedBattery);
+            } else {
+              shouldFetchHostBatteryAsync = true;
+            }
           }
           const safeName = typeof payload.name === 'string' ? payload.name.trim().slice(0, 80) : '';
           const safeOs = typeof payload.os === 'string' ? payload.os.trim().slice(0, 40) : '';
@@ -1430,6 +1467,54 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           connectedClients.set(ws, updatedDevice);
 
           await stateStore.recordDeviceUpdate(updatedDevice);
+          broadcastDevicesList();
+
+          if (shouldFetchHostBatteryAsync) {
+            Promise.resolve(getHostBattery())
+              .then((rawBattery) => {
+                const resolvedBattery = sanitizeBattery(rawBattery);
+                if (!resolvedBattery || ws.readyState !== WebSocket.OPEN) return;
+                const latest = connectedClients.get(ws);
+                if (!latest) return;
+                if (
+                  latest.battery &&
+                  latest.battery.level === resolvedBattery.level &&
+                  latest.battery.charging === resolvedBattery.charging
+                ) {
+                  return;
+                }
+                connectedClients.set(ws, {
+                  ...latest,
+                  battery: resolvedBattery,
+                  lastSeen: Date.now(),
+                });
+                broadcastDevicesList();
+              })
+              .catch(() => {});
+          }
+          break;
+        }
+
+        case 'battery_update': {
+          const current = connectedClients.get(ws);
+          if (!current) break;
+          const payload = (msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload))
+            ? msg.payload
+            : msg;
+          const clientBattery = sanitizeBattery(payload.battery);
+          if (!clientBattery) break;
+          if (
+            current.battery &&
+            current.battery.level === clientBattery.level &&
+            current.battery.charging === clientBattery.charging
+          ) {
+            break;
+          }
+          connectedClients.set(ws, {
+            ...current,
+            battery: clientBattery,
+            lastSeen: Date.now(),
+          });
           broadcastDevicesList();
           break;
         }
@@ -1726,8 +1811,7 @@ const mdnsResponder = createMdnsResponder({
   getDisplayName: () => getSanitizedHostname(),
 });
 
-// Wire modular routes
-app.use('/api', createInfoRouter({
+const sharedInfoOptions = {
   getNetworkIps,
   PORT,
   getHttpPort: () => activeHttpPort,
@@ -1740,6 +1824,13 @@ app.use('/api', createInfoRouter({
   isLinux,
   getSanitizedDownloadsDir,
   getUniqueDevices,
+};
+
+const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
+
+// Wire modular routes
+app.use('/api', createInfoRouter({
+  ...sharedInfoOptions,
   getWsClientCount: () => wss.clients.size,
   maxWsClients: MAX_WS_CLIENTS,
   stateStore,

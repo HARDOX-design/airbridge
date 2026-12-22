@@ -395,6 +395,18 @@ function createFilesRouter(options) {
     return promise;
   }
 
+  function getCachedDiskSpaceInfo() {
+    const now = Date.now();
+    if (cachedFreeDiskBytes === null || (now - cachedFreeDiskAt) >= DISK_SPACE_CACHE_TTL_MS) {
+      return null;
+    }
+    return {
+      freeDiskBytes: cachedFreeDiskBytes,
+      minFreeDiskBytes: MIN_FREE_DISK_BYTES,
+      availableUploadBytes: Math.max(0, cachedFreeDiskBytes - MIN_FREE_DISK_BYTES),
+    };
+  }
+
   async function getDiskSpaceInfo() {
     const freeDiskBytes = await getFreeDiskBytes();
     if (freeDiskBytes === null) return null;
@@ -4362,6 +4374,7 @@ function createFilesRouter(options) {
     });
 
   router.getDiskSpaceInfo = getDiskSpaceInfo;
+  router.getCachedDiskSpaceInfo = getCachedDiskSpaceInfo;
   router.hasSufficientDiskSpace = hasSufficientDiskSpace;
   router.invalidateCache = invalidateCache;
   router.parseTargetedOptions = parseTargetedOptions;

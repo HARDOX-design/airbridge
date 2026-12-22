@@ -84,8 +84,27 @@ function buildFirewallCommands(httpPort, httpsPort) {
   return { macos, windows, linux };
 }
 
-function createInfoRouter(options) {
-  const router = express.Router();
+const DEFAULT_ROOM_SETTINGS = {
+  roomName: 'AirBridge Room',
+  maxParticipants: 0,
+  allowUploads: true,
+  allowChat: true,
+  allowClipboard: true,
+  collisionPolicy: 'auto_suffix',
+  requireReceiveReview: false,
+};
+
+function getOsDisplayForPlatform({ isWindows, isLinux }) {
+  if (isWindows) {
+    return 'Windows ' + (os.release().startsWith('10.0.2') ? '11' : '10');
+  }
+  if (isLinux) {
+    return 'Linux ' + os.release();
+  }
+  return 'macOS ' + os.release();
+}
+
+function createServerInfoBuilder(options) {
   const {
     getNetworkIps,
     PORT,
@@ -99,6 +118,111 @@ function createInfoRouter(options) {
     isLinux,
     getSanitizedDownloadsDir,
     getUniqueDevices,
+  } = options;
+
+  return function buildServerInfo({
+    req,
+    state,
+    isHost = false,
+    isAuthed = false,
+    assignedDeviceId = null,
+    deviceTokenToReturn = null,
+    isPendingApproval = false,
+    diskSpace = null,
+  }) {
+    const net = getNetworkIps();
+    const safeState = state && typeof state === 'object' ? state : {};
+    const isSecEnabled = Boolean(safeState.officeSecurity?.enabled);
+
+    let pendingRequests = safeState.pendingApprovalRequests || [];
+    if (Array.isArray(pendingRequests)) {
+      const hostIps = getHostAddresses();
+      pendingRequests = pendingRequests.filter((r) => !hostIps.has(r.ip?.toLowerCase()) && !isHostAddress(r.ip));
+      safeState.pendingApprovalRequests = pendingRequests;
+    }
+
+    const configuredHttpPort = typeof getHttpPort === 'function' ? getHttpPort() : PORT;
+    const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const isEncrypted = Boolean(req?.socket && req.socket.encrypted);
+    const localPort = req?.socket && req.socket.localPort ? req.socket.localPort : null;
+    const activeHttpPort = (!isEncrypted && localPort) ? localPort : configuredHttpPort;
+    const activeHttpsPort = (isEncrypted && localPort) ? localPort : httpsPort;
+    const certInfo = activeHttpsPort
+      ? (typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo())
+      : null;
+    const isAllowedOrigin = isAllowedBrowserOrigin(req, {
+      httpPort: activeHttpPort,
+      httpsPort: activeHttpsPort,
+    });
+
+    const hasDiskSpace = Boolean(
+      diskSpace &&
+      Number.isFinite(diskSpace.freeDiskBytes) &&
+      Number.isFinite(diskSpace.availableUploadBytes)
+    );
+
+    const mdnsInfo = typeof getMdnsInfo === 'function' ? getMdnsInfo() : null;
+    const localHostname = (mdnsInfo && typeof mdnsInfo.localHostname === 'string' && mdnsInfo.localHostname)
+      ? mdnsInfo.localHostname
+      : getLocalHostname();
+    const mdnsActive = Boolean(mdnsInfo && mdnsInfo.active);
+    const mdnsUrl = `http://${localHostname}:${activeHttpPort}`;
+    const mdnsHttpsUrl = activeHttpsPort ? `https://${localHostname}:${activeHttpsPort}` : undefined;
+
+    return {
+      primaryIp: net.primaryIp,
+      allIps: net.allIps,
+      port: activeHttpPort,
+      httpsPort: activeHttpsPort,
+      tlsFingerprint: certInfo?.fingerprint256 || undefined,
+      url: `http://${net.primaryIp}:${activeHttpPort}`,
+      httpsUrl: activeHttpsPort ? `https://${net.primaryIp}:${activeHttpsPort}` : undefined,
+      localHostname,
+      mdnsUrl,
+      mdnsHttpsUrl,
+      mdnsActive,
+      hostname: getSanitizedHostname(),
+      platform: process.platform,
+      os: getOsDisplayForPlatform({ isWindows, isLinux }),
+      isWindows,
+      isMac,
+      isLinux,
+      isHost,
+      deviceId: assignedDeviceId,
+      deviceToken: (isAllowedOrigin && deviceTokenToReturn) ? deviceTokenToReturn : undefined,
+      hostToken: (isHost && isAllowedOrigin) ? BOOT_HOST_SECRET : undefined,
+      downloadsDir: getSanitizedDownloadsDir(),
+      ...(hasDiskSpace ? {
+        freeDiskBytes: diskSpace.freeDiskBytes,
+        availableUploadBytes: diskSpace.availableUploadBytes,
+      } : {}),
+      connectedCount: getUniqueDevices().length,
+      roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
+      officeSecurity: {
+        enabled: isSecEnabled,
+        requiresAuth: isSecEnabled && !isAuthed,
+        requireApproval: isSecEnabled && Boolean(safeState.officeSecurity?.requireApproval),
+        isPendingApproval: Boolean(isPendingApproval),
+        pin: (isAuthed && isSecEnabled) ? safeState.officeSecurity?.pin : undefined,
+      },
+      approvedDevices: (isHost && isSecEnabled) ? (safeState.approvedDevices || []) : undefined,
+      pendingApprovalRequests: (isHost && isSecEnabled) ? pendingRequests : undefined,
+    };
+  };
+}
+
+function createInfoRouter(options) {
+  const router = express.Router();
+  const {
+    getNetworkIps,
+    PORT,
+    getHttpPort,
+    getHttpsPort,
+    getSanitizedHostname,
+    isWindows,
+    isMac,
+    isLinux,
+    getUniqueDevices,
     getWsClientCount,
     maxWsClients,
     stateStore,
@@ -107,19 +231,13 @@ function createInfoRouter(options) {
   } = options;
 
   const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
+  const buildServerInfo = createServerInfoBuilder(options);
 
   function getOsDisplay() {
-    if (isWindows) {
-      return 'Windows ' + (os.release().startsWith('10.0.2') ? '11' : '10');
-    }
-    if (isLinux) {
-      return 'Linux ' + os.release();
-    }
-    return 'macOS ' + os.release();
+    return getOsDisplayForPlatform({ isWindows, isLinux });
   }
 
   router.get('/info', async (req, res) => {
-    const net = getNetworkIps();
     const isHost = isHostRequest(req);
     const state = stateStore.getState();
     const isSecEnabled = Boolean(state.officeSecurity?.enabled);
@@ -148,26 +266,6 @@ function createInfoRouter(options) {
       (state.pendingApprovalRequests || []).some(r => r.id === devId && r.sessionId === session.sessionId)
     );
 
-    const osDisplay = getOsDisplay();
-
-    let pendingRequests = state.pendingApprovalRequests || [];
-    if (Array.isArray(pendingRequests)) {
-      const hostIps = getHostAddresses();
-      pendingRequests = pendingRequests.filter(r => !hostIps.has(r.ip?.toLowerCase()) && !isHostAddress(r.ip));
-      state.pendingApprovalRequests = pendingRequests;
-    }
-
-    const configuredHttpPort = typeof getHttpPort === 'function' ? getHttpPort() : PORT;
-    const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
-    const certInfo = httpsPort ? (typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo()) : null;
-    const isEncrypted = Boolean(req.socket && req.socket.encrypted);
-    const localPort = req.socket && req.socket.localPort ? req.socket.localPort : null;
-    const activeHttpPort = (!isEncrypted && localPort) ? localPort : configuredHttpPort;
-    const activeHttpsPort = (isEncrypted && localPort) ? localPort : httpsPort;
-    const isAllowedOrigin = isAllowedBrowserOrigin(req, {
-      httpPort: activeHttpPort,
-      httpsPort: activeHttpsPort,
-    });
     let diskSpace = null;
     if (isAuthed && typeof getDiskSpaceInfo === 'function') {
       try {
@@ -176,66 +274,17 @@ function createInfoRouter(options) {
         diskSpace = null;
       }
     }
-    const hasDiskSpace = Boolean(
-      diskSpace &&
-      Number.isFinite(diskSpace.freeDiskBytes) &&
-      Number.isFinite(diskSpace.availableUploadBytes)
-    );
 
-    const mdnsInfo = typeof getMdnsInfo === 'function' ? getMdnsInfo() : null;
-    const localHostname = (mdnsInfo && typeof mdnsInfo.localHostname === 'string' && mdnsInfo.localHostname)
-      ? mdnsInfo.localHostname
-      : getLocalHostname();
-    const mdnsActive = Boolean(mdnsInfo && mdnsInfo.active);
-    const mdnsUrl = `http://${localHostname}:${activeHttpPort}`;
-    const mdnsHttpsUrl = activeHttpsPort ? `https://${localHostname}:${activeHttpsPort}` : undefined;
-    res.json({
-      primaryIp: net.primaryIp,
-      allIps: net.allIps,
-      port: activeHttpPort,
-      httpsPort: activeHttpsPort,
-      tlsFingerprint: certInfo?.fingerprint256 || undefined,
-      url: `http://${net.primaryIp}:${activeHttpPort}`,
-      httpsUrl: activeHttpsPort ? `https://${net.primaryIp}:${activeHttpsPort}` : undefined,
-      localHostname,
-      mdnsUrl,
-      mdnsHttpsUrl,
-      mdnsActive,
-      hostname: getSanitizedHostname(),
-      platform: process.platform,
-      os: osDisplay,
-      isWindows,
-      isMac,
-      isLinux,
+    res.json(buildServerInfo({
+      req,
+      state,
       isHost,
-      deviceId: assignedDeviceId,
-      deviceToken: isAllowedOrigin ? deviceTokenToReturn : undefined,
-      hostToken: (isHost && isAllowedOrigin) ? BOOT_HOST_SECRET : undefined,
-      downloadsDir: getSanitizedDownloadsDir(),
-      ...(hasDiskSpace ? {
-        freeDiskBytes: diskSpace.freeDiskBytes,
-        availableUploadBytes: diskSpace.availableUploadBytes,
-      } : {}),
-      connectedCount: getUniqueDevices().length,
-      roomSettings: state.roomSettings || {
-        roomName: 'AirBridge Room',
-        maxParticipants: 0,
-        allowUploads: true,
-        allowChat: true,
-        allowClipboard: true,
-        collisionPolicy: 'auto_suffix',
-        requireReceiveReview: false,
-      },
-      officeSecurity: {
-        enabled: isSecEnabled,
-        requiresAuth: isSecEnabled && !isAuthed,
-        requireApproval: isSecEnabled && Boolean(state.officeSecurity?.requireApproval),
-        isPendingApproval,
-        pin: (isAuthed && isSecEnabled) ? state.officeSecurity?.pin : undefined,
-      },
-      approvedDevices: (isHost && isSecEnabled) ? (state.approvedDevices || []) : undefined,
-      pendingApprovalRequests: (isHost && isSecEnabled) ? pendingRequests : undefined,
-    });
+      isAuthed,
+      assignedDeviceId,
+      deviceTokenToReturn,
+      isPendingApproval,
+      diskSpace,
+    }));
   });
 
   router.get('/diagnostics', requireOfficeAuth, (req, res) => {
@@ -312,4 +361,4 @@ function createInfoRouter(options) {
   return router;
 }
 
-module.exports = { createInfoRouter };
+module.exports = { createInfoRouter, createServerInfoBuilder };
