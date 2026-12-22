@@ -206,11 +206,52 @@ describe('Host Battery Provider', () => {
       },
     });
 
+    assert.equal(provider.getCachedHostBattery(), null);
     const results = await Promise.all(
       Array.from({ length: 5 }, () => provider.getHostBattery())
     );
     assert.deepEqual(results, [null, null, null, null, null]);
     assert.equal(execCalls, 0);
+  });
+
+  it('exposes getCachedHostBattery() returning undefined when cold, cloned reading when warm, and null when error-cached', async () => {
+    let currentTime = 1000;
+    let mode = 'ok';
+    const provider = createHostBatteryProvider({
+      platform: 'darwin',
+      now: () => currentTime,
+      ttlMs: 30000,
+      errorTtlMs: 5000,
+      execFile: (_cmd, _args, _opts, cb) => {
+        if (mode === 'ok') {
+          cb(null, MAC_CHARGING_OUTPUT);
+        } else {
+          cb(new Error('pmset failed'));
+        }
+      },
+    });
+
+    // Cold cache returns undefined
+    assert.equal(provider.getCachedHostBattery(), undefined);
+
+    // Populate cache
+    await provider.getHostBattery();
+    const cached = provider.getCachedHostBattery();
+    assert.deepEqual(cached, { level: 84, charging: true });
+    cached.level = 5;
+    assert.deepEqual(provider.getCachedHostBattery(), { level: 84, charging: true });
+
+    // After TTL expires, cache is cold again
+    currentTime += 30000;
+    assert.equal(provider.getCachedHostBattery(), undefined);
+
+    // Error lookup caches null for errorTtlMs
+    mode = 'err';
+    assert.equal(await provider.getHostBattery(), null);
+    assert.equal(provider.getCachedHostBattery(), null);
+
+    currentTime += 5000;
+    assert.equal(provider.getCachedHostBattery(), undefined);
   });
 
   it('spawns 1 subprocess across 2 bursts of 20 concurrent GET /api/battery requests', async () => {

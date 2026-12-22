@@ -1,4 +1,4 @@
-import { isLoopbackServer, serverUrl } from '../utils/serverUrl';
+import { serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
@@ -354,7 +354,6 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const reconnectAttemptRef = useRef(0);
   const lockoutStateRef = useRef<'kicked' | 'room_full' | null>(null);
   const isManualDisconnectRef = useRef(false);
-  const hasConnectedOnceRef = useRef(false);
   const hasLoadedInfoRef = useRef(false);
   const infoInFlightRef = useRef<Promise<void> | null>(null);
 
@@ -589,8 +588,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
       let attemptedSessionAuthOnSocket = false;
+      let opened = false;
 
-      ws.onopen = async () => {
+      ws.onopen = () => {
+        if (wsRef.current !== ws) {
+          try {
+            ws.close();
+          } catch {}
+          return;
+        }
+        opened = true;
         reconnectAttemptRef.current = 0;
         setReconnectAttempt(0);
         lockoutStateRef.current = null;
@@ -602,52 +609,40 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         setLastCloseEvent(null);
         console.log('[WebSocket] Connected to AirBridge');
 
-        // Fetch battery if available
-        let batteryInfo = null;
-        try {
-          if ('getBattery' in navigator) {
-            const b: any = await (navigator as any).getBattery();
-            batteryInfo = {
-              level: Math.round(b.level * 100),
-              charging: b.charging,
-            };
-          }
-        } catch {}
-
-        // /api/battery reports the HOST machine, so only fetch it when this page
-        // is opened on the host itself, never from a remote LAN browser.
-        if (!batteryInfo && (isMac || isWindows) && isLoopbackServer()) {
-          try {
-            const res = await fetch(serverUrl('/api/battery'), {
-              headers: officePinRef.current ? { 'x-airbridge-pin': officePinRef.current } : {},
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data.battery) batteryInfo = data.battery;
-            }
-          } catch {}
-        }
-
-        // Refresh /api/info on reconnect (or if initial fetch failed) so hostToken stays valid across server restarts
-        const isReconnect = hasConnectedOnceRef.current;
-        hasConnectedOnceRef.current = true;
-        if (isReconnect || !hasLoadedInfoRef.current) {
-          void refreshInfo();
-        }
-
-        // Identify this client with persistent device ID
+        // Identify this client immediately without blocking on battery telemetry
         ws.send(JSON.stringify({
           type: 'identify',
           payload: {
             id: myDeviceIdRef.current,
             name: deviceNameRef.current,
             os: myOs,
-            battery: batteryInfo,
+            battery: null,
           },
         }));
+
+        // Push client battery telemetry asynchronously if the browser exposes Battery Status API
+        if (typeof navigator !== 'undefined' && 'getBattery' in navigator) {
+          Promise.resolve()
+            .then(() => (navigator as any).getBattery())
+            .then((b: any) => {
+              if (!b || typeof b.level !== 'number' || !Number.isFinite(b.level)) return;
+              if (ws.readyState !== WebSocket.OPEN || wsRef.current !== ws) return;
+              ws.send(JSON.stringify({
+                type: 'battery_update',
+                payload: {
+                  battery: {
+                    level: Math.round(b.level * 100),
+                    charging: Boolean(b.charging),
+                  },
+                },
+              }));
+            })
+            .catch(() => {});
+        }
       };
 
       ws.onmessage = (event) => {
+        if (wsRef.current !== ws) return;
         try {
           const data = JSON.parse(event.data);
 
@@ -668,6 +663,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 setIsOfficeLocked(true);
                 setIsAuthenticated(false);
                 setOfficeSecurityEnabled(true);
+                if (!hasLoadedInfoRef.current) {
+                  void refreshInfo();
+                }
               } else {
                 setIsOfficeLocked(false);
                 setOfficeSecurityEnabled(false);
@@ -773,13 +771,39 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'disk_space_updated': {
+              if (
+                typeof data.freeDiskBytes === 'number' &&
+                Number.isFinite(data.freeDiskBytes) &&
+                typeof data.availableUploadBytes === 'number' &&
+                Number.isFinite(data.availableUploadBytes)
+              ) {
+                applyServerInfo((prev) => prev ? {
+                  ...prev,
+                  freeDiskBytes: data.freeDiskBytes,
+                  availableUploadBytes: data.availableUploadBytes,
+                } : prev);
+              }
+              break;
+            }
+
             case 'init': {
+              hasLoadedInfoRef.current = true;
               setRoomFullInfo(null);
               if (typeof data.clientId === 'string' && data.clientId.trim()) {
                 const assignedId = data.clientId.trim();
                 setDeviceId(assignedId);
                 myDeviceIdRef.current = assignedId;
                 setMyDeviceId(assignedId);
+              }
+              const incomingDeviceToken =
+                typeof data.deviceToken === 'string' && data.deviceToken.trim()
+                  ? data.deviceToken.trim()
+                  : typeof data.serverInfo?.deviceToken === 'string' && data.serverInfo.deviceToken.trim()
+                    ? data.serverInfo.deviceToken.trim()
+                    : '';
+              if (incomingDeviceToken) {
+                setDeviceAuthToken(incomingDeviceToken);
               }
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 confirmedRoomSettingsRef.current = data.roomSettings;
@@ -839,10 +863,24 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 void replaceCachedClipboard(serverClipboard);
               }
               if (data.serverInfo) {
+                const incomingApprovedDevices = Array.isArray(data.approvedDevices)
+                  ? data.approvedDevices
+                  : Array.isArray(data.serverInfo.approvedDevices)
+                    ? data.serverInfo.approvedDevices
+                    : undefined;
+                const incomingPendingApprovals = Array.isArray(data.pendingApprovalRequests)
+                  ? data.pendingApprovalRequests
+                  : Array.isArray(data.serverInfo.pendingApprovalRequests)
+                    ? data.serverInfo.pendingApprovalRequests
+                    : undefined;
                 applyServerInfo((prev) => ({
                   ...prev,
                   ...data.serverInfo,
-                  isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
+                  isHost: typeof data.isHost === 'boolean' ? data.isHost : (data.serverInfo.isHost ?? prev?.isHost),
+                  ...(data.roomSettings && typeof data.roomSettings === 'object' ? { roomSettings: data.roomSettings } : {}),
+                  ...(data.officeSecurity && typeof data.officeSecurity === 'object' ? { officeSecurity: data.officeSecurity } : {}),
+                  approvedDevices: incomingApprovedDevices,
+                  pendingApprovalRequests: incomingPendingApprovals,
                 } as ServerInfo));
               }
               break;
@@ -1247,10 +1285,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       };
 
       ws.onclose = (ev) => {
-        setIsConnected(false);
-        if (wsRef.current === ws) {
-          wsRef.current = null;
+        if (wsRef.current !== ws) {
+          return;
         }
+        setIsConnected(false);
+        wsRef.current = null;
         if (isManualDisconnectRef.current) {
           isManualDisconnectRef.current = false;
           return;
@@ -1281,6 +1320,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }
 
         const attempt = reconnectAttemptRef.current;
+        if (!opened && (!hasLoadedInfoRef.current || attempt === 0)) {
+          void refreshInfo();
+        }
         const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
         reconnectAttemptRef.current = attempt + 1;
         setReconnectAttempt(attempt + 1);
@@ -1320,7 +1362,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isMac, isWindows, myOs, showToast, refreshInfo, applyServerInfo]);
+  }, [isAndroid, isMac, myOs, showToast, refreshInfo, applyServerInfo]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -1328,9 +1370,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   useEffect(() => {
     const startRealtime = () => {
-      void refreshInfo().finally(() => {
-        connect();
-      });
+      connect();
     };
 
     const shouldRedeemTicket = !hasHandledInitialQueryAuthRef.current && Boolean(initialQueryAuth.queryTicket);
@@ -1457,7 +1497,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       window.removeEventListener('focus', onFocus);
       clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-      if (wsRef.current) wsRef.current.close();
+      if (wsRef.current) {
+        const activeWs = wsRef.current;
+        wsRef.current = null;
+        isManualDisconnectRef.current = true;
+        activeWs.close();
+      }
     };
   }, [connect, initialQueryAuth, refreshInfo, showToast]);
 
@@ -2118,10 +2163,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
 
     setConnectionState('reconnecting');
-    void refreshInfo().finally(() => {
-      connect();
-    });
-  }, [connect, refreshInfo]);
+    connect();
+  }, [connect]);
 
   return {
     isConnected,
