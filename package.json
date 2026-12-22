@@ -23,6 +23,7 @@
     "check:versions": "node scripts/check-version-parity.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "package:extension": "node scripts/package-extension.mjs",
+    "test:cli": "cd bin && node --test",
     "start": "node server/index.js",
     "dev": "node server/index.js"
   },
