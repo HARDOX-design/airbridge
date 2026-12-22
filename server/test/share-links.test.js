@@ -2953,6 +2953,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       'issueSharePinAccessToken',
       'verifySharePinAccessToken',
       'verifyShareApprovalToken',
+      'normalizeShareUploadManifest',
+      'claimShareUploadApproval',
       'createShareAccessRequest',
       'getShareAccessRequestStatus',
       'decideShareAccessRequest',
@@ -3698,5 +3700,328 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       await new Promise((resolve) => customServer.close(resolve));
       try { fs.rmSync(bundleRoot, { recursive: true, force: true }); } catch (_) {}
     }
+  });
+
+  it('rejects empty or invalid upload manifests on POST /api/share/:token/request-access', async () => {
+    await withServer(async (url) => {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'ManifestValidationDrop',
+          expiresIn: '1h',
+          singleUse: false,
+          autoAccept: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      const invalidPayloads = [
+        {},
+        { fileNames: [], totalSize: 0 },
+        { fileNames: ['../escape.txt'], totalSize: 5 },
+        { fileNames: ['.env'], totalSize: 5 },
+        { fileNames: ['/etc/passwd'], totalSize: 5 },
+        { fileNames: ['a.txt'], fileCount: 2, totalSize: 5 },
+        { fileNames: ['a.txt'], totalSize: -1 },
+        { fileNames: ['a.txt'], totalSize: 1.5 },
+        { fileNames: ['a.txt'] },
+        { fileNames: Array.from({ length: 201 }, (_, i) => `f_${i}.txt`), totalSize: 201 },
+      ];
+
+      for (const payload of invalidPayloads) {
+        const res = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/request-access`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify(payload),
+        });
+        assert.equal(
+          res.status,
+          400,
+          `Expected 400 for invalid manifest payload ${JSON.stringify(payload).slice(0, 80)}, got ${res.status}`
+        );
+      }
+    });
+  });
+
+  it('binds Receive-via-Link upload approval tokens to exact manifest and single use under autoAccept: false and requireReceiveReview: true', async () => {
+    await withServer(async (url) => {
+      const hostHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerJsonHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-simulated-peer': 'true',
+      };
+
+      async function requestAndApprove(link, manifestBody) {
+        const reqRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/request-access`, {
+          method: 'POST',
+          headers: peerJsonHeaders,
+          body: JSON.stringify(manifestBody),
+        });
+        assert.equal(reqRes.status, 202);
+        const reqBody = await reqRes.json();
+        assert.equal(reqBody.status, 'pending');
+
+        const approveRes = await fetch(
+          `${url}/api/share-links/${encodeURIComponent(link.id)}/requests/${encodeURIComponent(reqBody.requestId)}/decision`,
+          {
+            method: 'POST',
+            headers: hostHeaders,
+            body: JSON.stringify({ decision: 'accept' }),
+          }
+        );
+        assert.equal(approveRes.status, 200);
+
+        const statusRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(link.token)}/request-status/${encodeURIComponent(reqBody.requestId)}`,
+          { headers: { 'x-airbridge-simulated-peer': 'true' } }
+        );
+        assert.equal(statusRes.status, 200);
+        const statusBody = await statusRes.json();
+        assert.equal(statusBody.status, 'approved');
+        assert.ok(statusBody.approvalToken);
+        return { requestId: reqBody.requestId, approvalToken: statusBody.approvalToken };
+      }
+
+      for (const requireReceiveReview of [false, true]) {
+        stateStore.getState().roomSettings.requireReceiveReview = requireReceiveReview;
+
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({
+            mode: 'receive',
+            name: requireReceiveReview ? 'ReviewBoundDrop' : 'AutoAcceptFalseBoundDrop',
+            expiresIn: '1h',
+            singleUse: false,
+            autoAccept: false,
+          }),
+        });
+        assert.equal(createRes.status, 201);
+        const link = await createRes.json();
+        const dropDir = path.join(UPLOADS_DIR, link.dropFolder);
+
+        // 1. Approved manifest upload (including nested path) succeeds once, then replay is rejected with 403
+        const { approvalToken: validToken } = await requestAndApprove(link, {
+          fileNames: ['nested/approved.txt', 'second.txt'],
+          fileCount: 2,
+          totalSize: 11,
+        });
+
+        const validForm = new FormData();
+        validForm.append('paths', JSON.stringify(['nested/approved.txt', 'second.txt']));
+        validForm.append('files', new Blob(['hello'], { type: 'text/plain' }), 'approved.txt');
+        validForm.append('files', new Blob(['world!'], { type: 'text/plain' }), 'second.txt');
+
+        const okUpload = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': validToken,
+          },
+          body: validForm,
+        });
+        assert.equal(okUpload.status, 201);
+        assert.equal(fs.readFileSync(path.join(dropDir, 'nested', 'approved.txt'), 'utf8'), 'hello');
+        assert.equal(fs.readFileSync(path.join(dropDir, 'second.txt'), 'utf8'), 'world!');
+
+        // Replay of the same approvalToken on a non-single-use receive link must be rejected with 403
+        const replayForm = new FormData();
+        replayForm.append('paths', JSON.stringify(['nested/approved.txt', 'second.txt']));
+        replayForm.append('files', new Blob(['hello'], { type: 'text/plain' }), 'approved.txt');
+        replayForm.append('files', new Blob(['world!'], { type: 'text/plain' }), 'second.txt');
+
+        const replayRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': validToken,
+          },
+          body: replayForm,
+        });
+        assert.equal(replayRes.status, 403);
+
+        // 2. Manifest bypass (mismatched filenames + extra files + larger size) and subsequent replay both return 403 and write no files
+        const { approvalToken: bypassToken } = await requestAndApprove(link, {
+          fileNames: ['only-approved.txt'],
+          fileCount: 1,
+          totalSize: 5,
+        });
+
+        const formA = new FormData();
+        formA.append('files', new Blob(['a'.repeat(100)], { type: 'text/plain' }), 'unapproved-a.txt');
+        formA.append('files', new Blob(['b'.repeat(100)], { type: 'text/plain' }), 'unapproved-b.txt');
+        const uploadResA = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': bypassToken,
+          },
+          body: formA,
+        });
+        assert.equal(uploadResA.status, 403);
+
+        const formB = new FormData();
+        formB.append('files', new Blob(['r'.repeat(64)], { type: 'text/plain' }), 'replay.txt');
+        const uploadResB = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': bypassToken,
+          },
+          body: formB,
+        });
+        assert.equal(uploadResB.status, 403);
+        assert.equal(fs.existsSync(path.join(dropDir, 'unapproved-a.txt')), false);
+        assert.equal(fs.existsSync(path.join(dropDir, 'unapproved-b.txt')), false);
+        assert.equal(fs.existsSync(path.join(dropDir, 'replay.txt')), false);
+
+        // 3. Matching filename with larger byte size is rejected with 403 and leaves no file on disk
+        const { approvalToken: oversizedToken } = await requestAndApprove(link, {
+          fileNames: ['sized.txt'],
+          fileCount: 1,
+          totalSize: 5,
+        });
+        const oversizedForm = new FormData();
+        oversizedForm.append('files', new Blob(['1234567890'], { type: 'text/plain' }), 'sized.txt');
+        const oversizedRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': oversizedToken,
+          },
+          body: oversizedForm,
+        });
+        assert.equal(oversizedRes.status, 403);
+        assert.equal(fs.existsSync(path.join(dropDir, 'sized.txt')), false);
+
+        // 4. Multi-file upload where each file fits totalSize individually but combined size exceeds totalSize is rejected and cleaned up
+        const { approvalToken: combinedToken } = await requestAndApprove(link, {
+          fileNames: ['part1.txt', 'part2.txt'],
+          fileCount: 2,
+          totalSize: 10,
+        });
+        const combinedForm = new FormData();
+        combinedForm.append('files', new Blob(['12345678'], { type: 'text/plain' }), 'part1.txt');
+        combinedForm.append('files', new Blob(['12345678'], { type: 'text/plain' }), 'part2.txt');
+        const combinedRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': combinedToken,
+          },
+          body: combinedForm,
+        });
+        assert.equal(combinedRes.status, 403);
+        assert.equal(fs.existsSync(path.join(dropDir, 'part1.txt')), false);
+        assert.equal(fs.existsSync(path.join(dropDir, 'part2.txt')), false);
+
+        // 5. Concurrent uploads presenting the same approvalToken allow only one to succeed
+        const { approvalToken: raceToken } = await requestAndApprove(link, {
+          fileNames: ['race.txt'],
+          fileCount: 1,
+          totalSize: 8,
+        });
+        const makeRaceForm = () => {
+          const f = new FormData();
+          f.append('files', new Blob(['race-123'], { type: 'text/plain' }), 'race.txt');
+          return f;
+        };
+        const [race1, race2] = await Promise.all([
+          fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+            method: 'POST',
+            headers: {
+              'x-airbridge-simulated-peer': 'true',
+              'x-airbridge-share-approval': raceToken,
+            },
+            body: makeRaceForm(),
+          }),
+          fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+            method: 'POST',
+            headers: {
+              'x-airbridge-simulated-peer': 'true',
+              'x-airbridge-share-approval': raceToken,
+            },
+            body: makeRaceForm(),
+          }),
+        ]);
+        const raceStatuses = [race1.status, race2.status].sort((a, b) => a - b);
+        assert.deepEqual(raceStatuses, [201, 403]);
+
+        // 6. Approved, unconsumed request is NOT pruned after 2 minutes while still within 5-minute approval grant TTL
+        const { requestId: agedReqId, approvalToken: agedToken } = await requestAndApprove(link, {
+          fileNames: ['after-two-min.txt'],
+          fileCount: 1,
+          totalSize: 7,
+        });
+        const linkRec = getShareLinkById(link.id);
+        const agedRec = linkRec.pendingRequests.get(agedReqId);
+        assert.ok(agedRec);
+        // Simulate 3 minutes elapsed since decision (> 2m PENDING_REQUEST_TTL_MS, < 5m SHARE_APPROVAL_GRANT_TTL_MS)
+        agedRec.decidedAt = Date.now() - 3 * 60 * 1000;
+        agedRec.createdAt = Date.now() - 3 * 60 * 1000;
+
+        // Trigger pruning via another request-access call
+        const triggerPruneRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/request-access`, {
+          method: 'POST',
+          headers: peerJsonHeaders,
+          body: JSON.stringify({ fileNames: ['other.txt'], totalSize: 1 }),
+        });
+        assert.equal(triggerPruneRes.status, 202);
+        assert.ok(linkRec.pendingRequests.has(agedReqId), 'Approved unconsumed grant must not be pruned before grant TTL');
+
+        const agedForm = new FormData();
+        agedForm.append('files', new Blob(['stillok'], { type: 'text/plain' }), 'after-two-min.txt');
+        const agedUploadRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': agedToken,
+          },
+          body: agedForm,
+        });
+        assert.equal(agedUploadRes.status, 201);
+        assert.equal(fs.readFileSync(path.join(dropDir, 'after-two-min.txt'), 'utf8'), 'stillok');
+
+        // 7. Empty multipart upload with an approvalToken fails manifest verification (403) and consumes the token
+        const { approvalToken: emptyToken } = await requestAndApprove(link, {
+          fileNames: ['empty-check.txt'],
+          fileCount: 1,
+          totalSize: 5,
+        });
+        const emptyUploadRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': emptyToken,
+          },
+          body: new FormData(),
+        });
+        assert.equal(emptyUploadRes.status, 403);
+        const replayAfterEmptyForm = new FormData();
+        replayAfterEmptyForm.append('files', new Blob(['hello'], { type: 'text/plain' }), 'empty-check.txt');
+        const replayAfterEmptyRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': emptyToken,
+          },
+          body: replayAfterEmptyForm,
+        });
+        assert.equal(replayAfterEmptyRes.status, 403);
+        assert.equal(fs.existsSync(path.join(dropDir, 'empty-check.txt')), false);
+      }
+    });
   });
 });
