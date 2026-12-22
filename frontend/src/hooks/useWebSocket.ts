@@ -20,17 +20,21 @@ import {
 import {
   CHAT_HISTORY_LIMIT,
   CLIPBOARD_HISTORY_LIMIT,
+  OUTBOX_LIMIT_PER_PEER,
   clearBroadcastChatHistory,
   clearChatHistory,
   clearClipboardHistory,
   deleteClipboardItem as deleteCachedClipboardItem,
+  deleteOutboxMessage,
   hydrateHistory,
   putChatMessage,
   putChatMessages,
   putClipboardItem,
+  putOutboxMessage,
   replaceCachedClipboard,
   replaceCachedDevices,
 } from '../utils/historyStore';
+import type { PendingOutboxMessage } from '../utils/chatChannels';
 import {
   getBrowserLanguages,
   getSavedLanguagePreference,
@@ -40,7 +44,7 @@ import {
 } from '../i18n/locale';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 
-export type { RoomDirectoryEntry };
+export type { RoomDirectoryEntry, PendingOutboxMessage };
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
@@ -335,13 +339,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   // Persistent Chat messages hydrated asynchronously from IndexedDB
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [outboxMessages, setOutboxMessages] = useState<PendingOutboxMessage[]>([]);
 
   const hasLiveDevicesRef = useRef(false);
   const hasLiveClipboardRef = useRef(false);
   const chatClearEpochRef = useRef(0);
   const clipboardClearEpochRef = useRef(0);
   const chatMessagesRef = useRef<ChatMessage[]>([]);
+  const outboxMessagesRef = useRef<PendingOutboxMessage[]>([]);
   const clipboardItemsRef = useRef<ClipboardItem[]>([]);
+  const devicesRef = useRef<ConnectedDevice[]>([]);
+  const inFlightDmRef = useRef<Map<string, ChatMessage>>(new Map());
+  const handledRejectionsRef = useRef<Set<string>>(new Set());
+  const prevOnlinePeerIdsRef = useRef<Set<string>>(new Set());
+  const isOfficeLockedRef = useRef(isOfficeLocked);
+  const isHostRef = useRef(Boolean(serverInfo?.isHost));
+  const allowChatRef = useRef(roomSettings.allowChat);
 
   const [isRinging, setIsRinging] = useState(false);
   const [ringSource, setRingSource] = useState<string>('');
@@ -396,16 +409,93 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     myDeviceIdRef.current = myDeviceId;
   }, [myDeviceId]);
+  useEffect(() => {
+    isOfficeLockedRef.current = isOfficeLocked;
+  }, [isOfficeLocked]);
+  useEffect(() => {
+    isHostRef.current = Boolean(serverInfo?.isHost);
+  }, [serverInfo?.isHost]);
+  useEffect(() => {
+    allowChatRef.current = roomSettings.allowChat;
+  }, [roomSettings.allowChat]);
   const connectRef = useRef<() => void>(() => {});
 
-  // Hydrate persisted chat, clipboard, and cached devices asynchronously from IndexedDB
+  const flushOutboxForDevices = useCallback((liveDevices: ConnectedDevice[]) => {
+    const myId = myDeviceIdRef.current;
+    const onlineIds = new Set<string>();
+    for (const dev of liveDevices) {
+      if (dev?.id && dev.id !== myId) {
+        onlineIds.add(dev.id);
+      }
+    }
+
+    const prevOnline = prevOnlinePeerIdsRef.current;
+    const newlyOnlineIds = new Set<string>();
+    for (const id of onlineIds) {
+      if (!prevOnline.has(id)) {
+        newlyOnlineIds.add(id);
+      }
+    }
+    prevOnlinePeerIdsRef.current = onlineIds;
+
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || isOfficeLockedRef.current) {
+      return;
+    }
+    if (!isHostRef.current && !allowChatRef.current) {
+      return;
+    }
+
+    const currentOutbox = outboxMessagesRef.current;
+    if (currentOutbox.length === 0) return;
+
+    const toFlush = currentOutbox
+      .filter((item) => {
+        if (!onlineIds.has(item.targetId)) return false;
+        if (item.status === 'queued') return true;
+        if (item.status === 'rejected' && newlyOnlineIds.has(item.targetId)) return true;
+        return false;
+      })
+      .sort((a, b) => a.timestamp - b.timestamp);
+
+    if (toFlush.length === 0) return;
+
+    const flushIds = new Set(toFlush.map((item) => item.id));
+    const updatedOutbox = currentOutbox.map((item) =>
+      flushIds.has(item.id)
+        ? { ...item, status: 'sending' as const, errorReason: undefined }
+        : item
+    );
+    outboxMessagesRef.current = updatedOutbox;
+    setOutboxMessages(updatedOutbox);
+
+    for (const item of toFlush) {
+      const payload: ChatMessage = {
+        id: item.id,
+        text: item.text,
+        from: item.from || deviceNameRef.current,
+        fromId: item.fromId || myId,
+        targetId: item.targetId,
+        ...(item.targetName ? { targetName: item.targetName } : {}),
+        timestamp: item.timestamp,
+      };
+      inFlightDmRef.current.set(item.id, payload);
+      try {
+        ws.send(JSON.stringify({ type: 'send_message', payload }));
+      } catch {
+        inFlightDmRef.current.delete(item.id);
+      }
+    }
+  }, []);
+
+  // Hydrate persisted chat, clipboard, cached devices, and DM outbox asynchronously from IndexedDB
   useEffect(() => {
     let cancelled = false;
     const startChatEpoch = chatClearEpochRef.current;
     const startClipboardEpoch = clipboardClearEpochRef.current;
 
     hydrateHistory()
-      .then(({ chatMessages: persistedChat, clipboardItems: persistedClipboard, devices: persistedDevices }) => {
+      .then(({ chatMessages: persistedChat, clipboardItems: persistedClipboard, devices: persistedDevices, outboxMessages: persistedOutbox }) => {
         if (cancelled) return;
 
         if (!hasLiveDevicesRef.current && persistedDevices.length > 0) {
@@ -425,6 +515,29 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             chatMessagesRef.current = capped;
             return capped;
           });
+        }
+
+        if (persistedOutbox.length > 0) {
+          const deliveredIds = new Set(chatMessagesRef.current.map((m) => m.id));
+          setOutboxMessages((prev) => {
+            const map = new Map<string, PendingOutboxMessage>();
+            persistedOutbox.forEach((item) => {
+              if (!deliveredIds.has(item.id)) {
+                map.set(item.id, item);
+              }
+            });
+            prev.forEach((item) => {
+              if (!deliveredIds.has(item.id)) {
+                map.set(item.id, item);
+              }
+            });
+            const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+            outboxMessagesRef.current = merged;
+            return merged;
+          });
+          if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+            flushOutboxForDevices(devicesRef.current);
+          }
         }
 
         if (
@@ -449,7 +562,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [flushOutboxForDevices]);
 
   const showToast = useCallback((msg: string, type?: 'info' | 'success' | 'error' | 'warning') => {
     const detectedType = type || (
@@ -807,12 +920,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               }
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 confirmedRoomSettingsRef.current = data.roomSettings;
+                allowChatRef.current = data.roomSettings.allowChat !== false;
                 setRoomSettings(data.roomSettings);
               }
               const secEnabled = Boolean(data.officeSecurity?.enabled);
               setOfficeSecurityEnabled(secEnabled);
               if (!secEnabled || data.isHost) {
+                isOfficeLockedRef.current = false;
                 setIsOfficeLocked(false);
+              }
+              if (typeof data.isHost === 'boolean') {
+                isHostRef.current = data.isHost;
               }
               setIsAuthenticated(true);
               if (data.isHost && data.hostToken) {
@@ -830,10 +948,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (data.devices && Array.isArray(data.devices)) {
                 hasLiveDevicesRef.current = true;
                 const uniqueDevs = deduplicateDevices(data.devices);
+                devicesRef.current = uniqueDevs;
                 setDevices(uniqueDevs);
                 if (uniqueDevs.length > 0) {
                   void replaceCachedDevices(uniqueDevs);
                 }
+                flushOutboxForDevices(uniqueDevs);
               }
               if (Array.isArray(data.roomDirectory)) {
                 setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
@@ -890,10 +1010,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (data.devices && Array.isArray(data.devices)) {
                 hasLiveDevicesRef.current = true;
                 const uniqueDevs = deduplicateDevices(data.devices);
+                devicesRef.current = uniqueDevs;
                 setDevices(uniqueDevs);
                 if (uniqueDevs.length > 0) {
                   void replaceCachedDevices(uniqueDevs);
                 }
+                flushOutboxForDevices(uniqueDevs);
               }
               if (Array.isArray(data.roomDirectory)) {
                 setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
@@ -1078,6 +1200,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'toast': {
+              if (
+                typeof data.rejectedMessageId === 'string' &&
+                handledRejectionsRef.current.has(data.rejectedMessageId)
+              ) {
+                handledRejectionsRef.current.delete(data.rejectedMessageId);
+                break;
+              }
               if (data.message) {
                 showToast(data.message, data.toastType === 'error' ? 'error' : 'info');
               }
@@ -1196,8 +1325,73 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'chat_message_rejected': {
+              const rejectedId = typeof data.id === 'string' ? data.id.trim() : '';
+              const targetId = typeof data.targetId === 'string' ? data.targetId.trim() : '';
+              const reason = typeof data.reason === 'string' ? data.reason.trim() : 'peer_offline';
+              if (!rejectedId) break;
+
+              handledRejectionsRef.current.add(rejectedId);
+              const inFlight = inFlightDmRef.current.get(rejectedId);
+              inFlightDmRef.current.delete(rejectedId);
+
+              const existingOutbox = outboxMessagesRef.current.find((m) => m.id === rejectedId);
+              const resolvedTargetId = targetId || existingOutbox?.targetId || inFlight?.targetId || '';
+              if (!resolvedTargetId) break;
+
+              const resolvedTargetName =
+                (typeof data.targetName === 'string' && data.targetName.trim()) ||
+                existingOutbox?.targetName ||
+                (typeof inFlight?.targetName === 'string' ? inFlight.targetName : undefined);
+
+              const rejectedEntry: PendingOutboxMessage = existingOutbox
+                ? {
+                    ...existingOutbox,
+                    ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+                    status: 'rejected',
+                    errorReason: reason,
+                  }
+                : {
+                    id: rejectedId,
+                    text: inFlight?.text || '',
+                    from: inFlight?.from || deviceNameRef.current,
+                    fromId: inFlight?.fromId || myDeviceIdRef.current,
+                    targetId: resolvedTargetId,
+                    ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+                    timestamp: inFlight?.timestamp || Date.now(),
+                    status: 'rejected',
+                    errorReason: reason,
+                  };
+
+              if (!rejectedEntry.text) break;
+
+              const currentPeerCount = outboxMessagesRef.current.filter(
+                (m) => m.targetId === resolvedTargetId && m.id !== rejectedId
+              ).length;
+              if (currentPeerCount >= OUTBOX_LIMIT_PER_PEER && !existingOutbox) {
+                showToast('Outbox is full for this peer', 'error');
+                break;
+              }
+
+              const nextOutbox = [
+                ...outboxMessagesRef.current.filter((m) => m.id !== rejectedId),
+                rejectedEntry,
+              ].sort((a, b) => a.timestamp - b.timestamp);
+              outboxMessagesRef.current = nextOutbox;
+              setOutboxMessages(nextOutbox);
+              void putOutboxMessage(rejectedEntry);
+              break;
+            }
+
             case 'chat_message': {
               const incoming: ChatMessage = data.payload;
+              inFlightDmRef.current.delete(incoming.id);
+              if (outboxMessagesRef.current.some((m) => m.id === incoming.id)) {
+                const remainingOutbox = outboxMessagesRef.current.filter((m) => m.id !== incoming.id);
+                outboxMessagesRef.current = remainingOutbox;
+                setOutboxMessages(remainingOutbox);
+                void deleteOutboxMessage(incoming.id);
+              }
               if (chatMessagesRef.current.some((m) => m.id === incoming.id)) {
                 break;
               }
@@ -1290,6 +1484,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }
         setIsConnected(false);
         wsRef.current = null;
+        prevOnlinePeerIdsRef.current.clear();
+        if (outboxMessagesRef.current.some((m) => m.status === 'sending')) {
+          const resetOutbox = outboxMessagesRef.current.map((m) =>
+            m.status === 'sending' ? { ...m, status: 'queued' as const } : m
+          );
+          outboxMessagesRef.current = resetOutbox;
+          setOutboxMessages(resetOutbox);
+        }
         if (isManualDisconnectRef.current) {
           isManualDisconnectRef.current = false;
           return;
@@ -1362,7 +1564,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isMac, myOs, showToast, refreshInfo, applyServerInfo]);
+  }, [isAndroid, isMac, myOs, showToast, refreshInfo, applyServerInfo, flushOutboxForDevices]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -1854,9 +2056,132 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
     };
 
+    if (cleanTargetId) {
+      inFlightDmRef.current.set(newMsg.id, newMsg);
+    }
+
     wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
     return true;
   }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
+
+  const queueChatMessage = useCallback((
+    text: string,
+    targetId: string,
+    targetName?: string | null
+  ): boolean => {
+    const trimmed = text.trim();
+    const cleanTargetId = typeof targetId === 'string' ? targetId.trim() : '';
+    if (!trimmed || !cleanTargetId) return false;
+    if (!serverInfo?.isHost && !roomSettings.allowChat) {
+      showToast('Peer chat is disabled by the room host', 'error');
+      return false;
+    }
+
+    const peerCount = outboxMessagesRef.current.filter((m) => m.targetId === cleanTargetId).length;
+    if (peerCount >= OUTBOX_LIMIT_PER_PEER) {
+      showToast(`Outbox limit reached (${OUTBOX_LIMIT_PER_PEER} queued messages for this peer)`, 'error');
+      return false;
+    }
+
+    const cleanTargetName =
+      typeof targetName === 'string' && targetName.trim().length > 0
+        ? targetName.trim()
+        : undefined;
+
+    const entry: PendingOutboxMessage = {
+      id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      text: trimmed,
+      from: deviceName,
+      fromId: myDeviceId,
+      targetId: cleanTargetId,
+      ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
+      timestamp: Date.now(),
+      status: 'queued',
+    };
+
+    const nextOutbox = [...outboxMessagesRef.current, entry].sort((a, b) => a.timestamp - b.timestamp);
+    outboxMessagesRef.current = nextOutbox;
+    setOutboxMessages(nextOutbox);
+    void putOutboxMessage(entry);
+    return true;
+  }, [deviceName, myDeviceId, roomSettings.allowChat, serverInfo?.isHost, showToast]);
+
+  const updateOutboxMessage = useCallback((id: string, text: string): boolean => {
+    const trimmed = text.trim();
+    if (!id || !trimmed) return false;
+    const existing = outboxMessagesRef.current.find((m) => m.id === id);
+    if (!existing) return false;
+
+    const updated: PendingOutboxMessage = {
+      ...existing,
+      text: trimmed,
+      status: existing.status === 'rejected' ? 'queued' : existing.status,
+      errorReason: undefined,
+    };
+    const nextOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? updated : m));
+    outboxMessagesRef.current = nextOutbox;
+    setOutboxMessages(nextOutbox);
+    void putOutboxMessage(updated);
+    return true;
+  }, []);
+
+  const cancelOutboxMessage = useCallback((id: string): void => {
+    if (!id) return;
+    inFlightDmRef.current.delete(id);
+    const nextOutbox = outboxMessagesRef.current.filter((m) => m.id !== id);
+    outboxMessagesRef.current = nextOutbox;
+    setOutboxMessages(nextOutbox);
+    void deleteOutboxMessage(id);
+  }, []);
+
+  const retryOutboxMessage = useCallback((id: string): boolean => {
+    const item = outboxMessagesRef.current.find((m) => m.id === id);
+    if (!item) return false;
+    if (!serverInfo?.isHost && !roomSettings.allowChat) {
+      showToast('Peer chat is disabled by the room host', 'error');
+      return false;
+    }
+
+    const isPeerOnline = devicesRef.current.some(
+      (d) => d.id === item.targetId && d.id !== myDeviceIdRef.current
+    );
+    const ws = wsRef.current;
+
+    if (isPeerOnline && ws && ws.readyState === WebSocket.OPEN && !isOfficeLockedRef.current) {
+      const sendingEntry: PendingOutboxMessage = {
+        ...item,
+        status: 'sending',
+        errorReason: undefined,
+      };
+      const nextOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? sendingEntry : m));
+      outboxMessagesRef.current = nextOutbox;
+      setOutboxMessages(nextOutbox);
+
+      const payload: ChatMessage = {
+        id: item.id,
+        text: item.text,
+        from: item.from || deviceNameRef.current,
+        fromId: item.fromId || myDeviceIdRef.current,
+        targetId: item.targetId,
+        ...(item.targetName ? { targetName: item.targetName } : {}),
+        timestamp: item.timestamp,
+      };
+      inFlightDmRef.current.set(item.id, payload);
+      ws.send(JSON.stringify({ type: 'send_message', payload }));
+      return true;
+    }
+
+    const queuedEntry: PendingOutboxMessage = {
+      ...item,
+      status: 'queued',
+      errorReason: undefined,
+    };
+    const nextOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? queuedEntry : m));
+    outboxMessagesRef.current = nextOutbox;
+    setOutboxMessages(nextOutbox);
+    void putOutboxMessage(queuedEntry);
+    return true;
+  }, [roomSettings.allowChat, serverInfo?.isHost, showToast]);
 
   const clearChat = useCallback(async (): Promise<boolean> => {
     if (isClearingChatRef.current) return false;
@@ -2198,6 +2523,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     configureOfficeSecurity,
     clipboardItems,
     chatMessages,
+    outboxMessages,
     isRinging,
     ringSource,
     recentUploadedFiles,
@@ -2214,6 +2540,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     pingMac: pingHost,
     pingHost,
     sendChatMessage,
+    queueChatMessage,
+    updateOutboxMessage,
+    cancelOutboxMessage,
+    retryOutboxMessage,
     clearChat,
     showToast,
     handleApproveDevice,

@@ -641,5 +641,12 @@
   "clipboard.clearSearch": "清除剪贴板搜索",
   "clipboard.noSearchResults": "没有与搜索匹配的剪贴板条目",
   "clipboard.deleteItem": "删除剪贴板条目",
-  "clipboard.itemDeleted": "已删除剪贴板条目"
+  "clipboard.itemDeleted": "已删除剪贴板条目",
+  "chat.queuePlaceholder": "为 {name} 排队发送私信...",
+  "chat.queueMessageAria": "为 {name} 排队消息",
+  "chat.dismissChannelAria": "关闭 {name} 频道",
+  "chat.outboxQueued": "已排队 · 等待重新连接",
+  "chat.outboxSending": "发送中...",
+  "chat.outboxRejected": "对方已离线 · 可重试",
+  "chat.editingQueued": "正在编辑排队消息"
 }

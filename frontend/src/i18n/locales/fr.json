@@ -641,5 +641,12 @@
   "clipboard.clearSearch": "Effacer la recherche du presse-papiers",
   "clipboard.noSearchResults": "Aucun élément du presse-papiers ne correspond à votre recherche",
   "clipboard.deleteItem": "Supprimer l'élément du presse-papiers",
-  "clipboard.itemDeleted": "Élément du presse-papiers supprimé"
+  "clipboard.itemDeleted": "Élément du presse-papiers supprimé",
+  "chat.queuePlaceholder": "Mettre en file un message privé pour {name}...",
+  "chat.queueMessageAria": "Mettre le message en file pour {name}",
+  "chat.dismissChannelAria": "Fermer le canal {name}",
+  "chat.outboxQueued": "En file · En attente de reconnexion",
+  "chat.outboxSending": "Envoi en cours...",
+  "chat.outboxRejected": "Appareil hors ligne · Prêt à réessayer",
+  "chat.editingQueued": "Modification du message en file"
 }

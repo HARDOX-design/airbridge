@@ -1,8 +1,14 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
-import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users } from 'lucide-react';
-import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
+import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users, X, Clock } from 'lucide-react';
+import type {
+  ConnectedDevice,
+  ChatMessage,
+  ServerInfo,
+  RoomDirectoryEntry,
+  PendingOutboxMessage,
+} from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
@@ -16,15 +22,24 @@ import { useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 import {
   ROOM_BROADCAST_CHANNEL,
+  buildDmChannelList,
   filterMessagesForChannel,
+  filterOutboxMessagesForChannel,
+  isOwnChatMessage,
 } from '../utils/chatChannels';
 
 interface PeerChatProps {
   devices: ConnectedDevice[];
+  roomDirectory?: RoomDirectoryEntry[];
   myDeviceId: string;
   deviceName: string;
   chatMessages: ChatMessage[];
+  outboxMessages?: PendingOutboxMessage[];
   onSendMessage: (text: string, targetId?: string | null, targetName?: string | null) => boolean;
+  onQueueMessage?: (text: string, targetId: string, targetName?: string | null) => boolean;
+  onUpdateOutboxMessage?: (id: string, text: string) => boolean;
+  onCancelOutboxMessage?: (id: string) => void;
+  onRetryOutboxMessage?: (id: string) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
   onOpenPairing?: () => void;
@@ -43,10 +58,16 @@ interface PeerChatProps {
 
 export const PeerChat: React.FC<PeerChatProps> = ({
   devices,
+  roomDirectory = [],
   myDeviceId,
   deviceName,
   chatMessages,
+  outboxMessages = [],
   onSendMessage,
+  onQueueMessage,
+  onUpdateOutboxMessage,
+  onCancelOutboxMessage,
+  onRetryOutboxMessage,
   onPasteFiles,
   onRingDevice,
   onOpenPairing,
@@ -67,14 +88,35 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
+  const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
+  const [editingOutboxId, setEditingOutboxId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeChannelId = controlledChannelId ?? uncontrolledChannelId;
   const handleSelectChannel = (channelId: string) => {
+    setEditingOutboxId(null);
+    setDismissedChannelIds((prev) => {
+      if (!prev.has(channelId)) return prev;
+      const next = new Set(prev);
+      next.delete(channelId);
+      return next;
+    });
     if (onSelectChannel) {
       onSelectChannel(channelId);
     } else {
       setUncontrolledChannelId(channelId);
+    }
+  };
+
+  const handleDismissOfflineChannel = (channelId: string) => {
+    setDismissedChannelIds((prev) => {
+      const next = new Set(prev);
+      next.add(channelId);
+      return next;
+    });
+    if (activeChannelId === channelId) {
+      handleSelectChannel(ROOM_BROADCAST_CHANNEL);
     }
   };
 
@@ -110,36 +152,59 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
 
   const isBroadcastChannel = !activeChannelId || activeChannelId === ROOM_BROADCAST_CHANNEL;
-  const selectedPeer = useMemo(
-    () => (isBroadcastChannel ? null : otherDevices.find((d) => d.id === activeChannelId) || null),
-    [isBroadcastChannel, otherDevices, activeChannelId]
+  const dmChannels = useMemo(
+    () =>
+      buildDmChannelList({
+        otherDevices,
+        chatMessages,
+        unreadByChannel,
+        outboxMessages,
+        myDeviceId,
+        activeChannelId,
+        roomDirectory,
+        dismissedChannelIds,
+      }),
+    [
+      otherDevices,
+      chatMessages,
+      unreadByChannel,
+      outboxMessages,
+      myDeviceId,
+      activeChannelId,
+      roomDirectory,
+      dismissedChannelIds,
+    ]
   );
 
-  // Fallback name if the selected peer went offline while viewing their 1:1 thread
-  const offlinePeerName = useMemo(() => {
-    if (isBroadcastChannel || selectedPeer) return '';
-    for (let i = chatMessages.length - 1; i >= 0; i--) {
-      const m = chatMessages[i];
-      if (m.fromId === activeChannelId && m.from) return m.from;
-      if (m.targetId === activeChannelId && m.targetName) return m.targetName;
-    }
-    return activeChannelId;
-  }, [isBroadcastChannel, selectedPeer, chatMessages, activeChannelId]);
+  const selectedChannel = useMemo(
+    () => (isBroadcastChannel ? null : dmChannels.find((c) => c.id === activeChannelId) || null),
+    [isBroadcastChannel, dmChannels, activeChannelId]
+  );
 
   const visibleMessages = useMemo(
     () => filterMessagesForChannel(chatMessages, activeChannelId, myDeviceId),
     [chatMessages, activeChannelId, myDeviceId]
   );
 
+  const visibleOutboxMessages = useMemo(
+    () => filterOutboxMessagesForChannel(outboxMessages, activeChannelId),
+    [outboxMessages, activeChannelId]
+  );
+
+  const activeEditingOutbox = useMemo(
+    () => (editingOutboxId ? visibleOutboxMessages.find((m) => m.id === editingOutboxId) || null : null),
+    [editingOutboxId, visibleOutboxMessages]
+  );
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [visibleMessages.length, activeChannelId]);
+  }, [visibleMessages.length, visibleOutboxMessages.length, activeChannelId]);
 
   const hasAnyPeerOnline = otherDevices.length > 0;
   const hasMobilePeer = otherDevices.some((d) => d.os === 'Android' || d.os === 'iOS');
-  const isSelectedPeerOnline = isBroadcastChannel ? hasAnyPeerOnline : Boolean(selectedPeer);
-  const selectedPeerName = selectedPeer ? selectedPeer.name : offlinePeerName;
-  const selectedPeerOs = selectedPeer?.os || (isHost ? 'Android' : hostLabel);
+  const isSelectedPeerOnline = isBroadcastChannel ? hasAnyPeerOnline : Boolean(selectedChannel?.isOnline);
+  const selectedPeerName = selectedChannel ? selectedChannel.name : activeChannelId;
+  const selectedPeerOs = selectedChannel?.os || selectedPeerName || (isHost ? 'Android' : hostLabel);
 
   const headerTitle = isBroadcastChannel
     ? t('chat.roomBroadcast')
@@ -154,14 +219,56 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   const composerPlaceholder = isBroadcastChannel
     ? t('chat.broadcastPlaceholder')
-    : t('chat.privatePlaceholder', { name: selectedPeerName });
+    : isSelectedPeerOnline
+      ? t('chat.privatePlaceholder', { name: selectedPeerName })
+      : t('chat.queuePlaceholder', { name: selectedPeerName });
+
+  const startEditingOutbox = (item: PendingOutboxMessage) => {
+    setEditingOutboxId(item.id);
+    setInputText(item.text);
+    composerInputRef.current?.focus();
+  };
+
+  const cancelEditingOutbox = () => {
+    setEditingOutboxId(null);
+    setInputText('');
+  };
+
+  const handleCancelOutbox = (id: string) => {
+    if (editingOutboxId === id) {
+      setEditingOutboxId(null);
+      setInputText('');
+    }
+    onCancelOutboxMessage?.(id);
+  };
 
   const handleSend = (e?: React.SubmitEvent<HTMLFormElement>) => {
     if (e) e.preventDefault();
-    if (!inputText.trim()) return;
+    const trimmed = inputText.trim();
+    if (!trimmed) return;
+
+    if (activeEditingOutbox && onUpdateOutboxMessage) {
+      const updated = onUpdateOutboxMessage(activeEditingOutbox.id, trimmed);
+      if (updated) {
+        setEditingOutboxId(null);
+        setInputText('');
+      }
+      return;
+    }
+
+    if (!isBroadcastChannel && !isSelectedPeerOnline) {
+      if (onQueueMessage) {
+        const queued = onQueueMessage(trimmed, activeChannelId, selectedPeerName);
+        if (queued) {
+          setInputText('');
+        }
+      }
+      return;
+    }
+
     const sent = isBroadcastChannel
-      ? onSendMessage(inputText.trim())
-      : onSendMessage(inputText.trim(), activeChannelId, selectedPeerName);
+      ? onSendMessage(trimmed)
+      : onSendMessage(trimmed, activeChannelId, selectedPeerName);
     if (sent) setInputText('');
   };
 
@@ -267,62 +374,106 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             </span>
           </button>
 
-          {otherDevices.map((dev) => {
-            const isSelected = activeChannelId === dev.id;
-            const unread = unreadByChannel[dev.id] || 0;
+          {dmChannels.map((channel) => {
+            const isSelected = activeChannelId === channel.id;
+            if (channel.isOnline) {
+              return (
+                <button
+                  key={channel.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => handleSelectChannel(channel.id)}
+                  className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={
+                    isSelected
+                      ? {
+                          background: 'var(--accent-soft)',
+                          border: '1px solid var(--accent)',
+                          color: 'var(--accent)',
+                          fontWeight: 600,
+                        }
+                      : {
+                          background: 'var(--surface-alt)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-secondary)',
+                        }
+                  }
+                >
+                  {isSelected && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                  {!isSelected && channel.unreadCount > 0 && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ background: 'var(--accent)' }}
+                      aria-label={t('chat.unreadLabel', { count: channel.unreadCount })}
+                    />
+                  )}
+                  <span className="truncate max-w-[140px]">{channel.name}</span>
+                </button>
+              );
+            }
+
             return (
-              <button
-                key={dev.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => handleSelectChannel(dev.id)}
-                className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              <div
+                key={channel.id}
+                className="inline-flex items-center min-h-[32px] rounded-full whitespace-nowrap shrink-0 transition-colors"
                 style={
                   isSelected
                     ? {
                         background: 'var(--accent-soft)',
                         border: '1px solid var(--accent)',
                         color: 'var(--accent)',
-                        fontWeight: 600,
                       }
                     : {
-                        background: 'var(--surface-alt)',
+                        background: 'var(--surface)',
                         border: '1px solid var(--border)',
                         color: 'var(--text-secondary)',
                       }
                 }
               >
-                {isSelected && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
-                {!isSelected && unread > 0 && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => handleSelectChannel(channel.id)}
+                  className={`apple-press inline-flex items-center gap-1.5 min-h-[30px] ps-3 pe-1.5 py-1 rounded-s-full text-xs transition-colors ${
+                    isSelected ? 'font-semibold' : 'font-medium'
+                  } ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={{ color: 'inherit' }}
+                >
+                  {isSelected && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                  {!isSelected && channel.unreadCount > 0 && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ background: 'var(--accent)' }}
+                      aria-label={t('chat.unreadLabel', { count: channel.unreadCount })}
+                    />
+                  )}
+                  <span className="truncate max-w-[130px]">{channel.name}</span>
                   <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ background: 'var(--accent)' }}
-                    aria-label={t('chat.unreadLabel', { count: unread })}
-                  />
-                )}
-                <span className="truncate max-w-[140px]">{dev.name}</span>
-              </button>
+                    className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      color: 'var(--text-tertiary)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    {t('common.offline')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDismissOfflineChannel(channel.id)}
+                  aria-label={t('chat.dismissChannelAria', { name: channel.name })}
+                  title={t('chat.dismissChannelAria', { name: channel.name })}
+                  className={`apple-press inline-flex items-center justify-center min-w-[26px] min-h-[26px] me-1 rounded-full opacity-70 hover:opacity-100 transition-opacity ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={{ color: 'inherit' }}
+                >
+                  <X className="w-3 h-3" aria-hidden="true" />
+                </button>
+              </div>
             );
           })}
-
-          {!isBroadcastChannel && !selectedPeer && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={true}
-              onClick={() => handleSelectChannel(activeChannelId)}
-              className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-              style={{
-                background: 'var(--accent-soft)',
-                border: '1px solid var(--accent)',
-                color: 'var(--accent)',
-              }}
-            >
-              <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-[140px]">{offlinePeerName}</span>
-            </button>
-          )}
         </div>
 
         {/* Clean Minimal Chat Header */}
@@ -412,7 +563,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           aria-label={headerTitle}
           className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3"
         >
-          {visibleMessages.length === 0 ? (
+          {visibleMessages.length === 0 && visibleOutboxMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
               {isBroadcastChannel ? (
                 <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
@@ -462,7 +613,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           ) : (
             <AnimatePresence initial={false}>
               {visibleMessages.map((msg, idx) => {
-                const isMine = msg.fromId === myDeviceId || msg.from.toLowerCase() === deviceName.toLowerCase();
+                const isMine = isOwnChatMessage(msg, myDeviceId, deviceName);
                 const detectedUrl = extractFirstSafeUrl(msg.text);
                 const isCopied = copiedId === msg.id;
 
@@ -571,15 +722,120 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   </m.div>
                 );
               })}
+
+              {visibleOutboxMessages.map((item) => {
+                const statusLabel =
+                  item.status === 'sending'
+                    ? t('chat.outboxSending')
+                    : item.status === 'rejected'
+                      ? t('chat.outboxRejected')
+                      : t('chat.outboxQueued');
+                const isEditingItem = activeEditingOutbox?.id === item.id;
+
+                return (
+                  <m.div
+                    key={`outbox-${item.id}`}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.14 }}
+                    className="flex items-end justify-end gap-2"
+                  >
+                    <div className="flex flex-col max-w-[82%] sm:max-w-[74%]">
+                      <div
+                        className="rounded-2xl rounded-ee-sm px-3.5 py-2.5 border border-dashed"
+                        style={{
+                          background: 'var(--accent-soft)',
+                          borderColor: isEditingItem
+                            ? 'var(--accent)'
+                            : item.status === 'rejected'
+                              ? 'var(--status-warning-text, var(--accent))'
+                              : 'var(--accent)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
+                          {item.text}
+                        </p>
+
+                        <div
+                          className="mt-2 pt-1.5 border-t flex flex-wrap items-center justify-between gap-3 text-[11px]"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <span
+                            className="font-medium"
+                            style={{
+                              color:
+                                item.status === 'rejected'
+                                  ? 'var(--status-warning-text, var(--accent))'
+                                  : 'var(--accent)',
+                            }}
+                          >
+                            {statusLabel}
+                          </span>
+
+                          <div className="flex items-center gap-2.5">
+                            {item.status === 'rejected' && isSelectedPeerOnline && onRetryOutboxMessage && (
+                              <button
+                                type="button"
+                                onClick={() => onRetryOutboxMessage(item.id)}
+                                className={`apple-press font-semibold hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                {t('common.retry')}
+                              </button>
+                            )}
+                            {item.status !== 'sending' && onUpdateOutboxMessage && (
+                              <button
+                                type="button"
+                                onClick={() => startEditingOutbox(item)}
+                                className={`apple-press font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                {t('common.edit')}
+                              </button>
+                            )}
+                            {onCancelOutboxMessage && (
+                              <button
+                                type="button"
+                                onClick={() => handleCancelOutbox(item.id)}
+                                className={`apple-press font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                {t('common.cancel')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </m.div>
+                );
+              })}
             </AnimatePresence>
           )}
           <div ref={messagesEndRef} />
         </div>
 
         {/* Composer */}
-        <div className="p-3 sm:p-4 shrink-0" style={{ borderTop: '1px solid var(--border)' }}>
+        <div className="p-3 sm:p-4 shrink-0 space-y-2" style={{ borderTop: '1px solid var(--border)' }}>
+          {activeEditingOutbox && (
+            <div className="flex items-center justify-between gap-2 px-1 text-xs">
+              <span className="font-medium" style={{ color: 'var(--accent)' }}>
+                {t('chat.editingQueued')}
+              </span>
+              <button
+                type="button"
+                onClick={cancelEditingOutbox}
+                className={`text-xs font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          )}
           <form onSubmit={handleSend} className="flex items-center gap-2">
             <input
+              ref={composerInputRef}
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
@@ -596,17 +852,38 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   handleSend();
+                } else if (e.key === 'Escape' && activeEditingOutbox) {
+                  e.preventDefault();
+                  cancelEditingOutbox();
                 }
               }}
             />
             <button
               type="submit"
-              disabled={!inputText.trim() || (!isBroadcastChannel && !isSelectedPeerOnline)}
+              disabled={!inputText.trim()}
               className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
-              title={t('chat.send')}
-              aria-label={t('chat.send')}
+              title={
+                activeEditingOutbox
+                  ? t('common.save')
+                  : !isBroadcastChannel && !isSelectedPeerOnline
+                    ? t('chat.queueMessageAria', { name: selectedPeerName })
+                    : t('chat.send')
+              }
+              aria-label={
+                activeEditingOutbox
+                  ? t('common.save')
+                  : !isBroadcastChannel && !isSelectedPeerOnline
+                    ? t('chat.queueMessageAria', { name: selectedPeerName })
+                    : t('chat.send')
+              }
             >
-              <M3SendIcon className="w-4 h-4" />
+              {activeEditingOutbox ? (
+                <Check className="w-4 h-4" aria-hidden="true" />
+              ) : !isBroadcastChannel && !isSelectedPeerOnline ? (
+                <Clock className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <M3SendIcon className="w-4 h-4" />
+              )}
             </button>
           </form>
         </div>

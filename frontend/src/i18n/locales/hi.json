@@ -641,5 +641,12 @@
   "clipboard.clearSearch": "क्लिपबोर्ड खोज साफ़ करें",
   "clipboard.noSearchResults": "आपकी खोज से कोई क्लिपबोर्ड आइटम मेल नहीं खाता",
   "clipboard.deleteItem": "क्लिपबोर्ड आइटम हटाएँ",
-  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया"
+  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया",
+  "chat.queuePlaceholder": "{name} के लिए निजी संदेश कतार में जोड़ें...",
+  "chat.queueMessageAria": "{name} के लिए संदेश कतार में जोड़ें",
+  "chat.dismissChannelAria": "{name} चैनल बंद करें",
+  "chat.outboxQueued": "कतार में · पुनः कनेक्शन की प्रतीक्षा",
+  "chat.outboxSending": "भेजा जा रहा है...",
+  "chat.outboxRejected": "डिवाइस ऑफ़लाइन हो गया · पुनः प्रयास के लिए तैयार",
+  "chat.editingQueued": "कतारबद्ध संदेश संपादित कर रहे हैं"
 }

@@ -21,6 +21,7 @@ export interface RoomDirectoryCardProps {
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
+  offlineDmDeviceIds?: ReadonlySet<string>;
   onPeerDragOver?: (e: React.DragEvent, deviceId: string) => void;
   onPeerDragLeave?: (e: React.DragEvent, deviceId: string) => void;
   onPeerDrop?: (e: React.DragEvent, deviceId: string) => void;
@@ -41,6 +42,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onToggleTargetDevice,
   onClearTargetDevices,
   onMessagePeer,
+  offlineDmDeviceIds,
   onPeerDragOver,
   onPeerDragLeave,
   onPeerDrop,
@@ -218,7 +220,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           )}
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {entry.isOnline && onMessagePeer && (
+            {onMessagePeer && (entry.isOnline || offlineDmDeviceIds?.has(entry.deviceId)) && (
               <button
                 type="button"
                 onClick={() => onMessagePeer(entry.deviceId)}

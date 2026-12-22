@@ -641,5 +641,12 @@
   "clipboard.clearSearch": "Clear clipboard search",
   "clipboard.noSearchResults": "No clipboard items match your search",
   "clipboard.deleteItem": "Delete clipboard item",
-  "clipboard.itemDeleted": "Clipboard item deleted"
+  "clipboard.itemDeleted": "Clipboard item deleted",
+  "chat.queuePlaceholder": "Queue a private message for {name}...",
+  "chat.queueMessageAria": "Queue message for {name}",
+  "chat.dismissChannelAria": "Dismiss {name} channel",
+  "chat.outboxQueued": "Queued · Waiting for reconnect",
+  "chat.outboxSending": "Sending...",
+  "chat.outboxRejected": "Peer went offline · Ready to retry",
+  "chat.editingQueued": "Editing queued message"
 }

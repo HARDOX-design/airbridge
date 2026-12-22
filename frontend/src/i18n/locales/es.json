@@ -641,5 +641,12 @@
   "clipboard.clearSearch": "Borrar búsqueda del portapapeles",
   "clipboard.noSearchResults": "Ningún elemento del portapapeles coincide con tu búsqueda",
   "clipboard.deleteItem": "Eliminar elemento del portapapeles",
-  "clipboard.itemDeleted": "Elemento del portapapeles eliminado"
+  "clipboard.itemDeleted": "Elemento del portapapeles eliminado",
+  "chat.queuePlaceholder": "Poner en cola un mensaje privado para {name}...",
+  "chat.queueMessageAria": "Poner mensaje en cola para {name}",
+  "chat.dismissChannelAria": "Cerrar canal de {name}",
+  "chat.outboxQueued": "En cola · Esperando reconexión",
+  "chat.outboxSending": "Enviando...",
+  "chat.outboxRejected": "El dispositivo se desconectó · Listo para reintentar",
+  "chat.editingQueued": "Editando mensaje en cola"
 }

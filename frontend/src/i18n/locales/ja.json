@@ -641,5 +641,12 @@
   "clipboard.clearSearch": "クリップボード検索をクリア",
   "clipboard.noSearchResults": "検索に一致するクリップボード項目がありません",
   "clipboard.deleteItem": "クリップボード項目を削除",
-  "clipboard.itemDeleted": "クリップボード項目を削除しました"
+  "clipboard.itemDeleted": "クリップボード項目を削除しました",
+  "chat.queuePlaceholder": "{name} 宛のプライベートメッセージをキューに追加...",
+  "chat.queueMessageAria": "{name} 宛のメッセージをキューに追加",
+  "chat.dismissChannelAria": "{name} チャンネルを閉じる",
+  "chat.outboxQueued": "キュー済み · 再接続を待機中",
+  "chat.outboxSending": "送信中...",
+  "chat.outboxRejected": "相手がオフラインになりました · 再試行可能",
+  "chat.editingQueued": "キュー内のメッセージを編集中"
 }

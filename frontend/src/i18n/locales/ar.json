@@ -641,5 +641,12 @@
   "clipboard.clearSearch": "مسح بحث الحافظة",
   "clipboard.noSearchResults": "لا توجد عناصر في الحافظة تطابق بحثك",
   "clipboard.deleteItem": "حذف عنصر الحافظة",
-  "clipboard.itemDeleted": "تم حذف عنصر الحافظة"
+  "clipboard.itemDeleted": "تم حذف عنصر الحافظة",
+  "chat.queuePlaceholder": "أضف رسالة خاصة إلى قائمة الانتظار لـ {name}...",
+  "chat.queueMessageAria": "إضافة رسالة إلى قائمة الانتظار لـ {name}",
+  "chat.dismissChannelAria": "إغلاق قناة {name}",
+  "chat.outboxQueued": "في الانتظار · بانتظار إعادة الاتصال",
+  "chat.outboxSending": "جارٍ الإرسال...",
+  "chat.outboxRejected": "انقطع اتصال الجهاز · جاهز لإعادة المحاولة",
+  "chat.editingQueued": "تعديل الرسالة في قائمة الانتظار"
 }
