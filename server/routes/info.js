@@ -129,6 +129,7 @@ function createServerInfoBuilder(options) {
     deviceTokenToReturn = null,
     isPendingApproval = false,
     diskSpace = null,
+    connectedCount = null,
   }) {
     const net = getNetworkIps();
     const safeState = state && typeof state === 'object' ? state : {};
@@ -196,7 +197,7 @@ function createServerInfoBuilder(options) {
         freeDiskBytes: diskSpace.freeDiskBytes,
         availableUploadBytes: diskSpace.availableUploadBytes,
       } : {}),
-      connectedCount: getUniqueDevices().length,
+      connectedCount: Number.isInteger(connectedCount) ? connectedCount : getUniqueDevices().length,
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
       officeSecurity: {
         enabled: isSecEnabled,

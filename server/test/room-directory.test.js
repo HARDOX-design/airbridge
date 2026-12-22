@@ -465,6 +465,11 @@ describe('Room Directory API and WebSocket synchronization', () => {
     }
     port = server.address().port;
     stateStore.getState().knownDevices = [];
+    const prevRoomSettings = stateStore.getState().roomSettings;
+    const prevMaxParticipants = prevRoomSettings?.maxParticipants;
+    if (prevRoomSettings) {
+      prevRoomSettings.maxParticipants = 0;
+    }
 
     await stateStore.recordDeviceUpdate({
       id: 'dev_offline_single_pass',
@@ -530,6 +535,9 @@ describe('Room Directory API and WebSocket synchronization', () => {
       assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on DELETE, got ${readCount}`);
     } finally {
       stateStore.getRoomDirectory = originalGetRoomDirectory;
+      if (prevRoomSettings) {
+        prevRoomSettings.maxParticipants = prevMaxParticipants;
+      }
       if (peerConn) {
         await closeWs(peerConn.ws);
       }

@@ -1318,6 +1318,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       deviceTokenToReturn: mintedDeviceToken,
       isPendingApproval: false,
       diskSpace: cachedDiskSpace,
+      connectedCount: resolved.devices.length,
     });
     const {
       hostToken: resolvedHostToken,
