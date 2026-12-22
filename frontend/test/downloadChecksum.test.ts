@@ -142,6 +142,11 @@ describe('Client download SHA-256 verification', () => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '');
       assert.ok(match, `Expected Range header, got ${JSON.stringify(headers)}`);
+      assert.equal(
+        headers['X-Request-Content-SHA256'] || headers['x-request-content-sha256'],
+        '1',
+        `Expected X-Request-Content-SHA256: 1 on ranged fetch, got ${JSON.stringify(headers)}`
+      );
       const start = Number(match[1]);
       const end = Number(match[2]);
       const idx = rangeCallIndex++;
@@ -439,7 +444,7 @@ describe('Client download SHA-256 verification', () => {
         showDirectoryPicker: async () => dirHandle,
       });
 
-      globalThis.fetch = (async (input: string | URL | Request) => {
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/office/download-token')) {
           return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
@@ -454,6 +459,12 @@ describe('Client download SHA-256 verification', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
         }
+        const reqHeaders = (init?.headers ?? {}) as Record<string, string>;
+        assert.equal(
+          reqHeaders['X-Request-Content-SHA256'] || reqHeaders['x-request-content-sha256'],
+          '1',
+          `Expected X-Request-Content-SHA256: 1 on folder manifest file fetch, got ${JSON.stringify(reqHeaders)}`
+        );
         const headers = new Headers();
         if (headerHash !== null) {
           headers.set('X-Content-SHA256', headerHash);

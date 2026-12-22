@@ -290,6 +290,7 @@ class StateStore {
     this._compactQueued = false;
     this._pendingSavePromise = null;
     this._snapshotDirty = false;
+    this._flushHooks = new Set();
 
     this.writeQueue = Promise.resolve();
     this.init();
@@ -1246,6 +1247,12 @@ class StateStore {
     return this._pendingSavePromise;
   }
 
+  registerFlushHook(fn) {
+    if (typeof fn === 'function') {
+      this._flushHooks.add(fn);
+    }
+  }
+
   /**
    * Flushes any pending WAL entries and compacts the state snapshot cleanly (e.g. on shutdown).
    */
@@ -1270,6 +1277,11 @@ class StateStore {
       await this._runCompaction();
     }
     await this._walWritePromise.catch(() => {});
+    if (this._flushHooks && this._flushHooks.size > 0) {
+      await Promise.all(
+        Array.from(this._flushHooks).map((fn) => Promise.resolve().then(() => fn()).catch(() => {}))
+      );
+    }
   }
 }
 
