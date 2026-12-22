@@ -213,6 +213,75 @@ describe('Room Directory persistence in StateStore', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('caches getRoomDirectory across repeated reads and invalidates on mutations and knownDevices reassignment', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cache-'));
+    try {
+      const store = new StateStore({ appDataDir: tmpDir, compactDebounceMs: 60000 });
+      await store.recordDeviceUpdate({
+        id: 'dev_cache_1',
+        name: 'Cache Mac',
+        os: 'macOS',
+        ip: '192.168.1.20',
+        lastSeen: 1000,
+      });
+
+      const first = store.getRoomDirectory();
+      const second = store.getRoomDirectory();
+      assert.strictEqual(first, second, 'Repeated reads without mutations must return cached array');
+      assert.equal(first.length, 1);
+      assert.equal(first[0].lastKnownName, 'Cache Mac');
+
+      await store.updateRoomDirectoryEntry('dev_cache_1', {
+        roomAlias: '  Desk\x00 Mac ',
+        isPinned: true,
+      });
+      const afterUpdate = store.getRoomDirectory();
+      assert.notStrictEqual(afterUpdate, first, 'room_directory_update must invalidate cache');
+      assert.equal(afterUpdate[0].roomAlias, 'Desk Mac');
+      assert.equal(afterUpdate[0].isPinned, true);
+      assert.strictEqual(store.getRoomDirectory(), afterUpdate, 'Cache should be warm after rebuild');
+
+      await store.recordDeviceUpdate({
+        id: 'dev_cache_1',
+        name: 'Cache Mac Pro',
+        os: 'macOS',
+        ip: '192.168.1.20',
+        lastSeen: 2000,
+      });
+      const afterUpsert = store.getRoomDirectory();
+      assert.notStrictEqual(afterUpsert, afterUpdate, 'device_upsert must invalidate cache');
+      assert.equal(afterUpsert[0].lastKnownName, 'Cache Mac Pro');
+      assert.equal(afterUpsert[0].lastSeenAt, 2000);
+
+      await store.removeRoomDirectoryEntry('dev_cache_1');
+      const afterRemove = store.getRoomDirectory();
+      assert.notStrictEqual(afterRemove, afterUpsert, 'room_directory_remove must invalidate cache');
+      assert.equal(afterRemove.length, 0);
+
+      // Direct knownDevices reassignment (as used in test suites) must invalidate cache and normalize raw entries
+      store.getState().knownDevices = [
+        { id: 'dev_direct_1', name: 'Direct Linux', os: 'Linux', lastSeen: 5555, roomAlias: '  Raw\x00 Alias ', isPinned: true },
+      ];
+      const afterDirect = store.getRoomDirectory();
+      assert.notStrictEqual(afterDirect, afterRemove, 'Direct knownDevices reassignment must invalidate cache');
+      assert.equal(afterDirect.length, 1);
+      assert.deepEqual(afterDirect[0], {
+        deviceId: 'dev_direct_1',
+        roomAlias: 'Raw Alias',
+        isPinned: true,
+        lastKnownName: 'Direct Linux',
+        os: 'Linux',
+        lastSeenAt: 5555,
+      });
+      assert.strictEqual(store.getRoomDirectory(), afterDirect, 'Cache should hit again for reassigned array');
+
+      store.getState().knownDevices = null;
+      assert.deepEqual(store.getRoomDirectory(), []);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Room Directory API and WebSocket synchronization', () => {
@@ -349,6 +418,83 @@ describe('Room Directory API and WebSocket synchronization', () => {
     } finally {
       hostConn.ws.close();
       peerConn.ws.close();
+    }
+  });
+
+  it('reads stateStore.getRoomDirectory only once per WebSocket connect, identify, PATCH, and DELETE event', async () => {
+    if (!server.listening) {
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    }
+    port = server.address().port;
+    stateStore.getState().knownDevices = [];
+
+    await stateStore.recordDeviceUpdate({
+      id: 'dev_offline_single_pass',
+      name: 'Offline Tablet',
+      os: 'iOS',
+      ip: '192.168.1.88',
+      lastSeen: Date.now() - 60_000,
+    });
+
+    const originalGetRoomDirectory = stateStore.getRoomDirectory.bind(stateStore);
+    let readCount = 0;
+    stateStore.getRoomDirectory = () => {
+      readCount += 1;
+      return originalGetRoomDirectory();
+    };
+
+    let peerConn = null;
+    try {
+      // 1. Authenticated WebSocket connect (sendClientInit + broadcastDevicesList) -> 1 read
+      readCount = 0;
+      peerConn = await connectWs(port, '?simulatePeer=1&name=SinglePassPeer', { 'x-airbridge-simulated-peer': '1' });
+      const peerDeviceId = peerConn.initMsg.clientId;
+      assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on WS connect, got ${readCount}`);
+
+      // 2. WebSocket identify -> 1 read
+      readCount = 0;
+      const identifyUpdate = waitForWsMessage(
+        peerConn.ws,
+        (msg) => msg.type === 'devices_update' && msg.devices.some((d) => d.id === peerDeviceId && d.name === 'Renamed Peer')
+      );
+      peerConn.ws.send(JSON.stringify({
+        type: 'identify',
+        payload: { name: 'Renamed Peer', os: 'Linux' },
+      }));
+      await identifyUpdate;
+      assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on identify, got ${readCount}`);
+
+      // 3. Host PATCH /api/office/room-directory/:deviceId -> 1 read
+      readCount = 0;
+      const patchRes = await httpRequest(
+        port,
+        'PATCH',
+        `/api/office/room-directory/${encodeURIComponent(peerDeviceId)}`,
+        { roomAlias: 'Single Pass Alias', isPinned: true },
+        { 'x-airbridge-host-token': BOOT_HOST_SECRET }
+      );
+      assert.equal(patchRes.status, 200);
+      assert.equal(patchRes.body.entry.roomAlias, 'Single Pass Alias');
+      assert.equal(patchRes.body.entry.isOnline, true);
+      assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on PATCH, got ${readCount}`);
+
+      // 4. Host DELETE /api/office/room-directory/:deviceId -> 1 read
+      readCount = 0;
+      const deleteRes = await httpRequest(
+        port,
+        'DELETE',
+        `/api/office/room-directory/${encodeURIComponent('dev_offline_single_pass')}`,
+        null,
+        { 'x-airbridge-host-token': BOOT_HOST_SECRET }
+      );
+      assert.equal(deleteRes.status, 200);
+      assert.equal(deleteRes.body.removed, 'dev_offline_single_pass');
+      assert.equal(readCount, 1, `Expected 1 getRoomDirectory read on DELETE, got ${readCount}`);
+    } finally {
+      stateStore.getRoomDirectory = originalGetRoomDirectory;
+      if (peerConn) {
+        peerConn.ws.close();
+      }
     }
   });
 });

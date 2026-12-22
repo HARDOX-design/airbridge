@@ -892,12 +892,13 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
 
 broadcastFilesUploaded.flushBatches = flushUploadBatches;
 
-function getUniqueDevices() {
+function getUniqueDevices(directoryEntries = null) {
   const deviceMap = new Map();
   const state = stateStore.getState();
   const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const directoryList = Array.isArray(directoryEntries) ? directoryEntries : stateStore.getRoomDirectory();
   const directoryById = new Map();
-  for (const entry of stateStore.getRoomDirectory()) {
+  for (const entry of directoryList) {
     directoryById.set(entry.deviceId, entry);
   }
 
@@ -928,8 +929,29 @@ function getUniqueDevices() {
   return Array.from(deviceMap.values()).slice(0, 50);
 }
 
-function getRoomDirectoryWithStatus() {
-  const onlineDevices = getUniqueDevices();
+function getLiveDeviceById(deviceId) {
+  if (!deviceId || typeof deviceId !== 'string') return null;
+  const state = stateStore.getState();
+  const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  let matched = null;
+  for (const [ws, info] of connectedClients.entries()) {
+    if (ws.readyState !== WebSocket.OPEN || !info) continue;
+    if (isSecEnabled && !ws.isAuthenticated && !ws.isHost) continue;
+    if (info.id !== deviceId) continue;
+    if (!matched || (!matched.battery && info.battery)) {
+      matched = info;
+    }
+  }
+  return matched;
+}
+
+function getRoomDirectoryWithStatus(precomputedOnlineDevices = null, precomputedDirectoryEntries = null) {
+  const directoryEntries = Array.isArray(precomputedDirectoryEntries)
+    ? precomputedDirectoryEntries
+    : stateStore.getRoomDirectory();
+  const onlineDevices = Array.isArray(precomputedOnlineDevices)
+    ? precomputedOnlineDevices
+    : getUniqueDevices(directoryEntries);
   const onlineById = new Map();
   for (const dev of onlineDevices) {
     if (dev && dev.id) {
@@ -940,7 +962,7 @@ function getRoomDirectoryWithStatus() {
   const merged = [];
   const seenIds = new Set();
 
-  for (const entry of stateStore.getRoomDirectory()) {
+  for (const entry of directoryEntries) {
     if (!entry || !entry.deviceId || seenIds.has(entry.deviceId)) continue;
     seenIds.add(entry.deviceId);
     const live = onlineById.get(entry.deviceId) || null;
@@ -987,14 +1009,23 @@ function getRoomDirectoryWithStatus() {
   return merged;
 }
 
-function broadcastDevicesList() {
-  const devices = getUniqueDevices();
-  const roomDirectory = getRoomDirectoryWithStatus();
+function buildRoomDeviceSnapshot() {
+  const directoryEntries = stateStore.getRoomDirectory();
+  const devices = getUniqueDevices(directoryEntries);
+  const roomDirectory = getRoomDirectoryWithStatus(devices, directoryEntries);
+  return { devices, roomDirectory };
+}
+
+function broadcastDevicesList(snapshot = null) {
+  const resolved = (snapshot && Array.isArray(snapshot.devices) && Array.isArray(snapshot.roomDirectory))
+    ? snapshot
+    : buildRoomDeviceSnapshot();
   broadcast({
     type: 'devices_update',
-    devices,
-    roomDirectory,
+    devices: resolved.devices,
+    roomDirectory: resolved.roomDirectory,
   });
+  return resolved;
 }
 
 function isRoomFullForDevice(deviceId, isHost) {
@@ -1262,14 +1293,17 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
   connectedClients.set(ws, initialDeviceInfo);
 
-  function sendClientInit(targetWs) {
+  function sendClientInit(targetWs, snapshot = null) {
     const s = stateStore.getState();
+    const resolved = (snapshot && Array.isArray(snapshot.devices) && Array.isArray(snapshot.roomDirectory))
+      ? snapshot
+      : buildRoomDeviceSnapshot();
     targetWs.send(JSON.stringify({
       type: 'init',
       clientId,
       deviceInfo: initialDeviceInfo,
-      devices: getUniqueDevices(),
-      roomDirectory: getRoomDirectoryWithStatus(),
+      devices: resolved.devices,
+      roomDirectory: resolved.roomDirectory,
       chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(-200),
       clipboardHistory: s.clipboardHistory.slice(-50),
       serverInfo: {
@@ -1296,11 +1330,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     }));
   }
 
-  ws.sendClientInit = () => sendClientInit(ws);
+  ws.sendClientInit = (snapshot = null) => sendClientInit(ws, snapshot);
 
   if (isAuthenticated) {
-    sendClientInit(ws);
-    broadcastDevicesList();
+    const snapshot = buildRoomDeviceSnapshot();
+    sendClientInit(ws, snapshot);
+    broadcastDevicesList(snapshot);
   } else {
     ws.send(JSON.stringify({
       type: 'auth_required',
@@ -1384,8 +1419,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             ws.deviceIpRegistered = true;
           }
           ws.isAuthenticated = true;
-          sendClientInit(ws);
-          broadcastDevicesList();
+          const snapshot = buildRoomDeviceSnapshot();
+          sendClientInit(ws, snapshot);
+          broadcastDevicesList(snapshot);
         } else {
           if (!ws.isHost) recordFailedPinAttempt(ip, 'office');
           ws.send(JSON.stringify({ type: 'auth_failed', error: 'Invalid PIN' }));
@@ -1762,6 +1798,7 @@ app.use('/api/office', createOfficeRouter({
   kickDeviceById,
   getCertInfo: getLocalCertInfo,
   getUniqueDevices,
+  getLiveDeviceById,
   getRoomDirectoryWithStatus,
   broadcastDevicesList,
 }));
