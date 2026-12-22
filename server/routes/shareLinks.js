@@ -1853,14 +1853,6 @@ function createShareLinksPublicRouter({
     const { link, ROOT, approvalClaim } = ctx;
     const cleanupUploadedFiles = () => cleanupShareUploadFiles(req.files, ROOT, ctx);
 
-    if (!Array.isArray(req.files) || req.files.length === 0) {
-      if (approvalClaim) {
-        approvalClaim.consume();
-        return res.status(403).json({ error: 'Uploaded files do not match the approved manifest' });
-      }
-      return res.status(400).json({ error: 'No files uploaded' });
-    }
-
     if (approvalClaim) {
       const batchCheck = approvalClaim.verifyUploadedBatch(req.files);
       if (!batchCheck.ok) {
@@ -1868,6 +1860,10 @@ function createShareLinksPublicRouter({
         approvalClaim.consume();
         return res.status(403).json({ error: batchCheck.error });
       }
+    }
+
+    if (!Array.isArray(req.files) || req.files.length === 0) {
+      return res.status(400).json({ error: 'No files uploaded' });
     }
 
     if (typeof hasSufficientDiskSpace === 'function' && !(await hasSufficientDiskSpace())) {

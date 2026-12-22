@@ -3993,6 +3993,34 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         });
         assert.equal(agedUploadRes.status, 201);
         assert.equal(fs.readFileSync(path.join(dropDir, 'after-two-min.txt'), 'utf8'), 'stillok');
+
+        // 7. Empty multipart upload with an approvalToken fails manifest verification (403) and consumes the token
+        const { approvalToken: emptyToken } = await requestAndApprove(link, {
+          fileNames: ['empty-check.txt'],
+          fileCount: 1,
+          totalSize: 5,
+        });
+        const emptyUploadRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': emptyToken,
+          },
+          body: new FormData(),
+        });
+        assert.equal(emptyUploadRes.status, 403);
+        const replayAfterEmptyForm = new FormData();
+        replayAfterEmptyForm.append('files', new Blob(['hello'], { type: 'text/plain' }), 'empty-check.txt');
+        const replayAfterEmptyRes = await fetch(`${url}/api/share/${encodeURIComponent(link.token)}/upload`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': emptyToken,
+          },
+          body: replayAfterEmptyForm,
+        });
+        assert.equal(replayAfterEmptyRes.status, 403);
+        assert.equal(fs.existsSync(path.join(dropDir, 'empty-check.txt')), false);
       }
     });
   });
