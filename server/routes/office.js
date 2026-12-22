@@ -51,6 +51,7 @@ function createOfficeRouter(options) {
     kickDeviceById,
     getCertInfo,
     getUniqueDevices,
+    getLiveDeviceById,
     getRoomDirectoryWithStatus,
     broadcastDevicesList,
   } = options;
@@ -637,8 +638,11 @@ function createOfficeRouter(options) {
       return res.status(400).json({ error: 'isPinned must be a boolean' });
     }
 
-    const onlineDevices = typeof getUniqueDevices === 'function' ? getUniqueDevices() : [];
-    const liveDevice = onlineDevices.find((d) => d && d.id === rawDeviceId) || null;
+    const liveDevice = typeof getLiveDeviceById === 'function'
+      ? getLiveDeviceById(rawDeviceId)
+      : (typeof getUniqueDevices === 'function'
+          ? (getUniqueDevices().find((d) => d && d.id === rawDeviceId) || null)
+          : null);
 
     const updates = {};
     if (hasAlias) updates.roomAlias = body.roomAlias;
@@ -652,13 +656,15 @@ function createOfficeRouter(options) {
 
     await stateStore.updateRoomDirectoryEntry(rawDeviceId, updates);
 
-    if (typeof broadcastDevicesList === 'function') {
-      broadcastDevicesList();
-    }
+    const broadcastResult = typeof broadcastDevicesList === 'function'
+      ? broadcastDevicesList()
+      : null;
 
-    const roomDirectory = typeof getRoomDirectoryWithStatus === 'function'
-      ? getRoomDirectoryWithStatus()
-      : stateStore.getRoomDirectory();
+    const roomDirectory = Array.isArray(broadcastResult?.roomDirectory)
+      ? broadcastResult.roomDirectory
+      : (typeof getRoomDirectoryWithStatus === 'function'
+          ? getRoomDirectoryWithStatus()
+          : stateStore.getRoomDirectory());
     const entry = roomDirectory.find((d) => d.deviceId === rawDeviceId) || null;
 
     return res.json({
@@ -683,13 +689,15 @@ function createOfficeRouter(options) {
 
     await stateStore.removeRoomDirectoryEntry(rawDeviceId);
 
-    if (typeof broadcastDevicesList === 'function') {
-      broadcastDevicesList();
-    }
+    const broadcastResult = typeof broadcastDevicesList === 'function'
+      ? broadcastDevicesList()
+      : null;
 
-    const roomDirectory = typeof getRoomDirectoryWithStatus === 'function'
-      ? getRoomDirectoryWithStatus()
-      : stateStore.getRoomDirectory();
+    const roomDirectory = Array.isArray(broadcastResult?.roomDirectory)
+      ? broadcastResult.roomDirectory
+      : (typeof getRoomDirectoryWithStatus === 'function'
+          ? getRoomDirectoryWithStatus()
+          : stateStore.getRoomDirectory());
 
     return res.json({
       success: true,
