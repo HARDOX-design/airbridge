@@ -157,16 +157,148 @@ describe('clipboard images', () => {
         });
         assert.equal(up2.status, 201);
         const up2Data = await up2.json();
-        assert.equal(store.resolveImageFile(upData.item.imageId), null);
-        assert.ok(store.resolveImageFile(up2Data.item.imageId));
+        assert.equal(await store.resolveImageFile(upData.item.imageId), null);
+        assert.ok(await store.resolveImageFile(up2Data.item.imageId));
 
         const clr = await fetch(`${base}/api/clipboard/clear`, {
           method: 'POST',
           headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
         });
         assert.equal(clr.status, 200);
-        assert.equal(store.resolveImageFile(up2Data.item.imageId), null);
+        assert.equal(await store.resolveImageFile(up2Data.item.imageId), null);
       } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses zero synchronous fs calls across all store operations and handles cache invalidation', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-clipasync-'));
+    const syncMethods = [
+      'existsSync',
+      'mkdirSync',
+      'statSync',
+      'lstatSync',
+      'readdirSync',
+      'unlinkSync',
+      'readFileSync',
+      'writeFileSync',
+      'renameSync',
+    ];
+    const originals = {};
+    const syncCalls = [];
+
+    function startSpying() {
+      syncCalls.length = 0;
+      for (const method of syncMethods) {
+        originals[method] = fs[method];
+        fs[method] = (...args) => {
+          syncCalls.push({ method, args });
+          return originals[method].apply(fs, args);
+        };
+      }
+    }
+
+    function stopSpying() {
+      for (const method of syncMethods) {
+        if (originals[method]) {
+          fs[method] = originals[method];
+        }
+      }
+    }
+
+    try {
+      const store = createClipboardImageStore({ baseDir: tmpDir, maxImages: 20 });
+      const stateStore = createMockStateStore();
+      const app = express();
+      app.use(
+        '/api/clipboard',
+        createClipboardRouter({
+          stateStore,
+          broadcast: () => {},
+          getDefaultSenderName: () => 'Host',
+          clipboardImageStore: store,
+          writeOsClipboardImage: async () => true,
+        })
+      );
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      const base = `http://127.0.0.1:${port}`;
+
+      try {
+        startSpying();
+
+        // Concurrent saveImage calls share ensureDir without sync fs
+        const savedBatch = await Promise.all(
+          Array.from({ length: 12 }, (_, idx) =>
+            store.saveImage(TINY_PNG, {
+              id: `clipimg_1700000000_item${String(idx).padStart(2, '0')}`,
+              filename: `shot-${idx}.png`,
+            })
+          )
+        );
+        assert.equal(savedBatch.length, 12);
+
+        // Cache hit and 404 miss lookups
+        const hit = await store.resolveImageFile(savedBatch[0].id);
+        assert.ok(hit);
+        assert.equal(hit.ext, 'png');
+        assert.equal(await store.resolveImageFile('clipimg_1700000000_missing1'), null);
+
+        // Serve via HTTP (cache hit) and 404 via HTTP
+        const okRes = await fetch(`${base}${savedBatch[0].imageUrl}`);
+        assert.equal(okRes.status, 200);
+        assert.equal(Buffer.from(await okRes.arrayBuffer()).equals(TINY_PNG), true);
+
+        const missRes = await fetch(`${base}/api/clipboard/image/clipimg_1700000000_missing2`);
+        assert.equal(missRes.status, 404);
+
+        // External file deletion triggers ENOENT in res.sendFile -> 404 + cache eviction
+        await fs.promises.unlink(savedBatch[0].filePath);
+        const goneRes = await fetch(`${base}${savedBatch[0].imageUrl}?download=1`);
+        assert.equal(goneRes.status, 404);
+        assert.equal(goneRes.headers.get('content-disposition'), null);
+        assert.equal(await store.resolveImageFile(savedBatch[0].id), null);
+
+        // Prune in batches (> 8 files) evicts pruned IDs from cache and returns exact count
+        const kept = savedBatch[1];
+        const removedCount = await store.pruneToItems([{ kind: 'image', imageId: kept.id }]);
+        assert.equal(removedCount, 10);
+        assert.ok(await store.resolveImageFile(kept.id));
+        assert.equal(await store.resolveImageFile(savedBatch[2].id), null);
+
+        // clearAll removes remaining files and clears cache
+        await store.clearAll();
+        assert.equal(await store.resolveImageFile(kept.id), null);
+
+        // External deletion of imagesDir recovers via ensureDir reset & retry once
+        await fs.promises.rm(store.imagesDir, { recursive: true, force: true });
+        const recovered = await store.saveImage(TINY_PNG, {
+          id: 'clipimg_1700000000_recov01',
+        });
+        assert.ok(await store.resolveImageFile(recovered.id));
+
+        // Cold-start store resolves existing file without sync calls and preserves ALLOWED_EXTS order
+        const multiId = 'clipimg_1700000000_multi01';
+        await fs.promises.writeFile(path.join(store.imagesDir, `${multiId}.gif`), TINY_PNG);
+        await fs.promises.writeFile(path.join(store.imagesDir, `${multiId}.jpg`), TINY_PNG);
+        const coldStore = createClipboardImageStore({ baseDir: tmpDir });
+        const resolvedCold = await coldStore.resolveImageFile(multiId);
+        assert.ok(resolvedCold);
+        assert.equal(resolvedCold.ext, 'jpg');
+        assert.equal(resolvedCold.mimeType, 'image/jpeg');
+
+        assert.deepEqual(
+          syncCalls.map((c) => c.method),
+          [],
+          `Expected 0 synchronous fs calls, got: ${syncCalls.map((c) => c.method).join(', ')}`
+        );
+      } finally {
+        stopSpying();
         await new Promise((resolve) => server.close(resolve));
       }
     } finally {

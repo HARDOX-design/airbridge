@@ -164,12 +164,12 @@ function createClipboardRouter(options) {
     }
   );
 
-  router.get('/image/:id', (req, res) => {
+  router.get('/image/:id', async (req, res) => {
     if (!clipboardImageStore) {
       return res.status(404).json({ error: 'Clipboard image not found' });
     }
     const id = String(req.params.id || '').trim();
-    const resolved = clipboardImageStore.resolveImageFile(id);
+    const resolved = await clipboardImageStore.resolveImageFile(id);
     if (!resolved) {
       return res.status(404).json({ error: 'Clipboard image not found' });
     }
@@ -189,7 +189,27 @@ function createClipboardRouter(options) {
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
     }
 
-    return res.sendFile(resolved.filePath);
+    return res.sendFile(resolved.filePath, (err) => {
+      if (!err) return;
+      if (err.code === 'ENOENT' || err.status === 404 || err.statusCode === 404) {
+        if (typeof clipboardImageStore.invalidateImage === 'function') {
+          clipboardImageStore.invalidateImage(id);
+        }
+        if (!res.headersSent) {
+          res.removeHeader('Content-Length');
+          res.removeHeader('Content-Disposition');
+          res.removeHeader('Cache-Control');
+          res.status(404).json({ error: 'Clipboard image not found' });
+        }
+        return;
+      }
+      if (!res.headersSent) {
+        res.removeHeader('Content-Length');
+        res.removeHeader('Content-Disposition');
+        res.removeHeader('Cache-Control');
+        res.status(err.status || err.statusCode || 500).json({ error: 'Failed to serve clipboard image' });
+      }
+    });
   });
 
   router.post('/image/:id/copy-host', async (req, res) => {
@@ -200,7 +220,7 @@ function createClipboardRouter(options) {
       return res.status(501).json({ error: 'Host clipboard image copy is unavailable' });
     }
     const id = String(req.params.id || '').trim();
-    const resolved = clipboardImageStore.resolveImageFile(id);
+    const resolved = await clipboardImageStore.resolveImageFile(id);
     if (!resolved) {
       return res.status(404).json({ error: 'Clipboard image not found' });
     }
