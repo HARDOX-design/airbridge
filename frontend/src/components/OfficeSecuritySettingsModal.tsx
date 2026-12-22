@@ -1504,7 +1504,6 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                               type="button"
                               onClick={() => setExpandedAuditIds((prev) => toggleExpandedAuditId(prev, ev.id))}
                               aria-expanded={isExpanded}
-                              aria-label={isExpanded ? t('officeSecurity.collapseEventDetail') : t('officeSecurity.expandEventDetail')}
                               title={ev.detail}
                               className="w-full text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
                             >

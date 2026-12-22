@@ -528,8 +528,6 @@
   "officeSecurity.auditLoading": "Loading security events...",
   "officeSecurity.copyTlsFingerprint": "Copy TLS fingerprint",
   "officeSecurity.tlsFingerprintCopied": "Copied TLS SHA-256 fingerprint",
-  "officeSecurity.expandEventDetail": "Show full event details",
-  "officeSecurity.collapseEventDetail": "Hide full event details",
   "officeSecurity.auditEvent.origin_rejected": "Origin Rejected",
   "officeSecurity.auditEvent.sec_fetch_blocked": "Cross-Site Request Blocked",
   "officeSecurity.auditEvent.ws_rate_limited": "WebSocket Rate Limited",

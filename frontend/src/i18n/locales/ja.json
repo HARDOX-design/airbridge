@@ -528,8 +528,6 @@
   "officeSecurity.auditLoading": "セキュリティイベントを読み込み中...",
   "officeSecurity.copyTlsFingerprint": "TLS フィンガープリントをコピー",
   "officeSecurity.tlsFingerprintCopied": "TLS SHA-256 フィンガープリントをコピーしました",
-  "officeSecurity.expandEventDetail": "イベントの詳細をすべて表示",
-  "officeSecurity.collapseEventDetail": "イベントの詳細を折りたたむ",
   "officeSecurity.auditEvent.origin_rejected": "オリジン拒否",
   "officeSecurity.auditEvent.sec_fetch_blocked": "クロスサイトリクエストをブロック",
   "officeSecurity.auditEvent.ws_rate_limited": "WebSocket レート制限",
