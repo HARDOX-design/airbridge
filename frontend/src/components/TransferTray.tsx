@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import {
   AlertCircle,
   AlertTriangle,
@@ -333,7 +333,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
         {/* Tray Body */}
         <AnimatePresence initial={false}>
           {!isCollapsed && (
-            <motion.div
+            <m.div
               id="transfer-tray-list"
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
@@ -747,7 +747,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                       {/* Expandable per-file drawer for multi-file upload jobs */}
                       <AnimatePresence initial={false}>
                         {hasPerFileDrawer && isJobExpanded && job.files && (
-                          <motion.div
+                          <m.div
                             initial={{ height: 0, opacity: 0 }}
                             animate={{ height: 'auto', opacity: 1 }}
                             exit={{ height: 0, opacity: 0 }}
@@ -960,14 +960,14 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 })}
                               </ul>
                             </div>
-                          </motion.div>
+                          </m.div>
                         )}
                       </AnimatePresence>
                     </li>
                   );
                 })}
               </ul>
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
       </div>

@@ -27,6 +27,7 @@ const HARNESS_HTML = `<!doctype html>
 const HARNESS_ENTRY = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshooterModal.tsx';
@@ -591,7 +592,9 @@ function ColocatedLiveRegionsHarness() {
 }
 
 loadLocaleCatalog('en').then(() => {
-  createRoot(document.getElementById('root')).render(React.createElement(ColocatedLiveRegionsHarness));
+  createRoot(document.getElementById('root')).render(
+    React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(ColocatedLiveRegionsHarness))
+  );
 });
 `;
 
