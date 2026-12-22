@@ -24,6 +24,7 @@ const HARNESS_HTML = `<!doctype html>
 const HARNESS_ENTRY = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { AccessibleModal } from '/src/components/AccessibleModal.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
@@ -177,7 +178,9 @@ function App() {
     : React.createElement(IncomingModalHarness);
 }
 
-createRoot(document.getElementById('root')).render(React.createElement(App));
+createRoot(document.getElementById('root')).render(
+  React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(App))
+);
 `;
 
 function createHarnessPlugin() {

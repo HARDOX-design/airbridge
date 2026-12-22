@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import type { TargetAndTransition, Transition } from 'framer-motion';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 
@@ -102,7 +102,7 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
       <AnimatePresence>
         {isOpen && (
           <div className={wrapperClassName}>
-            <motion.div
+            <m.div
               key="accessible-modal-backdrop"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -113,7 +113,7 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
               className={resolvedBackdropClass}
             />
 
-            <motion.div
+            <m.div
               key="accessible-modal-panel"
               ref={dialogRef}
               role={role}
@@ -136,7 +136,7 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
               className={resolvedPanelClass}
             >
               {children}
-            </motion.div>
+            </m.div>
           </div>
         )}
       </AnimatePresence>

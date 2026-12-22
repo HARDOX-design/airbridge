@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { motion, useMotionValue, animate, useReducedMotion } from 'framer-motion';
+import { m, useMotionValue, animate, useReducedMotion } from 'framer-motion';
 
 interface SlidingIndicatorProps {
   activeKey: string | number;
@@ -7,6 +7,10 @@ interface SlidingIndicatorProps {
   style?: React.CSSProperties;
   /** Selector matching the active sibling element inside the positioned parent container. */
   activeSelector?: string;
+  /** Visual geometry: full-box pill (default) or bottom-aligned underline. */
+  variant?: 'pill' | 'underline';
+  /** Underline thickness in pixels when `variant="underline"`. */
+  underlineHeight?: number;
   stiffness?: number;
   damping?: number;
   /** Optional key that forces an immediate re-measure/re-snap (for example, language or layout changes). */
@@ -23,6 +27,8 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
   className = '',
   style,
   activeSelector = '[data-sliding-active="true"]',
+  variant = 'pill',
+  underlineHeight = 2,
   stiffness = 520,
   damping = 38,
   measureKey,
@@ -58,9 +64,12 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
       }
 
       const nextX = target.offsetLeft;
-      const nextY = target.offsetTop;
+      const nextY =
+        variant === 'underline'
+          ? target.offsetTop + target.offsetHeight - underlineHeight
+          : target.offsetTop;
       const nextW = target.offsetWidth;
-      const nextH = target.offsetHeight;
+      const nextH = variant === 'underline' ? underlineHeight : target.offsetHeight;
 
       stopAnimations();
 
@@ -137,10 +146,10 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
       observer.disconnect();
       stopAnimations();
     };
-  }, [activeKey, activeSelector, damping, height, measureKey, opacity, shouldReduceMotion, stiffness, width, x, y]);
+  }, [activeKey, activeSelector, damping, height, measureKey, opacity, shouldReduceMotion, stiffness, underlineHeight, variant, width, x, y]);
 
   return (
-    <motion.div
+    <m.div
       ref={indicatorRef}
       aria-hidden="true"
       className={`absolute top-0 left-0 pointer-events-none z-0 ${className}`}

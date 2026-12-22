@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
@@ -467,7 +467,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 const isCopied = copiedId === msg.id;
 
                 return (
-                  <motion.div
+                  <m.div
                     key={msg.id || idx}
                     initial={{ opacity: 0, y: 4 }}
                     animate={{ opacity: 1, y: 0 }}
@@ -568,7 +568,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         </div>
                       </div>
                     </div>
-                  </motion.div>
+                  </m.div>
                 );
               })}
             </AnimatePresence>

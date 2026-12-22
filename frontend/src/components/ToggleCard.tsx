@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTranslation } from '../i18n';
 
@@ -68,7 +68,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
           checked ? activeColor : 'bg-[#E5E7EB] dark:bg-[#2C303E]'
         }`}
       >
-        <motion.span
+        <m.span
           animate={{
             x: checked ? thumbDirection * (isPressed ? 17 : 20) : 0,
             width: isPressed ? 27 : 24,

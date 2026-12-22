@@ -30,6 +30,7 @@ const HARNESS_HTML = `<!doctype html>
 const HARNESS_ENTRY = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { I18nProvider } from '/src/i18n/index.ts';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
@@ -300,7 +301,9 @@ function TargetSizeHarness() {
   return React.createElement(I18nProvider, null, content);
 }
 
-createRoot(document.getElementById('root')).render(React.createElement(TargetSizeHarness));
+createRoot(document.getElementById('root')).render(
+  React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(TargetSizeHarness))
+);
 `;
 
 function resolveChromiumExecutable() {

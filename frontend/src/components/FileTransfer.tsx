@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useMemo, useRef, Suspense } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
   Trash2,
@@ -34,6 +34,7 @@ import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
+import { SlidingIndicator } from './SlidingIndicator';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
@@ -923,43 +924,36 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
           {!activeOpenedFolder && allFiles.length > 0 && (
             <div
-              className="flex items-center p-0.5 rounded-lg ms-auto sm:ms-0"
+              className="relative flex items-center p-0.5 rounded-lg ms-auto sm:ms-0"
               style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
             >
+              <SlidingIndicator
+                activeKey={viewMode}
+                className="rounded-md"
+                style={{ background: 'var(--surface)' }}
+                stiffness={520}
+                damping={36}
+              />
               <button
                 onClick={() => setViewMode('table')}
-                className="relative w-7 h-7 rounded-md flex items-center justify-center transition-colors"
+                data-sliding-active={viewMode === 'table' ? 'true' : undefined}
+                className="relative z-10 w-7 h-7 rounded-md flex items-center justify-center transition-colors"
                 style={{
                   color: viewMode === 'table' ? 'var(--text-primary)' : 'var(--text-tertiary)',
                 }}
                 title={t('fileTransfer.listView')}
               >
-                {viewMode === 'table' && (
-                  <motion.div
-                    layoutId="vaultViewModePill"
-                    className="absolute inset-0 rounded-md"
-                    style={{ background: 'var(--surface)' }}
-                    transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                  />
-                )}
                 <List className="w-3.5 h-3.5 relative z-10" />
               </button>
               <button
                 onClick={() => setViewMode('grid')}
-                className="relative w-7 h-7 rounded-md flex items-center justify-center transition-colors"
+                data-sliding-active={viewMode === 'grid' ? 'true' : undefined}
+                className="relative z-10 w-7 h-7 rounded-md flex items-center justify-center transition-colors"
                 style={{
                   color: viewMode === 'grid' ? 'var(--text-primary)' : 'var(--text-tertiary)',
                 }}
                 title={t('fileTransfer.gridView')}
               >
-                {viewMode === 'grid' && (
-                  <motion.div
-                    layoutId="vaultViewModePill"
-                    className="absolute inset-0 rounded-md"
-                    style={{ background: 'var(--surface)' }}
-                    transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                  />
-                )}
                 <LayoutGrid className="w-3.5 h-3.5 relative z-10" />
               </button>
             </div>
@@ -972,30 +966,32 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
             {...getFilterTabListProps()}
-            className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
+            className="relative flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
             style={{ borderColor: 'var(--border)' }}
           >
+            <SlidingIndicator
+              activeKey={activeFilterTabId}
+              measureKey={filterTabs.map((tab) => `${tab.id}:${tab.label}`).join('|')}
+              variant="underline"
+              className="rounded-full"
+              style={{ background: 'var(--text-primary)' }}
+              stiffness={520}
+              damping={36}
+            />
             {filterTabs.map((tab) => {
               const active = activeFilterTabId === tab.id;
               return (
                 <button
                   key={tab.id}
                   {...getFilterTabProps(tab.id)}
-                  className="relative pb-2 text-xs transition-colors shrink-0"
+                  data-sliding-active={active ? 'true' : undefined}
+                  className="relative z-10 pb-2 text-xs transition-colors shrink-0"
                   style={{
                     color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
                     fontWeight: active ? 600 : 500,
                   }}
                 >
                   {tab.label}
-                  {active && (
-                    <motion.div
-                      layoutId="vaultFilterUnderline"
-                      className="absolute bottom-0 inset-x-0 h-0.5 rounded-full"
-                      style={{ background: 'var(--text-primary)' }}
-                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                    />
-                  )}
                 </button>
               );
             })}
@@ -1020,7 +1016,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {/* Contextual Bulk Action Bar (root vault only) */}
       <AnimatePresence>
       {!activeOpenedFolder && selectedFiles.size > 0 && (
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}
@@ -1063,7 +1059,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               <span>{t('common.delete')} ({selectedFiles.size})</span>
             </button>
           </div>
-        </motion.div>
+        </m.div>
       )}
       </AnimatePresence>
 

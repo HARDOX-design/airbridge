@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useId } from 'react';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { AccessibleModal } from './AccessibleModal';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
 import {
@@ -210,7 +210,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       {file && (
         <>
           {/* Top HUD Bar */}
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
@@ -277,7 +277,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-          </motion.div>
+          </m.div>
 
           {/* Main Stage + Prev/Next Chevrons */}
           <div
@@ -294,7 +294,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
             )}
 
-            <motion.div
+            <m.div
               key={file.name}
               initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -314,7 +314,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 codeContent={textContent}
                 onRetryCode={handleRetryCode}
               />
-            </motion.div>
+            </m.div>
 
             {nextFile && (
               <button

@@ -1,6 +1,6 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
@@ -1179,7 +1179,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Strict Device Approval Gate (5-people group isolation) */}
             <AnimatePresence initial={false}>
               {localEnabled && (
-                <motion.div
+                <m.div
                   key="whitelist-gate-card"
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -1197,14 +1197,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     ariaLabel={t('officeSecurity.requireApproval')}
                     className="mb-3"
                   />
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
             {/* Pending Requests Section (Live Host Gate) */}
             <AnimatePresence>
               {pendingRequests.length > 0 && onApproveDevice && (
-                <motion.div
+                <m.div
                   key="pending-requests-container"
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -1219,16 +1219,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       </span>
                     </div>
                     <div className="space-y-2">
-                      <AnimatePresence mode="popLayout">
+                      <AnimatePresence>
                         {pendingRequests.map((req: any) => (
-                          <motion.div
+                          <m.div
                             key={req.id}
-                            layout
                             initial={{ opacity: 0, scale: 0.96, y: -4 }}
                             animate={{ opacity: 1, scale: 1, y: 0 }}
                             exit={{ opacity: 0, scale: 0.92, height: 0, marginBottom: 0, padding: 0 }}
                             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                            className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-[#1A1D26] border border-black/[0.08] dark:border-white/[0.08] shadow-sm gap-2"
+                            className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-[#1A1D26] border border-black/[0.08] dark:border-white/[0.08] shadow-sm gap-2 overflow-hidden"
                           >
                             <div className="min-w-0 flex-1">
                               <p className="text-xs font-bold text-[#0F1115] dark:text-white truncate">
@@ -1280,19 +1279,19 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 <span>{t('officeSecurity.deny')}</span>
                               </button>
                             </div>
-                          </motion.div>
+                          </m.div>
                         ))}
                       </AnimatePresence>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
             {/* Approved Devices Count */}
             <AnimatePresence>
               {localEnabled && localRequireApproval && (
-                <motion.div
+                <m.div
                   key="approved-devices-count"
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -1304,14 +1303,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     <span>{t('officeSecurity.approvedDevices')}:</span>
                     <span className="font-bold text-[#0F1115] dark:text-white">{approvedDevices.length} {t('common.devices')}</span>
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
             {/* PIN Card / Public Mode (Smooth Cross-fade) */}
             <AnimatePresence mode="wait">
               {localEnabled ? (
-                <motion.div
+                <m.div
                   key="pin-card-section"
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -1360,9 +1359,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
                     <span>{copiedLink ? 'Single-Use Link Copied' : 'Copy Single-Use Join Link (5m)'}</span>
                   </button>
-                </motion.div>
+                </m.div>
               ) : (
-                <motion.div
+                <m.div
                   key="public-mode-section"
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -1377,7 +1376,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   <p className="text-[11px] leading-relaxed">
                     Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
                   </p>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
