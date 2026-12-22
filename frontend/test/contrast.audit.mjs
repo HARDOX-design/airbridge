@@ -12,6 +12,7 @@ const extensionRoot = path.resolve(frontendRoot, '..', 'extension');
 const EXTENSION_POPUP_FILES = new Map([
   ['/extension-popup/popup.html', { filePath: path.join(extensionRoot, 'popup.html'), contentType: 'text/html; charset=utf-8' }],
   ['/extension-popup/popup.css', { filePath: path.join(extensionRoot, 'popup.css'), contentType: 'text/css; charset=utf-8' }],
+  ['/extension-popup/clipboard-client.js', { filePath: path.join(extensionRoot, 'clipboard-client.js'), contentType: 'text/javascript; charset=utf-8' }],
   ['/extension-popup/popup.js', { filePath: path.join(extensionRoot, 'popup.js'), contentType: 'text/javascript; charset=utf-8' }],
   ['/extension-popup/icons/airbridge-48.png', { filePath: path.join(extensionRoot, 'icons', 'airbridge-48.png'), contentType: 'image/png' }],
 ]);
