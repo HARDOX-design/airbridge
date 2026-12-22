@@ -90,7 +90,7 @@ describe('extension/clipboard-client.js', () => {
     assert.ok(swSandbox.AirBridgeClipboardClient);
     await assert.rejects(
       () => swSandbox.sendTextToAirBridge('   '),
-      /^Error: Clipboard text is required\.|Clipboard text is required\./,
+      (err) => err.message === 'Clipboard text is required.',
     );
     await assert.rejects(
       () =>
@@ -306,7 +306,7 @@ describe('extension/clipboard-client.js', () => {
           },
           formatTransportError: (_err, api) => `Setup ${api.runtime.id}`,
         }),
-      /^Error: Setup abc123$|Setup abc123/,
+      (err) => err.message === 'Setup abc123',
     );
 
     await assert.rejects(
