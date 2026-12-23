@@ -148,10 +148,10 @@ jobs:
             const key = process.argv[1];
             const entry = manifest.archives && manifest.archives[key];
             if (!manifest.version || !entry || !entry.filename || !entry.sha256) {
-              console.error(`Missing pinned Node runtime entry for ${key}`);
+              console.error("Missing pinned Node runtime entry for " + key);
               process.exit(1);
             }
-            process.stdout.write(`${manifest.version}\t${entry.filename}\t${entry.sha256}`);
+            process.stdout.write([manifest.version, entry.filename, entry.sha256].join("\t"));
           ' "$MANIFEST_KEY" | tr -d '\r')"
           IFS=$'\t' read -r NODE_VERSION NODE_ARCHIVE EXPECTED_SHA <<< "$MANIFEST_INFO"
           curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_ARCHIVE}" -o "$NODE_ARCHIVE"
