@@ -168,10 +168,9 @@ describe('CLI start, status, restart, and stop against custom persisted port', (
       assert.equal(await runCli(['status'], humanStatusIo), 0);
       const humanOut = humanStatusIo.getOut();
       assert.match(humanOut, /AirBridge server: running/);
-      assert.match(
-        humanOut,
-        new RegExp(`Version:\\s+v${status.version.replace(/\./g, '\\.')}`),
-      );
+      const versionMatch = humanOut.match(/Version:\s+v(\S+)/);
+      assert.ok(versionMatch);
+      assert.equal(versionMatch[1], status.version);
       assert.match(humanOut, /Update:\s+\S+/);
 
       // Restart server in-process via CLI
