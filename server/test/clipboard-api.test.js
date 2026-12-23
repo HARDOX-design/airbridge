@@ -508,3 +508,222 @@ describe('DELETE /api/clipboard/:id & WS delete_clipboard_item', () => {
     }
   });
 });
+
+describe('PATCH /api/clipboard/:id/pin & pinned clip retention', () => {
+  it('toggles pin with WS broadcast, enforces 20-pin cap and room policy, survives 101 unpinned clips and default clear, and replays via WAL', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const prevRoom = { ...state.roomSettings };
+    state.officeSecurity.enabled = false;
+    state.roomSettings.allowClipboard = true;
+
+    let observerWs = null;
+
+    try {
+      await stateStore.recordClipboardClear({ includePinned: true });
+
+      observerWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=clip_pin_obs&name=Observer&simulatePeer=1`,
+      );
+      await new Promise((resolve, reject) => {
+        observerWs.once('open', resolve);
+        observerWs.once('error', reject);
+      });
+
+      // 1. Unknown ID returns 404
+      const missingRes = await fetch(
+        `${baseUrl}/api/clipboard/nonexistent_pin_id/pin`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pinned: true }),
+        },
+      );
+      assert.equal(missingRes.status, 404);
+
+      // 2. Create a clip and pin it -> broadcasts clipboard_pin
+      const createRes = await fetch(`${baseUrl}/api/clipboard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: 'docker compose up --build -d',
+          from: 'MacBook Pro',
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const { item: pinnedTarget } = await createRes.json();
+
+      const pinBroadcastPromise = waitForWsMessage(
+        observerWs,
+        (msg) =>
+          msg.type === 'clipboard_pin' &&
+          msg.id === pinnedTarget.id &&
+          msg.pinned === true,
+      );
+
+      const pinRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(pinnedTarget.id)}/pin`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pinned: true }),
+        },
+      );
+      assert.equal(pinRes.status, 200);
+      const pinData = await pinRes.json();
+      assert.equal(pinData.success, true);
+      assert.equal(pinData.item.pinned, true);
+      assert.equal(typeof pinData.item.pinnedAt, 'number');
+
+      const pinBroadcast = await pinBroadcastPromise;
+      assert.equal(pinBroadcast.item.pinned, true);
+
+      // 3. Non-host peer blocked when allowClipboard === false
+      state.roomSettings.allowClipboard = false;
+      const blockedRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(pinnedTarget.id)}/pin`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Simulated-Peer': '1',
+          },
+          body: JSON.stringify({ pinned: false }),
+        },
+      );
+      assert.equal(blockedRes.status, 403);
+      state.roomSettings.allowClipboard = true;
+
+      // 4. Add 101 new unpinned clips -> pinned clip must NOT be evicted
+      for (let i = 0; i < 101; i += 1) {
+        await stateStore.recordClipboardItem({
+          id: `unpinned_flood_${i}`,
+          kind: 'text',
+          text: `flood clip ${i}`,
+          from: 'FloodPeer',
+          timestamp: Date.now() + i,
+          isUrl: false,
+          isPhone: false,
+        });
+      }
+
+      const afterFlood = stateStore.getState().clipboardHistory;
+      assert.ok(
+        afterFlood.some((c) => c.id === pinnedTarget.id && c.pinned === true),
+        'pinned clip must survive 101 new unpinned clips',
+      );
+      const unpinnedAfterFlood = afterFlood.filter((c) => c.pinned !== true);
+      assert.equal(
+        unpinnedAfterFlood.length,
+        100,
+        'unpinned clips must remain capped at 100',
+      );
+
+      // 5. Default POST /api/clipboard/clear preserves pinned clips and clears unpinned
+      const clearBroadcastPromise = waitForWsMessage(
+        observerWs,
+        (msg) => msg.type === 'clipboard_cleared',
+      );
+      const clearRes = await fetch(`${baseUrl}/api/clipboard/clear`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+      });
+      assert.equal(clearRes.status, 200);
+      const clearData = await clearRes.json();
+      assert.equal(clearData.preservedPinned, true);
+      const clearBroadcast = await clearBroadcastPromise;
+      assert.equal(clearBroadcast.preservedPinned, true);
+
+      const afterClear = stateStore.getState().clipboardHistory;
+      assert.equal(afterClear.length, 1);
+      assert.equal(afterClear[0].id, pinnedTarget.id);
+      assert.equal(afterClear[0].pinned, true);
+
+      // 6. Enforce 20-pin cap per room (1 already pinned, pin 19 more, 21st returns 409)
+      for (let i = 0; i < 19; i += 1) {
+        const extraId = `pin_cap_item_${i}`;
+        await stateStore.recordClipboardItem({
+          id: extraId,
+          kind: 'text',
+          text: `pinned item ${i}`,
+          from: 'Host',
+          timestamp: Date.now() + 200 + i,
+          isUrl: false,
+          isPhone: false,
+        });
+        const r = await fetch(
+          `${baseUrl}/api/clipboard/${encodeURIComponent(extraId)}/pin`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pinned: true }),
+          },
+        );
+        assert.equal(r.status, 200);
+      }
+
+      const overflowId = 'pin_cap_overflow';
+      await stateStore.recordClipboardItem({
+        id: overflowId,
+        kind: 'text',
+        text: '21st clip',
+        from: 'Host',
+        timestamp: Date.now() + 500,
+        isUrl: false,
+        isPhone: false,
+      });
+      const overflowRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(overflowId)}/pin`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pinned: true }),
+        },
+      );
+      assert.equal(overflowRes.status, 409);
+      const overflowData = await overflowRes.json();
+      assert.equal(overflowData.code, 'CLIPBOARD_PIN_LIMIT');
+
+      // 7. Unpinning frees a slot and replays cleanly via WAL
+      const unpinRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(pinnedTarget.id)}/pin`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pinned: false }),
+        },
+      );
+      assert.equal(unpinRes.status, 200);
+      const unpinData = await unpinRes.json();
+      assert.equal(unpinData.item.pinned, false);
+
+      await stateStore.writeQueue;
+      const replayed = new StateStore(process.env.AIRBRIDGE_DATA_DIR);
+      const replayedClips = replayed.getState().clipboardHistory;
+      const replayedPinned = replayedClips.filter((c) => c.pinned === true);
+      assert.equal(replayedPinned.length, 19);
+      const replayedTarget = replayedClips.find(
+        (c) => c.id === pinnedTarget.id,
+      );
+      assert.ok(replayedTarget);
+      assert.equal(replayedTarget.pinned, false);
+    } finally {
+      Object.assign(state.officeSecurity, prevSec);
+      Object.assign(state.roomSettings, prevRoom);
+      if (observerWs && observerWs.readyState === WebSocket.OPEN) {
+        observerWs.close();
+      }
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
