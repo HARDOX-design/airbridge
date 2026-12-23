@@ -618,8 +618,17 @@ async function runCli(argv, io = {}) {
       return 0;
     }
 
-    if (parsed.command === 'context-menu') {
-      const action = parsed.contextMenuAction || 'status';
+    if (
+      parsed.command === 'context-menu' ||
+      parsed.command === 'install-context-menu' ||
+      parsed.command === 'uninstall-context-menu'
+    ) {
+      const action =
+        parsed.command === 'install-context-menu'
+          ? 'install'
+          : parsed.command === 'uninstall-context-menu'
+            ? 'uninstall'
+            : parsed.contextMenuAction || 'status';
       if (action === 'on' || action === 'enable' || action === 'install') {
         const result = await installContextMenu({
           platform: parsed.platform || undefined,
@@ -661,32 +670,6 @@ async function runCli(argv, io = {}) {
         stdout.write(
           `Context menu (${status.platform}): ${status.installed ? 'enabled' : 'disabled'}\n  ${status.path}\n`,
         );
-      }
-      return 0;
-    }
-
-    if (parsed.command === 'install-context-menu') {
-      const result = await installContextMenu({
-        platform: parsed.platform || undefined,
-      });
-      if (parsed.json) {
-        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else {
-        stdout.write(`Installed ${result.label}:\n  ${result.path}\n`);
-      }
-      return 0;
-    }
-
-    if (parsed.command === 'uninstall-context-menu') {
-      const result = await uninstallContextMenu({
-        platform: parsed.platform || undefined,
-      });
-      if (parsed.json) {
-        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else if (result.removed) {
-        stdout.write(`Removed context menu action:\n  ${result.path}\n`);
-      } else {
-        stdout.write(`No context menu action found at:\n  ${result.path}\n`);
       }
       return 0;
     }
