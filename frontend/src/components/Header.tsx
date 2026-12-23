@@ -38,6 +38,7 @@ import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { PeerRenamePopover } from './PeerRenamePopover';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTabList } from '../hooks/useTabList';
+import { hasOpenModal } from '../hooks/useModalFocusTrap';
 import {
   M3AirDropIcon,
   M3QrCodeIcon,
@@ -257,7 +258,7 @@ export const Header: React.FC<HeaderProps> = ({
     if (!isExpanded) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (e.defaultPrevented) return;
+        if (e.defaultPrevented || hasOpenModal()) return;
         setIsExpanded(false);
         setIsEditingName(false);
         const trigger = lastToggleTriggerRef.current ?? rightToggleRef.current ?? leftToggleRef.current;
@@ -1029,7 +1030,7 @@ export const Header: React.FC<HeaderProps> = ({
                                           onClick={() =>
                                             setRenamingPeerId((curr) => (curr === dev.id ? null : dev.id))
                                           }
-                                          aria-expanded={isRenaming}
+                                          aria-haspopup="dialog"
                                           title={t('peerPrefs.renamePeerAria', { name: resolvedName })}
                                           aria-label={t('peerPrefs.renamePeerAria', { name: resolvedName })}
                                           className={`min-w-7 min-h-7 w-7 h-7 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandMuted} ${islandHoverBg} ${INTERACTIVE_FOCUS_RING_CLASS}`}
