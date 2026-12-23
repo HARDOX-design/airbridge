@@ -9,7 +9,6 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "build:extension": "tsc -b && vite build --config vite.extension.config.ts",
     "typecheck": "tsc -b --noEmit",
     "lint": "oxlint --deny-warnings",
     "test": "node --test test/*.test.ts",

@@ -5,7 +5,6 @@ const express = require('express');
 const {
   getNormalizedRemoteAddress,
   isHostRequest,
-  AIRBRIDGE_EXTENSION_ORIGIN,
   isAllowedBrowserOrigin,
   recordFailedPinAttempt,
   resetPinAttempts,
@@ -199,13 +198,14 @@ describe('Security & Auth Unit Tests', () => {
       assert.equal(allowed('https://evil.example.com'), false);
     });
 
-    it('allows the packaged extension on loopback only', () => {
+    it('rejects chrome-extension origins', () => {
       assert.equal(
-        allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::ffff:127.0.0.1'),
-        true,
+        allowed(
+          'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc',
+          '::ffff:127.0.0.1',
+        ),
+        false,
       );
-      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::1'), true);
-      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.23'), false);
       assert.equal(
         allowed('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
         false,
@@ -795,7 +795,7 @@ describe('Security & Auth Unit Tests', () => {
       assert.equal(consumeJoinTicket(ticketBeforeRotation), null);
     });
 
-    it('blocks Sec-Fetch-Site: cross-site on /api while allowing loopback extension origin and logging audit events', async () => {
+    it('blocks Sec-Fetch-Site: cross-site on /api including chrome-extension origins and logs audit events', async () => {
       clearSecurityEvents();
       const {
         enforceSameSiteFetch,
@@ -841,14 +841,14 @@ describe('Security & Auth Unit Tests', () => {
         });
         assert.equal(blocked.status, 403);
 
-        // Authorized extension on loopback is exempt from cross-site block
-        const extAllowed = await fetch(`http://127.0.0.1:${port}/api/ping`, {
+        // Chrome extension origins are also blocked as cross-site now
+        const extBlocked = await fetch(`http://127.0.0.1:${port}/api/ping`, {
           headers: {
             'Sec-Fetch-Site': 'cross-site',
-            Origin: AIRBRIDGE_EXTENSION_ORIGIN,
+            Origin: 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc',
           },
         });
-        assert.equal(extAllowed.status, 200);
+        assert.equal(extBlocked.status, 403);
 
         // Non-host peer cannot mint QR join tickets or read audit log
         const peerMint = await fetch(
