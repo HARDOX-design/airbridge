@@ -11,9 +11,12 @@ const {
   cleanupOutputFileStream,
   extractZipStream,
 } = require('./zipExtract');
+const { SerializableSha256 } = require('./serializableSha256');
 
 const DEFAULT_CONCURRENCY = 6;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const CHECKPOINT_VERSION = 1;
+const CHECKPOINT_SUFFIX = '.airbridge-sha256.json';
 
 function normalizeSha256Header(value) {
   if (typeof value !== 'string') return null;
@@ -28,6 +31,183 @@ function computeLocalFileSha256(filePath) {
     stream.on('data', (chunk) => hash.update(chunk));
     stream.on('error', reject);
     stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+function getSha256CheckpointPath(destPath) {
+  return `${destPath}${CHECKPOINT_SUFFIX}`;
+}
+
+async function removeSha256Checkpoint(destPath) {
+  try {
+    await fs.promises.unlink(getSha256CheckpointPath(destPath));
+  } catch {
+    // Ignore ENOENT and cleanup failures
+  }
+}
+
+async function writeSha256Checkpoint(
+  destPath,
+  { hasher, expectedSize = null, serverSha256 = null },
+) {
+  if (!hasher || typeof hasher.exportState !== 'function') {
+    return false;
+  }
+  const checkpointPath = getSha256CheckpointPath(destPath);
+  let tmpPath = null;
+  try {
+    const st = await fs.promises.stat(destPath);
+    if (!st.isFile() || st.size <= 0 || st.size !== hasher.totalBytes) {
+      await removeSha256Checkpoint(destPath);
+      return false;
+    }
+
+    const payload = {
+      version: CHECKPOINT_VERSION,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      expectedSize:
+        typeof expectedSize === 'number' &&
+        Number.isSafeInteger(expectedSize) &&
+        expectedSize >= 0
+          ? expectedSize
+          : null,
+      serverSha256: normalizeSha256Header(serverSha256),
+      state: hasher.exportState(),
+    };
+
+    tmpPath = `${checkpointPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    await fs.promises.writeFile(tmpPath, JSON.stringify(payload), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    await fs.promises.rename(tmpPath, checkpointPath);
+    tmpPath = null;
+    return true;
+  } catch {
+    if (tmpPath) {
+      try {
+        await fs.promises.unlink(tmpPath);
+      } catch {
+        // Ignore temp file cleanup failures
+      }
+    }
+    return false;
+  }
+}
+
+async function loadSha256Checkpoint(
+  destPath,
+  fileStat,
+  { expectedSize = null, serverSha256 = null } = {},
+) {
+  if (!fileStat || !fileStat.isFile() || fileStat.size <= 0) {
+    return null;
+  }
+  const checkpointPath = getSha256CheckpointPath(destPath);
+  let raw = null;
+  try {
+    raw = await fs.promises.readFile(checkpointPath, 'utf8');
+  } catch {
+    return null;
+  }
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  if (parsed.version !== CHECKPOINT_VERSION) {
+    return null;
+  }
+  if (
+    typeof parsed.size !== 'number' ||
+    !Number.isSafeInteger(parsed.size) ||
+    parsed.size <= 0 ||
+    parsed.size !== fileStat.size
+  ) {
+    return null;
+  }
+  if (
+    typeof parsed.mtimeMs !== 'number' ||
+    !Number.isFinite(parsed.mtimeMs) ||
+    parsed.mtimeMs !== fileStat.mtimeMs
+  ) {
+    return null;
+  }
+  if (
+    parsed.expectedSize !== null &&
+    (typeof parsed.expectedSize !== 'number' ||
+      !Number.isSafeInteger(parsed.expectedSize) ||
+      parsed.expectedSize < 0)
+  ) {
+    return null;
+  }
+  if (
+    parsed.expectedSize !== null &&
+    typeof expectedSize === 'number' &&
+    Number.isSafeInteger(expectedSize) &&
+    parsed.expectedSize !== expectedSize
+  ) {
+    return null;
+  }
+  if (
+    parsed.serverSha256 !== null &&
+    (typeof parsed.serverSha256 !== 'string' ||
+      !SHA256_HEX_RE.test(parsed.serverSha256))
+  ) {
+    return null;
+  }
+  if (
+    parsed.serverSha256 !== null &&
+    serverSha256 !== null &&
+    parsed.serverSha256 !== serverSha256
+  ) {
+    return null;
+  }
+
+  try {
+    const hasher = SerializableSha256.fromState(parsed.state);
+    if (hasher.totalBytes !== fileStat.size) {
+      return null;
+    }
+    return hasher;
+  } catch {
+    return null;
+  }
+}
+
+function hashFilePrefix(filePath, byteLength) {
+  return new Promise((resolve, reject) => {
+    const hasher = new SerializableSha256();
+    if (!Number.isSafeInteger(byteLength) || byteLength <= 0) {
+      resolve(hasher);
+      return;
+    }
+    const stream = fs.createReadStream(filePath, {
+      start: 0,
+      end: byteLength - 1,
+    });
+    stream.on('data', (chunk) => {
+      hasher.update(chunk);
+    });
+    stream.on('error', reject);
+    stream.on('end', () => {
+      if (hasher.totalBytes !== byteLength) {
+        reject(
+          new Error(
+            `Expected ${byteLength} prefix bytes in "${filePath}", read ${hasher.totalBytes}.`,
+          ),
+        );
+        return;
+      }
+      resolve(hasher);
+    });
   });
 }
 
@@ -238,6 +418,7 @@ async function pipeResponseBodyToStream(
   response,
   destinationStream,
   onBytes = null,
+  hasher = null,
 ) {
   let bytesWritten = 0;
 
@@ -246,6 +427,9 @@ async function pipeResponseBodyToStream(
       const buf = Buffer.from(await response.arrayBuffer());
       if (buf.length > 0) {
         await writeChunkWithBackpressure(destinationStream, buf);
+        if (hasher) {
+          hasher.update(buf);
+        }
         bytesWritten += buf.length;
         if (typeof onBytes === 'function') {
           onBytes(buf.length);
@@ -264,6 +448,9 @@ async function pipeResponseBodyToStream(
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     if (buf.length > 0) {
       await writeChunkWithBackpressure(destinationStream, buf);
+      if (hasher) {
+        hasher.update(buf);
+      }
       bytesWritten += buf.length;
       if (typeof onBytes === 'function') {
         onBytes(buf.length);
@@ -384,11 +571,13 @@ async function downloadUrlToFile(options) {
   } = options;
 
   let existingSize = 0;
+  let existingStat = null;
   if (resume) {
     try {
       const st = await fs.promises.stat(destPath);
       if (st.isFile() && st.size > 0) {
         existingSize = st.size;
+        existingStat = st;
       }
     } catch (err) {
       if (!err || err.code !== 'ENOENT') {
@@ -425,13 +614,24 @@ async function downloadUrlToFile(options) {
     const match = /^bytes \*\/(\d+)$/i.exec(contentRange.trim());
     if (match && Number(match[1]) === existingSize) {
       if (serverSha256) {
-        const localSha256 = await computeLocalFileSha256(destPath);
+        const checkpointHasher = await loadSha256Checkpoint(
+          destPath,
+          existingStat,
+          {
+            expectedSize: existingSize,
+            serverSha256,
+          },
+        );
+        const localSha256 = checkpointHasher
+          ? checkpointHasher.digest('hex')
+          : await computeLocalFileSha256(destPath);
         if (localSha256 !== serverSha256) {
           try {
             await fs.promises.unlink(destPath);
           } catch {
             // Ignore cleanup failures
           }
+          await removeSha256Checkpoint(destPath);
           const checksumErr = new Error(
             'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
           );
@@ -439,6 +639,7 @@ async function downloadUrlToFile(options) {
           throw checksumErr;
         }
       }
+      await removeSha256Checkpoint(destPath);
       if (progress) {
         progress.incrementFiles(label);
       }
@@ -450,6 +651,7 @@ async function downloadUrlToFile(options) {
         alreadyComplete: true,
       };
     }
+    await removeSha256Checkpoint(destPath);
     const rangeErr = new Error(
       `Local partial file (${existingSize} bytes) does not match remote file; source file may have changed. Restart from 0% with --overwrite.`,
     );
@@ -462,6 +664,7 @@ async function downloadUrlToFile(options) {
   }
 
   const isPartialAppend = resume && existingSize > 0 && response.status === 206;
+  let expectedTotalSize = null;
 
   if (isPartialAppend) {
     const contentRange = getHeader('content-range') || '';
@@ -473,14 +676,39 @@ async function downloadUrlToFile(options) {
         `Server returned unexpected Content-Range "${contentRange}" for resume offset ${existingSize}.`,
       );
     }
+    if (rangeMatch[3] !== '*') {
+      const parsedTotal = Number(rangeMatch[3]);
+      if (Number.isSafeInteger(parsedTotal) && parsedTotal >= 0) {
+        expectedTotalSize = parsedTotal;
+      }
+    }
   }
 
   const contentLength = parseContentLength(response.headers);
+  if (!isPartialAppend && contentLength !== null) {
+    expectedTotalSize = contentLength;
+  }
   if (progress && addTotalFromHeader && contentLength !== null) {
     progress.addTotalBytes(contentLength);
   }
 
   await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
+
+  let hasher = null;
+  if (resume) {
+    if (isPartialAppend) {
+      hasher = await loadSha256Checkpoint(destPath, existingStat, {
+        expectedSize: expectedTotalSize,
+        serverSha256,
+      });
+      if (!hasher && serverSha256) {
+        hasher = await hashFilePrefix(destPath, existingSize);
+      }
+    } else {
+      await removeSha256Checkpoint(destPath);
+      hasher = crypto.createHash('sha256');
+    }
+  }
 
   const flags = isPartialAppend ? 'a' : resume || overwrite ? 'w' : 'wx';
   const { fileStream, createdFile } = await openOutputFileStream(
@@ -488,28 +716,42 @@ async function downloadUrlToFile(options) {
     overwrite,
     { flags, isAppend: isPartialAppend },
   );
+  let bytesWrittenThisAttempt = 0;
   try {
     const bytesWritten = await pipeResponseBodyToStream(
       response,
       fileStream,
-      progress ? (delta) => progress.addBytes(delta, label) : null,
+      (delta) => {
+        bytesWrittenThisAttempt += delta;
+        if (progress) {
+          progress.addBytes(delta, label);
+        }
+      },
+      hasher,
     );
     await closeOutputFileStream(fileStream);
 
     if (resume && serverSha256) {
-      const localSha256 = await computeLocalFileSha256(destPath);
+      const localSha256 = hasher
+        ? hasher.digest('hex')
+        : await computeLocalFileSha256(destPath);
       if (localSha256 !== serverSha256) {
         try {
           await fs.promises.unlink(destPath);
         } catch {
           // Ignore cleanup failures
         }
+        await removeSha256Checkpoint(destPath);
         const checksumErr = new Error(
           'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
         );
         checksumErr.code = 'ECHECKSUM';
         throw checksumErr;
       }
+    }
+
+    if (resume) {
+      await removeSha256Checkpoint(destPath);
     }
 
     if (progress) {
@@ -530,6 +772,31 @@ async function downloadUrlToFile(options) {
       overwrite,
       preservePartial: resume,
     });
+    if (
+      resume &&
+      bytesWrittenThisAttempt > 0 &&
+      (!err || err.code !== 'ECHECKSUM')
+    ) {
+      let checkpointHasher =
+        hasher && typeof hasher.exportState === 'function' ? hasher : null;
+      if (!checkpointHasher) {
+        try {
+          const st = await fs.promises.stat(destPath);
+          if (st.isFile() && st.size > 0) {
+            checkpointHasher = await hashFilePrefix(destPath, st.size);
+          }
+        } catch {
+          checkpointHasher = null;
+        }
+      }
+      if (checkpointHasher) {
+        await writeSha256Checkpoint(destPath, {
+          hasher: checkpointHasher,
+          expectedSize: expectedTotalSize,
+          serverSha256,
+        });
+      }
+    }
     throw err;
   }
 }
@@ -1115,6 +1382,7 @@ async function downloadTargets(options) {
 
 module.exports = {
   DEFAULT_CONCURRENCY,
+  getSha256CheckpointPath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
