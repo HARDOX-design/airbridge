@@ -42,7 +42,7 @@ import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { classifyVaultFile } from '../utils/fileClassification';
-import { getPreviewKind } from '../utils/filePreview';
+import { fetchBoundedTextPreview, getPreviewKind } from '../utils/filePreview';
 import {
   canPreviewSharedItem,
   extractAndStripSharePinFromUrl,
@@ -117,43 +117,6 @@ interface SharePreviewTarget {
 }
 
 const loadMotionFeatures = () => import('../motionFeatures').then((mod) => mod.default);
-const PREVIEW_MAX_BYTES = 262144;
-const PREVIEW_MAX_CHARS = 250000;
-const PREVIEW_TRUNCATED_SUFFIX = '\n\n... [Preview truncated at 250 KB]';
-
-function isEmptyFileRangeResponse(status: number, contentRange: string | null): boolean {
-  return status === 416 && /^bytes\s+\*\/0$/i.test((contentRange || '').trim());
-}
-
-function decodeBoundedTextPreview(
-  buffer: ArrayBuffer,
-  status: number,
-  contentRange: string | null,
-  expectedFileSize?: number
-): string {
-  const bytes = new Uint8Array(buffer);
-  let isPartialRange = false;
-
-  if (status === 206) {
-    const match = (contentRange || '').trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
-    if (match && match[3] !== '*') {
-      const rangeEnd = Number(match[2]);
-      const totalSize = Number(match[3]);
-      isPartialRange = rangeEnd + 1 < totalSize;
-    } else if (typeof expectedFileSize === 'number' && expectedFileSize > bytes.byteLength) {
-      isPartialRange = true;
-    }
-  }
-
-  const decoder = new TextDecoder('utf-8');
-  const decoded = isPartialRange
-    ? decoder.decode(bytes, { stream: true })
-    : decoder.decode(bytes);
-
-  const wasTruncated = isPartialRange || decoded.length > PREVIEW_MAX_CHARS;
-  const clipped = decoded.length > PREVIEW_MAX_CHARS ? decoded.slice(0, PREVIEW_MAX_CHARS) : decoded;
-  return wasTruncated ? clipped + PREVIEW_TRUNCATED_SUFFIX : clipped;
-}
 
 function getFileExtensionLabel(name: string, isDirectory: boolean): string {
   if (isDirectory) return 'FOLDER ZIP';
@@ -602,25 +565,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
     let cancelled = false;
     const controller = new AbortController();
-    const headers: Record<string, string> = {};
-    if (previewTarget.size > 0) {
-      headers.Range = `bytes=0-${PREVIEW_MAX_BYTES - 1}`;
-    }
 
-    fetch(previewMediaUrl, { headers, signal: controller.signal })
-      .then(async (res) => {
-        const contentRange = res.headers.get('content-range');
-        if (isEmptyFileRangeResponse(res.status, contentRange)) {
-          if (!cancelled) setPreviewCodeContent('');
-          return;
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const buffer = await res.arrayBuffer();
-        if (!cancelled) {
-          setPreviewCodeContent(
-            decodeBoundedTextPreview(buffer, res.status, contentRange, previewTarget.size)
-          );
-        }
+    fetchBoundedTextPreview(previewMediaUrl, {
+      signal: controller.signal,
+      expectedFileSize: previewTarget.size,
+      includeRangeHeader: previewTarget.size > 0,
+    })
+      .then((content) => {
+        if (!cancelled) setPreviewCodeContent(content);
       })
       .catch((err) => {
         if (cancelled || err?.name === 'AbortError') return;
@@ -1264,28 +1216,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     const controller = new AbortController();
     const expectedSize = meta.size;
 
-    fetch(singlePreviewUrl, {
+    fetchBoundedTextPreview(singlePreviewUrl, {
       credentials: 'same-origin',
       signal: controller.signal,
-      headers: {
-        Range: `bytes=0-${PREVIEW_MAX_BYTES - 1}`,
-      },
+      expectedFileSize: expectedSize,
+      includeRangeHeader: true,
     })
-      .then(async (res) => {
-        const contentRange = res.headers.get('content-range');
-        if (isEmptyFileRangeResponse(res.status, contentRange)) {
-          if (!cancelled) {
-            setInlineTextContent('');
-            setInlineTextError(null);
-          }
-          return;
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const buffer = await res.arrayBuffer();
+      .then((content) => {
         if (!cancelled) {
-          setInlineTextContent(
-            decodeBoundedTextPreview(buffer, res.status, contentRange, expectedSize)
-          );
+          setInlineTextContent(content);
           setInlineTextError(null);
         }
       })
