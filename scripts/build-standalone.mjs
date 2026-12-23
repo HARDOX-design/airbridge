@@ -107,10 +107,16 @@ function collectPublicAssets(publicDir) {
 }
 
 function runTool(cmd, args, options = {}) {
-  const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd);
+  const runner = /\.m?js$/i.test(cmd) || /[\\/]bin[\\/]esbuild$/i.test(cmd);
+  if (runner) {
+    execFileSync(process.execPath, [cmd, ...args], {
+      stdio: 'inherit',
+      ...options,
+    });
+    return;
+  }
   execFileSync(cmd, args, {
     stdio: 'inherit',
-    shell: useShell,
     ...options,
   });
 }

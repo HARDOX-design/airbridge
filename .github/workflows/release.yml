@@ -144,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL "https://nodejs.org/dist/latest-v20.x/SHASUMS256.txt" -o node-shasums.txt
-          NODE_ARCHIVE="$(awk -v pat="node-v[0-9.]+-${NODE_PLATFORM}\\.${NODE_EXT}$" '$2 ~ pat {print $2; exit}' node-shasums.txt)"
+          NODE_ARCHIVE="$(awk -v pat="node-v[0-9.]+-${NODE_PLATFORM}[.]${NODE_EXT}$" '$2 ~ pat {print $2; exit}' node-shasums.txt)"
           if [ -z "$NODE_ARCHIVE" ]; then
             echo "Could not resolve Node 20 archive for ${NODE_PLATFORM}.${NODE_EXT}"
             exit 1
@@ -175,11 +175,11 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            ESBUILD_BIN="$(cygpath -w "${PWD}/.standalone-tools/node_modules/.bin/esbuild.cmd")"
-            POSTJECT_BIN="$(cygpath -w "${PWD}/.standalone-tools/node_modules/.bin/postject.cmd")"
+            ESBUILD_BIN="$(cygpath -w "${PWD}/.standalone-tools/node_modules/esbuild/bin/esbuild")"
+            POSTJECT_BIN="$(cygpath -w "${PWD}/.standalone-tools/node_modules/postject/dist/cli.js")"
           else
-            ESBUILD_BIN="${PWD}/.standalone-tools/node_modules/.bin/esbuild"
-            POSTJECT_BIN="${PWD}/.standalone-tools/node_modules/.bin/postject"
+            ESBUILD_BIN="${PWD}/.standalone-tools/node_modules/esbuild/bin/esbuild"
+            POSTJECT_BIN="${PWD}/.standalone-tools/node_modules/postject/dist/cli.js"
           fi
           node scripts/build-standalone.mjs \
             --target "$TARGET" \
@@ -209,16 +209,27 @@ jobs:
             wait "$PID" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          for _ in $(seq 1 40); do
+          READY=0
+          for _ in $(seq 1 60); do
+            if ! kill -0 "$PID" >/dev/null 2>&1; then
+              echo "Standalone binary exited early!"
+              break
+            fi
             if curl -sf "http://127.0.0.1:5059/api/info" >/dev/null 2>&1; then
+              READY=1
               break
             fi
             sleep 0.25
           done
-          curl -sf "http://127.0.0.1:5059/api/info" | grep -q '"port":5059'
-          curl -sf "http://127.0.0.1:5059/" | grep -qi 'AirBridge'
-          curl -sf "http://127.0.0.1:5059/join" >/dev/null
-          curl -sf "http://127.0.0.1:5059/api/update/status" | grep -q '"currentVersion"'
+          if [ "$READY" -ne 1 ]; then
+            echo "=== SERVER LOG ==="
+            cat "${TEST_DIR}/server.log" || true
+            exit 1
+          fi
+          curl -sf "http://127.0.0.1:5059/api/info" | grep -q '"port":5059' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/" | grep -qi 'AirBridge' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/join" >/dev/null || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/api/update/status" | grep -q '"currentVersion"' || { cat "${TEST_DIR}/server.log"; exit 1; }
 
       - name: Upload standalone artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
