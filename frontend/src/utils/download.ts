@@ -7,6 +7,39 @@ import {
   createStreamingSha256Session,
   type StreamingSha256Session,
 } from './sha256';
+import type { OpfsStagingWriter } from './opfsStaging';
+
+function loadOpfsStaging() {
+  return import('./opfsStaging');
+}
+
+export function supportsOpfsStaging(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const storage = (navigator as Navigator & { storage?: { getDirectory?: unknown; estimate?: unknown } }).storage;
+  return Boolean(
+    storage &&
+      typeof storage.getDirectory === 'function' &&
+      typeof storage.estimate === 'function'
+  );
+}
+
+export async function canStageDownloadInOpfs(fileSize: number): Promise<boolean> {
+  if (!supportsOpfsStaging()) return false;
+  const mod = await loadOpfsStaging();
+  return mod.canStageDownloadInOpfs(fileSize);
+}
+
+export async function deleteOpfsStagingFile(fileName?: string | null): Promise<boolean> {
+  if (!fileName || !supportsOpfsStaging()) return false;
+  const mod = await loadOpfsStaging();
+  return mod.deleteOpfsStagingFile(fileName);
+}
+
+export async function cleanupOrphanedOpfsStagingFiles(): Promise<number> {
+  if (!supportsOpfsStaging()) return 0;
+  const mod = await loadOpfsStaging();
+  return mod.cleanupOrphanedOpfsStagingFiles();
+}
 
 export interface DownloadProgressInfo {
   percent: number;
@@ -49,9 +82,10 @@ export interface DownloadSessionCheckpoint {
   loadedBytes: number;
   expectedSha256: string | null;
   resumeToken: string | null;
-  mode: 'disk' | 'parallel' | null;
+  mode: 'disk' | 'parallel' | 'opfs' | null;
   fileHandle?: any;
   rangeBlobs?: Array<Blob | undefined>;
+  opfsFileName?: string;
 }
 
 export function createDownloadCheckpoint(fileSize = 0): DownloadSessionCheckpoint {
@@ -69,15 +103,20 @@ export function createDownloadCheckpoint(fileSize = 0): DownloadSessionCheckpoin
 
 export function clearDownloadCheckpoint(checkpoint?: DownloadSessionCheckpoint): void {
   if (!checkpoint) return;
+  const stagedFileName = checkpoint.opfsFileName;
   checkpoint.completedRanges.clear();
   checkpoint.loadedBytes = 0;
   checkpoint.expectedSha256 = null;
   checkpoint.resumeToken = null;
   checkpoint.mode = null;
   checkpoint.fileHandle = undefined;
+  checkpoint.opfsFileName = undefined;
   if (checkpoint.rangeBlobs) {
     checkpoint.rangeBlobs.length = 0;
     checkpoint.rangeBlobs = undefined;
+  }
+  if (stagedFileName) {
+    void deleteOpfsStagingFile(stagedFileName);
   }
 }
 
@@ -88,6 +127,7 @@ export interface DownloadOptions {
   deferBlobRevocation?: boolean;
   checkpoint?: DownloadSessionCheckpoint;
   isPauseAbort?: () => boolean;
+  onCanPauseChange?: (canPause: boolean) => void;
 }
 
 const TERMINAL_DOWNLOAD_HTTP_STATUSES = new Set([401, 403, 404, 410]);
@@ -261,6 +301,7 @@ const DIRECT_FOLDER_PARALLEL_MIN_SIZE = 32 * 1024 * 1024; // Use single GET when
 const DESKTOP_MAX_BLOB_SIZE = 1280 * 1024 * 1024;     // 1.25 GiB Blob cap so 1GB HTTP transfers run 6x parallel
 const SW_STREAM_REGISTER_TIMEOUT_MS = 500;
 const SW_STREAM_START_TIMEOUT_MS = 6000;
+const OPFS_EXPORT_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MiB bounded slices when streaming staged OPFS file to SW
 
 export function canDownloadUseParallelRanges(
   path: string,
@@ -274,14 +315,22 @@ export function canDownloadUseParallelRanges(
   if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize <= 0) return false;
 
   const mobile = isMobileDevice();
+  const canSwStream = supportsServiceWorkerStream();
   if (mobile) {
     if (isIosDevice() || !mobileTurboParallel) return false;
-    return fileSize >= MOBILE_PARALLEL_MIN_SIZE && fileSize <= MOBILE_MAX_BLOB_SIZE;
+    if (fileSize < MOBILE_PARALLEL_MIN_SIZE) return false;
+    if (canSwStream) {
+      return supportsOpfsStaging();
+    }
+    return fileSize <= MOBILE_MAX_BLOB_SIZE;
   }
 
   const hasSaveFilePicker = typeof window !== 'undefined' && 'showSaveFilePicker' in window;
   if (hasSaveFilePicker && fileSize >= DESKTOP_DISK_MIN_SIZE) {
     return true;
+  }
+  if (canSwStream && fileSize >= DESKTOP_DISK_MIN_SIZE) {
+    return supportsOpfsStaging();
   }
   return fileSize >= DESKTOP_PARALLEL_MIN_SIZE && fileSize <= DESKTOP_MAX_BLOB_SIZE;
 }
@@ -1331,6 +1380,367 @@ function generateStreamId(): string {
 }
 
 /**
+ * Streams a finished OPFS-backed File/Blob once through the local Service Worker
+ * `/sw-download/` endpoint in bounded chunks so peak JS heap stays low.
+ */
+async function streamBlobViaServiceWorker(
+  blob: Blob,
+  filename: string,
+  fileSize: number,
+  mimeType: string,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; mimeType?: string }> {
+  if (signal?.aborted) throw createAbortError();
+  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
+  if (!controller || typeof MessageChannel === 'undefined') {
+    return { ok: false };
+  }
+
+  const streamId = generateStreamId();
+  const channel = new MessageChannel();
+  const port = channel.port1;
+
+  const internalAbort = new AbortController();
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const combinedSignal = internalAbort.signal;
+
+  let readyReceived = false;
+  let swStarted = false;
+  let swCancelled = false;
+  let swDone = false;
+  let swCredits = 0;
+  let cleanupStreamFrame: (() => void) | null = null;
+  const waiters = new Set<() => void>();
+
+  const notifyWaiters = () => {
+    for (const wake of Array.from(waiters)) {
+      wake();
+    }
+  };
+
+  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
+    if (predicate()) return Promise.resolve();
+    if (combinedSignal.aborted) return Promise.reject(createAbortError());
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        combinedSignal.removeEventListener('abort', onAbort);
+        waiters.delete(check);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(createAbortError());
+      };
+      const check = () => {
+        if (settled) return;
+        if (combinedSignal.aborted) {
+          onAbort();
+          return;
+        }
+        if (predicate()) {
+          settled = true;
+          cleanup();
+          resolve();
+        }
+      };
+      if (timeoutMs) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Service worker download stream timed out'));
+        }, timeoutMs);
+      }
+      combinedSignal.addEventListener('abort', onAbort, { once: true });
+      waiters.add(check);
+    });
+  };
+
+  port.onmessage = (msgEvent) => {
+    const msg = msgEvent.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'ready') {
+      readyReceived = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'start') {
+      swStarted = true;
+      swCredits += 2;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'pull') {
+      swCredits = Math.min(2, swCredits + 1);
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'done') {
+      swDone = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'cancel') {
+      swCancelled = true;
+      internalAbort.abort();
+      notifyWaiters();
+    }
+  };
+
+  try {
+    controller.postMessage(
+      {
+        type: 'AIRBRIDGE_SW_DOWNLOAD_REGISTER',
+        id: streamId,
+        filename,
+        size: fileSize,
+        mimeType,
+      },
+      [channel.port2]
+    );
+
+    try {
+      await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
+    } catch {
+      return { ok: false };
+    }
+
+    const swStreamUrl = `/sw-download/${streamId}/${encodeURIComponent(filename)}`;
+    cleanupStreamFrame = triggerServiceWorkerDownload(swStreamUrl);
+
+    for (let offset = 0; offset < fileSize; offset += OPFS_EXPORT_CHUNK_SIZE) {
+      await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+      if (combinedSignal.aborted) throw createAbortError();
+      const end = Math.min(fileSize, offset + OPFS_EXPORT_CHUNK_SIZE);
+      const chunkBuf = await blob.slice(offset, end).arrayBuffer();
+      if (combinedSignal.aborted) throw createAbortError();
+      swCredits--;
+      port.postMessage({ type: 'chunk', data: chunkBuf }, [chunkBuf]);
+      notifyWaiters();
+    }
+
+    if (combinedSignal.aborted) throw createAbortError();
+    port.postMessage({ type: 'end' });
+    await waitUntil(() => swDone, 3000).catch(() => {});
+    return { ok: true, mimeType };
+  } catch (err) {
+    if (swCancelled || signal?.aborted || isAbortError(err)) {
+      throw createAbortError();
+    }
+    if (swStarted) {
+      try {
+        port.postMessage({ type: 'error', message: err instanceof Error ? err.message : 'Download failed' });
+      } catch {}
+    }
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+    waiters.clear();
+    try { cleanupStreamFrame?.(); } catch {}
+    try { port.onmessage = null; } catch {}
+    try { port.close(); } catch {}
+  }
+}
+
+/**
+ * Stages parallel HTTP Range slices into Origin Private File System (OPFS) by byte offset
+ * so pauses and offline drops preserve completed ranges with bounded RAM, then verifies
+ * SHA-256 and streams the finished file once through the Service Worker into OS Downloads.
+ */
+export async function downloadParallelViaOpfsServiceWorker(
+  url: string,
+  filename: string,
+  fileSize: number,
+  onProgress?: (info: DownloadProgressInfo) => void,
+  signal?: AbortSignal,
+  socketSemaphore?: AsyncSemaphore,
+  checkpoint?: DownloadSessionCheckpoint,
+  isPauseAbort?: () => boolean
+): Promise<{ ok: boolean; mimeType?: string }> {
+  if (signal?.aborted) throw createAbortError();
+  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
+  if (!controller || typeof MessageChannel === 'undefined') {
+    return { ok: false };
+  }
+
+  const internalAbort = new AbortController();
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const combinedSignal = internalAbort.signal;
+
+  let wasResumed = Boolean(
+    checkpoint && checkpoint.completedRanges.size > 0 && checkpoint.opfsFileName
+  );
+  let writer: OpfsStagingWriter | null = null;
+  let stagingFileName = wasResumed ? checkpoint?.opfsFileName : undefined;
+
+  try {
+    const { openOpfsStagingWriter } = await loadOpfsStaging();
+    if (wasResumed && stagingFileName) {
+      try {
+        writer = await openOpfsStagingWriter({
+          fileName: stagingFileName,
+          keepExistingData: true,
+        });
+      } catch {
+        // Staging file was evicted or missing; reset checkpoint and start cleanly.
+        wasResumed = false;
+        stagingFileName = undefined;
+        clearDownloadCheckpoint(checkpoint);
+      }
+    }
+
+    if (!writer) {
+      writer = await openOpfsStagingWriter({
+        keepExistingData: false,
+      });
+      stagingFileName = writer.fileName;
+    }
+
+    if (checkpoint) {
+      checkpoint.mode = 'opfs';
+      checkpoint.opfsFileName = stagingFileName;
+    }
+
+    const writeSemaphore = new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
+    let writeChain: Promise<void> = Promise.resolve();
+    let writeError: unknown = null;
+
+    const queueOpfsWrite = async (position: number, data: ArrayBuffer): Promise<{ writeDone: Promise<void> }> => {
+      if (combinedSignal.aborted) throw createAbortError();
+      if (writeError) throw writeError;
+      await writeSemaphore.acquire(combinedSignal);
+      if (combinedSignal.aborted) {
+        writeSemaphore.release();
+        throw createAbortError();
+      }
+      if (writeError) {
+        writeSemaphore.release();
+        throw writeError;
+      }
+      const activeWriter = writer!;
+      const p = (writeChain = writeChain.then(
+        async () => {
+          try {
+            if (combinedSignal.aborted) {
+              const abortErr = createAbortError();
+              writeError = abortErr;
+              throw abortErr;
+            }
+            await activeWriter.write(position, data);
+          } catch (err) {
+            writeError = err;
+            throw err;
+          } finally {
+            writeSemaphore.release();
+          }
+        },
+        (prevErr) => {
+          writeSemaphore.release();
+          throw prevErr;
+        }
+      ));
+      p.catch(() => {});
+      return { writeDone: p };
+    };
+
+    const resolvedExpectedSha256 = await runParallelRangeDownloads(
+      url,
+      fileSize,
+      async (range, parts, totalLength) => {
+        const buf = concatUint8Arrays(parts, totalLength);
+        const { writeDone } = await queueOpfsWrite(range.start, buf);
+        await writeDone;
+      },
+      onProgress,
+      socketSemaphore,
+      combinedSignal,
+      undefined,
+      checkpoint
+    );
+
+    await writeChain;
+    if (combinedSignal.aborted) throw createAbortError();
+
+    const stagedFile = await writer.getFile();
+    if (combinedSignal.aborted) throw createAbortError();
+
+    const expectedSha256 = resolvedExpectedSha256 ?? checkpoint?.expectedSha256 ?? null;
+    if (expectedSha256) {
+      const actualSha256 = await computeFileSha256(stagedFile, { signal: combinedSignal });
+      if (combinedSignal.aborted) throw createAbortError();
+      if (actualSha256 !== expectedSha256) {
+        throw new DownloadChecksumError(
+          `Download integrity check failed for ${filename}: checksum mismatch`,
+          expectedSha256,
+          actualSha256
+        );
+      }
+    }
+
+    const mimeType = getMimeTypeForFilename(filename);
+    const swResult = await streamBlobViaServiceWorker(
+      stagedFile,
+      filename,
+      fileSize,
+      mimeType,
+      combinedSignal
+    );
+    if (!swResult.ok) {
+      throw new Error('Service worker export stream unavailable');
+    }
+
+    // Export finished cleanly: immediately reclaim OPFS staging space.
+    await writer.deleteFile();
+    writer = null;
+    stagingFileName = undefined;
+    clearDownloadCheckpoint(checkpoint);
+    if (onProgress) onProgress({ percent: 100, loadedBytes: fileSize });
+    return { ok: true, mimeType };
+  } catch (err) {
+    internalAbort.abort();
+    const isExplicitCancel = Boolean(signal?.aborted && !isPauseAbort?.());
+    const isChecksumErr = err instanceof DownloadChecksumError;
+    const isTerminalHttp = err instanceof DownloadHttpError && isTerminalDownloadHttpStatus(err.status);
+    const shouldKeepPartial = Boolean(
+      checkpoint &&
+        !isExplicitCancel &&
+        !isChecksumErr &&
+        !isTerminalHttp &&
+        (isPauseAbort?.() || checkpoint.completedRanges.size > 0)
+    );
+
+    if (shouldKeepPartial) {
+      if (writer) {
+        await writer.close().catch(() => {});
+      }
+    } else {
+      if (writer) {
+        await writer.deleteFile().catch(() => {});
+      } else if (stagingFileName) {
+        await deleteOpfsStagingFile(stagingFileName).catch(() => {});
+      }
+      clearDownloadCheckpoint(checkpoint);
+    }
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+/**
  * Streams 4x-6x parallel HTTP Range fetches through the local Service Worker directly
  * into the OS Downloads manager so multi-GB downloads bypass JS Blob RAM caps offline.
  */
@@ -1805,6 +2215,81 @@ export async function downloadFileSafely(
   if (mobile) {
     if (rangedTargetSize && rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE && supportsParallel) {
       if (canSwStream) {
+        const activeCheckpoint = isSingleFileUrl ? checkpoint : undefined;
+        let useOpfsStaging = false;
+        if (activeCheckpoint) {
+          useOpfsStaging =
+            Boolean(activeCheckpoint.opfsFileName) || (await canStageDownloadInOpfs(rangedTargetSize));
+        }
+
+        if (useOpfsStaging && activeCheckpoint) {
+          options?.onCanPauseChange?.(true);
+          try {
+            const opfsSwResult = await withTransferGuard(() =>
+              downloadParallelViaOpfsServiceWorker(
+                url,
+                filename,
+                rangedTargetSize!,
+                onProgress,
+                signal,
+                socketSemaphore,
+                activeCheckpoint,
+                isPauseAbort
+              )
+            );
+            if (opfsSwResult.ok) {
+              const saveHint = getMobileSaveHint();
+              const stats = reportDone('parallel', {
+                mimeType: opfsSwResult.mimeType,
+                saveHint,
+                totalBytes: rangedTargetSize,
+              });
+              return {
+                ok: true,
+                status: 'saved',
+                mode: 'parallel',
+                durationMs: stats.durationMs,
+                avgSpeedMBs: stats.avgSpeedMBs,
+                mimeType: opfsSwResult.mimeType,
+                saveHint,
+              };
+            }
+          } catch (mobileOpfsErr) {
+            if (isAbortError(mobileOpfsErr) || signal?.aborted) {
+              return { ok: false, status: 'cancelled' };
+            }
+            if (mobileOpfsErr instanceof DownloadChecksumError) {
+              if (mobileOpfsErr.staleCheckpoint) {
+                clearDownloadCheckpoint(activeCheckpoint);
+              }
+              return {
+                ok: false,
+                status: 'failed',
+                error: mobileOpfsErr.message,
+                staleCheckpoint: mobileOpfsErr.staleCheckpoint,
+              };
+            }
+            if (mobileOpfsErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileOpfsErr.status)) {
+              return {
+                ok: false,
+                status: 'failed',
+                httpStatus: mobileOpfsErr.status,
+                error: mobileOpfsErr.message,
+              };
+            }
+            if (activeCheckpoint.completedRanges.size > 0) {
+              return {
+                ok: false,
+                status: 'failed',
+                error: mobileOpfsErr instanceof Error ? mobileOpfsErr.message : 'Download interrupted',
+              };
+            }
+            console.warn('Mobile OPFS SW staging failed before first range, falling back to direct SW stream:', mobileOpfsErr);
+          }
+        }
+
+        // Direct non-checkpointed SW streaming fallback
+        options?.onCanPauseChange?.(false);
         try {
           const swResult = await withTransferGuard(() =>
             downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
@@ -2012,13 +2497,89 @@ export async function downloadFileSafely(
     }
   }
 
-  // Tier 2a (Desktop >= 64MB without save picker, e.g. Safari/Firefox/Auto-Save): stream 6x ranges via SW
+  // Tier 2a (Desktop >= 64MB without save picker, e.g. Safari/Firefox/Auto-Save):
+  // Stage in OPFS when supported with quota headroom for resumable pause, else direct SW stream.
   if (
     canSwStream &&
     rangedTargetSize &&
     rangedTargetSize >= DESKTOP_DISK_MIN_SIZE &&
     supportsParallel
   ) {
+    const activeCheckpoint = isSingleFileUrl ? checkpoint : undefined;
+    let useOpfsStaging = false;
+    if (activeCheckpoint) {
+      useOpfsStaging =
+        Boolean(activeCheckpoint.opfsFileName) || (await canStageDownloadInOpfs(rangedTargetSize));
+    }
+
+    if (useOpfsStaging && activeCheckpoint) {
+      options?.onCanPauseChange?.(true);
+      try {
+        const opfsSwResult = await withTransferGuard(() =>
+          downloadParallelViaOpfsServiceWorker(
+            url,
+            filename,
+            rangedTargetSize!,
+            onProgress,
+            signal,
+            socketSemaphore,
+            activeCheckpoint,
+            isPauseAbort
+          )
+        );
+        if (opfsSwResult.ok) {
+          const saveHint = 'Downloads folder';
+          const stats = reportDone('parallel', {
+            mimeType: opfsSwResult.mimeType,
+            saveHint,
+            totalBytes: rangedTargetSize,
+          });
+          return {
+            ok: true,
+            status: 'saved',
+            mode: 'parallel',
+            durationMs: stats.durationMs,
+            avgSpeedMBs: stats.avgSpeedMBs,
+            mimeType: opfsSwResult.mimeType,
+            saveHint,
+          };
+        }
+      } catch (opfsSwErr) {
+        if (isAbortError(opfsSwErr) || signal?.aborted) {
+          return { ok: false, status: 'cancelled' };
+        }
+        if (opfsSwErr instanceof DownloadChecksumError) {
+          if (opfsSwErr.staleCheckpoint) {
+            clearDownloadCheckpoint(activeCheckpoint);
+          }
+          return {
+            ok: false,
+            status: 'failed',
+            error: opfsSwErr.message,
+            staleCheckpoint: opfsSwErr.staleCheckpoint,
+          };
+        }
+        if (opfsSwErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(opfsSwErr.status)) {
+          return {
+            ok: false,
+            status: 'failed',
+            httpStatus: opfsSwErr.status,
+            error: opfsSwErr.message,
+          };
+        }
+        if (activeCheckpoint.completedRanges.size > 0) {
+          return {
+            ok: false,
+            status: 'failed',
+            error: opfsSwErr instanceof Error ? opfsSwErr.message : 'Download interrupted',
+          };
+        }
+        console.warn('Desktop OPFS SW staging failed before first range, falling back to direct SW stream:', opfsSwErr);
+      }
+    }
+
+    // Direct non-checkpointed SW streaming fallback
+    options?.onCanPauseChange?.(false);
     try {
       const swResult = await withTransferGuard(() =>
         downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)

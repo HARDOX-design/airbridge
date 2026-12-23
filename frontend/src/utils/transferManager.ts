@@ -1395,7 +1395,21 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       socketSemaphore,
       deferBlobRevocation: true,
       checkpoint: state.downloadCheckpoint,
-      isPauseAbort: () => Boolean(state.pauseRequested),
+      isPauseAbort: () =>
+        myController.signal.reason === 'pause' ||
+        (state.controller === myController && Boolean(state.pauseRequested)),
+      onCanPauseChange: (canPause) => {
+        if (state.controller !== myController) return;
+        if (!canPause) {
+          if (state.downloadCheckpoint) {
+            clearDownloadCheckpoint(state.downloadCheckpoint);
+            state.downloadCheckpoint = undefined;
+          }
+          updateJob(id, { canPause: false, hasCheckpoint: false });
+        } else {
+          updateJob(id, { canPause: true });
+        }
+      },
     };
 
     try {
@@ -1430,22 +1444,20 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
       if (state.pauseRequested) {
         const pauseReason = state.pauseReason || 'manual';
-        const checkpointLoaded = state.downloadCheckpoint?.loadedBytes;
-        const liveJob = jobs.find((j) => j.id === id);
-        const preservedLoaded =
-          checkpointLoaded && checkpointLoaded > 0 ? checkpointLoaded : liveJob?.loadedBytes;
+        const hasCheckpoint = Boolean(
+          state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
+        );
+        const preservedLoaded = hasCheckpoint ? (state.downloadCheckpoint?.loadedBytes ?? 0) : 0;
         const preservedPercent =
-          preservedLoaded && meta.fileSize && meta.fileSize > 0
+          hasCheckpoint && preservedLoaded > 0 && meta.fileSize && meta.fileSize > 0
             ? Math.min(99, Math.round((preservedLoaded / meta.fileSize) * 100))
-            : (liveJob?.percent ?? 0);
+            : 0;
         updateJob(id, {
           status: 'paused',
           pausedReason: pauseReason,
           percent: preservedPercent,
-          ...(preservedLoaded !== undefined ? { loadedBytes: preservedLoaded } : {}),
-          hasCheckpoint: Boolean(
-            state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
-          ),
+          loadedBytes: preservedLoaded,
+          hasCheckpoint,
           speedMBs: undefined,
           etaSecs: undefined,
           error: undefined,
@@ -1469,22 +1481,20 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       }
       if (state.pauseRequested) {
         const pauseReason = state.pauseReason || 'manual';
-        const checkpointLoaded = state.downloadCheckpoint?.loadedBytes;
-        const liveJob = jobs.find((j) => j.id === id);
-        const preservedLoaded =
-          checkpointLoaded && checkpointLoaded > 0 ? checkpointLoaded : liveJob?.loadedBytes;
+        const hasCheckpoint = Boolean(
+          state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
+        );
+        const preservedLoaded = hasCheckpoint ? (state.downloadCheckpoint?.loadedBytes ?? 0) : 0;
         const preservedPercent =
-          preservedLoaded && meta.fileSize && meta.fileSize > 0
+          hasCheckpoint && preservedLoaded > 0 && meta.fileSize && meta.fileSize > 0
             ? Math.min(99, Math.round((preservedLoaded / meta.fileSize) * 100))
-            : (liveJob?.percent ?? 0);
+            : 0;
         updateJob(id, {
           status: 'paused',
           pausedReason: pauseReason,
           percent: preservedPercent,
-          ...(preservedLoaded !== undefined ? { loadedBytes: preservedLoaded } : {}),
-          hasCheckpoint: Boolean(
-            state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
-          ),
+          loadedBytes: preservedLoaded,
+          hasCheckpoint,
           speedMBs: undefined,
           etaSecs: undefined,
           error: undefined,
@@ -1772,9 +1782,28 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
     if (job.status === 'active') {
       state.controller.abort('pause');
+      const downloadPausePatch: Partial<TransferJob> =
+        job.kind === 'download'
+          ? (() => {
+              const hasCheckpoint = Boolean(
+                state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
+              );
+              const checkpointLoaded = hasCheckpoint ? (state.downloadCheckpoint?.loadedBytes ?? 0) : 0;
+              const checkpointPercent =
+                hasCheckpoint && checkpointLoaded > 0 && job.totalBytes && job.totalBytes > 0
+                  ? Math.min(99, Math.round((checkpointLoaded / job.totalBytes) * 100))
+                  : 0;
+              return {
+                hasCheckpoint,
+                loadedBytes: checkpointLoaded,
+                percent: checkpointPercent,
+              };
+            })()
+          : {};
       updateJob(id, {
         status: 'paused',
         pausedReason: reason,
+        ...downloadPausePatch,
         speedMBs: undefined,
         etaSecs: undefined,
         error: undefined,

@@ -372,6 +372,12 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                       : job.totalBytes && job.percent > 0
                         ? Math.round((job.totalBytes * job.percent) / 100)
                         : 0;
+                  const pausedSavedBytes =
+                    job.kind === 'download'
+                      ? job.hasCheckpoint && job.loadedBytes && job.loadedBytes > 0
+                        ? job.loadedBytes
+                        : 0
+                      : savedBytes;
 
                   return (
                     <li
@@ -499,12 +505,12 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 style={{ color: 'var(--text-tertiary)' }}
                               >
                                 {job.pausedReason === 'offline' ? t('transferTray.pausedOffline') : t('transferTray.paused')}
-                                {savedBytes > 0
+                                {pausedSavedBytes > 0
                                   ? ` · ${t(
                                       job.kind === 'download'
                                         ? 'transferTray.downloadedBytes'
                                         : 'transferTray.savedOnHost',
-                                      { size: formatByteCount(savedBytes) }
+                                      { size: formatByteCount(pausedSavedBytes) }
                                     )}`
                                   : ''}
                               </p>
