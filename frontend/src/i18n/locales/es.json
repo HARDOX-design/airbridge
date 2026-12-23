@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "Servidor AirBridge detenido",
   "networkSettings.stopFailed": "No se pudo detener el servidor",
   "networkSettings.wsServerRestarting": "El servidor host se está reiniciando en HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "El servidor host se está apagando"
+  "networkSettings.wsServerStopping": "El servidor host se está apagando",
+  "battery.charging": "(cargando)",
+  "fileTransfer.filterTabsAria": "Filtrar archivos compartidos",
+  "fileTransfer.hostSaveFolderTitle": "Carpeta de guardado del host: {folder}. Haz clic para cambiar.",
+  "fileTransfer.collisionPolicyTitle": "Cómo gestiona AirBridge los archivos subidos que ya existen en la carpeta de guardado",
+  "fileTransfer.autoSaveTitle": "Descargar automáticamente los archivos recién enviados desde otros dispositivos",
+  "fileTransfer.selectItem": "Seleccionar",
+  "fileTransfer.deselectItem": "Deseleccionar",
+  "fileTransfer.activeShareLinkTitle": "Enlace compartido activo: haz clic para administrar",
+  "fileTransfer.shareViaLinkTitle": "Compartir mediante enlace",
+  "extensionGate.setupModeAria": "Modo de configuración",
+  "extensionGate.copiedSetupCommand": "Comando de configuración de {os} copiado al portapapeles",
+  "troubleshooter.hostOsAria": "Sistema operativo del host",
+  "troubleshooter.copyUrlTitle": "Copiar {url}",
+  "onTheGo.connectionModesAria": "Modos de conexión On The Go",
+  "app.liveClipToggleTitle": "Activar o desactivar la sincronización automática del portapapeles",
+  "app.copyLatestClipboardTitle": "Copiar lo último de {from}",
+  "officeSecurity.approveAccessTitle": "Aprobar acceso"
 }

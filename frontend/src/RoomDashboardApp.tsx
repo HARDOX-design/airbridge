@@ -1466,7 +1466,7 @@ const RoomDashboardContent: React.FC = () => {
                       borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
                       color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
                     }}
-                    title="Toggle automatic clipboard sync"
+                    title={t('app.liveClipToggleTitle')}
                   >
                     <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
@@ -1586,7 +1586,7 @@ const RoomDashboardContent: React.FC = () => {
                         }
                       }}
                       className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
-                      title={`Copy latest from ${clipboardItems[0].from}`}
+                      title={t('app.copyLatestClipboardTitle', { from: clipboardItems[0].from })}
                     >
                       {copiedLatestClip ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>

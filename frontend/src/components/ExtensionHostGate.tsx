@@ -200,7 +200,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
     tabs: SETUP_PATH_TABS,
     activeTab: setupPath,
     onChange: setSetupPath,
-    label: 'Setup mode',
+    labelKey: 'extensionGate.setupModeAria',
     panelMode: 'per-tab',
   });
 
@@ -401,7 +401,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                         className="sr-only"
                         data-testid="extension-copy-status"
                       >
-                        {copiedCmd ? `Copied ${osGuide.label} setup command to clipboard` : ''}
+                        {copiedCmd ? t('extensionGate.copiedSetupCommand', { os: osGuide.label }) : ''}
                       </span>
                     </div>
 

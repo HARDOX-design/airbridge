@@ -139,7 +139,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     tabs: HOST_SETTINGS_TABS,
     activeTab: effectiveHostTab,
     onChange: setActiveHostTab,
-    label: t('hostSettings.tabsLabel'),
+    labelKey: 'hostSettings.tabsLabel',
     panelMode: 'per-tab',
   });
   const currentDownloadsDir = serverInfo?.downloadsDir || '~/Downloads/AirBridge';
@@ -1577,7 +1577,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 }}
                                 disabled={approvingId === req.id}
                                 className="ab-btn-success flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 shadow-sm transition-all duration-150 disabled:opacity-60 cursor-pointer"
-                                title="Approve access"
+                                title={t('officeSecurity.approveAccessTitle')}
                               >
                                 {approvingId === req.id ? (
                                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />

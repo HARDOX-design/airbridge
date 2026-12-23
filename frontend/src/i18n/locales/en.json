@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge server stopped",
   "networkSettings.stopFailed": "Failed to stop server",
   "networkSettings.wsServerRestarting": "Host server is restarting on HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Host server is shutting down"
+  "networkSettings.wsServerStopping": "Host server is shutting down",
+  "battery.charging": "(charging)",
+  "fileTransfer.filterTabsAria": "Filter shared files",
+  "fileTransfer.hostSaveFolderTitle": "Host save folder: {folder}. Click to change.",
+  "fileTransfer.collisionPolicyTitle": "How AirBridge handles uploaded files that already exist in the save folder",
+  "fileTransfer.autoSaveTitle": "Automatically download newly dropped files from other devices",
+  "fileTransfer.selectItem": "Select",
+  "fileTransfer.deselectItem": "Deselect",
+  "fileTransfer.activeShareLinkTitle": "Active share link: click to manage",
+  "fileTransfer.shareViaLinkTitle": "Share via Link",
+  "extensionGate.setupModeAria": "Setup mode",
+  "extensionGate.copiedSetupCommand": "Copied {os} setup command to clipboard",
+  "troubleshooter.hostOsAria": "Host operating system",
+  "troubleshooter.copyUrlTitle": "Copy {url}",
+  "onTheGo.connectionModesAria": "On The Go connection modes",
+  "app.liveClipToggleTitle": "Toggle automatic clipboard sync",
+  "app.copyLatestClipboardTitle": "Copy latest from {from}",
+  "officeSecurity.approveAccessTitle": "Approve access"
 }

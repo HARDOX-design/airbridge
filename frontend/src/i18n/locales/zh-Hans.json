@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge 服务器已停止",
   "networkSettings.stopFailed": "停止服务器失败",
   "networkSettings.wsServerRestarting": "主机服务器正在 HTTP {httpPort} 上重启...",
-  "networkSettings.wsServerStopping": "主机服务器正在关闭"
+  "networkSettings.wsServerStopping": "主机服务器正在关闭",
+  "battery.charging": "(充电中)",
+  "fileTransfer.filterTabsAria": "筛选共享文件",
+  "fileTransfer.hostSaveFolderTitle": "主机保存文件夹：{folder}。点击更改。",
+  "fileTransfer.collisionPolicyTitle": "AirBridge 处理保存文件夹中已存在的上传文件的方式",
+  "fileTransfer.autoSaveTitle": "自动下载来自其他设备的新拖放文件",
+  "fileTransfer.selectItem": "选择",
+  "fileTransfer.deselectItem": "取消选择",
+  "fileTransfer.activeShareLinkTitle": "活动共享链接：点击管理",
+  "fileTransfer.shareViaLinkTitle": "通过链接共享",
+  "extensionGate.setupModeAria": "设置模式",
+  "extensionGate.copiedSetupCommand": "已将 {os} 设置命令复制到剪贴板",
+  "troubleshooter.hostOsAria": "主机操作系统",
+  "troubleshooter.copyUrlTitle": "复制 {url}",
+  "onTheGo.connectionModesAria": "On The Go 连接模式",
+  "app.liveClipToggleTitle": "切换自动剪贴板同步",
+  "app.copyLatestClipboardTitle": "复制来自 {from} 的最新内容",
+  "officeSecurity.approveAccessTitle": "批准访问"
 }

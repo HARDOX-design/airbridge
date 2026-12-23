@@ -907,7 +907,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                               })
                             }
                             className="ab-target-min -my-1 -me-1 rounded text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
-                            title="Regenerate PIN"
+                            title={t('shareLink.regeneratePinAria')}
                             aria-label={t('shareLink.regeneratePinAria')}
                           >
                             <RefreshCw className={`w-3 h-3 ${isUpdating ? 'animate-spin' : ''}`} />

@@ -101,7 +101,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     tabs: PAIRING_METHOD_TABS,
     activeTab,
     onChange: setActiveTab,
-    label: t('pairing.methodAriaLabel'),
+    labelKey: 'pairing.methodAriaLabel',
     panelMode: 'per-tab',
   });
 

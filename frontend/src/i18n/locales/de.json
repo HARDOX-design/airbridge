@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge-Server gestoppt",
   "networkSettings.stopFailed": "Server konnte nicht gestoppt werden",
   "networkSettings.wsServerRestarting": "Host-Server startet auf HTTP {httpPort} neu...",
-  "networkSettings.wsServerStopping": "Host-Server wird beendet"
+  "networkSettings.wsServerStopping": "Host-Server wird beendet",
+  "battery.charging": "(wird geladen)",
+  "fileTransfer.filterTabsAria": "Freigegebene Dateien filtern",
+  "fileTransfer.hostSaveFolderTitle": "Host-Speicherordner: {folder}. Zum Ändern klicken.",
+  "fileTransfer.collisionPolicyTitle": "Wie AirBridge hochgeladene Dateien behandelt, die bereits im Speicherordner vorhanden sind",
+  "fileTransfer.autoSaveTitle": "Neu abgelegte Dateien von anderen Geräten automatisch herunterladen",
+  "fileTransfer.selectItem": "Auswählen",
+  "fileTransfer.deselectItem": "Auswahl aufheben",
+  "fileTransfer.activeShareLinkTitle": "Aktiver Freigabelink: zum Verwalten klicken",
+  "fileTransfer.shareViaLinkTitle": "Per Link teilen",
+  "extensionGate.setupModeAria": "Einrichtungsmodus",
+  "extensionGate.copiedSetupCommand": "{os}-Einrichtungsbefehl in die Zwischenablage kopiert",
+  "troubleshooter.hostOsAria": "Host-Betriebssystem",
+  "troubleshooter.copyUrlTitle": "{url} kopieren",
+  "onTheGo.connectionModesAria": "On-The-Go-Verbindungsmodi",
+  "app.liveClipToggleTitle": "Automatische Zwischenablage-Synchronisierung umschalten",
+  "app.copyLatestClipboardTitle": "Neuestes von {from} kopieren",
+  "officeSecurity.approveAccessTitle": "Zugriff genehmigen"
 }

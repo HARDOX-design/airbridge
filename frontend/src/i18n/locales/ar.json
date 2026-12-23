@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "تم إيقاف خادم AirBridge",
   "networkSettings.stopFailed": "فشل إيقاف الخادم",
   "networkSettings.wsServerRestarting": "يعيد خادم المضيف التشغيل على HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف"
+  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف",
+  "battery.charging": "(جارٍ الشحن)",
+  "fileTransfer.filterTabsAria": "تصفية الملفات المشتركة",
+  "fileTransfer.hostSaveFolderTitle": "مجلد الحفظ على المضيف: {folder}. انقر للتغيير.",
+  "fileTransfer.collisionPolicyTitle": "كيفية تعامل AirBridge مع الملفات المرفوعة الموجودة مسبقاً في مجلد الحفظ",
+  "fileTransfer.autoSaveTitle": "تنزيل الملفات المضافة حديثاً من الأجهزة الأخرى تلقائياً",
+  "fileTransfer.selectItem": "تحديد",
+  "fileTransfer.deselectItem": "إلغاء التحديد",
+  "fileTransfer.activeShareLinkTitle": "رابط مشاركة نشط: انقر للإدارة",
+  "fileTransfer.shareViaLinkTitle": "مشاركة عبر رابط",
+  "extensionGate.setupModeAria": "وضع الإعداد",
+  "extensionGate.copiedSetupCommand": "تم نسخ أمر إعداد {os} إلى الحافظة",
+  "troubleshooter.hostOsAria": "نظام تشغيل المضيف",
+  "troubleshooter.copyUrlTitle": "نسخ {url}",
+  "onTheGo.connectionModesAria": "أوضاع اتصال On The Go",
+  "app.liveClipToggleTitle": "تبديل مزامنة الحافظة التلقائية",
+  "app.copyLatestClipboardTitle": "نسخ الأحدث من {from}",
+  "officeSecurity.approveAccessTitle": "الموافقة على الوصول"
 }

@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "Serveur AirBridge arrêté",
   "networkSettings.stopFailed": "Échec de l’arrêt du serveur",
   "networkSettings.wsServerRestarting": "Le serveur hôte redémarre sur HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt"
+  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt",
+  "battery.charging": "(en charge)",
+  "fileTransfer.filterTabsAria": "Filtrer les fichiers partagés",
+  "fileTransfer.hostSaveFolderTitle": "Dossier d’enregistrement de l’hôte : {folder}. Cliquer pour modifier.",
+  "fileTransfer.collisionPolicyTitle": "Comment AirBridge gère les fichiers téléversés qui existent déjà dans le dossier d’enregistrement",
+  "fileTransfer.autoSaveTitle": "Télécharger automatiquement les nouveaux fichiers déposés depuis d’autres appareils",
+  "fileTransfer.selectItem": "Sélectionner",
+  "fileTransfer.deselectItem": "Désélectionner",
+  "fileTransfer.activeShareLinkTitle": "Lien de partage actif : cliquer pour gérer",
+  "fileTransfer.shareViaLinkTitle": "Partager par lien",
+  "extensionGate.setupModeAria": "Mode de configuration",
+  "extensionGate.copiedSetupCommand": "Commande de configuration {os} copiée dans le presse-papiers",
+  "troubleshooter.hostOsAria": "Système d’exploitation de l’hôte",
+  "troubleshooter.copyUrlTitle": "Copier {url}",
+  "onTheGo.connectionModesAria": "Modes de connexion On The Go",
+  "app.liveClipToggleTitle": "Activer ou désactiver la synchronisation automatique du presse-papiers",
+  "app.copyLatestClipboardTitle": "Copier le dernier élément de {from}",
+  "officeSecurity.approveAccessTitle": "Approuver l’accès"
 }

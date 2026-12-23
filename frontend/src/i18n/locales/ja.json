@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge サーバーを停止しました",
   "networkSettings.stopFailed": "サーバーの停止に失敗しました",
   "networkSettings.wsServerRestarting": "ホストサーバーが HTTP {httpPort} で再起動しています...",
-  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています"
+  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています",
+  "battery.charging": "(充電中)",
+  "fileTransfer.filterTabsAria": "共有ファイルを絞り込む",
+  "fileTransfer.hostSaveFolderTitle": "ホスト保存先フォルダー: {folder}。クリックして変更します。",
+  "fileTransfer.collisionPolicyTitle": "保存先フォルダーに既に存在するアップロードファイルの AirBridge の処理方法",
+  "fileTransfer.autoSaveTitle": "他のデバイスから新しくドロップされたファイルを自動的にダウンロードします",
+  "fileTransfer.selectItem": "選択",
+  "fileTransfer.deselectItem": "選択解除",
+  "fileTransfer.activeShareLinkTitle": "有効な共有リンク: クリックして管理",
+  "fileTransfer.shareViaLinkTitle": "リンクで共有",
+  "extensionGate.setupModeAria": "セットアップモード",
+  "extensionGate.copiedSetupCommand": "{os} のセットアップコマンドをクリップボードにコピーしました",
+  "troubleshooter.hostOsAria": "ホストのオペレーティングシステム",
+  "troubleshooter.copyUrlTitle": "{url} をコピー",
+  "onTheGo.connectionModesAria": "On The Go 接続モード",
+  "app.liveClipToggleTitle": "自動クリップボード同期を切り替え",
+  "app.copyLatestClipboardTitle": "{from} の最新項目をコピー",
+  "officeSecurity.approveAccessTitle": "アクセスを承認"
 }
