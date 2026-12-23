@@ -298,7 +298,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     onClick={() => void refreshPairingCode()}
                     disabled={loadingCode}
                     data-testid="first-run-code-refresh"
-                    aria-label={`${codeCountdownLabel} — ${t('pairing.codeRefreshAriaLabel')}`}
+                    aria-label={`${codeCountdownLabel}. ${t('pairing.codeRefreshAriaLabel')}`}
                     className="apple-press ab-target-min inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-medium tabular-nums mb-4 transition-colors disabled:opacity-60 text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white"
                     style={{
                       background: 'var(--surface)',

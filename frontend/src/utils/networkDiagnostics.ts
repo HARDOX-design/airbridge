@@ -255,7 +255,7 @@ export function formatDiagnosticLogs(
       const timeLabel = formatLogClock(entry.timestamp);
       const levelLabel = entry.level.toUpperCase();
       const msg = sanitizeDiagnosticText(entry.message, secretsToRedact);
-      const detail = entry.detail ? ` — ${sanitizeDiagnosticText(entry.detail, secretsToRedact)}` : '';
+      const detail = entry.detail ? ` - ${sanitizeDiagnosticText(entry.detail, secretsToRedact)}` : '';
       return `[${timeLabel}] ${levelLabel} ${msg}${detail}`;
     })
     .join('\n');

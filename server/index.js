@@ -2402,7 +2402,7 @@ const JOIN_PAGE_HTML = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AirBridge — Join Room</title>
+  <title>AirBridge - Join Room</title>
   <style>
     :root {
       color-scheme: dark light;

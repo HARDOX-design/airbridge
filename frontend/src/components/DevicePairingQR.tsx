@@ -230,7 +230,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 className="mt-3.5 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-3"
               >
                 <div className="min-w-0">
-                  <span className="bento-kicker block">
+                  <span className="ab-kicker block">
                     {t('pairing.tabSixDigitCode')}
                   </span>
                   {codeError ? (
@@ -263,7 +263,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                   disabled={loadingCode}
                   data-testid="pairing-modal-code-refresh"
                   aria-label={t('pairing.codeRefreshAriaLabel')}
-                  className="bento-btn-secondary ab-target-min px-2.5 py-1.5 rounded-xl text-[11px] font-medium tabular-nums shrink-0 inline-flex items-center gap-1.5 disabled:opacity-60"
+                  className="ab-btn ab-btn-ghost ab-target-min px-2.5 py-1.5 rounded-xl text-[11px] font-medium tabular-nums shrink-0 inline-flex items-center gap-1.5 disabled:opacity-60"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingCode ? 'animate-spin' : ''}`} aria-hidden="true" />
                   <span>

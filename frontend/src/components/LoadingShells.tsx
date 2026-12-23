@@ -278,7 +278,7 @@ const InlineLoadingShellContent: React.FC<Omit<InlineLoadingShellProps, 'delayMs
       style={{ background: 'var(--surface)' }}
     >
       <span className="sr-only">
-        {title} — {t('common.loading')}
+        {title}: {t('common.loading')}
       </span>
 
       {/* Staging card header row */}

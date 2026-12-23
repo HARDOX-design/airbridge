@@ -167,7 +167,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       setIsLoadingAuditLogs(true);
       setAuditLogsUnavailable(false);
 
-      void fetch(serverUrl('/api/security-audit?limit=25'), {
+      void fetch(serverUrl('/api/office/security-audit?limit=25'), {
         headers: getAuthHeaders(),
         cache: 'no-store',
         signal: controller.signal,
@@ -850,7 +850,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                       </span>{' '}
                       <span style={{ color: 'var(--text-primary)' }}>{entry.message}</span>
                       {entry.detail && (
-                        <span style={{ color: 'var(--text-secondary)' }}> — {entry.detail}</span>
+                        <span style={{ color: 'var(--text-secondary)' }}> - {entry.detail}</span>
                       )}
                     </p>
                   );
