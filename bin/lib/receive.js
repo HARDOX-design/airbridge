@@ -62,6 +62,7 @@ async function writeSha256Checkpoint(
       return false;
     }
 
+    const exportedState = hasher.exportState();
     const payload = {
       version: CHECKPOINT_VERSION,
       size: st.size,
@@ -73,7 +74,11 @@ async function writeSha256Checkpoint(
           ? expectedSize
           : null,
       serverSha256: normalizeSha256Header(serverSha256),
-      state: hasher.exportState(),
+      state: {
+        h: exportedState.h,
+        buffer: exportedState.buffer,
+        totalBytes: st.size,
+      },
     };
 
     tmpPath = `${checkpointPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;

@@ -1670,6 +1670,16 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     }
   });
 
+  function makeDeterministicPayload(length, seed = 0x9e3779b9) {
+    const out = Buffer.allocUnsafe(length);
+    let state = seed >>> 0;
+    for (let i = 0; i < length; i += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      out[i] = (state >>> 24) & 0xff;
+    }
+    return out;
+  }
+
   it('matches node:crypto across empty, block-boundary, multi-megabyte, and checkpointed inputs', () => {
     const crypto = require('node:crypto');
     const boundaryLengths = [
@@ -1689,7 +1699,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     ];
 
     for (const len of boundaryLengths) {
-      const data = crypto.randomBytes(len);
+      const data = makeDeterministicPayload(len, 0x12345678 + len);
       const expected = crypto.createHash('sha256').update(data).digest('hex');
       const hasher = new SerializableSha256();
       hasher.update(data);
@@ -1700,7 +1710,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     }
 
     // Verify exportState / fromState round-trips across mid-block and block-aligned splits
-    const payload = crypto.randomBytes(4096 + 37);
+    const payload = makeDeterministicPayload(4096 + 37, 0x87654321);
     const expectedFull = crypto
       .createHash('sha256')
       .update(payload)
@@ -1744,7 +1754,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     const outDir = fs.mkdtempSync(
       path.join(TEST_ROOT_DIR, 'cli-resume-fresh-'),
     );
-    const payload = crypto.randomBytes(128 * 1024 + 19);
+    const payload = makeDeterministicPayload(128 * 1024 + 19, 0x11223344);
     const expectedSha = crypto
       .createHash('sha256')
       .update(payload)
@@ -1822,7 +1832,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     const outDir = fs.mkdtempSync(
       path.join(TEST_ROOT_DIR, 'cli-resume-checkpoint-'),
     );
-    const payload = crypto.randomBytes(192 * 1024 + 31);
+    const payload = makeDeterministicPayload(192 * 1024 + 31, 0x22334455);
     const expectedSha = crypto
       .createHash('sha256')
       .update(payload)
@@ -1863,8 +1873,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
         }),
       /Drop 1/,
     );
-    assert.equal(fs.statSync(destPath).size, cut1);
-    assert.equal(fs.existsSync(checkpointPath), true);
+    assert.equal(fs.readFileSync(destPath).length, cut1);
     const cp1 = JSON.parse(fs.readFileSync(checkpointPath, 'utf8'));
     assert.equal(cp1.version, 1);
     assert.equal(cp1.size, cut1);
@@ -1914,8 +1923,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
           }),
         /Drop 2/,
       );
-      assert.equal(fs.statSync(destPath).size, cut2);
-      assert.equal(fs.existsSync(checkpointPath), true);
+      assert.equal(fs.readFileSync(destPath).length, cut2);
       const cp2 = JSON.parse(fs.readFileSync(checkpointPath, 'utf8'));
       assert.equal(cp2.size, cut2);
       assert.equal(cp2.state.totalBytes, cut2);
@@ -1949,23 +1957,49 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
         readPaths.filter((p) => p === path.resolve(destPath)).length,
         0,
       );
+    } finally {
+      fs.createReadStream = origCreateReadStream;
+    }
+  });
 
-      // 416 Range Not Satisfiable with matching sidecar checkpoint finalizes with 0 disk reads and cleans up sidecar
-      const st = fs.statSync(destPath);
-      const fullHasher = new SerializableSha256().update(payload);
-      fs.writeFileSync(
-        checkpointPath,
-        JSON.stringify({
-          version: 1,
-          size: st.size,
-          mtimeMs: st.mtimeMs,
-          expectedSize: payload.length,
-          serverSha256: expectedSha,
-          state: fullHasher.exportState(),
-        }),
-      );
+  it('finalizes 416 Range Not Satisfiable from a matching sidecar checkpoint with 0 disk reads', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-416-cp-'),
+    );
+    const payload = makeDeterministicPayload(64 * 1024 + 29, 0x33445566);
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+    const destPath = path.join(outDir, 'complete416.bin');
+    const checkpointPath = getSha256CheckpointPath(destPath);
+
+    fs.writeFileSync(destPath, payload);
+    const st = fs.statSync(destPath);
+    const fullHasher = new SerializableSha256().update(payload);
+    fs.writeFileSync(
+      checkpointPath,
+      JSON.stringify({
+        version: 1,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        expectedSize: payload.length,
+        serverSha256: expectedSha,
+        state: fullHasher.exportState(),
+      }),
+    );
+
+    const readPaths = [];
+    const origCreateReadStream = fs.createReadStream;
+    fs.createReadStream = function spyCreateReadStream(target, ...rest) {
+      readPaths.push(path.resolve(String(target)));
+      return origCreateReadStream.call(this, target, ...rest);
+    };
+
+    try {
       const done416 = await downloadUrlToFile({
-        url: 'http://127.0.0.1:5050/api/files/multipart.bin',
+        url: 'http://127.0.0.1:5050/api/files/complete416.bin',
         destPath,
         resume: true,
         fetchImpl: async () =>
@@ -1993,7 +2027,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     const outDir = fs.mkdtempSync(
       path.join(TEST_ROOT_DIR, 'cli-resume-fallback-'),
     );
-    const payload = crypto.randomBytes(16 * 1024 + 11);
+    const payload = makeDeterministicPayload(16 * 1024 + 11, 0x44556677);
     const expectedSha = crypto
       .createHash('sha256')
       .update(payload)
@@ -2031,28 +2065,34 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     // 2. Modified destPath (different mtime + tampered bytes) invalidates sidecar, falls back to prefix hash, and rejects with ECHECKSUM
     const tamperedPath = path.join(outDir, 'tampered.bin');
     const tamperedCpPath = getSha256CheckpointPath(tamperedPath);
-    fs.writeFileSync(tamperedPath, payload.subarray(0, cut));
-    const origStat = fs.statSync(tamperedPath);
-    const goodPrefixState = new SerializableSha256()
-      .update(payload.subarray(0, cut))
-      .exportState();
-    fs.writeFileSync(
-      tamperedCpPath,
-      JSON.stringify({
-        version: 1,
-        size: origStat.size,
-        mtimeMs: origStat.mtimeMs,
-        expectedSize: payload.length,
-        serverSha256: expectedSha,
-        state: goodPrefixState,
-      }),
-    );
-    // Tamper with file content and advance mtime so checkpoint mtime no longer matches
-    const tamperedBytes = Buffer.from(payload.subarray(0, cut));
-    tamperedBytes[10] ^= 0xff;
-    fs.writeFileSync(tamperedPath, tamperedBytes);
-    const newTime = new Date(origStat.mtimeMs + 5000);
-    fs.utimesSync(tamperedPath, newTime, newTime);
+    const tamperedFd = fs.openSync(tamperedPath, 'w+');
+    try {
+      const initialPrefix = payload.subarray(0, cut);
+      fs.writeSync(tamperedFd, initialPrefix, 0, initialPrefix.length, 0);
+      const origStat = fs.fstatSync(tamperedFd);
+      const goodPrefixState = new SerializableSha256()
+        .update(initialPrefix)
+        .exportState();
+      fs.writeFileSync(
+        tamperedCpPath,
+        JSON.stringify({
+          version: 1,
+          size: origStat.size,
+          mtimeMs: origStat.mtimeMs,
+          expectedSize: payload.length,
+          serverSha256: expectedSha,
+          state: goodPrefixState,
+        }),
+      );
+      // Tamper with file content and advance mtime so checkpoint mtime no longer matches
+      const tamperedBytes = Buffer.from(initialPrefix);
+      tamperedBytes[10] ^= 0xff;
+      fs.writeSync(tamperedFd, tamperedBytes, 0, tamperedBytes.length, 0);
+      const newTime = new Date(origStat.mtimeMs + 5000);
+      fs.futimesSync(tamperedFd, newTime, newTime);
+    } finally {
+      fs.closeSync(tamperedFd);
+    }
 
     await assert.rejects(
       () =>
