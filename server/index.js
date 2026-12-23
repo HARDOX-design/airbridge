@@ -2513,6 +2513,8 @@ const JOIN_PAGE_HTML = `<!doctype html>
       --card: #131315;
       --surface-alt: #0e0e10;
       --border: #26262a;
+      --input-border: #71717a;
+      --focus-ring: #60a5fa;
       --text: #f4f4f5;
       --muted: #a1a1aa;
       --accent: #ffffff;
@@ -2526,12 +2528,14 @@ const JOIN_PAGE_HTML = `<!doctype html>
         --card: #ffffff;
         --surface-alt: #f1f5f9;
         --border: #e2e8f0;
+        --input-border: #64748b;
+        --focus-ring: #2563eb;
         --text: #0f172a;
         --muted: #475569;
         --accent: #111827;
         --accent-text: #ffffff;
         --danger: #dc2626;
-        --success: #059669;
+        --success: #047857;
       }
     }
     * { box-sizing: border-box; }
@@ -2591,27 +2595,35 @@ const JOIN_PAGE_HTML = `<!doctype html>
       color: var(--muted);
     }
     .digits {
+      width: 100%;
+      max-width: 328px;
+      margin: 0 auto 20px;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
-      margin-bottom: 20px;
     }
     .digit-group {
       display: flex;
+      flex: 1 1 0;
+      min-width: 0;
       gap: 8px;
     }
     .digit-sep {
+      flex: 0 0 auto;
       color: var(--muted);
       font-weight: 700;
       font-size: 18px;
       user-select: none;
     }
     .digit-input {
-      width: 44px;
+      flex: 1 1 0;
+      min-width: 0;
+      width: 100%;
       height: 54px;
+      padding: 0;
       border-radius: 12px;
-      border: 1.5px solid var(--border);
+      border: 1.5px solid var(--input-border);
       background: var(--surface-alt);
       color: var(--text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -2619,12 +2631,17 @@ const JOIN_PAGE_HTML = `<!doctype html>
       font-weight: 700;
       text-align: center;
       font-variant-numeric: tabular-nums;
-      outline: none;
       transition: border-color 120ms ease, box-shadow 120ms ease;
     }
     .digit-input:focus {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25);
+    }
+    .digit-input:focus-visible,
+    .submit-btn:focus-visible,
+    .back-link:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
     }
     .submit-btn {
       width: 100%;
@@ -2652,12 +2669,39 @@ const JOIN_PAGE_HTML = `<!doctype html>
     .status[data-tone="error"] { color: var(--danger); }
     .status[data-tone="success"] { color: var(--success); }
     .back-link {
-      display: inline-block;
-      margin-top: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 32px;
+      min-width: 24px;
+      padding: 4px 10px;
+      margin-top: 10px;
+      border-radius: 6px;
       font-size: 12px;
       color: var(--muted);
       text-decoration: underline;
       text-underline-offset: 3px;
+    }
+    @media (max-width: 380px) {
+      body {
+        padding: 12px;
+      }
+      .card {
+        padding: 24px 16px;
+        border-radius: 16px;
+      }
+      .digits,
+      .digit-group {
+        gap: 6px;
+      }
+      .digit-sep {
+        font-size: 16px;
+      }
+      .digit-input {
+        height: 48px;
+        border-radius: 10px;
+        font-size: 20px;
+      }
     }
   </style>
 </head>
@@ -2841,10 +2885,6 @@ const JOIN_PAGE_SCRIPT = `(function () {
     var nextFocus = Math.min(cursor, inputs.length - 1);
     inputs[nextFocus].focus();
     updateButton();
-    var code = getCode();
-    if (code.length === 6) {
-      redeemCode(code);
-    }
   }
 
   inputs.forEach(function (input, idx) {
@@ -2859,10 +2899,6 @@ const JOIN_PAGE_SCRIPT = `(function () {
         inputs[idx + 1].focus();
       }
       updateButton();
-      var code = getCode();
-      if (code.length === 6) {
-        redeemCode(code);
-      }
     });
 
     input.addEventListener('keydown', function (e) {
