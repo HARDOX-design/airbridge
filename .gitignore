@@ -46,6 +46,9 @@ scratch/
 
 # Local packaging and standalone subprojects
 frontend/standalone/
+AirBridge-macos-*
+AirBridge-linux-*
+AirBridge-windows-*
 store/*
 !store/chrome-web-store/
 store/chrome-web-store/*
