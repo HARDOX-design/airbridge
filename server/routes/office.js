@@ -372,6 +372,7 @@ function createOfficeRouter(options) {
       const now = Date.now();
       if (deviceId) {
         pruneExpiredPendingApprovals(state, now);
+        deniedApprovalRequests.delete(deviceId);
         const existing = state.pendingApprovalRequests.find(
           (r) => r.id === deviceId,
         );
@@ -823,6 +824,14 @@ function createOfficeRouter(options) {
     }
 
     emitCredentialConsumedSse('ticket', { deviceId, deviceName });
+    if (typeof broadcast === 'function') {
+      broadcast({
+        type: 'pairing_credential_consumed',
+        kind: 'ticket',
+        deviceName,
+        consumedAt: Date.now(),
+      });
+    }
 
     return completeRoomJoin(req, res, state, {
       deviceId,
@@ -891,6 +900,14 @@ function createOfficeRouter(options) {
     }
 
     emitCredentialConsumedSse('code', { deviceId, deviceName });
+    if (typeof broadcast === 'function') {
+      broadcast({
+        type: 'pairing_credential_consumed',
+        kind: 'code',
+        deviceName,
+        consumedAt: Date.now(),
+      });
+    }
 
     return completeRoomJoin(req, res, state, {
       deviceId,
@@ -1041,6 +1058,9 @@ function createOfficeRouter(options) {
 
     if (typeof requireApproval === 'boolean') {
       state.officeSecurity.requireApproval = requireApproval;
+      if (!requireApproval) {
+        deniedApprovalRequests.clear();
+      }
     }
 
     if (regenerate || !state.officeSecurity.pin) {
@@ -1341,4 +1361,6 @@ module.exports = {
   MAX_SSE_CLIENTS_TOTAL,
   MAX_SSE_CLIENTS_PER_IP,
   SSE_HEARTBEAT_INTERVAL_MS,
+  DENIED_APPROVAL_TTL_MS,
+  MAX_DENIED_APPROVAL_ENTRIES,
 };

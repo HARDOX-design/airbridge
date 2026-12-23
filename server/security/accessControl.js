@@ -217,7 +217,14 @@ function isClientPermittedForFile(
     Array.isArray(targetInfo.recipientIds) &&
     targetInfo.recipientIds.length > 0
   ) {
-    if (!clientDevId || !targetInfo.recipientIds.includes(clientDevId)) {
+    const isSender =
+      typeof targetInfo.senderId === 'string' &&
+      targetInfo.senderId.trim().length > 0 &&
+      clientDevId === targetInfo.senderId.trim();
+    if (
+      !clientDevId ||
+      (!targetInfo.recipientIds.includes(clientDevId) && !isSender)
+    ) {
       return {
         permitted: false,
         reason: 'This file is targeted to specific recipients only',
