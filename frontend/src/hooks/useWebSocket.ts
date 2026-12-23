@@ -38,7 +38,15 @@ import {
   translate,
   translatePreflightError,
 } from '../i18n/locale';
-import type { RoomDirectoryEntry } from '../utils/roomDirectory';
+import {
+  ROOM_DIRECTORY_UNDO_WINDOW_MS,
+  createDeferredRemovalQueue,
+  getResolvedDeviceName,
+  markRoomDirectoryOffline,
+  restoreRemovedRoomDirectoryEntry,
+  type DeferredRemovalQueue,
+  type RoomDirectoryEntry,
+} from '../utils/roomDirectory';
 
 export type { RoomDirectoryEntry };
 
@@ -51,6 +59,14 @@ export interface ToastInfo {
   message: string;
   type: 'info' | 'success' | 'error' | 'warning';
   id?: number;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+export interface ShowToastOptions {
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
 }
 
 export interface DisconnectInfo {
@@ -327,6 +343,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Cached devices hydrated asynchronously from IndexedDB
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
   const [roomDirectory, setRoomDirectory] = useState<RoomDirectoryEntry[]>([]);
+  const roomDirectoryRef = useRef<RoomDirectoryEntry[]>([]);
+  const deferredRemovalQueueRef = useRef<DeferredRemovalQueue | null>(null);
+  const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastIdRef = useRef(0);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
 
@@ -451,19 +471,70 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     };
   }, []);
 
-  const showToast = useCallback((msg: string, type?: 'info' | 'success' | 'error' | 'warning') => {
-    const detectedType = type || (
-      /fail|error|denied|reject|timed out|abort/i.test(msg) ? 'error' :
-      /success|beamed|synced|uploaded|unlocked|installed|received/i.test(msg) ? 'success' :
-      /warning|incorrect|disconnected|caution/i.test(msg) ? 'warning' :
-      'info'
-    );
-    const toastObj: ToastInfo = { message: msg, type: detectedType, id: Date.now() };
-    setActiveToast(toastObj);
-    onToastRef.current?.(toastObj);
-    setTimeout(() => {
-      setActiveToast((curr: any) => (curr?.id === toastObj.id ? null : curr));
-    }, 4500);
+  const showToast = useCallback(
+    (
+      msg: string,
+      type?: 'info' | 'success' | 'error' | 'warning',
+      options?: ShowToastOptions
+    ) => {
+      const detectedType =
+        type ||
+        (/fail|error|denied|reject|timed out|abort/i.test(msg)
+          ? 'error'
+          : /success|beamed|synced|uploaded|unlocked|installed|received/i.test(msg)
+            ? 'success'
+            : /warning|incorrect|disconnected|caution/i.test(msg)
+              ? 'warning'
+              : 'info');
+      toastIdRef.current += 1;
+      const toastId = toastIdRef.current;
+      const durationMs =
+        options?.durationMs ?? (options?.onAction ? ROOM_DIRECTORY_UNDO_WINDOW_MS : 4500);
+      const toastObj: ToastInfo = {
+        message: msg,
+        type: detectedType,
+        id: toastId,
+        ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
+        ...(options?.onAction
+          ? {
+              onAction: () => {
+                setActiveToast((curr) =>
+                  typeof curr === 'object' && curr?.id === toastId ? null : curr
+                );
+                options.onAction?.();
+              },
+            }
+          : {}),
+      };
+      if (toastTimeoutRef.current) {
+        clearTimeout(toastTimeoutRef.current);
+        toastTimeoutRef.current = null;
+      }
+      setActiveToast(toastObj);
+      onToastRef.current?.(toastObj);
+      toastTimeoutRef.current = setTimeout(() => {
+        toastTimeoutRef.current = null;
+        setActiveToast((curr) =>
+          typeof curr === 'object' && curr?.id === toastId ? null : curr
+        );
+      }, durationMs);
+    },
+    []
+  );
+
+  const applyRoomDirectory = useCallback((entries: RoomDirectoryEntry[]) => {
+    const queue = deferredRemovalQueueRef.current;
+    const next = queue ? queue.reconcile(entries) : entries;
+    roomDirectoryRef.current = next;
+    setRoomDirectory(next);
+  }, []);
+
+  const markDirectoryOffline = useCallback(() => {
+    setRoomDirectory((prev) => {
+      const next = markRoomDirectoryOffline(prev);
+      roomDirectoryRef.current = next;
+      return next;
+    });
   }, []);
 
   const applyServerInfo = useCallback((updater: (prev: ServerInfo | null) => ServerInfo | null) => {
@@ -558,6 +629,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setIsConnected(false);
+      markDirectoryOffline();
       if (!lockoutStateRef.current) {
         setConnectionState('offline');
         setLastCloseEvent({
@@ -855,7 +927,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 }
               }
               if (Array.isArray(data.roomDirectory)) {
-                setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
+                applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
               }
               // Merge server chat history with local messages
               if (data.chatHistory && Array.isArray(data.chatHistory)) {
@@ -915,7 +987,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 }
               }
               if (Array.isArray(data.roomDirectory)) {
-                setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
+                applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
               }
               break;
             }
@@ -1308,6 +1380,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           return;
         }
         setIsConnected(false);
+        markDirectoryOffline();
         wsRef.current = null;
         if (isManualDisconnectRef.current) {
           isManualDisconnectRef.current = false;
@@ -1381,7 +1454,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isMac, myOs, showToast, refreshInfo, applyServerInfo]);
+  }, [isAndroid, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, markDirectoryOffline]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -1480,6 +1553,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         reconnectTimeoutRef.current = null;
       }
       setIsConnected(false);
+      markDirectoryOffline();
       if (!lockoutStateRef.current) {
         setConnectionState('offline');
         setLastCloseEvent({
@@ -1501,9 +1575,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void refreshInfo();
       }
     };
+    const onPageHide = () => {
+      deferredRemovalQueueRef.current?.flushAll();
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('pagehide', onPageHide);
     const infoPoll = setInterval(() => {
       if (document.visibilityState === 'visible' && !isWsOpen() && navigator.onLine !== false) {
         void refreshInfo();
@@ -1514,8 +1592,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pagehide', onPageHide);
       clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+      if (toastTimeoutRef.current) {
+        clearTimeout(toastTimeoutRef.current);
+        toastTimeoutRef.current = null;
+      }
+      deferredRemovalQueueRef.current?.flushAll();
       if (wsRef.current) {
         const activeWs = wsRef.current;
         wsRef.current = null;
@@ -1523,7 +1607,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         activeWs.close();
       }
     };
-  }, [connect, initialQueryAuth, refreshInfo, showToast]);
+  }, [connect, initialQueryAuth, refreshInfo, showToast, markDirectoryOffline]);
 
   // Office PIN Verification
   const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
@@ -2089,6 +2173,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       deviceId: string,
       updates: { roomAlias?: string | null; isPinned?: boolean }
     ): Promise<boolean> => {
+      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
       try {
         const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch(
@@ -2102,28 +2187,40 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
           if (Array.isArray(data.roomDirectory)) {
-            setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
+            applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
           }
           if (Object.prototype.hasOwnProperty.call(updates, 'roomAlias')) {
-            showToast(updates.roomAlias ? 'Room alias updated' : 'Room alias cleared', 'success');
+            showToast(
+              translate(
+                activeLocale,
+                updates.roomAlias ? 'roomDirectory.toastAliasUpdated' : 'roomDirectory.toastAliasCleared'
+              ),
+              'success'
+            );
           } else if (typeof updates.isPinned === 'boolean') {
-            showToast(updates.isPinned ? 'Device pinned in room' : 'Device unpinned', 'info');
+            showToast(
+              translate(
+                activeLocale,
+                updates.isPinned ? 'roomDirectory.toastDevicePinned' : 'roomDirectory.toastDeviceUnpinned'
+              ),
+              'info'
+            );
           }
           return true;
         }
-        showToast(data.error || 'Failed to update room directory', 'error');
+        showToast(data.error || translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
         return false;
       } catch {
-        showToast('Failed to update room directory', 'error');
+        showToast(translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
         return false;
       }
     },
-    [showToast]
+    [showToast, applyRoomDirectory]
   );
 
-  // Remove stale device from room directory (Host-only)
-  const removeRoomDirectoryEntry = useCallback(
-    async (deviceId: string): Promise<boolean> => {
+  const commitRoomDirectoryRemoval = useCallback(
+    async (deviceId: string, removedEntry?: RoomDirectoryEntry): Promise<boolean> => {
+      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
       try {
         const headers = getAuthHeaders();
         const res = await fetch(
@@ -2136,19 +2233,98 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
           if (Array.isArray(data.roomDirectory)) {
-            setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
+            applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
           }
-          showToast('Removed device from room directory', 'info');
           return true;
         }
-        showToast(data.error || 'Failed to remove device from directory', 'error');
+        if (removedEntry) {
+          setRoomDirectory((prev) => {
+            const next = restoreRemovedRoomDirectoryEntry(prev, removedEntry);
+            roomDirectoryRef.current = next;
+            return next;
+          });
+        }
+        showToast(data.error || translate(activeLocale, 'roomDirectory.toastRemoveFailed'), 'error');
         return false;
       } catch {
-        showToast('Failed to remove device from directory', 'error');
+        if (removedEntry) {
+          setRoomDirectory((prev) => {
+            const next = restoreRemovedRoomDirectoryEntry(prev, removedEntry);
+            roomDirectoryRef.current = next;
+            return next;
+          });
+        }
+        showToast(translate(activeLocale, 'roomDirectory.toastRemoveFailed'), 'error');
         return false;
       }
     },
-    [showToast]
+    [showToast, applyRoomDirectory]
+  );
+
+  const getDeferredRemovalQueue = useCallback((): DeferredRemovalQueue => {
+    if (!deferredRemovalQueueRef.current) {
+      deferredRemovalQueueRef.current = createDeferredRemovalQueue({
+        delayMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
+        onCommit: (deviceId, entry) => {
+          void commitRoomDirectoryRemoval(deviceId, entry);
+        },
+        onFlush: (deviceId) => {
+          void fetch(
+            serverUrl(`/api/office/room-directory/${encodeURIComponent(deviceId)}`),
+            {
+              method: 'DELETE',
+              headers: getAuthHeaders(),
+              keepalive: true,
+            }
+          ).catch(() => {});
+        },
+      });
+    }
+    return deferredRemovalQueueRef.current;
+  }, [commitRoomDirectoryRemoval]);
+
+  // Remove device from room directory with 5-second undo window (Host-only)
+  const removeRoomDirectoryEntry = useCallback(
+    async (deviceId: string): Promise<boolean> => {
+      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+      const existingEntry = roomDirectoryRef.current.find((item) => item.deviceId === deviceId);
+      if (!existingEntry) {
+        return commitRoomDirectoryRemoval(deviceId);
+      }
+
+      const queue = getDeferredRemovalQueue();
+      if (!queue.schedule(existingEntry)) {
+        return true;
+      }
+
+      setRoomDirectory((prev) => {
+        const next = prev.filter((item) => item.deviceId !== deviceId);
+        roomDirectoryRef.current = next;
+        return next;
+      });
+
+      const resolvedName = getResolvedDeviceName(existingEntry);
+      showToast(
+        translate(activeLocale, 'roomDirectory.toastRemovedWithUndo', { name: resolvedName }),
+        'info',
+        {
+          actionLabel: translate(activeLocale, 'common.undo'),
+          durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
+          onAction: () => {
+            const restored = queue.cancel(deviceId);
+            if (!restored) return;
+            setRoomDirectory((prev) => {
+              const next = restoreRemovedRoomDirectoryEntry(prev, restored);
+              roomDirectoryRef.current = next;
+              return next;
+            });
+          },
+        }
+      );
+
+      return true;
+    },
+    [commitRoomDirectoryRemoval, getDeferredRemovalQueue, showToast]
   );
 
   const retryConnection = useCallback(() => {
@@ -2172,6 +2348,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsConnected(false);
+      markDirectoryOffline();
       setConnectionState('offline');
       setLastCloseEvent({
         code: null,
@@ -2183,7 +2361,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     setConnectionState('reconnecting');
     connect();
-  }, [connect]);
+  }, [connect, markDirectoryOffline]);
 
   return {
     isConnected,

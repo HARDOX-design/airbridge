@@ -7,7 +7,7 @@ const {
 } = require('./storageManager');
 const {
   resolveUploadTarget,
-  hasHiddenPathSegment,
+  normalizeManifestRelativePath,
   resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
   validateFilenameSegment,
@@ -72,14 +72,6 @@ function resolvePositiveTimeout(optionVal, envName, fallback) {
   return fallback;
 }
 
-function stripLeadingAndTrailingSlashes(str) {
-  let start = 0;
-  let end = str.length;
-  while (start < end && str.charCodeAt(start) === 47) start++;
-  while (end > start && str.charCodeAt(end - 1) === 47) end--;
-  return str.slice(start, end);
-}
-
 function resolveBoundedPollDelayMs(waitMs) {
   const numeric = Number(waitMs);
   if (!Number.isFinite(numeric) || numeric <= 0) return 0;
@@ -87,27 +79,6 @@ function resolveBoundedPollDelayMs(waitMs) {
   if (numeric <= 1000) return 1000;
   if (numeric <= 5000) return 5000;
   return 15000;
-}
-
-function normalizeManifestRelativePath(rawPath) {
-  if (typeof rawPath !== 'string') return '';
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return '';
-  const posixRaw = trimmed.replace(/\\/g, '/');
-  if (posixRaw.startsWith('/') || /^[a-zA-Z]:/.test(posixRaw)) return '';
-  const normalized = path.posix.normalize(posixRaw);
-  if (
-    !normalized ||
-    normalized === '.' ||
-    normalized === '..' ||
-    normalized.startsWith('../') ||
-    normalized.includes('/../')
-  ) {
-    return '';
-  }
-  const stripped = stripLeadingAndTrailingSlashes(normalized);
-  if (!stripped || hasHiddenPathSegment(stripped)) return '';
-  return stripped;
 }
 
 function mapSegmentErrorToCode(errorMessage) {
@@ -653,11 +624,7 @@ function createUploadPreflightManager(options = {}) {
     };
   }
 
-  async function previewPreflightSession({
-    sessionId,
-    destinationOverride = null,
-    renames = null,
-  }) {
+  function getPendingSessionOrError(sessionId) {
     const session = sessionsById.get(sessionId);
     if (!session) {
       return {
@@ -684,6 +651,19 @@ function createUploadPreflightManager(options = {}) {
         error: `Preflight session is already ${session.status}`,
       };
     }
+    return { ok: true, session };
+  }
+
+  async function previewPreflightSession({
+    sessionId,
+    destinationOverride = null,
+    renames = null,
+  }) {
+    const pending = getPendingSessionOrError(sessionId);
+    if (!pending.ok) {
+      return pending;
+    }
+    const { session } = pending;
 
     const parsed = await parseSessionOverrideAndRenames(session, {
       destinationOverride,
@@ -726,32 +706,11 @@ function createUploadPreflightManager(options = {}) {
     renames = null,
     conflictActions = null,
   }) {
-    const session = sessionsById.get(sessionId);
-    if (!session) {
-      return {
-        ok: false,
-        status: 404,
-        errorCode: PREFLIGHT_ERROR_CODES.SESSION_NOT_FOUND,
-        error: 'Preflight session not found',
-      };
+    const pending = getPendingSessionOrError(sessionId);
+    if (!pending.ok) {
+      return pending;
     }
-    refreshExpiry(session);
-    if (session.status === 'expired') {
-      return {
-        ok: false,
-        status: 410,
-        errorCode: PREFLIGHT_ERROR_CODES.SESSION_EXPIRED,
-        error: 'Preflight session has expired',
-      };
-    }
-    if (session.status !== 'pending') {
-      return {
-        ok: false,
-        status: 409,
-        errorCode: PREFLIGHT_ERROR_CODES.SESSION_ALREADY_RESOLVED,
-        error: `Preflight session is already ${session.status}`,
-      };
-    }
+    const { session } = pending;
 
     const now = Date.now();
     if (!approved) {

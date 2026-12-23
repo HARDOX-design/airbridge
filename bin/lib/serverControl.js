@@ -639,8 +639,6 @@ async function restartServer(options = {}) {
 
 module.exports = {
   isLoopbackHost,
-  isAirBridgeInfo,
-  probeAirBridge,
   ensureServerRunning,
   resolveConfiguredPort,
   findRuntimeTokenMetadata,

@@ -295,11 +295,11 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               {t('incomingTransfer.fromSender', { sender: session.sender })}
             </h2>
             {queueCount > 1 && (
-              <span
-                className="inline-flex shrink-0 items-center rounded-full bg-blue-500/10 border border-blue-500/25 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300"
-                aria-label={t('incomingTransfer.queuedForReviewAria', { count: queueCount })}
-              >
-                1 / {queueCount}
+              <span className="inline-flex shrink-0 items-center rounded-full bg-blue-500/10 border border-blue-500/25 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                <span aria-hidden="true">1 / {queueCount}</span>
+                <span className="sr-only">
+                  {t('incomingTransfer.queuedForReviewAria', { count: queueCount })}
+                </span>
               </span>
             )}
           </div>

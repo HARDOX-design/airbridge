@@ -146,13 +146,13 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder="Optional label (e.g. Receipt, Passport, Note)..."
-                  className="bento-input text-xs px-4 py-2.5 font-sans"
+                  className="ab-input text-xs px-4 py-2.5 font-sans"
                 />
 
                 <div className="flex items-center gap-3">
                   <button
                     onClick={() => fileInputRef.current?.click()}
-                    className="bento-btn-secondary flex-1 py-2.5 text-xs"
+                    className="ab-btn ab-btn-ghost flex-1 py-2.5 text-xs"
                   >
                     Retake
                   </button>
@@ -160,7 +160,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                   <button
                     onClick={handleSendToMac}
                     disabled={isSending}
-                    className="bento-btn-primary flex-[2] py-2.5 px-5 text-xs sm:text-sm"
+                    className="ab-btn ab-btn-primary flex-[2] py-2.5 px-5 text-xs sm:text-sm"
                   >
                     {isSending ? (
                       <Sparkles className="w-4 h-4 animate-spin" />
