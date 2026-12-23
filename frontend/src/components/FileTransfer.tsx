@@ -18,6 +18,7 @@ import {
   Folder,
   Check,
   ChevronDown,
+  FilePlus2,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
@@ -34,6 +35,7 @@ import { ProgressBar } from './ProgressBar';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
 import { PassphraseInput } from './PassphraseInput';
+import { TextSnippetModal } from './TextSnippetModal';
 import { isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
@@ -200,6 +202,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
   const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
+  const [showSnippetModal, setShowSnippetModal] = useState(false);
+  const canCreateSnippet = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
 
   const openSingleShareModal = (item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
@@ -859,6 +863,32 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span>{t('fileTransfer.receiveLink')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSnippetModal(true)}
+            disabled={!canCreateSnippet}
+            {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+            data-testid="new-text-snippet-btn"
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+            style={
+              canCreateSnippet
+                ? {
+                    background: 'var(--accent-soft)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--accent)',
+                  }
+                : undefined
+            }
+            title={
+              canCreateSnippet
+                ? t('textSnippet.toolbarTitle')
+                : t('textSnippet.uploadsDisabledTitle')
+            }
+          >
+            <FilePlus2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{t('fileTransfer.newTextSnippet')}</span>
           </button>
 
           <button
@@ -1838,6 +1868,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           )}
         </div>
       </AccessibleModal>
+
+      <TextSnippetModal
+        isOpen={showSnippetModal}
+        onClose={() => setShowSnippetModal(false)}
+        onSaved={(savedTarget) => {
+          setShowSnippetModal(false);
+          onRefreshFiles();
+          openSingleShareModal(savedTarget);
+        }}
+        showToast={showToast}
+      />
 
       <AccessibleModal
         isOpen={showFolderModal}
