@@ -197,6 +197,36 @@ describe('chatChannels & historyStore target metadata', () => {
       ['peer-ipad', peerB, 'peer-android']
     );
 
+    // Offline peer with pending outbox items is never hidden even when inactive and in dismissedChannelIds
+    const inactiveWithOutbox = buildDmChannelList({
+      otherDevices: onlineDevices,
+      chatMessages: sampleMessages,
+      unreadByChannel: { 'peer-android': 2 },
+      outboxMessages: outbox,
+      myDeviceId: myId,
+      activeChannelId: ROOM_BROADCAST_CHANNEL,
+      dismissedChannelIds: new Set([peerA, peerB]),
+    });
+    assert.deepEqual(
+      inactiveWithOutbox.map((c) => c.id),
+      ['peer-ipad', peerB, 'peer-android']
+    );
+
+    // Once its queued messages are canceled, the dismissed offline peer can be hidden
+    const afterCancelOutbox = buildDmChannelList({
+      otherDevices: onlineDevices,
+      chatMessages: sampleMessages,
+      unreadByChannel: { 'peer-android': 2 },
+      outboxMessages: [],
+      myDeviceId: myId,
+      activeChannelId: ROOM_BROADCAST_CHANNEL,
+      dismissedChannelIds: new Set([peerA, peerB]),
+    });
+    assert.deepEqual(
+      afterCancelOutbox.map((c) => c.id),
+      ['peer-ipad', 'peer-android']
+    );
+
     const activityIds = getOfflineDmActivityIds({
       chatMessages: sampleMessages,
       unreadByChannel: { 'peer-android': 2 },

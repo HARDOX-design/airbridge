@@ -743,6 +743,7 @@
   "chat.queuePlaceholder": "Mettre en file un message privé pour {name}...",
   "chat.queueMessageAria": "Mettre le message en file pour {name}",
   "chat.dismissChannelAria": "Fermer le canal {name}",
+  "chat.dismissChannelBlocked": "Annulez les messages en attente avant de fermer cet onglet",
   "chat.outboxQueued": "En file · En attente de reconnexion",
   "chat.outboxSending": "Envoi en cours...",
   "chat.outboxRejected": "Appareil hors ligne · Prêt à réessayer",

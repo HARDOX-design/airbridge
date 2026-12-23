@@ -216,7 +216,7 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     const queuedCount = outbox?.count || 0;
     const isOnline = Boolean(onlineDev);
 
-    if (!isOnline && id !== activeChannelId && dismissedChannelIds?.has(id)) {
+    if (!isOnline && id !== activeChannelId && queuedCount === 0 && dismissedChannelIds?.has(id)) {
       continue;
     }
 

@@ -115,6 +115,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
 
   const handleDismissOfflineChannel = (channelId: string) => {
+    if (outboxMessages.some((msg) => msg.targetId === channelId)) {
+      return;
+    }
     setDismissedChannelIds((prev) => {
       const next = new Set(prev);
       next.add(channelId);
@@ -226,6 +229,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const hasAnyPeerOnline = otherDevices.length > 0;
   const hasMobilePeer = otherDevices.some((d) => d.os === 'Android' || d.os === 'iOS');
   const isSelectedPeerOnline = isBroadcastChannel ? hasAnyPeerOnline : Boolean(selectedChannel?.isOnline);
+  const isSelectedChannelDismissBlocked =
+    !isBroadcastChannel &&
+    !isSelectedPeerOnline &&
+    (selectedChannel?.queuedCount ?? visibleOutboxMessages.length) > 0;
   const selectedPeerName = selectedChannel ? selectedChannel.name : activeChannelId;
   const selectedPeerOs = selectedChannel?.os || selectedPeerName || (isHost ? 'Android' : hostLabel);
 
@@ -407,7 +414,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 {...tabProps}
                 onKeyDown={(e) => {
                   tabProps.onKeyDown(e);
-                  if (!channel.isOnline && e.key === 'Delete') {
+                  if (!channel.isOnline && channel.queuedCount === 0 && e.key === 'Delete') {
                     e.preventDefault();
                     handleDismissOfflineChannel(channel.id);
                   }
@@ -456,12 +463,21 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     </span>
                     <span
                       aria-hidden="true"
-                      title={t('chat.dismissChannelAria', { name: channel.name })}
+                      title={
+                        channel.queuedCount > 0
+                          ? t('chat.dismissChannelBlocked')
+                          : t('chat.dismissChannelAria', { name: channel.name })
+                      }
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (channel.queuedCount > 0) return;
                         handleDismissOfflineChannel(channel.id);
                       }}
-                      className="inline-flex items-center justify-center w-5 h-5 rounded-full opacity-70 hover:opacity-100 transition-opacity"
+                      className={`inline-flex items-center justify-center w-5 h-5 rounded-full transition-opacity ${
+                        channel.queuedCount > 0
+                          ? 'opacity-35 cursor-not-allowed'
+                          : 'opacity-70 hover:opacity-100'
+                      }`}
                     >
                       <X className="w-3 h-3" />
                     </span>
@@ -546,10 +562,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             {!isBroadcastChannel && !isSelectedPeerOnline && (
               <button
                 type="button"
+                disabled={isSelectedChannelDismissBlocked}
                 onClick={() => handleDismissOfflineChannel(activeChannelId)}
-                className="apple-press p-2 rounded-lg ab-icon-btn-muted transition-colors"
-                title={t('chat.dismissChannelAria', { name: selectedPeerName })}
-                aria-label={t('chat.dismissChannelAria', { name: selectedPeerName })}
+                className="apple-press p-2 rounded-lg ab-icon-btn-muted transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                title={
+                  isSelectedChannelDismissBlocked
+                    ? t('chat.dismissChannelBlocked')
+                    : t('chat.dismissChannelAria', { name: selectedPeerName })
+                }
+                aria-label={
+                  isSelectedChannelDismissBlocked
+                    ? t('chat.dismissChannelBlocked')
+                    : t('chat.dismissChannelAria', { name: selectedPeerName })
+                }
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -788,7 +813,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           </span>
 
                           <div className="flex items-center gap-2.5">
-                            {item.status === 'rejected' && isSelectedPeerOnline && onRetryOutboxMessage && (
+                            {(item.status === 'rejected' || item.status === 'queued') && isSelectedPeerOnline && onRetryOutboxMessage && (
                               <button
                                 type="button"
                                 onClick={() => onRetryOutboxMessage(item.id)}

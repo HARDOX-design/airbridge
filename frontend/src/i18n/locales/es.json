@@ -743,6 +743,7 @@
   "chat.queuePlaceholder": "Poner en cola un mensaje privado para {name}...",
   "chat.queueMessageAria": "Poner mensaje en cola para {name}",
   "chat.dismissChannelAria": "Cerrar canal de {name}",
+  "chat.dismissChannelBlocked": "Cancela los mensajes en cola antes de cerrar esta pestaña",
   "chat.outboxQueued": "En cola · Esperando reconexión",
   "chat.outboxSending": "Enviando...",
   "chat.outboxRejected": "El dispositivo se desconectó · Listo para reintentar",

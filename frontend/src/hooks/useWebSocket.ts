@@ -495,6 +495,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     outboxMessagesRef.current = updatedOutbox;
     setOutboxMessages(updatedOutbox);
 
+    const failedIds = new Set<string>();
     for (const item of toFlush) {
       const payload: ChatMessage = {
         id: item.id,
@@ -510,9 +511,35 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         ws.send(JSON.stringify({ type: 'send_message', payload }));
       } catch {
         inFlightDmRef.current.delete(item.id);
+        failedIds.add(item.id);
+      }
+    }
+
+    if (failedIds.size > 0) {
+      const revertedOutbox = outboxMessagesRef.current.map((item) =>
+        failedIds.has(item.id)
+          ? { ...item, status: 'queued' as const, errorReason: undefined }
+          : item
+      );
+      outboxMessagesRef.current = revertedOutbox;
+      setOutboxMessages(revertedOutbox);
+      for (const item of revertedOutbox) {
+        if (failedIds.has(item.id)) {
+          void putOutboxMessage(item);
+        }
       }
     }
   }, []);
+
+  const prevIsOfficeLockedRef = useRef(isOfficeLocked);
+  useEffect(() => {
+    const wasLocked = prevIsOfficeLockedRef.current;
+    prevIsOfficeLockedRef.current = isOfficeLocked;
+    if (wasLocked && !isOfficeLocked && devicesRef.current.length > 0) {
+      isOfficeLockedRef.current = false;
+      flushOutboxForDevices(devicesRef.current);
+    }
+  }, [isOfficeLocked, flushOutboxForDevices]);
 
   // Hydrate persisted chat, clipboard, cached devices, and DM outbox asynchronously from IndexedDB
   useEffect(() => {
@@ -545,22 +572,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
         if (persistedOutbox.length > 0) {
           const deliveredIds = new Set(chatMessagesRef.current.map((m) => m.id));
-          setOutboxMessages((prev) => {
-            const map = new Map<string, PendingOutboxMessage>();
-            persistedOutbox.forEach((item) => {
-              if (!deliveredIds.has(item.id)) {
-                map.set(item.id, item);
-              }
-            });
-            prev.forEach((item) => {
-              if (!deliveredIds.has(item.id)) {
-                map.set(item.id, item);
-              }
-            });
-            const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
-            outboxMessagesRef.current = merged;
-            return merged;
+          const map = new Map<string, PendingOutboxMessage>();
+          persistedOutbox.forEach((item) => {
+            if (!deliveredIds.has(item.id)) {
+              map.set(item.id, item);
+            }
           });
+          outboxMessagesRef.current.forEach((item) => {
+            if (!deliveredIds.has(item.id)) {
+              map.set(item.id, item);
+            }
+          });
+          const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+          outboxMessagesRef.current = merged;
+          setOutboxMessages(merged);
           if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
             flushOutboxForDevices(devicesRef.current);
           }
@@ -912,7 +937,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ? data.downloadsDir.trim()
                 : null;
               if (data.roomSettings && typeof data.roomSettings === 'object') {
+                const prevAllowChat = allowChatRef.current;
+                const nextAllowChat = data.roomSettings.allowChat !== false;
                 confirmedRoomSettingsRef.current = data.roomSettings;
+                allowChatRef.current = nextAllowChat;
                 if (inFlightRoomSettingsRef.current === 0) {
                   setRoomSettings(data.roomSettings);
                 }
@@ -921,6 +949,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   roomSettings: data.roomSettings,
                   ...(nextDownloadsDir ? { downloadsDir: nextDownloadsDir } : {}),
                 } : prev);
+                if (!prevAllowChat && nextAllowChat && devicesRef.current.length > 0) {
+                  flushOutboxForDevices(devicesRef.current);
+                }
               } else if (nextDownloadsDir) {
                 setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
               }
@@ -2250,8 +2281,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     outboxMessagesRef.current = nextOutbox;
     setOutboxMessages(nextOutbox);
     void putOutboxMessage(updated);
+    if (existing.status === 'rejected' || existing.status === 'queued') {
+      flushOutboxForDevices(devicesRef.current);
+    }
     return true;
-  }, []);
+  }, [flushOutboxForDevices]);
 
   const cancelOutboxMessage = useCallback((id: string): void => {
     if (!id) return;
@@ -2295,8 +2329,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         timestamp: item.timestamp,
       };
       inFlightDmRef.current.set(item.id, payload);
-      ws.send(JSON.stringify({ type: 'send_message', payload }));
-      return true;
+      try {
+        ws.send(JSON.stringify({ type: 'send_message', payload }));
+        return true;
+      } catch {
+        inFlightDmRef.current.delete(item.id);
+        const revertedEntry: PendingOutboxMessage = {
+          ...item,
+          status: 'queued',
+          errorReason: undefined,
+        };
+        const revertedOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? revertedEntry : m));
+        outboxMessagesRef.current = revertedOutbox;
+        setOutboxMessages(revertedOutbox);
+        void putOutboxMessage(revertedEntry);
+        return false;
+      }
     }
 
     const queuedEntry: PendingOutboxMessage = {

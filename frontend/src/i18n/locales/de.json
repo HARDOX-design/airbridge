@@ -743,6 +743,7 @@
   "chat.queuePlaceholder": "Private Nachricht für {name} einreihen...",
   "chat.queueMessageAria": "Nachricht für {name} in Warteschlange stellen",
   "chat.dismissChannelAria": "Kanal {name} ausblenden",
+  "chat.dismissChannelBlocked": "Ausstehende Nachrichten abbrechen, bevor dieser Tab ausgeblendet wird",
   "chat.outboxQueued": "In Warteschlange · Warte auf Wiederverbindung",
   "chat.outboxSending": "Wird gesendet...",
   "chat.outboxRejected": "Gerät ging offline · Bereit für neuen Versuch",

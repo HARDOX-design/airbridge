@@ -16,7 +16,7 @@
     "test:contrast": "node test/contrast.audit.mjs",
     "test:scrollable": "node test/scrollable-region.audit.mjs",
     "test:target-size": "node test/target-size.audit.mjs",
-    "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs && node test/activeLinksDrawer.test.mjs && node test/incomingTransferModalEscape.test.mjs && node test/dynamicIslandKeyboard.test.mjs && node test/clipboardLightboxA11y.test.mjs && node test/peerChatAndBadgesA11y.test.mjs",
+    "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs && node test/activeLinksDrawer.test.mjs && node test/incomingTransferModalEscape.test.mjs && node test/dynamicIslandKeyboard.test.mjs && node test/clipboardLightboxA11y.test.mjs && node test/peerChatAndBadgesA11y.test.mjs && node test/outboxTransitions.test.mjs",
     "test:incoming-modal": "node test/incomingTransferModal.test.mjs",
     "preview": "vite preview"
   },

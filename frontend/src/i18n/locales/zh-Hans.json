@@ -743,6 +743,7 @@
   "chat.queuePlaceholder": "为 {name} 排队发送私信...",
   "chat.queueMessageAria": "为 {name} 排队消息",
   "chat.dismissChannelAria": "关闭 {name} 频道",
+  "chat.dismissChannelBlocked": "关闭此标签页前请先取消排队中的消息",
   "chat.outboxQueued": "已排队 · 等待重新连接",
   "chat.outboxSending": "发送中...",
   "chat.outboxRejected": "对方已离线 · 可重试",

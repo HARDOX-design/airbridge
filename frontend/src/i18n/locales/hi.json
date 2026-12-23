@@ -743,6 +743,7 @@
   "chat.queuePlaceholder": "{name} के लिए निजी संदेश कतार में जोड़ें...",
   "chat.queueMessageAria": "{name} के लिए संदेश कतार में जोड़ें",
   "chat.dismissChannelAria": "{name} चैनल बंद करें",
+  "chat.dismissChannelBlocked": "इस टैब को बंद करने से पहले कतार में लगे संदेश रद्द करें",
   "chat.outboxQueued": "कतार में · पुनः कनेक्शन की प्रतीक्षा",
   "chat.outboxSending": "भेजा जा रहा है...",
   "chat.outboxRejected": "डिवाइस ऑफ़लाइन हो गया · पुनः प्रयास के लिए तैयार",
