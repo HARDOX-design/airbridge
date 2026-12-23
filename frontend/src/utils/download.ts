@@ -966,7 +966,6 @@ export async function downloadParallelToDisk(
         await writeChain.catch(() => {});
         try {
           await writable.close();
-          closed = true;
         } catch {}
       } else {
         try { await writable.abort?.(); } catch {}
