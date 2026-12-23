@@ -1,11 +1,9 @@
-import { StrictMode, Suspense } from 'react'
+import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
 import { I18nProvider } from './i18n/I18nProvider.tsx'
-import { RouteLoadingShell } from './components/LoadingShells.tsx'
-import { LazyExtensionHostGate } from './utils/lazyRegistry.ts'
 import {
   getBrowserLanguages,
   getSavedLanguagePreference,
@@ -14,16 +12,6 @@ import {
 } from './i18n/locale.ts'
 
 const BOOTSTRAP_CATALOG_TIMEOUT_MS = 5000
-
-const ExtensionHostGate = LazyExtensionHostGate.Component
-
-const dashboard = window.location.protocol === 'chrome-extension:'
-  ? (
-    <Suspense fallback={<RouteLoadingShell />}>
-      <ExtensionHostGate><App /></ExtensionHostGate>
-    </Suspense>
-  )
-  : <App />
 
 async function loadWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timerId: ReturnType<typeof setTimeout> | undefined
@@ -59,7 +47,7 @@ async function bootstrap(): Promise<void> {
     <StrictMode>
       <I18nProvider>
         <LiveAnnouncerProvider>
-          {dashboard}
+          <App />
         </LiveAnnouncerProvider>
       </I18nProvider>
     </StrictMode>,

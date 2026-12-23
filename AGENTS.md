@@ -21,8 +21,8 @@ node --test scripts/check-syntax.test.mjs
 ```
 
 - `npm ci --ignore-scripts`: Installs root `devDependencies` (`oxlint` and `prettier`) from `package-lock.json`.
-- `npm run check:syntax`: Validates all authored JavaScript/CommonJS/ESM files across `bin/`, `server/`, `extension/`, `native-host/`, and `scripts/` with `node --check`, validates `extension/manifest.json` with `JSON.parse`, and skips generated outputs (`extension/assets/`, `frontend/dist/`, `server/public/`, `node_modules/`).
-- `npm run lint:non-frontend`: Runs `oxlint --deny-warnings` across `bin/`, `server/`, `extension/`, `native-host/`, and `scripts/` using root `.oxlintrc.json`; must exit 0 with 0 warnings and 0 errors.
+- `npm run check:syntax`: Validates all authored JavaScript/CommonJS/ESM files across `bin/`, `server/`, and `scripts/` with `node --check`, and skips generated outputs (`frontend/dist/`, `server/public/`, `node_modules/`).
+- `npm run lint:non-frontend`: Runs `oxlint --deny-warnings` across `bin/`, `server/`, and `scripts/` using root `.oxlintrc.json`; must exit 0 with 0 warnings and 0 errors.
 - `npm run format:check`: Runs Prettier (`--check`) across non-frontend `.js`, `.cjs`, and `.mjs` files using `.prettierrc.json` and `.prettierignore` (run `npm run format` to auto-format).
 - `npm audit --audit-level=high`: Audits root dependencies for high or critical vulnerabilities (`non-frontend-lint` job in CI).
 - `node --test scripts/check-syntax.test.mjs`: Runs the syntax checker unit tests.
@@ -51,7 +51,6 @@ npm run test:incoming-modal
 - `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
 - `npm run test:a11y-flows`: Runs the Playwright colocated live-region accessibility flow suite (`contrast` job in CI).
 - `npm run test:incoming-modal`: Runs the Playwright suite for `IncomingTransferModal` (`contrast` job in CI).
-- `npm run build:extension`: Rebuilds `extension/assets/` when frontend sources change so the extension drift check in CI passes.
 
 ### Server (`server/`)
 
@@ -68,18 +67,15 @@ npm run test:cli
 - `npm run check`: Runs `node --check` across all JS source and test files in `server/`.
 - `npm run test:cli`: Runs the CLI receive test suite under `bin/test/` from the repository root (`cd bin && node --test`); requires installed `server/` dependencies (`cd server && npm ci --ignore-scripts`).
 
-### Extension & Native Host
+### CLI & Script Checks
 
 ```bash
-npm run check:extension
+node scripts/check-syntax.mjs bin scripts
 node --test scripts/check-syntax.test.mjs
-npm run build:extension
-git diff --exit-code extension/assets/
+node --test scripts/release-scripts.test.mjs
 ```
 
-- `npm run check:extension`: Runs `node --check` on `bin/**/*.js`, `extension/background.js`, `extension/popup.js`, `native-host/*.cjs`, and `scripts/*.mjs`, and validates `extension/manifest.json`.
-- `node --test scripts/check-syntax.test.mjs`: Runs the syntax checker unit tests (executed in the `extension` CI job).
-- `npm run build:extension`: Rebuilds `extension/assets/`; commit updated assets when frontend extension code changes.
+- Runs in the `cli` CI job to verify CLI and script syntax, syntax checker unit tests, and release version-parity tests.
 
 ### Workflow Lint
 
@@ -93,11 +89,11 @@ zizmor --strict-collection --collect=workflows .
 ### Shell Scripts
 
 ```bash
-for script in AirBridge.app/Contents/MacOS/AirBridge extension/install-host-macos.command install-service.sh start.sh uninstall-service.sh; do
+for script in AirBridge.app/Contents/MacOS/AirBridge install-service.sh start.sh uninstall-service.sh; do
   bash -n "$script"
 done
 sh -n .githooks/pre-commit
-shellcheck .githooks/pre-commit AirBridge.app/Contents/MacOS/AirBridge extension/install-host-macos.command install-service.sh start.sh uninstall-service.sh
+shellcheck .githooks/pre-commit AirBridge.app/Contents/MacOS/AirBridge install-service.sh start.sh uninstall-service.sh
 ```
 
 - Runs in the `workflow-lint` CI job to verify syntax (`bash -n` for Bash scripts, `sh -n` for `.githooks/pre-commit`) and static analysis (`shellcheck`) across all tracked shell scripts.
@@ -108,7 +104,6 @@ Before tagging a `v*` release (`.github/workflows/release.yml`):
 
 ```bash
 npm run check:versions -- --tag v<version>
-npm run package:extension
 ```
 
 ## Git Hooks
@@ -119,7 +114,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates `extension/manifest.json` when staged, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 
