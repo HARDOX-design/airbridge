@@ -789,7 +789,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             <button
               type="button"
               onClick={onClearTargetDevices}
-              className="text-xs font-medium underline-offset-2 hover:underline"
+              className="ab-target-min px-1.5 rounded text-xs font-medium underline-offset-2 hover:underline shrink-0"
               style={{ color: 'var(--accent)' }}
             >
               {t('roomDirectory.clearTarget')}

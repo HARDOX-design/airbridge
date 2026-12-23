@@ -1,5 +1,5 @@
 import React, { useState, useRef, Suspense } from 'react';
-import { FolderUp, Upload, Clock, QrCode } from 'lucide-react';
+import { FolderUp, Upload, Clock, QrCode, FileText, ClipboardPaste } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -71,6 +71,9 @@ interface AirDropRadarProps {
   onToggleEncrypt?: () => void;
   onChangeEncryptPassphrase?: (value: string) => void;
   stagedItems?: StagedItem[];
+  onPickText?: () => void;
+  onPickClipboard?: () => void;
+  onEditStagedTextItem?: (item: StagedItem) => void;
   onRemoveStagedItem?: (id: string) => void;
   onRemoveStagedItems?: (ids: Set<string>) => void;
   onClearStagedItems?: () => void;
@@ -111,6 +114,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onToggleEncrypt,
   onChangeEncryptPassphrase,
   stagedItems = [],
+  onPickText,
+  onPickClipboard,
+  onEditStagedTextItem,
   onRemoveStagedItem,
   onRemoveStagedItems,
   onClearStagedItems,
@@ -277,6 +283,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               onPickFiles={() => fileInputRef.current?.click()}
               onPickFolder={handlePickFolder}
               onPickPhotos={() => mediaInputRef.current?.click()}
+              onPickText={onPickText}
+              onPickClipboard={onPickClipboard}
+              onEditTextItem={onEditStagedTextItem}
               onRemoveItem={(id) => onRemoveStagedItem?.(id)}
               onRemoveItems={(ids) => onRemoveStagedItems?.(ids)}
               onClearAll={() => onClearStagedItems?.()}
@@ -331,6 +340,28 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
                   <span>{t('header.cameraSnap')}</span>
                 </button>
+                {onPickText && (
+                  <button
+                    type="button"
+                    onClick={onPickText}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                    data-testid="radar-pick-text-btn"
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                    <span>{t('fileTransfer.pickText')}</span>
+                  </button>
+                )}
+                {onPickClipboard && (
+                  <button
+                    type="button"
+                    onClick={onPickClipboard}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                    data-testid="radar-pick-clipboard-btn"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('fileTransfer.pickClipboard')}</span>
+                  </button>
+                )}
               </div>
 
               {onToggleEncrypt && (

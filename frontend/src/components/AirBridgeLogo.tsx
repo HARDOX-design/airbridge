@@ -16,7 +16,7 @@ export const AirBridgeEmblem: React.FC<LogoProps> = ({
   return (
     <svg 
       className={className} 
-      viewBox="0 0 1000 1000" 
+      viewBox="120 120 760 760" 
       fill="none" 
       xmlns="http://www.w3.org/2000/svg"
       role={hasLabel ? 'img' : undefined}
