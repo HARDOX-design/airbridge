@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const DEFAULT_REPO = 'ursishant/airbridge';
 const ALLOWED_UPDATE_HOSTS = new Set([
@@ -16,6 +16,28 @@ const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 10000;
 const METADATA_TIMEOUT_MS = 5000;
+const DEFAULT_WORKER_TIMEOUT_MS = 120000;
+const WORKER_KILL_GRACE_MS = 2000;
+const MAX_WORKER_STDOUT_BUFFER = 64 * 1024;
+
+const INTERNAL_WORKER_FLAG = '--internal-auto-update-worker';
+const WORKER_CONFIG_ENV = 'AIRBRIDGE_UPDATE_WORKER_CONFIG';
+const WORKER_EVENT_PREFIX = '__AIRBRIDGE_UPDATE_EVENT__:';
+
+const WINDOWS_LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const WINDOWS_SWAP_RETRY_DELAYS_MS = [50, 100, 200];
+
+const ALLOWED_STATUS_VALUES = new Set([
+  'idle',
+  'disabled',
+  'unsupported',
+  'checking',
+  'up_to_date',
+  'available',
+  'downloading',
+  'ready',
+  'error',
+]);
 
 const TARGET_MAP = {
   'darwin-arm64': { ext: '.tar.xz', binName: 'AirBridge-macos-arm64' },
@@ -31,6 +53,10 @@ function isStandaloneSea() {
   } catch {
     return false;
   }
+}
+
+function isAutoUpdateWorkerArgv(argv = process.argv) {
+  return Array.isArray(argv) && argv.includes(INTERNAL_WORKER_FLAG);
 }
 
 function parseSemver(value) {
@@ -120,13 +146,109 @@ function parseSha256Sums(text) {
 function cleanupOldBinary(execPath = process.execPath) {
   if (!execPath || typeof execPath !== 'string') return false;
   const oldPath = `${execPath}.old`;
+  let removed = false;
   try {
     if (fs.existsSync(oldPath)) {
       fs.unlinkSync(oldPath);
-      return true;
+      removed = true;
     }
   } catch {}
-  return false;
+  try {
+    const dir = path.dirname(execPath);
+    const prefix = `${path.basename(execPath)}.old.`;
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry.startsWith(prefix)) {
+        try {
+          fs.unlinkSync(path.join(dir, entry));
+          removed = true;
+        } catch {}
+      }
+    }
+  } catch {}
+  return removed;
+}
+
+async function cleanupOldBinaryAsync(
+  execPath = process.execPath,
+  fsPromises = fs.promises,
+) {
+  if (!execPath || typeof execPath !== 'string') return false;
+  const oldPath = `${execPath}.old`;
+  let removed = false;
+  try {
+    await fsPromises.unlink(oldPath);
+    removed = true;
+  } catch {}
+  try {
+    const dir = path.dirname(execPath);
+    const prefix = `${path.basename(execPath)}.old.`;
+    const entries = await fsPromises.readdir(dir);
+    for (const entry of entries) {
+      if (entry.startsWith(prefix)) {
+        try {
+          await fsPromises.unlink(path.join(dir, entry));
+          removed = true;
+        } catch {}
+      }
+    }
+  } catch {}
+  return removed;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function renameWithRetry(
+  src,
+  dest,
+  fsPromises = fs.promises,
+  retryDelays = WINDOWS_SWAP_RETRY_DELAYS_MS,
+) {
+  let attempt = 0;
+  while (true) {
+    try {
+      await fsPromises.rename(src, dest);
+      return;
+    } catch (err) {
+      if (
+        attempt < retryDelays.length &&
+        err &&
+        WINDOWS_LOCK_ERROR_CODES.has(err.code)
+      ) {
+        await sleep(retryDelays[attempt]);
+        attempt += 1;
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+async function swapWindowsBinary(execPath, stagedPath, options = {}) {
+  const fsPromises = options.fsPromises || fs.promises;
+  const retryDelays = options.retryDelays || WINDOWS_SWAP_RETRY_DELAYS_MS;
+
+  await cleanupOldBinaryAsync(execPath, fsPromises);
+
+  let backupPath = `${execPath}.old`;
+  try {
+    await fsPromises.lstat(backupPath);
+    // Existing .old is still present (e.g. locked by another handle); use a unique backup path
+    backupPath = `${execPath}.old.${process.pid}.${Date.now()}`;
+  } catch {}
+
+  await renameWithRetry(execPath, backupPath, fsPromises, retryDelays);
+  try {
+    await renameWithRetry(stagedPath, execPath, fsPromises, retryDelays);
+  } catch (err) {
+    try {
+      await renameWithRetry(backupPath, execPath, fsPromises, retryDelays);
+    } catch {}
+    throw err;
+  }
 }
 
 async function fetchWithAllowedRedirects(
@@ -198,6 +320,90 @@ async function readBoundedBuffer(res, maxBytes) {
   return Buffer.concat(chunks, total);
 }
 
+async function downloadAndHashToFile(res, destPath, maxBytes) {
+  const contentLength = Number(res.headers.get('content-length') || '0');
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error('Update payload exceeds maximum allowed size');
+  }
+
+  const hash = crypto.createHash('sha256');
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error('Update payload exceeds maximum allowed size');
+    }
+    hash.update(buf);
+    await fs.promises.writeFile(destPath, buf);
+    return hash.digest('hex');
+  }
+
+  const reader = res.body.getReader();
+  const writeStream = fs.createWriteStream(destPath);
+  let streamError = null;
+  const onStreamError = (err) => {
+    streamError = err;
+  };
+  writeStream.once('error', onStreamError);
+
+  const waitForDrain = () =>
+    new Promise((resolve, reject) => {
+      if (streamError) return reject(streamError);
+      const cleanup = () => {
+        writeStream.removeListener('drain', onDrain);
+        writeStream.removeListener('error', onErr);
+        writeStream.removeListener('close', onClose);
+      };
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = (err) => {
+        cleanup();
+        reject(err);
+      };
+      const onClose = () => {
+        cleanup();
+        reject(streamError || new Error('Write stream closed unexpectedly'));
+      };
+      writeStream.once('drain', onDrain);
+      writeStream.once('error', onErr);
+      writeStream.once('close', onClose);
+    });
+
+  let total = 0;
+  try {
+    while (true) {
+      if (streamError) throw streamError;
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.isBuffer(value)
+        ? value
+        : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      total += chunk.length;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Update payload exceeds maximum allowed size');
+      }
+      hash.update(chunk);
+      if (!writeStream.write(chunk)) {
+        await waitForDrain();
+      }
+    }
+    await new Promise((resolve, reject) => {
+      if (streamError) return reject(streamError);
+      writeStream.once('finish', resolve);
+      writeStream.once('error', reject);
+      writeStream.end();
+    });
+    return hash.digest('hex');
+  } catch (err) {
+    writeStream.destroy();
+    throw err;
+  } finally {
+    writeStream.removeListener('error', onStreamError);
+  }
+}
+
 function runExecFile(cmd, args, options, execFileImpl) {
   return new Promise((resolve, reject) => {
     execFileImpl(cmd, args, options, (err) => {
@@ -205,6 +411,304 @@ function runExecFile(cmd, args, options, execFileImpl) {
       return resolve();
     });
   });
+}
+
+function applyStatusPatch(state, patch) {
+  if (!patch || typeof patch !== 'object') return;
+  if (
+    typeof patch.status === 'string' &&
+    ALLOWED_STATUS_VALUES.has(patch.status)
+  ) {
+    state.status = patch.status;
+  }
+  if (patch.checkedAt === null || typeof patch.checkedAt === 'string') {
+    state.checkedAt = patch.checkedAt;
+  }
+  if (patch.latestVersion === null || typeof patch.latestVersion === 'string') {
+    state.latestVersion = patch.latestVersion;
+  }
+  if (patch.assetName === null || typeof patch.assetName === 'string') {
+    state.assetName = patch.assetName;
+  }
+  if (
+    patch.downloadedVersion === null ||
+    typeof patch.downloadedVersion === 'string'
+  ) {
+    state.downloadedVersion = patch.downloadedVersion;
+  }
+}
+
+async function runUpdatePipeline(config, callbacks = {}) {
+  const {
+    currentVersion,
+    repo,
+    execPath,
+    platform,
+    arch,
+    env = process.env,
+    fetchImpl = globalThis.fetch,
+    execFileImpl = execFile,
+    deferWindowsSwap = false,
+  } = config;
+
+  const onStatus =
+    typeof callbacks.onStatus === 'function' ? callbacks.onStatus : () => {};
+  const onLog =
+    typeof callbacks.onLog === 'function' ? callbacks.onLog : () => {};
+  const onWindowsStaged =
+    typeof callbacks.onWindowsStaged === 'function'
+      ? callbacks.onWindowsStaged
+      : null;
+
+  if (typeof fetchImpl !== 'function') {
+    return;
+  }
+
+  const target = resolvePlatformTarget(platform, arch);
+  if (!target) {
+    onStatus({ status: 'unsupported' });
+    return;
+  }
+
+  onStatus({
+    status: 'checking',
+    checkedAt: new Date().toISOString(),
+  });
+
+  let tempDir = null;
+  try {
+    const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': `AirBridge/${currentVersion}`,
+    };
+    const releaseRes = await fetchWithAllowedRedirects(
+      apiUrl,
+      headers,
+      METADATA_TIMEOUT_MS,
+      fetchImpl,
+    );
+    if (!releaseRes.ok) {
+      onStatus({ status: 'idle' });
+      return;
+    }
+    const releaseData = JSON.parse(
+      (await readBoundedBuffer(releaseRes, MAX_METADATA_BYTES)).toString(
+        'utf8',
+      ),
+    );
+    const rawTag =
+      typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
+    const latestVersion = rawTag.trim().replace(/^v/, '');
+    if (!parseSemver(latestVersion)) {
+      onStatus({ status: 'idle' });
+      return;
+    }
+    onStatus({ latestVersion });
+
+    if (compareSemver(latestVersion, currentVersion) <= 0) {
+      onStatus({ status: 'up_to_date', latestVersion });
+      return;
+    }
+
+    const assetName = resolvePlatformAssetName(latestVersion, platform, arch);
+    onStatus({ assetName });
+    const assets = Array.isArray(releaseData?.assets) ? releaseData.assets : [];
+    const archiveAsset = assets.find((entry) => entry?.name === assetName);
+    const sumsAsset = assets.find((entry) => entry?.name === 'SHA256SUMS.txt');
+    if (!archiveAsset || !sumsAsset) {
+      onStatus({ status: 'available', latestVersion, assetName });
+      return;
+    }
+
+    const archiveUrl = archiveAsset.browser_download_url;
+    const sumsUrl = sumsAsset.browser_download_url;
+    if (!isAllowedDownloadUrl(archiveUrl) || !isAllowedDownloadUrl(sumsUrl)) {
+      throw new Error('Release asset URL failed origin verification');
+    }
+
+    onStatus({ status: 'downloading', latestVersion, assetName });
+    const sumsRes = await fetchWithAllowedRedirects(
+      sumsUrl,
+      headers,
+      METADATA_TIMEOUT_MS,
+      fetchImpl,
+    );
+    if (!sumsRes.ok) {
+      throw new Error(`Checksum download failed (HTTP ${sumsRes.status})`);
+    }
+    const sumsText = (
+      await readBoundedBuffer(sumsRes, MAX_METADATA_BYTES)
+    ).toString('utf8');
+    const expectedDigest = parseSha256Sums(sumsText).get(assetName);
+    if (!expectedDigest) {
+      throw new Error('Missing SHA-256 entry for platform archive');
+    }
+
+    const archiveRes = await fetchWithAllowedRedirects(
+      archiveUrl,
+      headers,
+      REQUEST_TIMEOUT_MS,
+      fetchImpl,
+    );
+    if (!archiveRes.ok) {
+      throw new Error(`Update download failed (HTTP ${archiveRes.status})`);
+    }
+
+    tempDir = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), 'airbridge-update-'),
+    );
+    const archivePath = path.join(tempDir, assetName);
+    const extractDir = path.join(tempDir, 'extract');
+    await fs.promises.mkdir(extractDir, { recursive: true });
+
+    const actualDigest = await downloadAndHashToFile(
+      archiveRes,
+      archivePath,
+      MAX_DOWNLOAD_BYTES,
+    );
+    if (actualDigest !== expectedDigest) {
+      throw new Error('SHA-256 verification failed for downloaded update');
+    }
+
+    if (target.ext === '.tar.xz') {
+      await runExecFile(
+        'tar',
+        ['-xJf', archivePath, '-C', extractDir],
+        { timeout: 30000 },
+        execFileImpl,
+      );
+    } else {
+      await runExecFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Expand-Archive -LiteralPath $env:AB_ARCHIVE -DestinationPath $env:AB_DEST -Force',
+        ],
+        {
+          timeout: 30000,
+          env: {
+            ...env,
+            AB_ARCHIVE: archivePath,
+            AB_DEST: extractDir,
+          },
+        },
+        execFileImpl,
+      );
+    }
+
+    const extractedBin = path.join(extractDir, target.binName);
+    const stat = await fs.promises.lstat(extractedBin);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error('Extracted update binary is invalid');
+    }
+
+    const stagedPath = `${execPath}.new`;
+    await fs.promises.copyFile(extractedBin, stagedPath);
+    if (platform !== 'win32') {
+      await fs.promises.chmod(stagedPath, 0o755);
+      await fs.promises.rename(stagedPath, execPath);
+      onStatus({ downloadedVersion: latestVersion, status: 'ready' });
+      onLog(
+        'log',
+        `[AirBridge Update] Installed v${latestVersion}. Restart AirBridge to use the new version.`,
+      );
+    } else if (deferWindowsSwap && onWindowsStaged) {
+      onWindowsStaged({ stagedPath, version: latestVersion });
+    } else {
+      try {
+        await swapWindowsBinary(execPath, stagedPath);
+      } catch (swapErr) {
+        await fs.promises.rm(stagedPath, { force: true }).catch(() => {});
+        throw swapErr;
+      }
+      onStatus({ downloadedVersion: latestVersion, status: 'ready' });
+      onLog(
+        'log',
+        `[AirBridge Update] Installed v${latestVersion}. Restart AirBridge to use the new version.`,
+      );
+    }
+  } catch (err) {
+    onStatus({ status: 'error' });
+    if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
+      onLog(
+        'warn',
+        `[AirBridge Update] Update check skipped: ${err && err.message ? err.message : err}`,
+      );
+    }
+  } finally {
+    if (tempDir) {
+      try {
+        await fs.promises.rm(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
+function emitWorkerEvent(stdout, event) {
+  if (!stdout || typeof stdout.write !== 'function') return;
+  stdout.write(`${WORKER_EVENT_PREFIX}${JSON.stringify(event)}\n`);
+}
+
+async function runAutoUpdaterWorker(options = {}) {
+  const env = options.env || process.env;
+  const stdout = options.stdout || process.stdout;
+  let rawConfig = options.config;
+  if (!rawConfig) {
+    const serialized = env[WORKER_CONFIG_ENV];
+    if (typeof serialized !== 'string' || !serialized.trim()) {
+      emitWorkerEvent(stdout, { type: 'status', patch: { status: 'error' } });
+      return 1;
+    }
+    try {
+      rawConfig = JSON.parse(serialized);
+    } catch {
+      emitWorkerEvent(stdout, { type: 'status', patch: { status: 'error' } });
+      return 1;
+    }
+  }
+
+  const config = {
+    currentVersion: String(rawConfig.currentVersion || '1.0.0')
+      .trim()
+      .replace(/^v/, ''),
+    repo:
+      typeof rawConfig.repo === 'string' && rawConfig.repo.trim()
+        ? rawConfig.repo.trim()
+        : DEFAULT_REPO,
+    execPath:
+      typeof rawConfig.execPath === 'string' && rawConfig.execPath
+        ? rawConfig.execPath
+        : process.execPath,
+    platform:
+      typeof rawConfig.platform === 'string' && rawConfig.platform
+        ? rawConfig.platform
+        : process.platform,
+    arch:
+      typeof rawConfig.arch === 'string' && rawConfig.arch
+        ? rawConfig.arch
+        : process.arch,
+    env,
+    fetchImpl: options.fetchImpl || globalThis.fetch,
+    execFileImpl: options.execFileImpl || execFile,
+    deferWindowsSwap: (rawConfig.platform || process.platform) === 'win32',
+  };
+
+  await runUpdatePipeline(config, {
+    onStatus(patch) {
+      emitWorkerEvent(stdout, { type: 'status', patch });
+    },
+    onLog(level, message) {
+      emitWorkerEvent(stdout, { type: 'log', level, message });
+    },
+    onWindowsStaged({ stagedPath, version }) {
+      emitWorkerEvent(stdout, { type: 'staged', stagedPath, version });
+    },
+  });
+
+  return 0;
 }
 
 function createAutoUpdater(options = {}) {
@@ -216,18 +720,35 @@ function createAutoUpdater(options = {}) {
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
   const env = options.env || process.env;
+  const argv = options.argv || process.argv;
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const execFileImpl = options.execFileImpl || execFile;
+  const spawnImpl = options.spawnImpl || spawn;
   const logger = options.logger || console;
+  const workerExecPath = options.workerExecPath || execPath;
+  const workerArgs = Array.isArray(options.workerArgs)
+    ? options.workerArgs
+    : [INTERNAL_WORKER_FLAG];
+  const workerTimeoutMs =
+    typeof options.workerTimeoutMs === 'number' && options.workerTimeoutMs > 0
+      ? options.workerTimeoutMs
+      : DEFAULT_WORKER_TIMEOUT_MS;
   const isStandalone =
     typeof options.isStandalone === 'boolean'
       ? options.isStandalone
       : isStandaloneSea();
 
+  const isWorkerProcess = isAutoUpdateWorkerArgv(argv);
   const disabled =
     env.AIRBRIDGE_DISABLE_AUTO_UPDATE === '1' ||
-    env.AIRBRIDGE_AUTO_UPDATE === '0';
+    env.AIRBRIDGE_AUTO_UPDATE === '0' ||
+    isWorkerProcess;
   const enabled = Boolean(isStandalone && !disabled);
+
+  const shouldUseHelperProcess =
+    typeof options.useHelperProcess === 'boolean'
+      ? options.useHelperProcess
+      : !options.fetchImpl && !options.execFileImpl;
 
   const state = {
     currentVersion,
@@ -240,193 +761,285 @@ function createAutoUpdater(options = {}) {
   };
 
   let inFlight = null;
+  let activeChild = null;
+  let activeKillTimer = null;
+  let activeTimeoutTimer = null;
+  let stopped = false;
 
   function getStatus() {
     return { ...state };
   }
 
-  async function performCheckAndUpdate() {
-    if (!enabled || typeof fetchImpl !== 'function') {
-      return getStatus();
+  function clearActiveTimers() {
+    if (activeTimeoutTimer) {
+      clearTimeout(activeTimeoutTimer);
+      activeTimeoutTimer = null;
     }
-    const target = resolvePlatformTarget(platform, arch);
-    if (!target) {
-      state.status = 'unsupported';
-      return getStatus();
+    if (activeKillTimer) {
+      clearTimeout(activeKillTimer);
+      activeKillTimer = null;
     }
+  }
 
-    state.status = 'checking';
-    state.checkedAt = new Date().toISOString();
-
-    let tempDir = null;
+  function terminateChild(child) {
+    if (!child || child.killed) return;
     try {
-      const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
-      const headers = {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `AirBridge/${currentVersion}`,
-      };
-      const releaseRes = await fetchWithAllowedRedirects(
-        apiUrl,
-        headers,
-        METADATA_TIMEOUT_MS,
-        fetchImpl,
-      );
-      if (!releaseRes.ok) {
-        state.status = 'idle';
-        return getStatus();
-      }
-      const releaseData = JSON.parse(
-        (await readBoundedBuffer(releaseRes, MAX_METADATA_BYTES)).toString(
-          'utf8',
-        ),
-      );
-      const rawTag =
-        typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
-      const latestVersion = rawTag.trim().replace(/^v/, '');
-      if (!parseSemver(latestVersion)) {
-        state.status = 'idle';
-        return getStatus();
-      }
-      state.latestVersion = latestVersion;
-
-      if (compareSemver(latestVersion, currentVersion) <= 0) {
-        state.status = 'up_to_date';
-        return getStatus();
-      }
-
-      const assetName = resolvePlatformAssetName(latestVersion, platform, arch);
-      state.assetName = assetName;
-      const assets = Array.isArray(releaseData?.assets)
-        ? releaseData.assets
-        : [];
-      const archiveAsset = assets.find((entry) => entry?.name === assetName);
-      const sumsAsset = assets.find(
-        (entry) => entry?.name === 'SHA256SUMS.txt',
-      );
-      if (!archiveAsset || !sumsAsset) {
-        state.status = 'available';
-        return getStatus();
-      }
-
-      const archiveUrl = archiveAsset.browser_download_url;
-      const sumsUrl = sumsAsset.browser_download_url;
-      if (!isAllowedDownloadUrl(archiveUrl) || !isAllowedDownloadUrl(sumsUrl)) {
-        throw new Error('Release asset URL failed origin verification');
-      }
-
-      state.status = 'downloading';
-      const sumsRes = await fetchWithAllowedRedirects(
-        sumsUrl,
-        headers,
-        METADATA_TIMEOUT_MS,
-        fetchImpl,
-      );
-      if (!sumsRes.ok) {
-        throw new Error(`Checksum download failed (HTTP ${sumsRes.status})`);
-      }
-      const sumsText = (
-        await readBoundedBuffer(sumsRes, MAX_METADATA_BYTES)
-      ).toString('utf8');
-      const expectedDigest = parseSha256Sums(sumsText).get(assetName);
-      if (!expectedDigest) {
-        throw new Error('Missing SHA-256 entry for platform archive');
-      }
-
-      const archiveRes = await fetchWithAllowedRedirects(
-        archiveUrl,
-        headers,
-        REQUEST_TIMEOUT_MS,
-        fetchImpl,
-      );
-      if (!archiveRes.ok) {
-        throw new Error(`Update download failed (HTTP ${archiveRes.status})`);
-      }
-      const archiveBuffer = await readBoundedBuffer(
-        archiveRes,
-        MAX_DOWNLOAD_BYTES,
-      );
-      const actualDigest = crypto
-        .createHash('sha256')
-        .update(archiveBuffer)
-        .digest('hex');
-      if (actualDigest !== expectedDigest) {
-        throw new Error('SHA-256 verification failed for downloaded update');
-      }
-
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-update-'));
-      const archivePath = path.join(tempDir, assetName);
-      const extractDir = path.join(tempDir, 'extract');
-      fs.mkdirSync(extractDir, { recursive: true });
-      fs.writeFileSync(archivePath, archiveBuffer);
-
-      if (target.ext === '.tar.xz') {
-        await runExecFile(
-          'tar',
-          ['-xJf', archivePath, '-C', extractDir],
-          { timeout: 30000 },
-          execFileImpl,
-        );
-      } else {
-        await runExecFile(
-          'powershell.exe',
-          [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            'Expand-Archive -LiteralPath $env:AB_ARCHIVE -DestinationPath $env:AB_DEST -Force',
-          ],
-          {
-            timeout: 30000,
-            env: {
-              ...process.env,
-              AB_ARCHIVE: archivePath,
-              AB_DEST: extractDir,
-            },
-          },
-          execFileImpl,
-        );
-      }
-
-      const extractedBin = path.join(extractDir, target.binName);
-      const stat = fs.lstatSync(extractedBin);
-      if (!stat.isFile() || stat.isSymbolicLink()) {
-        throw new Error('Extracted update binary is invalid');
-      }
-
-      const stagedPath = `${execPath}.new`;
-      fs.copyFileSync(extractedBin, stagedPath);
-      if (platform !== 'win32') {
-        fs.chmodSync(stagedPath, 0o755);
-        fs.renameSync(stagedPath, execPath);
-      } else {
-        const oldPath = `${execPath}.old`;
-        cleanupOldBinary(execPath);
-        fs.renameSync(execPath, oldPath);
-        fs.renameSync(stagedPath, execPath);
-      }
-
-      state.downloadedVersion = latestVersion;
-      state.status = 'ready';
-      logger.log(
-        `[AirBridge Update] Installed v${latestVersion}. Restart AirBridge to use the new version.`,
-      );
-      return getStatus();
-    } catch (err) {
-      state.status = 'error';
-      if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
-        logger.warn(
-          '[AirBridge Update] Update check skipped:',
-          err && err.message ? err.message : err,
-        );
-      }
-      return getStatus();
-    } finally {
-      if (tempDir) {
+      child.kill('SIGTERM');
+    } catch {}
+    if (!activeKillTimer) {
+      activeKillTimer = setTimeout(() => {
+        activeKillTimer = null;
         try {
-          fs.rmSync(tempDir, { recursive: true, force: true });
+          if (child && !child.killed && child.exitCode === null) {
+            child.kill('SIGKILL');
+          }
         } catch {}
-      }
+      }, WORKER_KILL_GRACE_MS);
+      activeKillTimer.unref?.();
     }
+  }
+
+  function stop() {
+    stopped = true;
+    clearActiveTimers();
+    if (activeChild) {
+      terminateChild(activeChild);
+    }
+  }
+
+  function runInHelperProcess() {
+    return new Promise((resolve) => {
+      if (!enabled) {
+        resolve(getStatus());
+        return;
+      }
+      const target = resolvePlatformTarget(platform, arch);
+      if (!target) {
+        state.status = 'unsupported';
+        resolve(getStatus());
+        return;
+      }
+
+      stopped = false;
+      state.status = 'checking';
+      state.checkedAt = new Date().toISOString();
+
+      const workerConfig = {
+        currentVersion,
+        repo,
+        execPath,
+        platform,
+        arch,
+      };
+      const childEnv = {
+        ...env,
+        AIRBRIDGE_DISABLE_AUTO_UPDATE: '1',
+        [WORKER_CONFIG_ENV]: JSON.stringify(workerConfig),
+      };
+
+      let child;
+      try {
+        child = spawnImpl(workerExecPath, workerArgs, {
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+      } catch (err) {
+        state.status = 'error';
+        if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
+          logger.warn(
+            '[AirBridge Update] Failed to spawn update helper:',
+            err && err.message ? err.message : err,
+          );
+        }
+        resolve(getStatus());
+        return;
+      }
+
+      activeChild = child;
+      let settled = false;
+      let timedOut = false;
+      let stdoutRemainder = '';
+      let pendingWindowsSwap = null;
+
+      const handleLine = (line) => {
+        if (!line.startsWith(WORKER_EVENT_PREFIX)) return;
+        const jsonPart = line.slice(WORKER_EVENT_PREFIX.length);
+        let event;
+        try {
+          event = JSON.parse(jsonPart);
+        } catch {
+          return;
+        }
+        if (!event || typeof event !== 'object') return;
+        if (event.type === 'status') {
+          applyStatusPatch(state, event.patch);
+        } else if (event.type === 'log' && typeof event.message === 'string') {
+          if (event.level === 'warn') {
+            logger.warn(event.message);
+          } else {
+            logger.log(event.message);
+          }
+        } else if (
+          event.type === 'staged' &&
+          platform === 'win32' &&
+          typeof event.stagedPath === 'string' &&
+          event.stagedPath === `${execPath}.new` &&
+          typeof event.version === 'string' &&
+          parseSemver(event.version)
+        ) {
+          pendingWindowsSwap = {
+            stagedPath: event.stagedPath,
+            version: event.version,
+          };
+        }
+      };
+
+      if (child.stdout && typeof child.stdout.on === 'function') {
+        child.stdout.setEncoding?.('utf8');
+        child.stdout.on('data', (chunk) => {
+          const text =
+            typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+          stdoutRemainder += text;
+          if (stdoutRemainder.length > MAX_WORKER_STDOUT_BUFFER) {
+            stdoutRemainder = stdoutRemainder.slice(-MAX_WORKER_STDOUT_BUFFER);
+          }
+          const lines = stdoutRemainder.split(/\r?\n/);
+          stdoutRemainder = lines.pop() || '';
+          for (const line of lines) {
+            if (line) handleLine(line);
+          }
+        });
+      }
+
+      if (child.stderr && typeof child.stderr.on === 'function') {
+        child.stderr.on('data', () => {
+          // Drain stderr so child never blocks on a full pipe buffer
+        });
+      }
+
+      activeTimeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminateChild(child);
+      }, workerTimeoutMs);
+      activeTimeoutTimer.unref?.();
+
+      const finalize = async (code, signal, spawnErr) => {
+        if (settled) return;
+        settled = true;
+        clearActiveTimers();
+        if (activeChild === child) {
+          activeChild = null;
+        }
+        if (stdoutRemainder) {
+          handleLine(stdoutRemainder);
+          stdoutRemainder = '';
+        }
+
+        if (spawnErr || timedOut || stopped || signal || code !== 0) {
+          if (pendingWindowsSwap) {
+            await fs.promises
+              .rm(pendingWindowsSwap.stagedPath, { force: true })
+              .catch(() => {});
+          }
+          state.status = 'error';
+          if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
+            const reason = spawnErr
+              ? spawnErr.message || spawnErr
+              : timedOut
+                ? `helper timed out after ${workerTimeoutMs}ms`
+                : stopped
+                  ? 'helper stopped'
+                  : signal
+                    ? `helper killed by ${signal}`
+                    : `helper exited with code ${code}`;
+            logger.warn('[AirBridge Update] Update check skipped:', reason);
+          }
+          resolve(getStatus());
+          return;
+        }
+
+        if (pendingWindowsSwap) {
+          try {
+            await swapWindowsBinary(execPath, pendingWindowsSwap.stagedPath);
+            state.downloadedVersion = pendingWindowsSwap.version;
+            state.status = 'ready';
+            logger.log(
+              `[AirBridge Update] Installed v${pendingWindowsSwap.version}. Restart AirBridge to use the new version.`,
+            );
+          } catch (err) {
+            await fs.promises
+              .rm(pendingWindowsSwap.stagedPath, { force: true })
+              .catch(() => {});
+            state.status = 'error';
+            if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
+              logger.warn(
+                '[AirBridge Update] Windows binary swap failed:',
+                err && err.message ? err.message : err,
+              );
+            }
+          }
+          resolve(getStatus());
+          return;
+        }
+
+        if (state.status === 'checking' || state.status === 'downloading') {
+          state.status = 'error';
+        }
+        resolve(getStatus());
+      };
+
+      child.once('error', (err) => {
+        void finalize(1, null, err);
+      });
+      child.once('close', (code, signal) => {
+        void finalize(code, signal, null);
+      });
+    });
+  }
+
+  async function performCheckAndUpdate() {
+    if (!enabled) {
+      return getStatus();
+    }
+
+    if (typeof options.runner === 'function') {
+      await options.runner({
+        config: { currentVersion, repo, execPath, platform, arch, env },
+        onStatus: (patch) => applyStatusPatch(state, patch),
+        onLog: (level, message) => {
+          if (level === 'warn') logger.warn(message);
+          else logger.log(message);
+        },
+      });
+      return getStatus();
+    }
+
+    if (shouldUseHelperProcess) {
+      return runInHelperProcess();
+    }
+
+    await runUpdatePipeline(
+      {
+        currentVersion,
+        repo,
+        execPath,
+        platform,
+        arch,
+        env,
+        fetchImpl,
+        execFileImpl,
+        deferWindowsSwap: false,
+      },
+      {
+        onStatus: (patch) => applyStatusPatch(state, patch),
+        onLog: (level, message) => {
+          if (level === 'warn') logger.warn(message);
+          else logger.log(message);
+        },
+      },
+    );
+    return getStatus();
   }
 
   function checkAndUpdate() {
@@ -441,6 +1054,7 @@ function createAutoUpdater(options = {}) {
   return {
     getStatus,
     checkAndUpdate,
+    stop,
   };
 }
 
@@ -448,7 +1062,12 @@ module.exports = {
   DEFAULT_REPO,
   ALLOWED_UPDATE_HOSTS,
   MAX_DOWNLOAD_BYTES,
+  DEFAULT_WORKER_TIMEOUT_MS,
+  INTERNAL_WORKER_FLAG,
+  WORKER_CONFIG_ENV,
+  WORKER_EVENT_PREFIX,
   isStandaloneSea,
+  isAutoUpdateWorkerArgv,
   parseSemver,
   compareSemver,
   resolvePlatformTarget,
@@ -456,5 +1075,8 @@ module.exports = {
   isAllowedDownloadUrl,
   parseSha256Sums,
   cleanupOldBinary,
+  cleanupOldBinaryAsync,
+  swapWindowsBinary,
+  runAutoUpdaterWorker,
   createAutoUpdater,
 };
