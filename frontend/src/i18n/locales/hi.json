@@ -528,8 +528,6 @@
   "officeSecurity.auditLoading": "सुरक्षा ईवेंट लोड हो रहे हैं...",
   "officeSecurity.copyTlsFingerprint": "TLS फिंगरप्रिंट कॉपी करें",
   "officeSecurity.tlsFingerprintCopied": "TLS SHA-256 फिंगरप्रिंट कॉपी किया गया",
-  "officeSecurity.expandEventDetail": "पूरा ईवेंट विवरण दिखाएं",
-  "officeSecurity.collapseEventDetail": "पूरा ईवेंट विवरण छिपाएं",
   "officeSecurity.auditEvent.origin_rejected": "ओरिजिन अस्वीकृत",
   "officeSecurity.auditEvent.sec_fetch_blocked": "क्रॉस-साइट अनुरोध अवरुद्ध",
   "officeSecurity.auditEvent.ws_rate_limited": "WebSocket दर सीमित",

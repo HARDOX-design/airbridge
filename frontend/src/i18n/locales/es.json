@@ -528,8 +528,6 @@
   "officeSecurity.auditLoading": "Cargando eventos de seguridad...",
   "officeSecurity.copyTlsFingerprint": "Copiar huella TLS",
   "officeSecurity.tlsFingerprintCopied": "Huella TLS SHA-256 copiada",
-  "officeSecurity.expandEventDetail": "Mostrar detalles completos del evento",
-  "officeSecurity.collapseEventDetail": "Ocultar detalles completos del evento",
   "officeSecurity.auditEvent.origin_rejected": "Origen rechazado",
   "officeSecurity.auditEvent.sec_fetch_blocked": "Solicitud entre sitios bloqueada",
   "officeSecurity.auditEvent.ws_rate_limited": "Límite de WebSocket excedido",

@@ -528,8 +528,6 @@
   "officeSecurity.auditLoading": "Sicherheitsereignisse werden geladen...",
   "officeSecurity.copyTlsFingerprint": "TLS-Fingerabdruck kopieren",
   "officeSecurity.tlsFingerprintCopied": "TLS-SHA-256-Fingerabdruck kopiert",
-  "officeSecurity.expandEventDetail": "Vollständige Ereignisdetails anzeigen",
-  "officeSecurity.collapseEventDetail": "Vollständige Ereignisdetails ausblenden",
   "officeSecurity.auditEvent.origin_rejected": "Herkunft abgelehnt",
   "officeSecurity.auditEvent.sec_fetch_blocked": "Cross-Site-Anfrage blockiert",
   "officeSecurity.auditEvent.ws_rate_limited": "WebSocket-Ratenlimit erreicht",

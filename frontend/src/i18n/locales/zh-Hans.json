@@ -528,8 +528,6 @@
   "officeSecurity.auditLoading": "正在加载安全事件...",
   "officeSecurity.copyTlsFingerprint": "复制 TLS 指纹",
   "officeSecurity.tlsFingerprintCopied": "已复制 TLS SHA-256 指纹",
-  "officeSecurity.expandEventDetail": "显示完整事件详情",
-  "officeSecurity.collapseEventDetail": "隐藏完整事件详情",
   "officeSecurity.auditEvent.origin_rejected": "来源被拒绝",
   "officeSecurity.auditEvent.sec_fetch_blocked": "跨站请求已拦截",
   "officeSecurity.auditEvent.ws_rate_limited": "WebSocket 速率受限",

@@ -528,8 +528,6 @@
   "officeSecurity.auditLoading": "جارٍ تحميل أحداث الأمان...",
   "officeSecurity.copyTlsFingerprint": "نسخ بصمة TLS",
   "officeSecurity.tlsFingerprintCopied": "تم نسخ بصمة TLS SHA-256",
-  "officeSecurity.expandEventDetail": "عرض تفاصيل الحدث كاملة",
-  "officeSecurity.collapseEventDetail": "إخفاء تفاصيل الحدث كاملة",
   "officeSecurity.auditEvent.origin_rejected": "تم رفض المصدر",
   "officeSecurity.auditEvent.sec_fetch_blocked": "تم حظر طلب عبر المواقع",
   "officeSecurity.auditEvent.ws_rate_limited": "تم تقييد معدل WebSocket",
