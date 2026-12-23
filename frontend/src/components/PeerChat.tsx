@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo, RingTarget } from '../hooks/useWebSocket';
@@ -14,6 +14,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
+import { useTabList } from '../hooks/useTabList';
 import {
   ROOM_BROADCAST_CHANNEL,
   filterMessagesForChannel,
@@ -70,13 +71,16 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const activeChannelId = controlledChannelId ?? uncontrolledChannelId;
-  const handleSelectChannel = (channelId: string) => {
-    if (onSelectChannel) {
-      onSelectChannel(channelId);
-    } else {
-      setUncontrolledChannelId(channelId);
-    }
-  };
+  const handleSelectChannel = useCallback(
+    (channelId: string) => {
+      if (onSelectChannel) {
+        onSelectChannel(channelId);
+      } else {
+        setUncontrolledChannelId(channelId);
+      }
+    },
+    [onSelectChannel]
+  );
 
   const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
   if (initialDraft !== prevInitialDraft) {
@@ -110,6 +114,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
 
   const isBroadcastChannel = !activeChannelId || activeChannelId === ROOM_BROADCAST_CHANNEL;
+  const activeTabId = isBroadcastChannel ? ROOM_BROADCAST_CHANNEL : activeChannelId;
   const selectedPeer = useMemo(
     () => (isBroadcastChannel ? null : otherDevices.find((d) => d.id === activeChannelId) || null),
     [isBroadcastChannel, otherDevices, activeChannelId]
@@ -125,6 +130,37 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     }
     return activeChannelId;
   }, [isBroadcastChannel, selectedPeer, chatMessages, activeChannelId]);
+
+  const peerTabs = useMemo(() => {
+    const list = otherDevices.map((dev) => ({
+      id: dev.id,
+      name: dev.name,
+    }));
+    if (!isBroadcastChannel && !selectedPeer) {
+      list.push({
+        id: activeTabId,
+        name: offlinePeerName,
+      });
+    }
+    return list;
+  }, [otherDevices, isBroadcastChannel, selectedPeer, activeTabId, offlinePeerName]);
+
+  const channelTabIds = useMemo<string[]>(
+    () => [ROOM_BROADCAST_CHANNEL, ...peerTabs.map((peer) => peer.id)],
+    [peerTabs]
+  );
+
+  const {
+    getTabListProps,
+    getTabProps,
+    getTabPanelProps,
+  } = useTabList<string>({
+    tabs: channelTabIds,
+    activeTab: activeTabId,
+    onChange: handleSelectChannel,
+    label: t('chat.channelsLabel'),
+    panelMode: 'shared',
+  });
 
   const visibleMessages = useMemo(
     () => filterMessagesForChannel(chatMessages, activeChannelId, myDeviceId),
@@ -227,16 +263,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       <div className="ab-card overflow-hidden flex flex-col h-[calc(100dvh-185px)] sm:h-[68dvh] min-h-[360px] max-h-[680px]">
         {/* Channel Switcher Bar */}
         <div
-          role="tablist"
-          aria-label={t('chat.channelsLabel')}
+          {...getTabListProps()}
           className="px-4 sm:px-5 py-2.5 flex items-center gap-2 overflow-x-auto scrollbar-none shrink-0"
           style={{ borderBottom: '1px solid var(--border)' }}
         >
           <button
-            type="button"
-            role="tab"
-            aria-selected={isBroadcastChannel}
-            onClick={() => handleSelectChannel(ROOM_BROADCAST_CHANNEL)}
+            {...getTabProps(ROOM_BROADCAST_CHANNEL)}
             className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
             style={
               isBroadcastChannel
@@ -257,7 +289,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               <span
                 className="w-2 h-2 rounded-full shrink-0"
                 style={{ background: 'var(--accent)' }}
-                aria-label={t('chat.unreadLabel', { count: broadcastUnread })}
+                aria-hidden="true"
               />
             )}
             <span>
@@ -265,18 +297,20 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 ? t('chat.roomBroadcastCount', { count: otherDevices.length })
                 : t('chat.roomBroadcast')}
             </span>
+            {!isBroadcastChannel && broadcastUnread > 0 && (
+              <span className="sr-only">
+                {` ${t('chat.unreadLabel', { count: broadcastUnread })}`}
+              </span>
+            )}
           </button>
 
-          {otherDevices.map((dev) => {
-            const isSelected = activeChannelId === dev.id;
-            const unread = unreadByChannel[dev.id] || 0;
+          {peerTabs.map((peer) => {
+            const isSelected = activeTabId === peer.id;
+            const unread = unreadByChannel[peer.id] || 0;
             return (
               <button
-                key={dev.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => handleSelectChannel(dev.id)}
+                key={peer.id}
+                {...getTabProps(peer.id)}
                 className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
                 style={
                   isSelected
@@ -298,34 +332,22 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
                     style={{ background: 'var(--accent)' }}
-                    aria-label={t('chat.unreadLabel', { count: unread })}
+                    aria-hidden="true"
                   />
                 )}
-                <span className="truncate max-w-[140px]">{dev.name}</span>
+                <span className="truncate max-w-[140px]">{peer.name}</span>
+                {!isSelected && unread > 0 && (
+                  <span className="sr-only">
+                    {` ${t('chat.unreadLabel', { count: unread })}`}
+                  </span>
+                )}
               </button>
             );
           })}
-
-          {!isBroadcastChannel && !selectedPeer && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={true}
-              onClick={() => handleSelectChannel(activeChannelId)}
-              className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-              style={{
-                background: 'var(--accent-soft)',
-                border: '1px solid var(--accent)',
-                color: 'var(--accent)',
-              }}
-            >
-              <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-[140px]">{offlinePeerName}</span>
-            </button>
-          )}
         </div>
 
-        {/* Clean Minimal Chat Header */}
+        <div {...getTabPanelProps()} className="flex-1 flex flex-col min-h-0">
+          {/* Clean Minimal Chat Header */}
         <div
           className="px-5 py-3.5 flex items-center justify-between gap-3 shrink-0"
           style={{ borderBottom: '1px solid var(--border)' }}
@@ -609,6 +631,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               <M3SendIcon className="w-4 h-4" />
             </button>
           </form>
+        </div>
         </div>
       </div>
 

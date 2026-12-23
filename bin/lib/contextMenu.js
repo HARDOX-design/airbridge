@@ -713,10 +713,6 @@ async function getContextMenuStatus(options = {}) {
 }
 
 module.exports = {
-  ACTION_NAME,
-  WINDOWS_REGISTRY_KEYS,
-  THUNAR_ACTION_UID,
-  resolveTarget,
   installContextMenu,
   uninstallContextMenu,
   getContextMenuStatus,

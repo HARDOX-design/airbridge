@@ -106,6 +106,7 @@ body {
 }
 
 .quick-send-card {
+  position: relative;
   margin-bottom: 12px;
   padding: 13px 14px;
   border: 1px solid #303935;
@@ -176,9 +177,23 @@ body {
   white-space: nowrap;
 }
 
+.composer-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.composer-label {
+  padding: 0 2px;
+  color: #a8b5ac;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.3;
+}
+
 .composer-box {
   padding: 9px 10px 8px;
-  border: 1px solid #313b36;
+  border: 1px solid #74857c;
   border-radius: 9px;
   background: #101013;
   display: flex;
@@ -219,7 +234,7 @@ body {
   min-width: 56px;
   min-height: 27px;
   padding: 4px 12px;
-  border: 1px solid #3c4a42;
+  border: 1px solid #7c8f84;
   border-radius: 7px;
   background: #27282b;
   color: #e4e1e6;
@@ -232,7 +247,7 @@ body {
 
 .send-btn:hover:not(:disabled) {
   background: #333539;
-  border-color: #4f6157;
+  border-color: #8ea397;
 }
 
 .send-btn:active:not(:disabled) {
@@ -258,8 +273,16 @@ body {
   line-height: 1.35;
 }
 
-.quick-send-status[hidden] {
-  display: none;
+.quick-send-status.is-empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .quick-send-status.is-success {

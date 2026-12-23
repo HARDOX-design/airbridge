@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useRef, useEffect, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -43,17 +43,14 @@ import { PassphraseInput } from './PassphraseInput';
 import { isPreviewableFile } from '../utils/filePreview';
 import { classifyVaultFile } from '../utils/fileClassification';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
-import {
-  useShareLinks,
-  countPendingShareRequests,
-  type ShareLinkRecord,
-} from '../hooks/useShareLinks';
+import { countPendingShareRequests } from '../hooks/useShareLinks';
+import { ShareLinksContext, useShareLinksContext } from '../hooks/useShareLinksContext';
 import {
   buildVaultItemInteractiveSurfaceProps,
   getDecryptProgressBarWidth,
 } from '../utils/vaultItemActions';
 
-import { InlineLoadingShell, ModalLoadingShell } from './LoadingShells';
+import { ModalLoadingShell, TabLoadingShell } from './LoadingShells';
 import {
   LazyActiveLinksDrawer,
   LazyFilePreviewModal,
@@ -76,14 +73,8 @@ import {
   buildGridThumbnailPath,
   getGridImageKey,
 } from '../utils/thumbnailGuard';
-import {
-  buildHttpsSwitchUrl,
-  decryptBufferAesGcm,
-  isEncryptedPayloadFilename,
-  isWebCryptoAvailable,
-  readResponseWithProgress,
-  type DownloadProgress,
-} from '../utils/e2ee';
+import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -128,16 +119,6 @@ interface FileTransferProps {
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
-  shareLinks?: ShareLinkRecord[];
-  activeLinkPaths?: Set<string>;
-  onRevokeShareLink?: (id: string) => Promise<boolean>;
-  onDecideShareRequest?: (
-    linkId: string,
-    requestId: string,
-    decision: 'accept' | 'decline'
-  ) => Promise<boolean>;
-  decidingShareRequestId?: string | null;
-  onActiveShareModalLinkChange?: (linkId: string | null) => void;
 }
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
@@ -171,30 +152,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
-  shareLinks: liftedShareLinks,
-  activeLinkPaths: liftedActiveLinkPaths,
-  onRevokeShareLink: liftedRevokeShareLink,
-  onDecideShareRequest: liftedDecideShareRequest,
-  decidingShareRequestId = null,
-  onActiveShareModalLinkChange,
 }) => {
   const { t } = useTranslation();
   const { enqueueDownload, recordCompletedDownload, getActiveDownloadForKey } = useTransferManager();
-  const localShareLinks = useShareLinks(liftedShareLinks === undefined);
-  const activeShareLinks = liftedShareLinks ?? localShareLinks.links;
-  const activeLinkPaths = liftedActiveLinkPaths ?? localShareLinks.activeLinkPaths;
-  const revokeLink = liftedRevokeShareLink ?? localShareLinks.revokeLink;
-  const decideShareRequest =
-    liftedDecideShareRequest ??
-    (async (linkId: string, requestId: string, decision: 'accept' | 'decline') => {
-      const res = await localShareLinks.decideRequest(linkId, requestId, decision);
-      if (res.ok) {
-        showToast(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
-      } else {
-        showToast(res.error || 'Could not process guest request');
-      }
-      return res.ok;
-    });
+  const shareLinksContext = useShareLinksContext({ standaloneFetch: true });
+  const {
+    links: activeShareLinks,
+    activeLinkPaths,
+    setOpenShareModalLinkId,
+  } = shareLinksContext;
   const pendingShareRequestCount = useMemo(
     () => countPendingShareRequests(activeShareLinks),
     [activeShareLinks]
@@ -254,15 +220,22 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     if (selectedItems.length === 0) return;
     setShareModalConfig({ mode: 'send', items: selectedItems });
   };
-  const [decryptPassphrase, setDecryptPassphrase] = useState('');
-  const [isDecrypting, setIsDecrypting] = useState(false);
-  const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
-  const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
-  const [decryptError, setDecryptError] = useState('');
+  const {
+    passphrase: decryptPassphrase,
+    setPassphrase: setDecryptPassphrase,
+    isDecrypting,
+    decryptStage,
+    decryptProgress,
+    decryptError,
+    webCryptoReady,
+    httpsSwitchUrl,
+    reset: resetDecrypt,
+    decryptAndSave,
+  } = useEncryptedFileDecrypt({
+    httpsPort: serverInfo?.httpsPort,
+    resetKey: decryptTarget?.path ?? null,
+  });
   const [encryptedMenuCloseSignal, setEncryptedMenuCloseSignal] = useState(0);
-  const decryptCacheRef = useRef<{ path: string; bytes: Uint8Array<ArrayBuffer> } | null>(null);
-  const webCryptoReady = isWebCryptoAvailable();
-  const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const hasEncryptedFiles = useMemo(
     () => allFiles.some((f) => !f.isDirectory && isEncryptedPayloadFilename(f.name)),
     [allFiles]
@@ -270,22 +243,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const openDecryptModal = (target: { path: string; name: string; size?: number }) => {
     setEncryptedMenuCloseSignal((prev) => prev + 1);
-    setDecryptError('');
-    setDecryptPassphrase('');
-    setDecryptStage('idle');
-    setDecryptProgress(null);
-    decryptCacheRef.current = null;
+    resetDecrypt();
     setDecryptTarget(target);
   };
 
   const closeDecryptModal = () => {
     if (isDecrypting) return;
     setDecryptTarget(null);
-    setDecryptError('');
-    setDecryptPassphrase('');
-    setDecryptStage('idle');
-    setDecryptProgress(null);
-    decryptCacheRef.current = null;
+    resetDecrypt();
   };
 
   // Dynamic host save-folder modal state
@@ -614,88 +579,47 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!decryptTarget) return;
-    if (!isWebCryptoAvailable()) {
-      setDecryptError('Private decryption requires a secure HTTPS connection.');
-      return;
-    }
-    if (!decryptPassphrase) {
-      setDecryptError('Enter the passphrase used to encrypt this file.');
-      return;
-    }
+    const target = decryptTarget;
 
-    setIsDecrypting(true);
-    setDecryptError('');
-    try {
-      const startedAt = performance.now();
-      let cipherBytes =
-        decryptCacheRef.current?.path === decryptTarget.path
-          ? decryptCacheRef.current.bytes
-          : null;
-
-      if (!cipherBytes) {
-        setDecryptStage('downloading');
-        setDecryptProgress({
-          loaded: 0,
-          total: decryptTarget.size || 0,
-          percent: decryptTarget.size ? 0 : null,
-        });
+    await decryptAndSave({
+      cacheKey: target.path,
+      fallbackName: target.name,
+      fallbackTotalBytes: target.size,
+      emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
+      fallbackDecryptError: 'Decryption failed',
+      fetchCiphertext: async () => {
         const dlToken = await ensureDownloadToken().catch(() => '');
-        const separator = decryptTarget.path.includes('?') ? '&' : '?';
+        const separator = target.path.includes('?') ? '&' : '?';
         const fetchPath = dlToken
-          ? `${decryptTarget.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
-          : decryptTarget.path;
+          ? `${target.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
+          : target.path;
         const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders() });
         if (!res.ok) {
           throw new Error(`Failed to fetch encrypted file (${res.status})`);
         }
-        cipherBytes = await readResponseWithProgress(res, decryptTarget.size, (progress) => {
-          setDecryptProgress(progress);
+        return res;
+      },
+      onSuccess: ({ decrypted, blobUrl, durationMs }) => {
+        recordCompletedDownload({
+          filename: decrypted.name,
+          totalBytes: decrypted.bytes.byteLength,
+          durationMs,
+          mode: 'parallel',
+          blobUrl,
+          mimeType: decrypted.mimeType,
+          saveHint: isMobile ? mobileSaveHint : 'Browser Downloads folder',
+          isEncryptedSource: true,
+          encryptedSource: {
+            path: target.path,
+            name: target.name,
+            size: target.size,
+          },
         });
-        decryptCacheRef.current = { path: decryptTarget.path, bytes: cipherBytes };
-      }
-      setDecryptStage('decrypting');
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      const decrypted = await decryptBufferAesGcm(cipherBytes, decryptPassphrase, decryptTarget.name);
-      const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
-      const blobUrl = URL.createObjectURL(blob);
-
-      const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = decrypted.name;
-      anchor.style.display = 'none';
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-
-      const durationMs = Math.max(1, Math.round(performance.now() - startedAt));
-      recordCompletedDownload({
-        filename: decrypted.name,
-        totalBytes: decrypted.bytes.byteLength,
-        durationMs,
-        mode: 'parallel',
-        blobUrl,
-        mimeType: decrypted.mimeType,
-        saveHint: isMobile ? mobileSaveHint : 'Browser Downloads folder',
-        isEncryptedSource: true,
-        encryptedSource: {
-          path: decryptTarget.path,
-          name: decryptTarget.name,
-          size: decryptTarget.size,
-        },
-      });
-      showToast(`Unlocked & saved ${decrypted.name}`);
-      decryptCacheRef.current = null;
-      setDecryptTarget(null);
-      setDecryptPassphrase('');
-      setDecryptStage('idle');
-      setDecryptProgress(null);
-    } catch (err: any) {
-      setDecryptError(err?.message || 'Decryption failed');
-    } finally {
-      setIsDecrypting(false);
-      setDecryptStage('idle');
-    }
+        showToast(`Unlocked & saved ${decrypted.name}`);
+        resetDecrypt();
+        setDecryptTarget(null);
+      },
+    });
   };
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
@@ -1186,7 +1110,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {activeOpenedFolder ? (
         <Suspense
           fallback={
-            <InlineLoadingShell
+            <TabLoadingShell
               title={activeOpenedFolder.name}
               onCancel={() => setOpenedFolder(null)}
               cancelLabel={t('folderBrowser.backToVault')}
@@ -1633,21 +1557,34 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               title={shareModalConfig.mode === 'receive' ? t('shareLink.receiveTitle') : t('shareLink.title')}
               onClose={() => {
                 setShareModalConfig(null);
-                onActiveShareModalLinkChange?.(null);
+                setOpenShareModalLinkId(null);
               }}
             />
           }
         >
-          <ShareLinkModal
-            config={shareModalConfig}
-            onClose={() => {
-              setShareModalConfig(null);
-              onActiveShareModalLinkChange?.(null);
-            }}
-            onActiveLinkChange={onActiveShareModalLinkChange}
-            serverInfo={serverInfo}
-            showToast={showToast}
-          />
+          {shareLinksContext.isProvided ? (
+            <ShareLinkModal
+              config={shareModalConfig}
+              onClose={() => {
+                setShareModalConfig(null);
+                setOpenShareModalLinkId(null);
+              }}
+              serverInfo={serverInfo}
+              showToast={showToast}
+            />
+          ) : (
+            <ShareLinksContext.Provider value={shareLinksContext}>
+              <ShareLinkModal
+                config={shareModalConfig}
+                onClose={() => {
+                  setShareModalConfig(null);
+                  setOpenShareModalLinkId(null);
+                }}
+                serverInfo={serverInfo}
+                showToast={showToast}
+              />
+            </ShareLinksContext.Provider>
+          )}
         </Suspense>
       )}
 
@@ -1656,45 +1593,78 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           fallback={
             <ModalLoadingShell
               title={t('shareLink.activeLinks')}
+              variant="drawer"
               onClose={() => setIsActiveLinksOpen(false)}
             />
           }
         >
-          <ActiveLinksDrawer
-            isOpen={isActiveLinksOpen}
-            onClose={() => setIsActiveLinksOpen(false)}
-            links={activeShareLinks}
-            serverInfo={serverInfo}
-            onEditLink={(item) => {
-              setIsActiveLinksOpen(false);
-              if (item.mode === 'receive') {
-                setShareModalConfig({ mode: 'receive', linkId: item.id });
-              } else {
-                const items = Array.isArray(item.items) && item.items.length > 0
-                  ? item.items.map((entry) => ({
-                      relPath: entry.relPath,
-                      name: entry.name,
-                      size: entry.size,
-                      isDirectory: entry.isDirectory,
-                      fileCount: entry.fileCount ?? undefined,
-                    }))
-                  : [
-                      {
-                        relPath: item.path,
-                        name: item.name,
-                        size: item.size,
-                        isDirectory: item.isDirectory,
-                        fileCount: item.fileCount ?? undefined,
-                      },
-                    ];
-                setShareModalConfig({ mode: 'send', items });
-              }
-            }}
-            onRevokeLink={revokeLink}
-            onDecideRequest={decideShareRequest}
-            decidingRequestId={decidingShareRequestId}
-            showToast={showToast}
-          />
+          {shareLinksContext.isProvided ? (
+            <ActiveLinksDrawer
+              isOpen={isActiveLinksOpen}
+              onClose={() => setIsActiveLinksOpen(false)}
+              serverInfo={serverInfo}
+              onEditLink={(item) => {
+                setIsActiveLinksOpen(false);
+                if (item.mode === 'receive') {
+                  setShareModalConfig({ mode: 'receive', linkId: item.id });
+                } else {
+                  const items = Array.isArray(item.items) && item.items.length > 0
+                    ? item.items.map((entry) => ({
+                        relPath: entry.relPath,
+                        name: entry.name,
+                        size: entry.size,
+                        isDirectory: entry.isDirectory,
+                        fileCount: entry.fileCount ?? undefined,
+                      }))
+                    : [
+                        {
+                          relPath: item.path,
+                          name: item.name,
+                          size: item.size,
+                          isDirectory: item.isDirectory,
+                          fileCount: item.fileCount ?? undefined,
+                        },
+                      ];
+                  setShareModalConfig({ mode: 'send', items });
+                }
+              }}
+              showToast={showToast}
+            />
+          ) : (
+            <ShareLinksContext.Provider value={shareLinksContext}>
+              <ActiveLinksDrawer
+                isOpen={isActiveLinksOpen}
+                onClose={() => setIsActiveLinksOpen(false)}
+                serverInfo={serverInfo}
+                onEditLink={(item) => {
+                  setIsActiveLinksOpen(false);
+                  if (item.mode === 'receive') {
+                    setShareModalConfig({ mode: 'receive', linkId: item.id });
+                  } else {
+                    const items = Array.isArray(item.items) && item.items.length > 0
+                      ? item.items.map((entry) => ({
+                          relPath: entry.relPath,
+                          name: entry.name,
+                          size: entry.size,
+                          isDirectory: entry.isDirectory,
+                          fileCount: entry.fileCount ?? undefined,
+                        }))
+                      : [
+                          {
+                            relPath: item.path,
+                            name: item.name,
+                            size: item.size,
+                            isDirectory: item.isDirectory,
+                            fileCount: item.fileCount ?? undefined,
+                          },
+                        ];
+                    setShareModalConfig({ mode: 'send', items });
+                  }
+                }}
+                showToast={showToast}
+              />
+            </ShareLinksContext.Provider>
+          )}
         </Suspense>
       )}
 
@@ -1761,12 +1731,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
               >
                 <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Secure connection required
+                  {t('shareDownload.webCryptoRequired')}
                 </p>
                 <p style={{ color: 'var(--text-secondary)' }}>
                   {httpsSwitchUrl
-                    ? 'Private decryption only runs over HTTPS so your passphrase stays on this device.'
-                    : 'Private decryption requires HTTPS. Enable HTTPS on the host to unlock encrypted files.'}
+                    ? t('shareDownload.switchToHttps')
+                    : t('shareDownload.webCryptoRequired')}
                 </p>
               </div>
               <div className="flex items-center justify-end gap-2">
@@ -1775,7 +1745,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   onClick={closeDecryptModal}
                   className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 {httpsSwitchUrl && (
                   <a
@@ -1783,7 +1753,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     className="ab-btn ab-btn-success h-9 px-4 text-xs"
                   >
                     <Lock className="w-3.5 h-3.5" />
-                    <span>Switch to HTTPS</span>
+                    <span>{t('shareDownload.switchToHttps')}</span>
                   </a>
                 )}
               </div>

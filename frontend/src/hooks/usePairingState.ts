@@ -1,9 +1,12 @@
 import { useCallback, useState } from 'react';
 import type { ServerInfo } from './useWebSocket';
 import { usePairingTicket } from './usePairingTicket';
+import { usePairingCode } from './usePairingCode';
 import { useTranslation } from '../i18n';
 import {
+  buildJoinPathUrl,
   buildPairingBaseUrl,
+  formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
   resolveActiveIp,
@@ -17,6 +20,7 @@ import {
 export interface UsePairingStateOptions {
   serverInfo: ServerInfo | null;
   enabled: boolean;
+  codeEnabled?: boolean;
   resetKey?: string;
 }
 
@@ -29,6 +33,16 @@ export interface UsePairingStateResult {
   ticketError: string | null;
   autoRefreshCount: number;
   refreshJoinTicket: () => Promise<void>;
+  pairingCode: string;
+  formattedPairingCode: string;
+  loadingCode: boolean;
+  codeStatus: PairingTicketStatus;
+  codeExpiresAt: number | null;
+  codeRemainingSeconds: number;
+  codeError: string | null;
+  codeCountdownText: string;
+  hasValidCode: boolean;
+  refreshPairingCode: () => Promise<void>;
   selectedIp: string;
   setSelectedIp: (ip: string) => void;
   selectIp: (ip: string) => void;
@@ -43,6 +57,7 @@ export interface UsePairingStateResult {
   activeIp: string;
   fallbackIpPort: string;
   baseUrl: string;
+  joinUrl: string;
   hasValidTicket: boolean;
   currentUrl: string;
   qrLabel: string;
@@ -53,6 +68,7 @@ export interface UsePairingStateResult {
 export function usePairingState({
   serverInfo,
   enabled,
+  codeEnabled = false,
   resetKey = '',
 }: UsePairingStateOptions): UsePairingStateResult {
   const { t, locale } = useTranslation();
@@ -71,6 +87,19 @@ export function usePairingState({
     refreshJoinTicket,
   } = usePairingTicket({
     enabled,
+    resetKey,
+  });
+
+  const {
+    pairingCode,
+    loadingCode,
+    status: codeStatus,
+    expiresAt: codeExpiresAt,
+    remainingSeconds: codeRemainingSeconds,
+    error: codeError,
+    refreshPairingCode,
+  } = usePairingCode({
+    enabled: codeEnabled,
     resetKey,
   });
 
@@ -96,13 +125,17 @@ export function usePairingState({
   const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
   const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
   const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
+  const joinUrl = buildJoinPathUrl(baseUrl);
   const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
+  const hasValidCode = Boolean(pairingCode) && codeStatus !== 'expired' && !codeError;
   const currentUrl = resolvePairingUrl(baseUrl, {
     requiresTicket: enabled,
     ticket: hasValidTicket ? joinTicket : '',
   });
   const qrLabel = formatPairingQrLabel(currentUrl, locale);
   const countdownText = formatTicketCountdown(remainingSeconds);
+  const codeCountdownText = formatTicketCountdown(codeRemainingSeconds);
+  const formattedPairingCode = formatPairingCode(pairingCode);
 
   const ticketButtonLabel =
     ticketStatus === 'error'
@@ -122,6 +155,16 @@ export function usePairingState({
     ticketError,
     autoRefreshCount,
     refreshJoinTicket,
+    pairingCode,
+    formattedPairingCode,
+    loadingCode,
+    codeStatus,
+    codeExpiresAt,
+    codeRemainingSeconds,
+    codeError,
+    codeCountdownText,
+    hasValidCode,
+    refreshPairingCode,
     selectedIp,
     setSelectedIp,
     selectIp,
@@ -136,6 +179,7 @@ export function usePairingState({
     activeIp,
     fallbackIpPort,
     baseUrl,
+    joinUrl,
     hasValidTicket,
     currentUrl,
     qrLabel,

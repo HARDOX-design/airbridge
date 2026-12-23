@@ -65,11 +65,12 @@ import { useVaultFiles, type VaultFileItem } from './hooks/useVaultFiles';
 import { getConnectedMobilePeers } from './utils/ringDevice';
 import { getVaultDownloadFilename } from './utils/commandPalette';
 import {
-  useShareLinks,
   collectPendingShareRequests,
   formatShareRequestActionText,
   formatShareRequestAnnouncement,
 } from './hooks/useShareLinks';
+import { ShareLinksProvider } from './contexts/ShareLinksContext';
+import { useShareLinksContext } from './hooks/useShareLinksContext';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useStagingQueue } from './hooks/useStagingQueue';
 import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQueue';
@@ -256,17 +257,25 @@ const RoomDashboardContent: React.FC = () => {
   };
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
-  const [decidingShareRequestId, setDecidingShareRequestId] = useState<string | null>(null);
-  const [openShareModalLinkId, setOpenShareModalLinkId] = useState<string | null>(null);
   const [shareQueueNowMs, setShareQueueNowMs] = useState(() => Date.now());
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
 
   const {
     links: shareLinks,
-    activeLinkPaths,
-    revokeLink: revokeShareLink,
-    decideRequest: decideShareLinkRequest,
-  } = useShareLinks(!isOfficeLocked);
+    decidingShareRequestId,
+    openShareModalLinkId,
+    decideShareRequest,
+    setEnabled: setShareLinksEnabled,
+    setShowToast: setShareLinksShowToast,
+  } = useShareLinksContext();
+
+  useEffect(() => {
+    setShareLinksEnabled(!isOfficeLocked);
+  }, [isOfficeLocked, setShareLinksEnabled]);
+
+  useEffect(() => {
+    setShareLinksShowToast(showToast);
+  }, [showToast, setShareLinksShowToast]);
 
   const hasAnyPendingShareRequests = useMemo(
     () =>
@@ -287,25 +296,6 @@ const RoomDashboardContent: React.FC = () => {
   const visiblePendingShareRequests = useMemo(
     () => collectPendingShareRequests(shareLinks, shareQueueNowMs, openShareModalLinkId),
     [shareLinks, shareQueueNowMs, openShareModalLinkId]
-  );
-
-  const handleDecideShareRequest = useCallback(
-    async (linkId: string, requestId: string, decision: 'accept' | 'decline'): Promise<boolean> => {
-      if (decidingShareRequestId) return false;
-      setDecidingShareRequestId(requestId);
-      try {
-        const result = await decideShareLinkRequest(linkId, requestId, decision);
-        if (result.ok) {
-          showToast(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
-          return true;
-        }
-        showToast(result.error || 'Could not process guest request', 'error');
-        return false;
-      } finally {
-        setDecidingShareRequestId((curr) => (curr === requestId ? null : curr));
-      }
-    },
-    [decidingShareRequestId, decideShareLinkRequest, showToast]
   );
 
   const effectiveUiPrefs: UiPreferences =
@@ -1314,7 +1304,7 @@ const RoomDashboardContent: React.FC = () => {
                     type="button"
                     disabled={Boolean(decidingShareRequestId)}
                     onClick={() =>
-                      void handleDecideShareRequest(firstEntry.link.id, firstEntry.request.id, 'accept')
+                      void decideShareRequest(firstEntry.link.id, firstEntry.request.id, 'accept')
                     }
                     className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
                   >
@@ -1323,17 +1313,17 @@ const RoomDashboardContent: React.FC = () => {
                     ) : (
                       <Check className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
-                    <span>Accept</span>
+                    <span>{t('common.accept')}</span>
                   </button>
                   <button
                     type="button"
                     disabled={Boolean(decidingShareRequestId)}
                     onClick={() =>
-                      void handleDecideShareRequest(firstEntry.link.id, firstEntry.request.id, 'decline')
+                      void decideShareRequest(firstEntry.link.id, firstEntry.request.id, 'decline')
                     }
                     className="ab-btn ab-btn-danger text-xs h-8 px-3"
                   >
-                    <span>Decline</span>
+                    <span>{t('incomingTransfer.decline')}</span>
                   </button>
                 </div>
               </m.div>
@@ -1384,11 +1374,14 @@ const RoomDashboardContent: React.FC = () => {
                   officeSecurityEnabled={officeSecurityEnabled}
                   officePin={officePin}
                   onSkipToDropzone={() => setPairingStageDismissed(true)}
+                  onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+                  onOpenOnTheGo={openOnTheGo}
                   showToast={showToast}
                 />
               </Suspense>
             ) : (
               <AirDropRadar
+                isConnected={isConnected}
                 devices={cleanDevices}
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
@@ -1403,6 +1396,7 @@ const RoomDashboardContent: React.FC = () => {
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
+                onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
                 showToast={(message) => showToast(message, 'error')}
@@ -1594,12 +1588,6 @@ const RoomDashboardContent: React.FC = () => {
               onPreviewFileChange={setPreviewFile}
               pendingFolderToOpen={pendingFolderToOpen}
               onPendingFolderConsumed={handlePendingFolderConsumed}
-              shareLinks={shareLinks}
-              activeLinkPaths={activeLinkPaths}
-              onRevokeShareLink={revokeShareLink}
-              onDecideShareRequest={handleDecideShareRequest}
-              decidingShareRequestId={decidingShareRequestId}
-              onActiveShareModalLinkChange={setOpenShareModalLinkId}
             />
           </m.div>
         )}
@@ -1806,6 +1794,10 @@ const RoomDashboardContent: React.FC = () => {
             myDeviceId={myDeviceId}
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
+            onOpenDiagnostics={() => {
+              setIsQrOpen(false);
+              setIsDiagnosticsOpen(true);
+            }}
           />
         </Suspense>
       )}
@@ -1998,7 +1990,9 @@ const RoomDashboardContent: React.FC = () => {
 
 export const RoomDashboardApp: React.FC = () => (
   <TransferManagerProvider>
-    <RoomDashboardContent />
+    <ShareLinksProvider>
+      <RoomDashboardContent />
+    </ShareLinksProvider>
   </TransferManagerProvider>
 );
 

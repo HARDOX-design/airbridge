@@ -3,7 +3,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { extractZipStream } = require('./zipExtract');
+const {
+  writeChunkWithBackpressure,
+  openOutputFileStream,
+  closeOutputFileStream,
+  cleanupOutputFileStream,
+  extractZipStream,
+} = require('./zipExtract');
 
 const DEFAULT_CONCURRENCY = 6;
 
@@ -201,29 +207,6 @@ function resolveSameOriginApiUrl(baseUrl, rawUrlPath) {
   return resolved.toString();
 }
 
-async function writeChunkWithBackpressure(stream, chunk) {
-  const canContinue = stream.write(chunk);
-  if (canContinue) {
-    return;
-  }
-  await new Promise((resolve, reject) => {
-    const onDrain = () => {
-      cleanup();
-      resolve();
-    };
-    const onError = (err) => {
-      cleanup();
-      reject(err);
-    };
-    const cleanup = () => {
-      stream.off('drain', onDrain);
-      stream.off('error', onError);
-    };
-    stream.once('drain', onDrain);
-    stream.once('error', onError);
-  });
-}
-
 async function pipeResponseBodyToStream(response, destinationStream) {
   let bytesWritten = 0;
 
@@ -356,60 +339,23 @@ async function downloadUrlToFile(options) {
 
   await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
 
-  let createdFile = false;
-  let fileStream;
+  const { fileStream, createdFile } = await openOutputFileStream(
+    destPath,
+    overwrite,
+  );
   try {
-    fileStream = fs.createWriteStream(destPath, {
-      flags: overwrite ? 'w' : 'wx',
-    });
-
-    await new Promise((resolve, reject) => {
-      const onOpen = () => {
-        createdFile = true;
-        cleanup();
-        resolve();
-      };
-      const onError = (err) => {
-        cleanup();
-        reject(err);
-      };
-      const cleanup = () => {
-        fileStream.off('open', onOpen);
-        fileStream.off('error', onError);
-      };
-      fileStream.once('open', onOpen);
-      fileStream.once('error', onError);
-    });
-
     const bytesWritten = await pipeResponseBodyToStream(response, fileStream);
-
-    await new Promise((resolve, reject) => {
-      fileStream.once('error', reject);
-      fileStream.end(() => resolve());
-    });
+    await closeOutputFileStream(fileStream);
 
     return {
       path: destPath,
       bytesWritten,
     };
   } catch (err) {
-    if (fileStream && !fileStream.destroyed) {
-      fileStream.destroy();
-    }
-    if (createdFile && !overwrite) {
-      try {
-        await fs.promises.unlink(destPath);
-      } catch {
-        // Ignore cleanup failures
-      }
-    }
-    if (err && err.code === 'EEXIST') {
-      const existsErr = new Error(
-        `Destination file already exists: ${destPath}. Pass --overwrite to replace it.`,
-      );
-      existsErr.code = 'EEXIST';
-      throw existsErr;
-    }
+    await cleanupOutputFileStream(fileStream, destPath, {
+      createdFile,
+      overwrite,
+    });
     throw err;
   }
 }
@@ -637,6 +583,20 @@ async function downloadTargets(options) {
   const inFlightDirs = new Map();
   const downloaded = [];
 
+  const downloadTargetFolder = (remotePath, useArchiveStream = archiveStream) =>
+    downloadFolder({
+      baseUrl,
+      remotePath,
+      outDir,
+      overwrite,
+      concurrency,
+      archiveStream: useArchiveStream,
+      pin,
+      createdDirs,
+      inFlightDirs,
+      fetchImpl,
+    });
+
   if (all) {
     if (zip) {
       const url = `${baseUrl}/api/download-zip`;
@@ -717,18 +677,7 @@ async function downloadTargets(options) {
       async (item) => {
         const safeName = normalizeSafeRelativePath(item.name);
         if (item.isDirectory) {
-          return downloadFolder({
-            baseUrl,
-            remotePath: safeName,
-            outDir,
-            overwrite,
-            concurrency,
-            archiveStream: false,
-            pin,
-            createdDirs,
-            inFlightDirs,
-            fetchImpl,
-          });
+          return downloadTargetFolder(safeName, false);
         }
         const { destPath } = resolveSafeOutputPath(outDir, safeName);
         const url = `${baseUrl}/api/files/${encodeRemotePath(safeName)}`;
@@ -835,51 +784,7 @@ async function downloadTargets(options) {
     async (rawTarget) => {
       const safeTarget = normalizeSafeRelativePath(rawTarget);
       const encodedTarget = encodeRemotePath(safeTarget);
-      const topLevelEntry =
-        topLevelMap && !safeTarget.includes('/')
-          ? topLevelMap.get(safeTarget)
-          : null;
 
-      const isKnownDir = Boolean(topLevelEntry && topLevelEntry.isDirectory);
-
-      if (isKnownDir) {
-        if (zip) {
-          const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
-          const zipName = `${path.posix.basename(safeTarget)}.zip`;
-          const { destPath } = resolveSafeOutputPath(outDir, zipName);
-          const res = await downloadUrlToFile({
-            url,
-            destPath,
-            overwrite,
-            pin,
-            createdDirs,
-            inFlightDirs,
-            fetchImpl,
-          });
-          return [
-            {
-              remotePath: safeTarget,
-              localPath: res.path,
-              size: res.bytesWritten,
-            },
-          ];
-        }
-
-        return downloadFolder({
-          baseUrl,
-          remotePath: safeTarget,
-          outDir,
-          overwrite,
-          concurrency,
-          archiveStream,
-          pin,
-          createdDirs,
-          inFlightDirs,
-          fetchImpl,
-        });
-      }
-
-      // Target is either a file or a nested path (could be a nested file or nested directory)
       if (zip) {
         const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
         const zipName = `${path.posix.basename(safeTarget)}.zip`;
@@ -902,6 +807,18 @@ async function downloadTargets(options) {
         ];
       }
 
+      const topLevelEntry =
+        topLevelMap && !safeTarget.includes('/')
+          ? topLevelMap.get(safeTarget)
+          : null;
+
+      const isKnownDir = Boolean(topLevelEntry && topLevelEntry.isDirectory);
+
+      if (isKnownDir) {
+        return downloadTargetFolder(safeTarget);
+      }
+
+      // Target is either a file or a nested path (could be a nested file or nested directory)
       const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
       const { destPath } = resolveSafeOutputPath(outDir, safeTarget);
       try {
@@ -923,18 +840,7 @@ async function downloadTargets(options) {
         ];
       } catch (err) {
         if (err && err.statusCode === 400 && /not a file/i.test(err.message)) {
-          return downloadFolder({
-            baseUrl,
-            remotePath: safeTarget,
-            outDir,
-            overwrite,
-            concurrency,
-            archiveStream,
-            pin,
-            createdDirs,
-            inFlightDirs,
-            fetchImpl,
-          });
+          return downloadTargetFolder(safeTarget);
         }
         throw err;
       }
@@ -963,13 +869,6 @@ module.exports = {
   resolveSafeOutputPath,
   encodeRemotePath,
   ensureDirCached,
-  runWithConcurrency,
   listRemoteFiles,
-  fetchFolderManifest,
-  downloadUrlToStream,
-  downloadUrlToFile,
-  downloadArchiveToDir,
-  downloadFolderViaManifest,
-  downloadFolder,
   downloadTargets,
 };

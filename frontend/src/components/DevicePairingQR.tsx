@@ -7,6 +7,8 @@ import {
   BatteryCharging,
   ShieldCheck,
   Download,
+  RefreshCw,
+  Activity,
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { 
@@ -40,6 +42,7 @@ interface DevicePairingQRProps {
   myDeviceId: string;
   officeSecurityEnabled?: boolean;
   officePin?: string;
+  onOpenDiagnostics?: () => void;
 }
 
 export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
@@ -50,6 +53,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   myDeviceId,
   officeSecurityEnabled = false,
   officePin = '',
+  onOpenDiagnostics,
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
@@ -64,6 +68,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     ticketError,
     autoRefreshCount,
     refreshJoinTicket,
+    formattedPairingCode,
+    loadingCode,
+    codeStatus,
+    codeError,
+    codeCountdownText,
+    hasValidCode,
+    refreshPairingCode,
     selectIp,
     setProtocol,
     setAddressMode,
@@ -73,6 +84,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     useMdns,
     activeIp,
     fallbackIpPort,
+    joinUrl,
     hasValidTicket,
     currentUrl,
     qrLabel,
@@ -80,6 +92,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   } = usePairingState({
     serverInfo,
     enabled: shouldFetchTicket,
+    codeEnabled: isOpen && isHost,
     resetKey: officePin,
   });
 
@@ -210,10 +223,66 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               />
             </PairingQrFrame>
 
+            {/* Active 6-Digit Pairing Code (Host-only) */}
+            {isHost && (
+              <div
+                data-testid="pairing-modal-code-card"
+                className="mt-3.5 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <span className="ab-kicker block">
+                    {t('pairing.tabSixDigitCode')}
+                  </span>
+                  {codeError ? (
+                    <span className="text-xs text-ab-statusDanger font-medium block mt-0.5">
+                      {t('pairing.codeError')}
+                    </span>
+                  ) : !hasValidCode ? (
+                    <span className="text-xs text-ab-textSecondary block mt-0.5">
+                      {t('pairing.codeLoading')}
+                    </span>
+                  ) : (
+                    <>
+                      <span
+                        dir="ltr"
+                        data-testid="pairing-modal-code-value"
+                        className="font-mono text-lg font-bold tracking-[0.14em] text-[#0F172A] dark:text-[#F8FAFC] tabular-nums block mt-0.5 select-all text-start"
+                      >
+                        {formattedPairingCode}
+                      </span>
+                      <span className="text-[11px] text-ab-textSecondary truncate block mt-0.5">
+                        {t('pairing.codeCompactHint', { url: joinUrl || '/join' })}
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void refreshPairingCode()}
+                  disabled={loadingCode}
+                  data-testid="pairing-modal-code-refresh"
+                  aria-label={t('pairing.codeRefreshAriaLabel')}
+                  className="ab-btn ab-btn-ghost ab-target-min px-2.5 py-1.5 rounded-xl text-[11px] font-medium tabular-nums shrink-0 inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingCode ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>
+                    {codeStatus === 'error'
+                      ? t('pairing.ticketRetry')
+                      : codeStatus === 'expired'
+                        ? t('pairing.ticketExpired')
+                        : hasValidCode
+                          ? t('pairing.expiresIn', { time: codeCountdownText })
+                          : t('pairing.ticketRefreshing')}
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* Direct Link & Copy */}
             <div className="mt-4 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2">
               <div className="overflow-hidden min-w-0">
-                <span className="bento-kicker block tabular-nums">
+                <span className="ab-kicker block tabular-nums">
                   {linkKickerText}
                 </span>
                 {shouldFetchTicket && !hasValidTicket ? (
@@ -242,7 +311,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 type="button"
                 onClick={handleCopy}
                 disabled={!currentUrl}
-                className="bento-btn-secondary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-40 disabled:pointer-events-none"
+                className="ab-btn ab-btn-ghost px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-40 disabled:pointer-events-none"
               >
                 {copied ? (
                   <>
@@ -271,7 +340,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <a
                   href={serverUrl('/api/office/tls-cert')}
                   download="airbridge-local-cert.pem"
-                  className="bento-btn-secondary px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
+                  className="ab-btn ab-btn-ghost px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
                 >
                   <Download className="w-3 h-3" />
                   <span>{t('pairing.certDownload')}</span>
@@ -343,11 +412,25 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               </ScrollableRegion>
             </div>
 
+            {/* Compact Recovery Link */}
+            {onOpenDiagnostics && (
+              <div className="mt-3 text-center">
+                <button
+                  type="button"
+                  onClick={onOpenDiagnostics}
+                  className="apple-press ab-target-min inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white underline underline-offset-4 transition-colors"
+                >
+                  <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('pairing.troubleModalLink')}</span>
+                </button>
+              </div>
+            )}
+
             {/* Done Button */}
             <button
               type="button"
               onClick={onClose}
-              className="bento-btn-primary mt-5 w-full py-3 px-4 text-xs sm:text-sm"
+              className="ab-btn ab-btn-primary mt-5 w-full py-3 px-4 text-xs sm:text-sm"
             >
               {t('common.done')}
             </button>
