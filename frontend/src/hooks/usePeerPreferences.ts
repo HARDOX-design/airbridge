@@ -1,15 +1,21 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { ConnectedDevice } from './useWebSocket';
 import {
   deletePeerPreference,
   getAllPeerPreferences,
   putPeerPreference,
+  putPeerPreferences,
 } from '../utils/historyStore';
 import {
   indexPeerPreferences,
   normalizePeerNickname,
   type PeerPreference,
 } from '../utils/peerPreferences';
+import {
+  PEER_PREFERENCES_SYNC_DEBOUNCE_MS,
+  createPeerPreferenceSyncController,
+  type PeerPreferenceSyncController,
+} from '../utils/peerPreferencesSync';
 
 export interface PeerIdentityInput {
   deviceId: string;
@@ -18,103 +24,139 @@ export interface PeerIdentityInput {
   lastSeenAt?: number;
 }
 
-const LAST_SEEN_REFRESH_INTERVAL_MS = 60_000;
+export interface UsePeerPreferencesOptions {
+  /**
+   * Shared peer preferences hydrated by `useWebSocket` on mount.
+   * - `undefined`: standalone hook usage; falls back to `getAllPeerPreferences()`.
+   * - `null`: shared hydration is in flight; skip duplicate IndexedDB read.
+   * - `PeerPreference[]`: shared hydration completed.
+   */
+  hydratedPeerPreferences?: PeerPreference[] | null;
+  debounceMs?: number;
+}
 
-export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
-  const [peerPreferences, setPeerPreferences] = useState<Record<string, PeerPreference>>({});
+export function usePeerPreferences(
+  onlineDevices: ConnectedDevice[],
+  options?: UsePeerPreferencesOptions
+) {
+  const hasSharedHydration = options?.hydratedPeerPreferences !== undefined;
+  const sharedHydrated = options?.hydratedPeerPreferences ?? null;
+  const debounceMs = options?.debounceMs ?? PEER_PREFERENCES_SYNC_DEBOUNCE_MS;
+
+  const [standaloneHydrated, setStandaloneHydrated] = useState<PeerPreference[] | null>(null);
+  const [overrides, setOverrides] = useState<Record<string, PeerPreference | null>>({});
+
+  const effectiveHydrated = hasSharedHydration ? sharedHydrated : standaloneHydrated;
+  const isHydrated = effectiveHydrated !== null;
+
+  const peerPreferences = useMemo(() => {
+    const merged = indexPeerPreferences(effectiveHydrated ?? []);
+    for (const [deviceId, value] of Object.entries(overrides)) {
+      if (value === null) {
+        delete merged[deviceId];
+      } else {
+        merged[deviceId] = value;
+      }
+    }
+    return merged;
+  }, [effectiveHydrated, overrides]);
+
   const prefsRef = useRef<Record<string, PeerPreference>>({});
+  const controllerRef = useRef<PeerPreferenceSyncController | null>(null);
 
   useEffect(() => {
     prefsRef.current = peerPreferences;
   }, [peerPreferences]);
 
-  // Hydrate peer preferences from IndexedDB on mount
+  // Fallback mount hydration when used standalone without shared useWebSocket hydration
   useEffect(() => {
+    if (hasSharedHydration) return;
     let cancelled = false;
     void getAllPeerPreferences().then((records) => {
       if (cancelled) return;
-      setPeerPreferences((prev) => {
-        const hydrated = indexPeerPreferences(records);
-        return { ...hydrated, ...prev };
-      });
+      setStandaloneHydrated(records);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hasSharedHydration]);
 
-  // Keep lastKnownName, lastKnownOs, and lastSeenAt fresh for already-saved peers when they are online
+  // Create debounced batch write controller and register pagehide/unmount flush
+  useEffect(() => {
+    const controller = createPeerPreferenceSyncController({
+      debounceMs,
+      getCurrentPreferences: () => prefsRef.current,
+      onFlushApplied: (batch) => {
+        setOverrides((prev) => {
+          const next = { ...prev };
+          for (const pref of batch) {
+            const latest = prefsRef.current[pref.deviceId];
+            if (!latest) continue;
+            next[pref.deviceId] = {
+              ...latest,
+              lastKnownName: pref.lastKnownName,
+              lastKnownOs: pref.lastKnownOs,
+              lastSeenAt: Math.max(latest.lastSeenAt || 0, pref.lastSeenAt),
+            };
+          }
+          return next;
+        });
+      },
+      putBatch: putPeerPreferences,
+      putSingle: putPeerPreference,
+      deleteSingle: deletePeerPreference,
+    });
+    controllerRef.current = controller;
+
+    // Best-effort flush before tab teardown; note browsers may still abort async
+    // IndexedDB transactions started during pagehide if the page terminates immediately.
+    const handlePageHide = () => {
+      void controller.flush();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide);
+    }
+
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
+      controllerRef.current = null;
+      void controller.dispose();
+    };
+  }, [debounceMs]);
+
+  // Buffer background lastKnownName, lastKnownOs, and lastSeenAt updates for saved peers
   useEffect(() => {
     if (onlineDevices.length === 0) return;
-    let cancelled = false;
-
-    void Promise.resolve().then(async () => {
-      if (cancelled) return;
-      const current = prefsRef.current;
-      const now = Date.now();
-      const updates: PeerPreference[] = [];
-
-      for (const dev of onlineDevices) {
-        const existing = current[dev.id];
-        if (!existing) continue;
-        const nextName = dev.name?.trim() || existing.lastKnownName;
-        const nextOs = dev.os || existing.lastKnownOs;
-        const metadataChanged =
-          nextName !== existing.lastKnownName || nextOs !== existing.lastKnownOs;
-        const staleLastSeen = now - (existing.lastSeenAt || 0) >= LAST_SEEN_REFRESH_INTERVAL_MS;
-
-        if (metadataChanged || staleLastSeen) {
-          updates.push({
-            ...existing,
-            lastKnownName: nextName,
-            lastKnownOs: nextOs,
-            lastSeenAt: now,
-          });
-        }
-      }
-
-      if (updates.length === 0 || cancelled) return;
-
-      await Promise.all(updates.map((pref) => putPeerPreference(pref)));
-      if (cancelled) return;
-
-      setPeerPreferences((prev) => {
-        const next = { ...prev };
-        for (const pref of updates) {
-          const latest = prev[pref.deviceId];
-          if (!latest) continue;
-          next[pref.deviceId] = {
-            ...latest,
-            lastKnownName: pref.lastKnownName,
-            lastKnownOs: pref.lastKnownOs,
-            lastSeenAt: pref.lastSeenAt,
-          };
-        }
-        return next;
-      });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [onlineDevices]);
+    controllerRef.current?.enqueueOnlineDevices(onlineDevices);
+  }, [onlineDevices, isHydrated]);
 
   const toggleFavoritePeer = useCallback(async (peer: PeerIdentityInput): Promise<boolean> => {
     const deviceId = peer.deviceId.trim();
     if (!deviceId) return false;
 
+    const controller = controllerRef.current;
+    const bufferedPatch = controller?.consumePendingPatch(deviceId);
     const existing = prefsRef.current[deviceId];
     const nextIsFavorite = !existing?.isFavorite;
     const now = Date.now();
     const nickname = existing?.nickname ?? null;
 
     if (!nextIsFavorite && !nickname) {
-      setPeerPreferences((prev) => {
-        const next = { ...prev };
-        delete next[deviceId];
-        return next;
-      });
-      await deletePeerPreference(deviceId);
+      const nextSnapshot = { ...prefsRef.current };
+      delete nextSnapshot[deviceId];
+      prefsRef.current = nextSnapshot;
+
+      setOverrides((prev) => ({
+        ...prev,
+        [deviceId]: null,
+      }));
+      if (controller) {
+        await controller.persistImmediateDelete(deviceId);
+      } else {
+        await deletePeerPreference(deviceId);
+      }
       return false;
     }
 
@@ -122,17 +164,27 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
       deviceId,
       isFavorite: nextIsFavorite,
       nickname,
-      lastKnownName: peer.name?.trim() || existing?.lastKnownName || 'Device',
-      lastKnownOs: peer.os || existing?.lastKnownOs || 'Browser',
+      lastKnownName:
+        peer.name?.trim() || bufferedPatch?.lastKnownName || existing?.lastKnownName || 'Device',
+      lastKnownOs: peer.os || bufferedPatch?.lastKnownOs || existing?.lastKnownOs || 'Browser',
       pinnedAt: nextIsFavorite ? existing?.pinnedAt ?? now : null,
-      lastSeenAt: peer.lastSeenAt ?? existing?.lastSeenAt ?? now,
+      lastSeenAt: peer.lastSeenAt ?? bufferedPatch?.lastSeenAt ?? existing?.lastSeenAt ?? now,
     };
 
-    setPeerPreferences((prev) => ({
+    prefsRef.current = {
+      ...prefsRef.current,
+      [deviceId]: updated,
+    };
+    setOverrides((prev) => ({
       ...prev,
       [deviceId]: updated,
     }));
-    await putPeerPreference(updated);
+
+    if (controller) {
+      await controller.persistImmediatePut(updated);
+    } else {
+      await putPeerPreference(updated);
+    }
     return nextIsFavorite;
   }, []);
 
@@ -141,18 +193,27 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
       const deviceId = peer.deviceId.trim();
       if (!deviceId) return null;
 
+      const controller = controllerRef.current;
+      const bufferedPatch = controller?.consumePendingPatch(deviceId);
       const existing = prefsRef.current[deviceId];
       const normalized = normalizePeerNickname(rawNickname);
       const isFavorite = Boolean(existing?.isFavorite);
       const now = Date.now();
 
       if (!normalized && !isFavorite) {
-        setPeerPreferences((prev) => {
-          const next = { ...prev };
-          delete next[deviceId];
-          return next;
-        });
-        await deletePeerPreference(deviceId);
+        const nextSnapshot = { ...prefsRef.current };
+        delete nextSnapshot[deviceId];
+        prefsRef.current = nextSnapshot;
+
+        setOverrides((prev) => ({
+          ...prev,
+          [deviceId]: null,
+        }));
+        if (controller) {
+          await controller.persistImmediateDelete(deviceId);
+        } else {
+          await deletePeerPreference(deviceId);
+        }
         return null;
       }
 
@@ -160,17 +221,27 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
         deviceId,
         isFavorite,
         nickname: normalized,
-        lastKnownName: peer.name?.trim() || existing?.lastKnownName || 'Device',
-        lastKnownOs: peer.os || existing?.lastKnownOs || 'Browser',
+        lastKnownName:
+          peer.name?.trim() || bufferedPatch?.lastKnownName || existing?.lastKnownName || 'Device',
+        lastKnownOs: peer.os || bufferedPatch?.lastKnownOs || existing?.lastKnownOs || 'Browser',
         pinnedAt: isFavorite ? existing?.pinnedAt ?? now : null,
-        lastSeenAt: peer.lastSeenAt ?? existing?.lastSeenAt ?? now,
+        lastSeenAt: peer.lastSeenAt ?? bufferedPatch?.lastSeenAt ?? existing?.lastSeenAt ?? now,
       };
 
-      setPeerPreferences((prev) => ({
+      prefsRef.current = {
+        ...prefsRef.current,
+        [deviceId]: updated,
+      };
+      setOverrides((prev) => ({
         ...prev,
         [deviceId]: updated,
       }));
-      await putPeerPreference(updated);
+
+      if (controller) {
+        await controller.persistImmediatePut(updated);
+      } else {
+        await putPeerPreference(updated);
+      }
       return normalized;
     },
     []

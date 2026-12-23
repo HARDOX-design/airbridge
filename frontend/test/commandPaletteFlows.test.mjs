@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
@@ -6,6 +7,27 @@ import { chromium } from 'playwright';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
+const SCREENSHOT_DIR = process.env.COMMAND_PALETTE_SCREENSHOT_DIR || '';
+
+function resolveChromiumExecutable() {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  }
+  const bundled = chromium.executablePath();
+  if (bundled && fs.existsSync(bundled)) {
+    return undefined;
+  }
+  for (const candidate of ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+async function saveScreenshot(page, filename) {
+  if (!SCREENSHOT_DIR) return;
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, filename) });
+}
 
 const HARNESS_HTML = `<!doctype html>
 <html lang="en">
@@ -167,8 +189,9 @@ async function main() {
   const port = vite.httpServer.address().port;
   const baseUrl = `http://127.0.0.1:${port}/__harness`;
 
+  const executablePath = resolveChromiumExecutable();
   const browser = await chromium.launch({
-    executablePath: '/usr/bin/google-chrome',
+    ...(executablePath ? { executablePath } : {}),
     args: ['--no-sandbox'],
   });
 
@@ -193,7 +216,7 @@ async function main() {
     assert.ok((await options.nth(1).textContent()).includes('Download raw .abenc'));
 
     // Screenshot: .abenc sub-menu
-    await page.screenshot({ path: '/tmp/command-palette-abenc-submenu.png' });
+    await saveScreenshot(page, 'command-palette-abenc-submenu.png');
 
     // Verify aria-activedescendant updates on ArrowDown
     const initialActive = await combobox.getAttribute('aria-activedescendant');
@@ -215,7 +238,7 @@ async function main() {
 
     const backButton = page.getByTestId('command-palette-back');
     await backButton.focus();
-    await page.screenshot({ path: '/tmp/command-palette-back-focus.png' });
+    await saveScreenshot(page, 'command-palette-back-focus.png');
     await page.keyboard.press('Enter');
     await breadcrumb.waitFor({ state: 'hidden' });
     assert.equal(
@@ -245,7 +268,7 @@ async function main() {
     assert.equal(await options.count(), 2);
     assert.ok((await options.nth(0).textContent()).includes('Browse folder'));
     assert.ok((await options.nth(1).textContent()).includes('Download as .zip'));
-    await page.screenshot({ path: '/tmp/command-palette-folder-submenu.png' });
+    await saveScreenshot(page, 'command-palette-folder-submenu.png');
 
     // Select "Browse folder"
     await page.keyboard.press('Enter');
@@ -267,7 +290,7 @@ async function main() {
     assert.ok((await options.nth(1).textContent()).includes('Pixel 9'));
     assert.ok((await options.nth(1).textContent()).includes('Android'));
     assert.ok((await options.nth(2).textContent()).includes('Ring all mobile devices'));
-    await page.screenshot({ path: '/tmp/command-palette-ring-picker.png' });
+    await saveScreenshot(page, 'command-palette-ring-picker.png');
 
     // 3b. ring-picker sub-view: focusing Back button and pressing Enter restores root view with zero unintended actions
     await backButton.focus();
@@ -323,7 +346,7 @@ async function main() {
     }
     const regenBtn = page.getByRole('button', { name: /New PIN/i });
     assert.equal(await regenBtn.isDisabled(), true);
-    await page.screenshot({ path: '/tmp/office-security-non-host.png' });
+    await saveScreenshot(page, 'office-security-non-host.png');
 
     console.log('PASS: All Command Palette sub-action, ring picker, and non-host security Playwright checks passed.');
   } finally {
