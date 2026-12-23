@@ -211,15 +211,28 @@ npm start
 AirBridge includes a terminal CLI (`bin/airbridge.js`) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts:
 
 ```bash
-# Send files or folders (optionally targeting specific peer IDs)
-airbridge send ./report.pdf ./slides --url http://192.168.1.20:5050 --pin 1234
-airbridge send ./report.pdf --device dev_abc123
+# Discover AirBridge servers on the local network via mDNS (_airbridge._tcp.local)
+airbridge discover
+airbridge discover --json --timeout 2000
+
+# Save and reuse named host profiles (stored in ~/.config/airbridge/hosts.json)
+airbridge hosts add studio --url http://192.168.1.20:5050
+airbridge hosts default studio
+airbridge hosts list
+
+# Or pass credentials safely via environment variables (avoids exposing --pin in process lists)
+export AIRBRIDGE_URL=http://192.168.1.20:5050
+export AIRBRIDGE_PIN=1234
+
+# Send files or folders and remember the remote host under an alias after success
+airbridge send ./report.pdf ./slides --remember studio
+airbridge send ./report.pdf --host-alias studio --device dev_abc123
 
 # List shared files and folders
-airbridge ls --url http://192.168.1.20:5050 --pin 1234
+airbridge ls --host-alias studio
 
 # Download a file, folder, or all shared items (with optional --zip or --overwrite)
-airbridge get report.csv --out ./downloads --url http://192.168.1.20:5050
+airbridge get report.csv --out ./downloads --host-alias studio
 airbridge get project --zip --out ./downloads
 airbridge get --all --out ./downloads
 
@@ -227,11 +240,12 @@ airbridge get --all --out ./downloads
 airbridge get report.csv --stdout | head -n 20
 
 # Push or read synced clipboard text
-airbridge clipboard "https://example.com"
+airbridge clipboard "https://example.com" --host-alias studio
 airbridge clipboard --get   # or: airbridge paste
 
 # List connected peer IDs for targeted transfers
-airbridge peers --url http://192.168.1.20:5050 --pin 1234
+# List connected peer IDs for targeted transfers
+airbridge peers --host-alias studio
 
 # Generate shell completions (Bash, Zsh, Fish)
 airbridge completions bash > ~/.local/share/bash-completion/completions/airbridge
