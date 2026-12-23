@@ -36,6 +36,7 @@ const {
 } = require('./lib/clipboard');
 const { listRemoteFiles, downloadTargets } = require('./lib/receive');
 const { fetchPeers } = require('./lib/wsPeers');
+const { watchFiles } = require('./lib/watch');
 const { sendDesktopNotification } = require('./lib/notify');
 const {
   installContextMenu,
@@ -375,6 +376,7 @@ async function runCli(argv, io = {}) {
         zip: parsed.zip,
         all: parsed.all,
         overwrite: parsed.overwrite,
+        rename: parsed.rename,
         resume: parsed.resume,
         concurrency: parsed.concurrency,
         archiveStream: parsed.archiveStream,
@@ -403,9 +405,17 @@ async function runCli(argv, io = {}) {
             `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
           );
           for (const file of result.files) {
-            stdout.write(
-              `  - ${file.remotePath} (${formatBytes(file.size)})\n`,
-            );
+            const relLocal =
+              parsed.rename && file.localPath
+                ? path
+                    .relative(result.outDir, file.localPath)
+                    .replace(/\\/g, '/')
+                : null;
+            const renamedLabel =
+              relLocal && relLocal !== file.remotePath
+                ? `${file.remotePath} -> ${relLocal}`
+                : file.remotePath;
+            stdout.write(`  - ${renamedLabel} (${formatBytes(file.size)})\n`);
           }
         }
       }
@@ -417,6 +427,159 @@ async function runCli(argv, io = {}) {
             : `Received ${result.files.length} files (${formatBytes(result.totalBytes)})`;
         await sendDesktopNotification('AirBridge', msg);
       }
+      return 0;
+    }
+
+    if (parsed.command === 'watch') {
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        autoStart: parsed.autoStart,
+        projectRoot,
+        env,
+      });
+
+      const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
+
+      if (!parsed.json && serverState.started) {
+        stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+      }
+
+      const abortController = new AbortController();
+      const onSigInt = () => {
+        abortController.abort();
+      };
+      const onSigTerm = () => {
+        abortController.abort();
+      };
+      const onExternalAbort = () => {
+        abortController.abort();
+      };
+      if (io.signal) {
+        if (io.signal.aborted) {
+          abortController.abort();
+        } else {
+          io.signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      process.on('SIGINT', onSigInt);
+      process.on('SIGTERM', onSigTerm);
+
+      try {
+        await watchFiles({
+          baseUrl: parsed.baseUrl,
+          outDir,
+          overwrite: parsed.overwrite,
+          rename: parsed.rename,
+          concurrency: parsed.concurrency,
+          pin: parsed.pin,
+          name: parsed.sender || 'AirBridge CLI',
+          fetchImpl: io.fetchImpl || undefined,
+          WebSocketImpl: io.WebSocketImpl || undefined,
+          signal: abortController.signal,
+          initialReconnectDelayMs: io.initialReconnectDelayMs,
+          maxReconnectDelayMs: io.maxReconnectDelayMs,
+          onConnected: ({ clientId, reconnected }) => {
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'connected',
+                  baseUrl: parsed.baseUrl,
+                  outDir,
+                  clientId,
+                  reconnected,
+                  serverStarted: serverState.started,
+                })}\n`,
+              );
+            } else if (reconnected) {
+              stderr.write(`Reconnected to ${parsed.baseUrl}\n`);
+            } else {
+              stdout.write(
+                `Watching ${parsed.baseUrl} -> ${outDir} (Ctrl+C to stop)\n`,
+              );
+            }
+          },
+          onFileReceived: ({
+            remotePath,
+            localPath,
+            size,
+            renamed,
+            sender,
+            senderDeviceId,
+          }) => {
+            const relLocal = path
+              .relative(outDir, localPath)
+              .replace(/\\/g, '/');
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'file_received',
+                  remotePath,
+                  localPath,
+                  size,
+                  renamed,
+                  sender,
+                  senderDeviceId,
+                })}\n`,
+              );
+            } else {
+              const namePart = renamed
+                ? `${remotePath} -> ${relLocal}`
+                : remotePath;
+              const fromPart = sender ? ` from ${sender}` : '';
+              stdout.write(
+                `Received ${namePart} (${formatBytes(size)})${fromPart}\n`,
+              );
+            }
+            if (parsed.notify) {
+              sendDesktopNotification(
+                'AirBridge',
+                `Received ${renamed ? relLocal : remotePath} (${formatBytes(size)})`,
+              ).catch(() => {});
+            }
+          },
+          onFileError: ({ remotePath, error, sender }) => {
+            const message =
+              error && error.message ? error.message : String(error);
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'download_error',
+                  remotePath,
+                  error: message,
+                  sender,
+                })}\n`,
+              );
+            } else {
+              stderr.write(`Error downloading ${remotePath}: ${message}\n`);
+            }
+          },
+          onReconnecting: ({ attempt, delayMs, reason }) => {
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'reconnecting',
+                  attempt,
+                  delayMs,
+                  reason,
+                })}\n`,
+              );
+            } else {
+              stderr.write(
+                `Disconnected (${reason}); reconnecting in ${delayMs}ms (attempt ${attempt})...\n`,
+              );
+            }
+          },
+        });
+      } finally {
+        process.off('SIGINT', onSigInt);
+        process.off('SIGTERM', onSigTerm);
+        if (io.signal) {
+          io.signal.removeEventListener('abort', onExternalAbort);
+        }
+      }
+
       return 0;
     }
 
