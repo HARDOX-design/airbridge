@@ -17,6 +17,7 @@ import {
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { CompactButton } from './CompactButton';
 import { PeerRenamePopover } from './PeerRenamePopover';
 import { useTranslation } from '../i18n';
 
@@ -573,14 +574,15 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
         <div className="flex items-center gap-2">
           {selectedTargetIds.length > 0 && onClearTargetDevices && (
-            <button
-              type="button"
+            <CompactButton
+              variant="text"
+              expandTouchTarget
               onClick={onClearTargetDevices}
               className="text-xs font-medium underline-offset-2 hover:underline"
               style={{ color: 'var(--accent)' }}
             >
               {t('roomDirectory.clearTarget')}
-            </button>
+            </CompactButton>
           )}
           <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
             {t('roomDirectory.subtitle')}

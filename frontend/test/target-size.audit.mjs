@@ -10,8 +10,8 @@ const frontendRoot = path.resolve(__dirname, '..');
 const MIN_TARGET_PX = 24;
 
 const VIEWPORTS = [
-  { name: 'desktop', width: 1280, height: 800 },
-  { name: 'mobile', width: 390, height: 844 },
+  { name: 'desktop', width: 1280, height: 800, hasTouch: false },
+  { name: 'mobile', width: 390, height: 844, hasTouch: true },
 ];
 
 const HARNESS_HTML = `<!doctype html>
@@ -39,6 +39,9 @@ import { PeerChat } from '/src/components/PeerChat.tsx';
 import { TransferTray } from '/src/components/TransferTray.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
+import { ShareDownloadPage } from '/src/components/ShareDownloadPage.tsx';
+import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshooterModal.tsx';
+import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
 const MOCK_SERVER_INFO = {
@@ -191,6 +194,52 @@ const MOCK_SHARE_TARGET = {
   isDirectory: false,
 };
 
+const MOCK_OUTBOX_MESSAGES = [
+  {
+    id: 'outbox-1',
+    text: 'Queued follow-up message for Pixel 9 Pro',
+    from: 'MacBook Pro Host',
+    fromId: 'dev-host',
+    targetId: 'dev-peer',
+    targetName: 'Pixel 9 Pro',
+    timestamp: Date.now() - 5000,
+    status: 'rejected',
+    errorReason: 'Recipient temporarily unreachable',
+  },
+];
+
+const MOCK_OFFLINE_CHAT_MESSAGES = [
+  ...MOCK_CHAT_MESSAGES,
+  {
+    id: 'msg-offline-dm-1',
+    from: 'iPad Air',
+    fromId: 'dev-offline',
+    targetId: 'dev-host',
+    targetName: 'MacBook Pro Host',
+    text: 'Saved notes from earlier session',
+    timestamp: Date.now() - 45000,
+  },
+];
+
+const MOCK_ROOM_DIRECTORY = [
+  {
+    deviceId: 'dev-peer',
+    lastKnownName: 'Pixel 9 Pro',
+    os: 'Android',
+    isOnline: true,
+    lastSeenAt: Date.now() - 1000,
+    isPinned: false,
+  },
+  {
+    deviceId: 'dev-offline',
+    lastKnownName: 'iPad Air',
+    os: 'iOS',
+    isOnline: false,
+    lastSeenAt: Date.now() - 60000,
+    isPinned: false,
+  },
+];
+
 function TargetSizeHarness() {
   const params = new URLSearchParams(window.location.search);
   const view = params.get('view') || 'security';
@@ -294,6 +343,98 @@ function TargetSizeHarness() {
         officePin: '1234',
         onSkipToDropzone: () => {},
         showToast: () => {},
+      })
+    );
+  } else if (view === 'peer-chat-outbox') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen max-w-2xl mx-auto p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(PeerChat, {
+        devices: MOCK_DEVICES,
+        myDeviceId: 'dev-host',
+        deviceName: 'MacBook Pro Host',
+        chatMessages: MOCK_OFFLINE_CHAT_MESSAGES,
+        outboxMessages: MOCK_OUTBOX_MESSAGES,
+        activeChannelId: 'dev-peer',
+        onSelectChannel: () => {},
+        onSendMessage: () => true,
+        onRetryOutboxMessage: () => true,
+        onUpdateOutboxMessage: () => true,
+        onCancelOutboxMessage: () => {},
+        onRingDevice: () => {},
+        isHost: true,
+        showToast: () => {},
+        isMac: true,
+        serverInfo: MOCK_SERVER_INFO,
+      })
+    );
+  } else if (view === 'header-toast') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(Header, {
+        isConnected: true,
+        connectionState: 'connected',
+        devices: [MOCK_DEVICES[0]],
+        myDeviceId: 'dev-host',
+        serverInfo: MOCK_SERVER_INFO,
+        deviceName: 'MacBook Pro Host',
+        officeSecurityEnabled: true,
+        officePin: '1234',
+        roomSettings: MOCK_ROOM_SETTINGS,
+        uiPrefs: MOCK_UI_PREFS,
+        onUpdateUiPrefs: () => {},
+        onUpdateRoomSettings: async () => true,
+        theme: savedTheme === 'dark' ? 'dark' : 'light',
+        activeTab: 'files',
+        onTabChange: () => {},
+        activeToast: {
+          message: 'Queued message removed',
+          type: 'info',
+          actionLabel: 'Undo',
+          onAction: () => {},
+        },
+        onToggleTheme: () => {},
+        onOpenQR: () => {},
+        onOpenOnTheGo: () => {},
+        onUpdateName: () => {},
+        onRingPhone: () => {},
+        onPingMac: () => {},
+      })
+    );
+  } else if (view === 'share-download-upload') {
+    content = React.createElement(ShareDownloadPage, {
+      token: 'mock-upload-token',
+    });
+  } else if (view === 'network-troubleshooter') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(NetworkTroubleshooterModal, {
+        isOpen: true,
+        onClose: () => {},
+        isConnected: true,
+        connectionState: 'connected',
+        lastCloseEvent: null,
+        serverInfo: MOCK_SERVER_INFO,
+        onReconnect: () => {},
+        onOpenOnTheGo: () => {},
+        showToast: () => {},
+      })
+    );
+  } else if (view === 'room-directory') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen max-w-3xl mx-auto p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(RoomDirectoryCard, {
+        entries: MOCK_ROOM_DIRECTORY,
+        isHost: true,
+        myDeviceId: 'dev-host',
+        isConnected: true,
+        selectedTargetIds: ['dev-peer'],
+        onToggleTargetDevice: () => {},
+        onClearTargetDevices: () => {},
+        onMessagePeer: () => {},
       })
     );
   }
@@ -448,6 +589,66 @@ async function setupMockRoutes(page, options = {}) {
             revoked: false,
           },
         ],
+      }),
+    });
+  });
+
+  await page.route('**/api/share/mock-upload-token/meta*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mode: 'receive',
+        name: 'Guest Drop Folder',
+        isDirectory: false,
+        isBundle: false,
+        size: 0,
+        fileCount: null,
+        items: [],
+        expiresAt: Date.now() + 3600000,
+        requirePin: false,
+        singleUse: false,
+        autoAccept: true,
+        downloadCount: 0,
+        uploadCount: 0,
+        verified: true,
+      }),
+    });
+  });
+
+  await page.route('**/api/share/mock-upload-token/events*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: ': connected\n\n',
+    });
+  });
+
+  await page.route('**/api/info', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        primaryIp: '192.168.1.42',
+        port: 5050,
+        httpsPort: 5443,
+        mdnsActive: true,
+        localHostname: 'airbridge.local',
+      }),
+    });
+  });
+
+  await page.route('**/api/diagnostics', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        httpPort: 5050,
+        httpsPort: 5443,
+        httpsEnabled: true,
+        mdnsActive: true,
+        localHostname: 'airbridge.local',
+        interfaces: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
       }),
     });
   });
@@ -657,6 +858,130 @@ const VIEW_SPECS = [
       }
     },
   },
+  {
+    view: 'peer-chat-outbox',
+    name: 'PeerChat (Offline tab dismiss & outbox Retry/Edit/Cancel)',
+    async prepare(page) {
+      await page.locator('button[aria-label="Dismiss iPad Air channel"]').waitFor({ state: 'visible', timeout: 10000 });
+      const editBtn = page.getByRole('button', { name: /^Edit$/i });
+      await editBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await editBtn.click();
+      await page.locator('text=Editing queued message').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button[aria-label="Dismiss iPad Air channel"]',
+      'button:has-text("Retry")',
+      'button:has-text("Edit")',
+      'button:has-text("Cancel")',
+    ],
+    async extraChecks(page, label, failures) {
+      const issues = await page.evaluate(() => {
+        const problems = [];
+        const dismissBtn = document.querySelector('button[aria-label="Dismiss iPad Air channel"]');
+        if (!dismissBtn) {
+          problems.push('Offline channel dismiss button not found');
+        } else {
+          if (dismissBtn.closest('[role="tab"]')) {
+            problems.push('Offline channel dismiss button must not be nested inside a [role="tab"] button');
+          }
+          if (dismissBtn.closest('[role="tablist"]')) {
+            problems.push('Offline channel dismiss button must sit outside [role="tablist"] to preserve ARIA required-children');
+          }
+        }
+        const cancelButtons = Array.from(document.querySelectorAll('button')).filter(
+          (b) => b.textContent?.trim() === 'Cancel'
+        );
+        if (cancelButtons.length < 2) {
+          problems.push(`Expected both outbox Cancel and editing banner Cancel buttons, found ${cancelButtons.length}`);
+        }
+        return problems;
+      });
+      for (const issue of issues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
+  {
+    view: 'header-toast',
+    name: 'Header (Dynamic Island toast action pill)',
+    async prepare(page) {
+      await page.locator('header button:has-text("Undo")').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'header button:has-text("Undo")',
+    ],
+    async extraChecks(page, label, failures) {
+      const clippingIssues = await page.evaluate(() => {
+        const undoBtn = Array.from(document.querySelectorAll('header button')).find(
+          (b) => b.textContent?.trim() === 'Undo'
+        );
+        if (!undoBtn) return ['Toast Undo button not found'];
+        const overflowParent = undoBtn.closest('.overflow-hidden');
+        if (!overflowParent) return [];
+        const pRect = overflowParent.getBoundingClientRect();
+        const bRect = undoBtn.getBoundingClientRect();
+        const issues = [];
+        if (bRect.left < pRect.left - 1 || bRect.right > pRect.right + 1 || bRect.top < pRect.top - 1 || bRect.bottom > pRect.bottom + 1) {
+          issues.push(
+            `Toast Undo button (${bRect.width.toFixed(1)}x${bRect.height.toFixed(1)}px) overflows Dynamic Island container`
+          );
+        }
+        return issues;
+      });
+      for (const issue of clippingIssues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
+  {
+    view: 'share-download-upload',
+    name: 'ShareDownloadPage (Staged upload remove buttons)',
+    async prepare(page) {
+      const fileInput = page.locator('input[type="file"]').first();
+      await fileInput.waitFor({ state: 'attached', timeout: 10000 });
+      await fileInput.setInputFiles([
+        {
+          name: 'report-q4.pdf',
+          mimeType: 'application/pdf',
+          buffer: Buffer.from('%PDF-1.4 mock report'),
+        },
+        {
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          buffer: Buffer.from('Release notes'),
+        },
+      ]);
+      await page.locator('button[aria-label="Remove report-q4.pdf"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.locator('button[aria-label="Remove notes.txt"]').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button[aria-label="Remove report-q4.pdf"]',
+      'button[aria-label="Remove notes.txt"]',
+    ],
+  },
+  {
+    view: 'network-troubleshooter',
+    name: 'NetworkTroubleshooterModal (Recent Connection Logs toggle)',
+    async prepare(page) {
+      const toggle = page.locator('button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")');
+      await toggle.waitFor({ state: 'visible', timeout: 10000 });
+      await toggle.scrollIntoViewIfNeeded();
+    },
+    requiredSelectors: [
+      'button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")',
+      'button:has-text("Copy logs")',
+    ],
+  },
+  {
+    view: 'room-directory',
+    name: 'RoomDirectoryCard (Clear target button)',
+    async prepare(page) {
+      await page.locator('button:has-text("Clear target")').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button:has-text("Clear target")',
+    ],
+  },
 ];
 
 async function measureInteractiveTargets(page) {
@@ -664,6 +989,7 @@ async function measureInteractiveTargets(page) {
     const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"], [role="switch"]'));
     const checked = [];
     const violations = [];
+    const visibleItems = [];
 
     for (const el of elements) {
       const style = window.getComputedStyle(el);
@@ -693,9 +1019,63 @@ async function measureInteractiveTargets(page) {
       if (rect.width < minPx - 0.05 || rect.height < minPx - 0.05) {
         violations.push(entry);
       }
+
+      // Compute coarse-pointer expanded hit box based on utility classes
+      const hasCoarseAll = el.classList.contains('ab-compact-coarse-hit');
+      const hasCoarseY =
+        el.classList.contains('ab-compact-coarse-hit-y') ||
+        el.classList.contains('ab-switch-coarse-hit');
+      const expandX = hasCoarseAll ? 10 : 0;
+      const expandY = hasCoarseAll || hasCoarseY ? 10 : 0;
+
+      visibleItems.push({
+        el,
+        label: `<${entry.tag}> "${entry.text}"`,
+        rect,
+        hasCoarseExpansion: hasCoarseAll || hasCoarseY,
+        coarseRect: {
+          left: rect.left - expandX,
+          right: rect.right + expandX,
+          top: rect.top - expandY,
+          bottom: rect.bottom + expandY,
+        },
+      });
     }
 
-    return { checked, violations };
+    const overlaps = [];
+    const EPSILON = 0.5;
+    for (let i = 0; i < visibleItems.length; i++) {
+      for (let j = i + 1; j < visibleItems.length; j++) {
+        const a = visibleItems[i];
+        const b = visibleItems[j];
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+
+        const baseOverlapX = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+        const baseOverlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+        if (baseOverlapX > EPSILON && baseOverlapY > EPSILON) {
+          overlaps.push(
+            `Bounding-box overlap (${baseOverlapX.toFixed(1)}x${baseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
+          );
+          continue;
+        }
+
+        if (a.hasCoarseExpansion || b.hasCoarseExpansion) {
+          const coarseOverlapX =
+            Math.min(a.coarseRect.right, b.coarseRect.right) -
+            Math.max(a.coarseRect.left, b.coarseRect.left);
+          const coarseOverlapY =
+            Math.min(a.coarseRect.bottom, b.coarseRect.bottom) -
+            Math.max(a.coarseRect.top, b.coarseRect.top);
+          if (coarseOverlapX > EPSILON && coarseOverlapY > EPSILON) {
+            overlaps.push(
+              `Coarse-pointer hit-area overlap (${coarseOverlapX.toFixed(1)}x${coarseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
+            );
+          }
+        }
+      }
+    }
+
+    return { checked, violations, overlaps };
   }, MIN_TARGET_PX);
 }
 
@@ -707,6 +1087,7 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
     const label = `${viewport.name}/${spec.view}`;
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
+      hasTouch: Boolean(viewport.hasTouch),
       serviceWorkers: 'block',
       reducedMotion: 'reduce',
     });
@@ -745,7 +1126,7 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
         }
       }
 
-      const { checked, violations } = await measureInteractiveTargets(page);
+      const { checked, violations, overlaps } = await measureInteractiveTargets(page);
       if (checked.length === 0) {
         failures.push({ label, reason: 'No visible interactive controls were audited.' });
       }
@@ -754,6 +1135,9 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
           label,
           reason: `<${v.tag}> "${v.text}" measures ${v.width}x${v.height}px (< ${MIN_TARGET_PX}x${MIN_TARGET_PX}px)`,
         });
+      }
+      for (const overlap of overlaps) {
+        failures.push({ label, reason: overlap });
       }
 
       if (spec.extraChecks) {

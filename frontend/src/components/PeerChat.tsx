@@ -13,6 +13,7 @@ import type {
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { CompactButton } from './CompactButton';
 import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
 import { LinkifiedText } from './LinkifiedText';
@@ -357,93 +358,90 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       <div className="ab-card overflow-hidden flex flex-col h-[calc(100dvh-185px)] sm:h-[68dvh] min-h-[360px] max-h-[680px]">
         {/* Channel Switcher Bar */}
         <div
-          {...getTabListProps()}
           className="px-4 sm:px-5 py-2.5 flex items-center gap-2 overflow-x-auto scrollbar-none shrink-0"
           style={{ borderBottom: '1px solid var(--border)' }}
         >
-          <button
-            {...getTabProps(ROOM_BROADCAST_CHANNEL)}
-            className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-            style={
-              isBroadcastChannel
-                ? {
-                    background: 'var(--accent-soft)',
-                    border: '1px solid var(--accent)',
-                    color: 'var(--accent)',
-                    fontWeight: 600,
-                  }
-                : {
-                    background: 'var(--surface-alt)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--text-secondary)',
-                  }
-            }
-          >
-            {!isBroadcastChannel && broadcastUnread > 0 && (
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ background: 'var(--accent)' }}
-                aria-hidden="true"
-              />
-            )}
-            <span>
-              {otherDevices.length > 0
-                ? t('chat.roomBroadcastCount', { count: otherDevices.length })
-                : t('chat.roomBroadcast')}
-            </span>
-            {!isBroadcastChannel && broadcastUnread > 0 && (
-              <span className="sr-only">
-                {` ${t('chat.unreadLabel', { count: broadcastUnread })}`}
+          <div {...getTabListProps()} className="flex items-center gap-2 shrink-0">
+            <button
+              {...getTabProps(ROOM_BROADCAST_CHANNEL)}
+              className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              style={
+                isBroadcastChannel
+                  ? {
+                      background: 'var(--accent-soft)',
+                      border: '1px solid var(--accent)',
+                      color: 'var(--accent)',
+                      fontWeight: 600,
+                    }
+                  : {
+                      background: 'var(--surface-alt)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-secondary)',
+                    }
+              }
+            >
+              {!isBroadcastChannel && broadcastUnread > 0 && (
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ background: 'var(--accent)' }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {otherDevices.length > 0
+                  ? t('chat.roomBroadcastCount', { count: otherDevices.length })
+                  : t('chat.roomBroadcast')}
               </span>
-            )}
-          </button>
-
-          {dmChannels.map((channel) => {
-            const isSelected = activeTabId === channel.id;
-            const tabProps = getTabProps(channel.id);
-            return (
-              <button
-                key={channel.id}
-                {...tabProps}
-                onKeyDown={(e) => {
-                  tabProps.onKeyDown(e);
-                  if (!channel.isOnline && e.key === 'Delete') {
-                    e.preventDefault();
-                    handleDismissOfflineChannel(channel.id);
-                  }
-                }}
-                className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] ${
-                  channel.isOnline ? 'px-3' : 'ps-3 pe-1.5'
-                } py-1 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors ${
-                  isSelected ? 'font-semibold' : 'font-medium'
-                } ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                style={
-                  isSelected
-                    ? {
-                        background: 'var(--accent-soft)',
-                        border: '1px solid var(--accent)',
-                        color: 'var(--accent)',
-                      }
-                    : {
-                        background: channel.isOnline ? 'var(--surface-alt)' : 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text-secondary)',
-                      }
-                }
-              >
-                {isSelected && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
-                {!isSelected && channel.unreadCount > 0 && (
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ background: 'var(--accent)' }}
-                    aria-hidden="true"
-                  />
-                )}
-                <span className={`truncate ${channel.isOnline ? 'max-w-[140px]' : 'max-w-[130px]'}`}>
-                  {channel.name}
+              {!isBroadcastChannel && broadcastUnread > 0 && (
+                <span className="sr-only">
+                  {` ${t('chat.unreadLabel', { count: broadcastUnread })}`}
                 </span>
-                {!channel.isOnline && (
-                  <>
+              )}
+            </button>
+
+            {dmChannels.map((channel) => {
+              const isSelected = activeTabId === channel.id;
+              const tabProps = getTabProps(channel.id);
+              return (
+                <button
+                  key={channel.id}
+                  {...tabProps}
+                  onKeyDown={(e) => {
+                    tabProps.onKeyDown(e);
+                    if (!channel.isOnline && e.key === 'Delete') {
+                      e.preventDefault();
+                      handleDismissOfflineChannel(channel.id);
+                    }
+                  }}
+                  className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors ${
+                    isSelected ? 'font-semibold' : 'font-medium'
+                  } ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={
+                    isSelected
+                      ? {
+                          background: 'var(--accent-soft)',
+                          border: '1px solid var(--accent)',
+                          color: 'var(--accent)',
+                        }
+                      : {
+                          background: channel.isOnline ? 'var(--surface-alt)' : 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-secondary)',
+                        }
+                  }
+                >
+                  {isSelected && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                  {!isSelected && channel.unreadCount > 0 && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ background: 'var(--accent)' }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className={`truncate ${channel.isOnline ? 'max-w-[140px]' : 'max-w-[130px]'}`}>
+                    {channel.name}
+                  </span>
+                  {!channel.isOnline && (
                     <span
                       className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
                       style={{
@@ -454,27 +452,36 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     >
                       {t('common.offline')}
                     </span>
-                    <span
-                      aria-hidden="true"
-                      title={t('chat.dismissChannelAria', { name: channel.name })}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDismissOfflineChannel(channel.id);
-                      }}
-                      className="inline-flex items-center justify-center w-5 h-5 rounded-full opacity-70 hover:opacity-100 transition-opacity"
-                    >
-                      <X className="w-3 h-3" />
+                  )}
+                  {!isSelected && channel.unreadCount > 0 && (
+                    <span className="sr-only">
+                      {` ${t('chat.unreadLabel', { count: channel.unreadCount })}`}
                     </span>
-                  </>
-                )}
-                {!isSelected && channel.unreadCount > 0 && (
-                  <span className="sr-only">
-                    {` ${t('chat.unreadLabel', { count: channel.unreadCount })}`}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {dmChannels
+            .filter((channel) => !channel.isOnline)
+            .map((channel) => (
+              <CompactButton
+                key={`dismiss-${channel.id}`}
+                variant="icon"
+                onClick={() => handleDismissOfflineChannel(channel.id)}
+                title={t('chat.dismissChannelAria', { name: channel.name })}
+                aria-label={t('chat.dismissChannelAria', { name: channel.name })}
+                className="apple-press shrink-0 rounded-full opacity-75 hover:opacity-100 transition-opacity"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </CompactButton>
+            ))}
         </div>
 
         <div {...getTabPanelProps()} className="flex-1 flex flex-col min-h-0">
@@ -540,18 +547,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               >
                 <Bell className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
                 <span className="hidden sm:inline">{t('tools.pingHost')}</span>
-              </button>
-            )}
-
-            {!isBroadcastChannel && !isSelectedPeerOnline && (
-              <button
-                type="button"
-                onClick={() => handleDismissOfflineChannel(activeChannelId)}
-                className="apple-press p-2 rounded-lg ab-icon-btn-muted transition-colors"
-                title={t('chat.dismissChannelAria', { name: selectedPeerName })}
-                aria-label={t('chat.dismissChannelAria', { name: selectedPeerName })}
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             )}
 
@@ -789,34 +784,34 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
                           <div className="flex items-center gap-2.5">
                             {item.status === 'rejected' && isSelectedPeerOnline && onRetryOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => onRetryOutboxMessage(item.id)}
-                                className={`apple-press font-semibold hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-semibold hover:underline"
                                 style={{ color: 'var(--accent)' }}
                               >
                                 {t('common.retry')}
-                              </button>
+                              </CompactButton>
                             )}
                             {item.status !== 'sending' && onUpdateOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => startEditingOutbox(item)}
-                                className={`apple-press font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-medium hover:underline"
                                 style={{ color: 'var(--accent)' }}
                               >
                                 {t('common.edit')}
-                              </button>
+                              </CompactButton>
                             )}
                             {onCancelOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => handleCancelOutbox(item.id)}
-                                className={`apple-press font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-medium hover:underline"
                                 style={{ color: 'var(--text-secondary)' }}
                               >
                                 {t('common.cancel')}
-                              </button>
+                              </CompactButton>
                             )}
                           </div>
                         </div>
@@ -837,14 +832,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               <span className="font-medium" style={{ color: 'var(--accent)' }}>
                 {t('chat.editingQueued')}
               </span>
-              <button
-                type="button"
+              <CompactButton
+                variant="text"
                 onClick={cancelEditingOutbox}
-                className={`text-xs font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                className="text-xs font-medium hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 {t('common.cancel')}
-              </button>
+              </CompactButton>
             </div>
           )}
           <form onSubmit={handleSend} className="flex items-center gap-2">

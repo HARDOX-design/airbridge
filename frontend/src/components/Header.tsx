@@ -50,6 +50,7 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { AirBridgeEmblem } from './AirBridgeLogo';
+import { CompactButton } from './CompactButton';
 import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
@@ -682,13 +683,14 @@ export const Header: React.FC<HeaderProps> = ({
                     {toastIcon[toast.type]}
                     <span className="font-medium truncate">{toast.message}</span>
                     {toast.actionLabel && toast.onAction && (
-                      <button
-                        type="button"
+                      <CompactButton
+                        variant="pill"
+                        insetFocus
                         onClick={toast.onAction}
-                        className={`apple-press ab-focus-inset shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
+                        className={`apple-press shrink-0 text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
                       >
                         {toast.actionLabel}
-                      </button>
+                      </CompactButton>
                     )}
                   </div>
                 ) : null}
