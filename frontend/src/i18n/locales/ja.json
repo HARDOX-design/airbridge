@@ -768,5 +768,8 @@
   "networkSettings.serverStopped": "AirBridge サーバーを停止しました",
   "networkSettings.stopFailed": "サーバーの停止に失敗しました",
   "networkSettings.wsServerRestarting": "ホストサーバーが HTTP {httpPort} で再起動しています...",
-  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています"
+  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています",
+  "pairing.troubleTlsHttpNotice": "このホストでは HTTPS が有効ではありません。ローカル HTTP モードで動作中です。",
+  "pairing.codeRotatedAfterUse": "前回のコードが使用されました — 新しいコードを表示中",
+  "pairing.ticketRotatedAfterUse": "前回の QR が使用されました — 新しい QR を表示中"
 }

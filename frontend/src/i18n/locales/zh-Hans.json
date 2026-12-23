@@ -768,5 +768,8 @@
   "networkSettings.serverStopped": "AirBridge 服务器已停止",
   "networkSettings.stopFailed": "停止服务器失败",
   "networkSettings.wsServerRestarting": "主机服务器正在 HTTP {httpPort} 上重启...",
-  "networkSettings.wsServerStopping": "主机服务器正在关闭"
+  "networkSettings.wsServerStopping": "主机服务器正在关闭",
+  "pairing.troubleTlsHttpNotice": "此主机未启用 HTTPS，当前以本地 HTTP 模式运行。",
+  "pairing.codeRotatedAfterUse": "上一个配对码已使用 — 已生成新配对码",
+  "pairing.ticketRotatedAfterUse": "上一个二维码已使用 — 已生成新二维码"
 }

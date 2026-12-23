@@ -768,5 +768,8 @@
   "networkSettings.serverStopped": "AirBridge सर्वर बंद हो गया",
   "networkSettings.stopFailed": "सर्वर रोकने में विफल",
   "networkSettings.wsServerRestarting": "होस्ट सर्वर HTTP {httpPort} पर रीस्टार्ट हो रहा है...",
-  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है"
+  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है",
+  "pairing.troubleTlsHttpNotice": "इस होस्ट पर HTTPS सक्षम नहीं है। स्थानीय HTTP मोड में चल रहा है।",
+  "pairing.codeRotatedAfterUse": "पिछला कोड उपयोग हो गया — नया कोड तैयार है",
+  "pairing.ticketRotatedAfterUse": "पिछला QR उपयोग हो गया — नया QR तैयार है"
 }

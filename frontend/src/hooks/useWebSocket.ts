@@ -57,6 +57,10 @@ import {
   shouldRingCurrentDevice,
   type RingTarget,
 } from '../utils/ringDevice';
+import {
+  PAIRING_CREDENTIAL_CONSUMED_EVENT,
+  type PairingCredentialConsumedDetail,
+} from '../utils/pairing';
 
 export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
 
@@ -1341,6 +1345,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     tag: `airbridge-device-approval-${data.device.id || 'pending'}`,
                   });
                 }
+              }
+              break;
+            }
+
+            case 'pairing_credential_consumed': {
+              const kind = data.kind === 'code' || data.kind === 'ticket' ? data.kind : null;
+              if (kind && isHostRef.current) {
+                const detail: PairingCredentialConsumedDetail = {
+                  kind,
+                  ...(typeof data.deviceName === 'string' && data.deviceName.trim()
+                    ? { deviceName: data.deviceName.trim() }
+                    : {}),
+                  ...(typeof data.consumedAt === 'number' && Number.isFinite(data.consumedAt)
+                    ? { consumedAt: data.consumedAt }
+                    : {}),
+                };
+                window.dispatchEvent(
+                  new CustomEvent<PairingCredentialConsumedDetail>(
+                    PAIRING_CREDENTIAL_CONSUMED_EVENT,
+                    { detail }
+                  )
+                );
               }
               break;
             }

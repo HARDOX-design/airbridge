@@ -768,5 +768,8 @@
   "networkSettings.serverStopped": "Servidor AirBridge detenido",
   "networkSettings.stopFailed": "No se pudo detener el servidor",
   "networkSettings.wsServerRestarting": "El servidor host se está reiniciando en HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "El servidor host se está apagando"
+  "networkSettings.wsServerStopping": "El servidor host se está apagando",
+  "pairing.troubleTlsHttpNotice": "HTTPS no está habilitado en este equipo. Ejecutándose en modo HTTP local.",
+  "pairing.codeRotatedAfterUse": "Código anterior usado — nuevo código listo",
+  "pairing.ticketRotatedAfterUse": "QR anterior usado — nuevo QR listo"
 }

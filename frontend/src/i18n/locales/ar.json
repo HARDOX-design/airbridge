@@ -768,5 +768,8 @@
   "networkSettings.serverStopped": "تم إيقاف خادم AirBridge",
   "networkSettings.stopFailed": "فشل إيقاف الخادم",
   "networkSettings.wsServerRestarting": "يعيد خادم المضيف التشغيل على HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف"
+  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف",
+  "pairing.troubleTlsHttpNotice": "بروتوكول HTTPS غير مفعّل على هذا المضيف. يعمل حالياً بوضع HTTP المحلي.",
+  "pairing.codeRotatedAfterUse": "تم استخدام الرمز السابق — الرمز الجديد جاهز",
+  "pairing.ticketRotatedAfterUse": "تم استخدام رمز QR السابق — الرمز الجديد جاهز"
 }

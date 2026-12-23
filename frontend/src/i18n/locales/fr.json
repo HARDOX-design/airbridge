@@ -768,5 +768,8 @@
   "networkSettings.serverStopped": "Serveur AirBridge arrêté",
   "networkSettings.stopFailed": "Échec de l’arrêt du serveur",
   "networkSettings.wsServerRestarting": "Le serveur hôte redémarre sur HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt"
+  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt",
+  "pairing.troubleTlsHttpNotice": "HTTPS n’est pas activé sur cet hôte. Fonctionnement en mode HTTP local.",
+  "pairing.codeRotatedAfterUse": "Code précédent utilisé — nouveau code prêt",
+  "pairing.ticketRotatedAfterUse": "QR précédent utilisé — nouveau QR prêt"
 }
