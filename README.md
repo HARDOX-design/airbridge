@@ -235,6 +235,8 @@ airbridge peers --url http://192.168.1.20:5050 --pin 1234
 ```
 
 > **Note on `airbridge peers`:** Peer discovery opens a short-lived WebSocket connection to read the server `init` device list, filters out the CLI's own temporary `clientId`, and closes the socket immediately. Because it uses an ephemeral WebSocket handshake, it briefly appears as a room join and requires Node.js 22+ (global `WebSocket`) or installed `server/node_modules/ws` on Node.js 20.
+>
+> **Note on streaming folder uploads:** When `airbridge send` uploads folders over HTTP (remote hosts or local-staging fallback), it streams discovered small files in bounded `POST /api/upload` batches while directory traversal continues. Splitting a folder across multiple batches emits one server upload notification per batch, shows live transferred bytes/speed/file count without an upfront percentage bar or ETA until directory discovery finishes, and means a late directory-walk error (for example, a permission error on a deep subdirectory) leaves earlier completed batches on the server.
 
 ---
 

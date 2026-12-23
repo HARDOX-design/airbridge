@@ -17,11 +17,7 @@ const {
   disableAutostart,
   getAutostartStatus,
 } = require('./lib/autostart');
-const {
-  collectUploadItems,
-  uploadItems,
-  uploadStdin,
-} = require('./lib/upload');
+const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
 const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
 const { createProgressReporter, formatBytes } = require('./lib/progress');
 const { createShareLinkForUpload } = require('./lib/qr');
@@ -691,13 +687,11 @@ async function runCli(argv, io = {}) {
           }
 
           if (!response) {
-            const collected = await collectUploadItems(parsed.paths, cwd, {
-              excludePatterns,
-            });
-            skippedHidden = collected.skippedHidden;
-            response = await uploadItems({
+            response = await uploadPathsStreaming({
               baseUrl: parsed.baseUrl,
-              items: collected.items,
+              inputPaths: parsed.paths,
+              cwd,
+              excludePatterns,
               recipients: parsed.recipients,
               sender: parsed.sender || undefined,
               pin: parsed.pin,
@@ -707,7 +701,14 @@ async function runCli(argv, io = {}) {
               parallelThresholdBytes: io.parallelThresholdBytes,
               chunkSizeBytes: io.chunkSizeBytes,
               concurrency: parsed.concurrency,
+              smallBatchMaxFiles: io.smallBatchMaxFiles,
+              smallBatchMaxBytes: io.smallBatchMaxBytes,
+              maxInflightSmallBatches: io.maxInflightSmallBatches,
+              highWaterMark: io.highWaterMark,
             });
+            skippedHidden = Array.isArray(response && response.skippedHidden)
+              ? response.skippedHidden
+              : [];
           }
         }
       } finally {
