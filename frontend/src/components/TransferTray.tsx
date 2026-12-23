@@ -67,6 +67,21 @@ function getPauseTransitionAnnouncement(prev: PauseSnapshot, jobs: TransferJob[]
   return announcements.length > 0 ? announcements.join('. ') : null;
 }
 
+function getPausedSavedBytes(
+  job: Pick<TransferJob, 'kind' | 'hasCheckpoint' | 'loadedBytes' | 'totalBytes' | 'percent'>
+): number {
+  if (job.kind === 'download' && !job.hasCheckpoint) {
+    return 0;
+  }
+  if (job.loadedBytes && job.loadedBytes > 0) {
+    return job.loadedBytes;
+  }
+  if (job.totalBytes && job.percent > 0) {
+    return Math.round((job.totalBytes * job.percent) / 100);
+  }
+  return 0;
+}
+
 function getStatusBadge(
   job: TransferJob,
   t: (key: TranslationKey, params?: Record<string, string | number>) => string
@@ -366,12 +381,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                     !isResumableInterrupted &&
                     job.canRetry &&
                     (job.status === 'failed' || job.status === 'partial' || job.status === 'cancelled');
-                  const savedBytes =
-                    job.loadedBytes && job.loadedBytes > 0
-                      ? job.loadedBytes
-                      : job.totalBytes && job.percent > 0
-                        ? Math.round((job.totalBytes * job.percent) / 100)
-                        : 0;
+                  const savedBytes = getPausedSavedBytes(job);
 
                   return (
                     <li
@@ -499,7 +509,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 style={{ color: 'var(--text-tertiary)' }}
                               >
                                 {job.pausedReason === 'offline' ? t('transferTray.pausedOffline') : t('transferTray.paused')}
-                                {savedBytes > 0
+                                {savedBytes > 0 && (job.kind !== 'download' || Boolean(job.hasCheckpoint))
                                   ? ` · ${t(
                                       job.kind === 'download'
                                         ? 'transferTray.downloadedBytes'
