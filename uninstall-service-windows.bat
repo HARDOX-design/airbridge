@@ -33,8 +33,22 @@ if exist "%SENDTO_VBS%" (
 )
 echo [OK] Cleaned up HKCU Explorer context-menu entries.
 
-REM Kill any running node instance on port 5050
-for /f "tokens=5" %%a in ('netstat -aon ^| find ":5050" ^| find "LISTENING"') do (
+REM Stop any running AirBridge server using persisted port / runtime PID metadata
+set "TARGET_PORT=%PORT%"
+where node >nul 2>nul
+if %ERRORLEVEL% equ 0 (
+    if exist "%SCRIPT_DIR%bin\airbridge.js" (
+        node "%SCRIPT_DIR%bin\airbridge.js" stop >nul 2>nul
+    )
+    if "%TARGET_PORT%"=="" (
+        for /f "usebackq delims=" %%p in (`node -e "const fs=require('fs'),path=require('path'),root=process.argv[1];const {getAppDataDir}=require(path.join(root,'server/lib/stateStore'));const {resolveStartupNetworkConfig}=require(path.join(root,'server/lib/networkSettings'));let s;try{s=JSON.parse(fs.readFileSync(path.join(getAppDataDir(process.env),'.airbridge_state.json'),'utf8')).networkSettings;}catch{}console.log(resolveStartupNetworkConfig(process.env,s).httpPort);" "%SCRIPT_DIR%" 2^>nul`) do (
+            set "TARGET_PORT=%%p"
+        )
+    )
+)
+if "%TARGET_PORT%"=="" set "TARGET_PORT=5050"
+
+for /f "tokens=5" %%a in ('netstat -aon ^| find ":%TARGET_PORT%" ^| find "LISTENING"') do (
     taskkill /F /PID %%a >nul 2>nul
     echo [OK] Stopped AirBridge background process (PID: %%a)
 )

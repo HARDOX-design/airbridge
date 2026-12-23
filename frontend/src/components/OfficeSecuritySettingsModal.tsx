@@ -1,7 +1,7 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -112,6 +112,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [netError, setNetError] = useState<string>('');
   const [netLoadFailed, setNetLoadFailed] = useState<boolean>(false);
   const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
+  const [isRestartingServer, setIsRestartingServer] = useState<boolean>(false);
+  const [isStoppingServer, setIsStoppingServer] = useState<boolean>(false);
+  const [confirmingStop, setConfirmingStop] = useState<boolean>(false);
+  const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
+  const [autostartSupported, setAutostartSupported] = useState<boolean>(true);
+  const [autostartLoading, setAutostartLoading] = useState<boolean>(false);
+  const [isTogglingAutostart, setIsTogglingAutostart] = useState<boolean>(false);
   const [loadingNetwork, setLoadingNetwork] = useState<boolean>(() => Boolean(isOpen && serverInfo?.isHost));
   const [refreshingAdapters, setRefreshingAdapters] = useState<boolean>(false);
   const networkAbortRef = useRef<AbortController | null>(null);
@@ -207,11 +214,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (shouldLoadAudit) {
       dispatchAudit({ type: 'FETCH_START' });
       setLoadingNetwork(true);
+      setAutostartLoading(true);
+      setConfirmingStop(false);
       setNetLoadFailed(false);
       setNetError('');
       setRefreshingAdapters(false);
     } else {
       setLoadingNetwork(false);
+      setAutostartLoading(false);
+      setConfirmingStop(false);
       setRefreshingAdapters(false);
     }
   }
@@ -257,6 +268,27 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     const requestId = ++networkRequestIdRef.current;
 
     try {
+      if (!adaptersOnly) {
+        fetch(buildServerUrl('/api/network-settings/autostart'), {
+          headers: getAuthHeaders(),
+          signal: controller.signal,
+        })
+          .then(async (autoRes) => {
+            if (controller.signal.aborted || networkRequestIdRef.current !== requestId) return;
+            const autoData = await autoRes.json().catch(() => null);
+            if (autoRes.ok && autoData && typeof autoData === 'object') {
+              setAutostartEnabled(Boolean(autoData.enabled));
+              setAutostartSupported(autoData.supported !== false);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (networkRequestIdRef.current === requestId) {
+              setAutostartLoading(false);
+            }
+          });
+      }
+
       const res = await fetch(buildServerUrl('/api/network-settings'), {
         headers: getAuthHeaders(),
         signal: controller.signal,
@@ -487,10 +519,168 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           ? t('networkSettings.savedRestartRequired')
           : t('networkSettings.saved')
       );
+      return true;
     } catch {
       setNetError(t('networkSettings.saveFailed'));
+      return false;
     } finally {
       setIsSavingNetwork(false);
+    }
+  };
+
+  const handleApplyAndRestart = async () => {
+    if (isRestartingServer || isSavingNetwork || isStoppingServer || loadingNetwork || netLoadFailed) {
+      return;
+    }
+    const validation = validateNetworkSettingsDraft(
+      {
+        httpPort: netHttpPort,
+        httpsEnabled: netHttpsEnabled,
+        httpsPort: netHttpsPort,
+        interfaceFilterMode: netFilterMode,
+        interfacePatterns: netPatterns,
+      },
+      t
+    );
+    if (!validation.ok) {
+      setNetError(validation.error);
+      return;
+    }
+
+    setIsRestartingServer(true);
+    setNetError('');
+    try {
+      const saveRes = await fetch(buildServerUrl('/api/network-settings'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify(validation.settings),
+      });
+      const saveData = await saveRes.json().catch(() => null);
+      if (!saveRes.ok) {
+        setNetError(saveData?.error || t('networkSettings.saveError'));
+        return;
+      }
+
+      const restartRes = await fetch(buildServerUrl('/api/network-settings/restart'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: '{}',
+      });
+      const restartData = await restartRes.json().catch(() => null);
+      if (!restartRes.ok) {
+        setNetError(restartData?.error || t('networkSettings.restartFailed'));
+        return;
+      }
+
+      const targetRuntime = restartData?.targetRuntime || {
+        httpPort: validation.settings.httpPort,
+        httpsPort: validation.settings.httpsEnabled ? validation.settings.httpsPort : null,
+        httpsEnabled: validation.settings.httpsEnabled,
+      };
+
+      showToast(
+        t('networkSettings.restartRedirecting', {
+          httpPort: targetRuntime.httpPort,
+        })
+      );
+
+      if (typeof window !== 'undefined') {
+        const isCurrentHttps = window.location.protocol === 'https:';
+        const useHttps = Boolean(isCurrentHttps && targetRuntime.httpsEnabled && targetRuntime.httpsPort);
+        const nextProtocol = useHttps ? 'https:' : 'http:';
+        const nextPort = useHttps ? targetRuntime.httpsPort : targetRuntime.httpPort;
+        const rawHost = window.location.hostname || 'localhost';
+        const formattedHost = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+        const nextOrigin = `${nextProtocol}//${formattedHost}:${nextPort}`;
+        const nextUrl = `${nextOrigin}${window.location.pathname}${window.location.search}${window.location.hash}`;
+
+        const deadline = Date.now() + 4500;
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        while (Date.now() < deadline) {
+          try {
+            await fetch(`${nextOrigin}/api/info`, { mode: 'no-cors', cache: 'no-store' });
+            break;
+          } catch {
+            await new Promise((resolve) => setTimeout(resolve, 180));
+          }
+        }
+        window.location.assign(nextUrl);
+      }
+    } catch {
+      setNetError(t('networkSettings.restartFailed'));
+    } finally {
+      setIsRestartingServer(false);
+    }
+  };
+
+  const handleToggleAutostart = async (nextEnabled: boolean) => {
+    if (isTogglingAutostart || autostartLoading || !autostartSupported) return;
+    setAutostartEnabled(nextEnabled);
+    setIsTogglingAutostart(true);
+    setNetError('');
+    try {
+      const res = await fetch(buildServerUrl('/api/network-settings/autostart'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setAutostartEnabled(!nextEnabled);
+        setNetError(data?.error || t('networkSettings.autostartUpdateFailed'));
+        return;
+      }
+      const confirmed = typeof data?.enabled === 'boolean' ? data.enabled : nextEnabled;
+      setAutostartEnabled(confirmed);
+      showToast(
+        confirmed
+          ? t('networkSettings.autostartEnabled')
+          : t('networkSettings.autostartDisabled')
+      );
+    } catch {
+      setAutostartEnabled(!nextEnabled);
+      setNetError(t('networkSettings.autostartUpdateFailed'));
+    } finally {
+      setIsTogglingAutostart(false);
+    }
+  };
+
+  const handleConfirmStopServer = async () => {
+    if (isStoppingServer || isRestartingServer) return;
+    setIsStoppingServer(true);
+    setNetError('');
+    try {
+      const res = await fetch(buildServerUrl('/api/network-settings/stop'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNetError(data?.error || t('networkSettings.stopFailed'));
+        setConfirmingStop(false);
+        return;
+      }
+      setConfirmingStop(false);
+      showToast(t('networkSettings.serverStopped'));
+      onClose();
+    } catch {
+      setNetError(t('networkSettings.stopFailed'));
+      setConfirmingStop(false);
+    } finally {
+      setIsStoppingServer(false);
     }
   };
 
@@ -993,10 +1183,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             data-testid="network-restart-status"
           >
             {showRestartBanner && (
-              <section className="bg-[#FFFBEB] dark:bg-amber-950/25 border border-[#F59E0B]/35 dark:border-amber-500/25 rounded-2xl p-3.5">
-                <div className="flex items-start gap-2.5">
+              <section className="bg-[#FFFBEB] dark:bg-amber-950/25 border border-[#F59E0B]/35 dark:border-amber-500/25 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
                   <AlertCircle className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
+                  <div className="min-w-0">
                     <h4 className="text-xs font-semibold text-[#92400E] dark:text-amber-400">
                       {t('networkSettings.restartRequired')}
                     </h4>
@@ -1014,9 +1204,102 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     </p>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void handleApplyAndRestart()}
+                  disabled={isRestartingServer || isSavingNetwork || isStoppingServer || networkInputsDisabled}
+                  className="apple-press shrink-0 self-start sm:self-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRestartingServer ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>
+                    {isRestartingServer
+                      ? t('networkSettings.restarting')
+                      : t('networkSettings.applyAndRestart')}
+                  </span>
+                </button>
               </section>
             )}
           </LiveStatusRegion>
+
+          {/* Server & Startup Card */}
+          <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+              {t('networkSettings.serverStartupTitle')}
+            </h4>
+
+            {/* Launch at Startup Row */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
+                  {t('networkSettings.launchAtStartup')}
+                </div>
+                <p className="text-xs text-[#64748B] dark:text-zinc-400 mt-0.5 leading-snug">
+                  {t('networkSettings.launchAtStartupDesc')}
+                </p>
+              </div>
+              <AccessibleSwitch
+                checked={autostartEnabled}
+                aria-label={t('networkSettings.toggleAutostart')}
+                disabled={autostartLoading || isTogglingAutostart || !autostartSupported}
+                inactiveColor="bg-black/20 dark:bg-zinc-700"
+                expandTouchTarget
+                onChange={(nextEnabled) => void handleToggleAutostart(nextEnabled)}
+              />
+            </div>
+
+            <div className="border-t border-black/[0.06] dark:border-white/[0.06]" />
+
+            {/* Host Server Row */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
+                  {t('networkSettings.hostServerTitle')}
+                </div>
+                <p className="text-xs text-[#64748B] dark:text-zinc-400 mt-0.5 leading-snug font-mono">
+                  {netActiveRuntime?.httpsPort
+                    ? t('networkSettings.runningWithHttps', {
+                        httpPort: netActiveRuntime.httpPort,
+                        httpsPort: netActiveRuntime.httpsPort,
+                      })
+                    : t('networkSettings.runningHttpOnly', {
+                        httpPort: netActiveRuntime?.httpPort || 5050,
+                      })}
+                </p>
+              </div>
+              {confirmingStop ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingStop(false)}
+                    disabled={isStoppingServer}
+                    className="px-2.5 py-1.5 rounded-full border border-black/[0.1] dark:border-white/[0.12] bg-black/[0.04] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#334155] dark:text-zinc-200 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {t('networkSettings.cancelStop')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmStopServer()}
+                    disabled={isStoppingServer}
+                    className="px-3 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {isStoppingServer
+                      ? t('networkSettings.stopping')
+                      : t('networkSettings.confirmStop')}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingStop(true)}
+                  disabled={isStoppingServer || isRestartingServer}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-red-600/30 bg-red-50 hover:bg-red-100 text-red-700 dark:border-red-500/25 dark:bg-red-500/10 dark:hover:bg-red-500/15 dark:text-red-300 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <Power className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('networkSettings.stopServer')}</span>
+                </button>
+              )}
+            </div>
+          </section>
 
           <LiveStatusRegion
             politeness="assertive"

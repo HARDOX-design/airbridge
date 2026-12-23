@@ -15,6 +15,11 @@ const COMMAND_ALIASES = new Map([
   ['devices', 'peers'],
   ['clipboard', 'clipboard'],
   ['paste', 'paste'],
+  ['start', 'start'],
+  ['stop', 'stop'],
+  ['restart', 'restart'],
+  ['status', 'status'],
+  ['autostart', 'autostart'],
   ['context-menu', 'context-menu'],
   ['install-context-menu', 'install-context-menu'],
   ['uninstall-context-menu', 'uninstall-context-menu'],
@@ -90,6 +95,11 @@ function getHelpText() {
     '  airbridge clipboard <text|-> [options]',
     '  airbridge clipboard [--get] [options]',
     '  airbridge paste [options]',
+    '  airbridge start [options]',
+    '  airbridge stop [options]',
+    '  airbridge restart [options]',
+    '  airbridge status [options]',
+    '  airbridge autostart <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
     '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
@@ -132,14 +142,17 @@ function getHelpText() {
 }
 
 function parseArgs(argv, env = process.env) {
-  const defaultPort =
-    env && env.PORT && /^\d+$/.test(String(env.PORT).trim())
-      ? parsePort(String(env.PORT).trim(), 'PORT')
-      : DEFAULT_PORT;
+  const hasEnvPort = Boolean(
+    env && env.PORT && /^\d+$/.test(String(env.PORT).trim()),
+  );
+  const defaultPort = hasEnvPort
+    ? parsePort(String(env.PORT).trim(), 'PORT')
+    : DEFAULT_PORT;
 
   const parsed = {
     command: null,
     contextMenuAction: null,
+    autostartAction: null,
     paths: [],
     text: null,
     readStdin: false,
@@ -161,6 +174,7 @@ function parseArgs(argv, env = process.env) {
     recipients: [],
     host: DEFAULT_HOST,
     port: defaultPort,
+    portExplicit: hasEnvPort,
     url: null,
     pin: null,
     sender: null,
@@ -448,11 +462,13 @@ function parseArgs(argv, env = process.env) {
         throw new Error(`Missing value for ${arg}`);
       }
       parsed.port = parsePort(argv[++i], arg);
+      parsed.portExplicit = true;
       continue;
     }
 
     if (arg.startsWith('--port=')) {
       parsed.port = parsePort(arg.slice('--port='.length), '--port');
+      parsed.portExplicit = true;
       continue;
     }
 
@@ -461,11 +477,13 @@ function parseArgs(argv, env = process.env) {
         throw new Error('Missing value for --url');
       }
       parsed.url = argv[++i];
+      parsed.portExplicit = true;
       continue;
     }
 
     if (arg.startsWith('--url=')) {
       parsed.url = arg.slice('--url='.length);
+      parsed.portExplicit = true;
       continue;
     }
 
@@ -544,6 +562,27 @@ function parseArgs(argv, env = process.env) {
         );
       }
       parsed.contextMenuAction = normalized;
+      continue;
+    }
+
+    if (parsed.command === 'autostart' && parsed.autostartAction === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      if (
+        ![
+          'on',
+          'enable',
+          'install',
+          'off',
+          'disable',
+          'uninstall',
+          'status',
+        ].includes(normalized)
+      ) {
+        throw new Error(
+          `Invalid autostart action "${arg}". Expected one of: on, off, status.`,
+        );
+      }
+      parsed.autostartAction = normalized;
       continue;
     }
 

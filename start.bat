@@ -42,7 +42,6 @@ if not exist "server\public\index.html" (
 
 echo [*] Starting AirBridge server...
 echo.
-set PORT=5050
 set AUTO_OPEN=true
 node server\index.js
 

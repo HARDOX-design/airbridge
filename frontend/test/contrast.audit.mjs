@@ -908,6 +908,18 @@ async function auditTheme(browser, baseUrl, theme, failures) {
         body: JSON.stringify({ events: [] }),
       })
     );
+    await page.route('**/api/network-settings/autostart', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          supported: true,
+          enabled: false,
+          platform: 'darwin',
+          method: 'launchd',
+        }),
+      })
+    );
     await page.route('**/api/network-settings', (route) =>
       route.fulfill({
         status: 200,

@@ -4,7 +4,19 @@
 const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
-const { ensureServerRunning, isLoopbackHost } = require('./lib/serverControl');
+const {
+  ensureServerRunning,
+  isLoopbackHost,
+  getServerStatus,
+  startServer,
+  stopServer,
+  restartServer,
+} = require('./lib/serverControl');
+const {
+  enableAutostart,
+  disableAutostart,
+  getAutostartStatus,
+} = require('./lib/autostart');
 const {
   collectUploadItems,
   uploadItems,
@@ -59,6 +71,169 @@ async function runCli(argv, io = {}) {
   }
 
   try {
+    if (parsed.command === 'autostart') {
+      const action = parsed.autostartAction || 'status';
+      const autostartOptions = {
+        platform: parsed.platform || undefined,
+        homeDir: io.homeDir || undefined,
+        appDataDir: io.appDataDir || undefined,
+        xdgConfigHome: io.xdgConfigHome || undefined,
+        projectRoot,
+        execFileImpl: io.execFileImpl || undefined,
+      };
+      if (action === 'on' || action === 'enable' || action === 'install') {
+        const result = await enableAutostart(autostartOptions);
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else {
+          stdout.write(
+            `Enabled launch at startup (${result.label}):\n  ${result.path}\n`,
+          );
+        }
+        return 0;
+      }
+      if (action === 'off' || action === 'disable' || action === 'uninstall') {
+        const result = await disableAutostart(autostartOptions);
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else if (result.removed) {
+          stdout.write(`Disabled launch at startup:\n  ${result.path}\n`);
+        } else {
+          stdout.write(`Launch at startup was already disabled.\n`);
+        }
+        return 0;
+      }
+      const status = await getAutostartStatus(autostartOptions);
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+      } else {
+        stdout.write(
+          `Launch at startup (${status.platform}/${status.method || 'none'}): ${status.enabled ? 'enabled' : 'disabled'}\n${status.path ? `  ${status.path}\n` : ''}`,
+        );
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'status') {
+      const status = await getServerStatus({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        portExplicit: parsed.portExplicit,
+        url: parsed.url,
+        env,
+        appDataDir: io.appDataDir || undefined,
+        homeDir: io.homeDir || undefined,
+      });
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+      } else if (status.running) {
+        stdout.write('AirBridge server: running\n');
+        if (status.pid) {
+          stdout.write(`  PID:        ${status.pid}\n`);
+        }
+        stdout.write(`  HTTP Port:  ${status.httpPort}\n`);
+        stdout.write(
+          `  HTTPS Port: ${status.httpsPort ? status.httpsPort : 'disabled'}\n`,
+        );
+        stdout.write(`  Local URL:  ${status.localUrl}\n`);
+        stdout.write(`  LAN URL:    ${status.url}\n`);
+        if (status.httpsUrl) {
+          stdout.write(`  HTTPS URL:  ${status.httpsUrl}\n`);
+        }
+      } else {
+        stdout.write(
+          `AirBridge server: stopped (configured HTTP port ${status.httpPort})\n`,
+        );
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'start') {
+      const result = await startServer({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        portExplicit: parsed.portExplicit,
+        url: parsed.url,
+        projectRoot,
+        env,
+        appDataDir: io.appDataDir || undefined,
+        homeDir: io.homeDir || undefined,
+      });
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        const prefix = result.alreadyRunning
+          ? 'AirBridge server is already running'
+          : 'Started AirBridge server';
+        stdout.write(`${prefix} at ${result.localUrl}\n`);
+        if (result.pid) {
+          stdout.write(`  PID:        ${result.pid}\n`);
+        }
+        stdout.write(`  LAN URL:    ${result.url}\n`);
+        if (result.httpsUrl) {
+          stdout.write(`  HTTPS URL:  ${result.httpsUrl}\n`);
+        }
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'stop') {
+      const result = await stopServer({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        portExplicit: parsed.portExplicit,
+        url: parsed.url,
+        env,
+        appDataDir: io.appDataDir || undefined,
+        homeDir: io.homeDir || undefined,
+        fetchImpl: io.fetchImpl || undefined,
+      });
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else if (result.stopped) {
+        stdout.write(
+          `Stopped AirBridge server (HTTP port ${result.httpPort}${result.pid ? `, PID ${result.pid}` : ''}).\n`,
+        );
+      } else {
+        stdout.write(
+          `AirBridge server is not running on HTTP port ${result.httpPort}.\n`,
+        );
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'restart') {
+      const result = await restartServer({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        portExplicit: parsed.portExplicit,
+        url: parsed.url,
+        projectRoot,
+        env,
+        appDataDir: io.appDataDir || undefined,
+        homeDir: io.homeDir || undefined,
+        fetchImpl: io.fetchImpl || undefined,
+      });
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        stdout.write(`Restarted AirBridge server at ${result.localUrl}\n`);
+        if (result.pid) {
+          stdout.write(`  PID:        ${result.pid}\n`);
+        }
+        stdout.write(`  HTTP Port:  ${result.httpPort}\n`);
+        stdout.write(
+          `  HTTPS Port: ${result.httpsPort ? result.httpsPort : 'disabled'}\n`,
+        );
+        stdout.write(`  LAN URL:    ${result.url}\n`);
+      }
+      return 0;
+    }
+
     if (parsed.command === 'context-menu') {
       const action = parsed.contextMenuAction || 'status';
       if (action === 'on' || action === 'enable' || action === 'install') {
