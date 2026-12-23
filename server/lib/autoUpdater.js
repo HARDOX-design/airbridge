@@ -310,10 +310,7 @@ function createAutoUpdater(options = {}) {
 
       const archiveUrl = archiveAsset.browser_download_url;
       const sumsUrl = sumsAsset.browser_download_url;
-      if (
-        !isAllowedDownloadUrl(archiveUrl) ||
-        !isAllowedDownloadUrl(sumsUrl)
-      ) {
+      if (!isAllowedDownloadUrl(archiveUrl) || !isAllowedDownloadUrl(sumsUrl)) {
         throw new Error('Release asset URL failed origin verification');
       }
 

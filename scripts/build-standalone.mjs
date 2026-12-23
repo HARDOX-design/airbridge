@@ -245,12 +245,10 @@ function main() {
     );
   }
 
-  const archiveSize = fs.statSync(archivePath).size;
+  const archiveBytes = fs.readFileSync(archivePath);
+  const archiveSize = archiveBytes.length;
   const binSize = fs.statSync(binPath).size;
-  const digest = crypto
-    .createHash('sha256')
-    .update(fs.readFileSync(archivePath))
-    .digest('hex');
+  const digest = crypto.createHash('sha256').update(archiveBytes).digest('hex');
 
   const sumsPath = path.join(
     options.outDir,

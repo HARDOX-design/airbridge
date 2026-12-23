@@ -37,24 +37,35 @@ if (sea && typeof sea.isSea === 'function' && sea.isSea()) {
     hash.update(Buffer.from(sea.getRawAsset(key)));
   }
   const digest = hash.digest('hex').slice(0, 12);
-  const webRoot = path.join(getCacheBase(), 'web', digest);
+  const cacheParent = path.join(getCacheBase(), 'web');
+  const webRoot = path.join(cacheParent, digest);
   const markerPath = path.join(webRoot, '.ready');
+  let activeWebRoot = webRoot;
 
-  if (!fs.existsSync(markerPath)) {
-    fs.rmSync(webRoot, { recursive: true, force: true });
+  try {
+    fs.accessSync(markerPath, fs.constants.R_OK);
+  } catch {
+    fs.mkdirSync(cacheParent, { recursive: true });
+    const stagingDir = fs.mkdtempSync(path.join(cacheParent, `${digest}-`));
+    const resolvedStaging = path.resolve(stagingDir);
     for (const key of keys) {
-      const targetPath = path.join(webRoot, key);
+      const targetPath = path.join(stagingDir, key);
       const resolved = path.resolve(targetPath);
-      if (!resolved.startsWith(path.resolve(webRoot) + path.sep)) {
+      if (!resolved.startsWith(resolvedStaging + path.sep)) {
         continue;
       }
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
       fs.writeFileSync(resolved, Buffer.from(sea.getRawAsset(key)));
     }
-    fs.writeFileSync(markerPath, digest);
+    fs.writeFileSync(path.join(stagingDir, '.ready'), digest);
+    try {
+      fs.renameSync(stagingDir, webRoot);
+    } catch {
+      activeWebRoot = stagingDir;
+    }
   }
 
-  process.env.AIRBRIDGE_PUBLIC_DIR = path.join(webRoot, 'public');
+  process.env.AIRBRIDGE_PUBLIC_DIR = path.join(activeWebRoot, 'public');
   process.env.AIRBRIDGE_FALLBACK_UPLOADS_DIR = path.join(
     os.homedir(),
     'Downloads',
