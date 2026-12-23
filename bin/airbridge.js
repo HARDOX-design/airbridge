@@ -4,6 +4,7 @@
 const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
+const { generateCompletionScript } = require('./lib/completions');
 const {
   ensureServerRunning,
   isLoopbackHost,
@@ -71,6 +72,12 @@ async function runCli(argv, io = {}) {
   }
 
   try {
+    if (parsed.command === 'completions') {
+      const script = generateCompletionScript(parsed.completionShell);
+      stdout.write(script);
+      return 0;
+    }
+
     if (parsed.command === 'autostart') {
       const action = parsed.autostartAction || 'status';
       const autostartOptions = {
