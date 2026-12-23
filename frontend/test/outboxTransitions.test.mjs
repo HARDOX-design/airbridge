@@ -642,16 +642,14 @@ async function testPeerChatRetryAndDismissBlocking(browser, baseUrl) {
     await page.waitForSelector('[role="tablist"]', { timeout: 5000 });
 
     const blockedTooltip = 'Cancel queued messages before dismissing this tab';
-    const headerDismissBtn = page.getByRole('button', { name: blockedTooltip });
-    assert.equal(await headerDismissBtn.count(), 1, 'Blocked header dismiss button must have accessible blocked label');
-    assert.equal(await headerDismissBtn.isDisabled(), true, 'Header dismiss button must be disabled when queuedCount > 0');
-    assert.equal(await headerDismissBtn.getAttribute('title'), blockedTooltip);
+    const dismissBtn = page.getByRole('button', { name: blockedTooltip });
+    assert.equal(await dismissBtn.count(), 1, 'Blocked dismiss button must have accessible blocked label');
+    assert.equal(await dismissBtn.isDisabled(), true, 'Dismiss button must be disabled when queuedCount > 0');
+    assert.equal(await dismissBtn.getAttribute('title'), blockedTooltip);
 
-    // Tab close icon inside offline tab must have blocked tooltip and refuse click
-    const tabCloseIcon = page.locator(`[role="tab"] span[title="${blockedTooltip}"]`);
-    assert.equal(await tabCloseIcon.count(), 1, 'Offline tab close icon must show blocked tooltip');
-    await tabCloseIcon.click({ force: true });
-    assert.equal(await page.locator('[role="tab"]').count(), 3, 'Clicking blocked tab close icon must not dismiss tab');
+    // Force-clicking disabled dismiss button must not dismiss tab
+    await dismissBtn.click({ force: true });
+    assert.equal(await page.locator('[role="tab"]').count(), 3, 'Clicking blocked dismiss button must not dismiss tab');
 
     // Pressing Delete on offline tab must not dismiss it
     const offlineTab = page.locator('[role="tab"]').nth(2);

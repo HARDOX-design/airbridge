@@ -14,6 +14,7 @@ const {
 const {
   getHostTokenFilePath,
 } = require('../../server/security/hostRuntimeToken');
+const { loadHostProfiles, getHostProfile } = require('./hostProfiles');
 
 const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
@@ -116,6 +117,273 @@ function formatBaseUrl(host, port) {
   const formattedHost =
     host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
   return `http://${formattedHost}:${port}`;
+}
+
+function parseUrlParts(rawUrl, sourceLabel) {
+  let urlObj;
+  try {
+    urlObj = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid URL for ${sourceLabel}: ${rawUrl}`);
+  }
+  if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
+    throw new Error(
+      `Unsupported protocol for ${sourceLabel}: ${urlObj.protocol}`,
+    );
+  }
+  const port = urlObj.port
+    ? Number(urlObj.port)
+    : urlObj.protocol === 'https:'
+      ? 443
+      : 80;
+  return {
+    host: urlObj.hostname,
+    port,
+    baseUrl: urlObj.origin,
+    protocol: urlObj.protocol,
+  };
+}
+
+/**
+ * Resolves the effective CLI connection target using deterministic precedence:
+ * 1. Explicit CLI flags (--url, --host, -p/--port, --pin)
+ * 2. --host-alias <name>
+ * 3. Environment variables (AIRBRIDGE_URL, AIRBRIDGE_HOST, AIRBRIDGE_PORT, AIRBRIDGE_PIN, AIRBRIDGE_HOST_ALIAS, PORT)
+ * 4. Configured default saved host in hosts.json
+ * 5. Local loopback fallback (127.0.0.1:5050)
+ */
+function resolveCliConnectionTarget(parsed, options = {}) {
+  const cliFlags = (parsed && parsed.cliFlags) || {};
+  const envConfig = (parsed && parsed.envConfig) || {};
+  const allowDefaultHost = options.allowDefaultHost !== false;
+  const profileOptions = {
+    configPath: options.configPath,
+    env: options.env || process.env,
+    homeDir: options.homeDir,
+    appDataDir: options.appDataDir,
+    xdgConfigHome: options.xdgConfigHome,
+    platform: options.platform,
+  };
+
+  // 1. Explicit CLI --url or --host
+  if (cliFlags.url) {
+    const parts = parseUrlParts(cliFlags.url, '--url');
+    return {
+      host: parts.host,
+      port: parts.port,
+      baseUrl: parts.baseUrl,
+      url: parts.baseUrl,
+      portExplicit: true,
+      pin:
+        cliFlags.pin !== null && cliFlags.pin !== undefined
+          ? cliFlags.pin
+          : envConfig.pin || null,
+      hostAlias: null,
+      hostname: null,
+      targetSource: 'cli',
+      disableAutoStart: !isLoopbackHost(parts.host),
+    };
+  }
+
+  if (cliFlags.host) {
+    const port =
+      cliFlags.port ?? envConfig.port ?? envConfig.legacyPort ?? 5050;
+    const baseUrl = formatBaseUrl(cliFlags.host, port);
+    return {
+      host: cliFlags.host,
+      port,
+      baseUrl,
+      url: null,
+      portExplicit: true,
+      pin:
+        cliFlags.pin !== null && cliFlags.pin !== undefined
+          ? cliFlags.pin
+          : envConfig.pin || null,
+      hostAlias: null,
+      hostname: null,
+      targetSource: 'cli',
+      disableAutoStart: !isLoopbackHost(cliFlags.host),
+    };
+  }
+
+  // 2. Explicit --host-alias (optional CLI --port/--pin override)
+  if (cliFlags.hostAlias) {
+    const profile = getHostProfile(cliFlags.hostAlias, profileOptions);
+    if (!profile) {
+      throw new Error(
+        `Unknown host alias "${cliFlags.hostAlias}". Run "airbridge hosts list" to view saved hosts.`,
+      );
+    }
+    const parts = parseUrlParts(
+      profile.baseUrl,
+      `host alias "${profile.alias}"`,
+    );
+    const port = cliFlags.port ?? parts.port;
+    const baseUrl =
+      cliFlags.port !== null && cliFlags.port !== undefined
+        ? `${parts.protocol}//${parts.host.includes(':') && !parts.host.startsWith('[') ? `[${parts.host}]` : parts.host}:${port}`
+        : parts.baseUrl;
+    const pin =
+      cliFlags.pin !== null && cliFlags.pin !== undefined
+        ? cliFlags.pin
+        : profile.pin || envConfig.pin || null;
+    return {
+      host: parts.host,
+      port,
+      baseUrl,
+      url: baseUrl,
+      portExplicit: true,
+      pin,
+      hostAlias: profile.alias,
+      hostname: profile.hostname || null,
+      targetSource: 'host-alias',
+      disableAutoStart: true,
+    };
+  }
+
+  // Explicit CLI --port without --url/--host/--host-alias
+  if (cliFlags.port !== null && cliFlags.port !== undefined) {
+    const host = envConfig.host || '127.0.0.1';
+    const baseUrl = formatBaseUrl(host, cliFlags.port);
+    return {
+      host,
+      port: cliFlags.port,
+      baseUrl,
+      url: null,
+      portExplicit: true,
+      pin:
+        cliFlags.pin !== null && cliFlags.pin !== undefined
+          ? cliFlags.pin
+          : envConfig.pin || null,
+      hostAlias: null,
+      hostname: null,
+      targetSource: 'cli',
+      disableAutoStart: !isLoopbackHost(host),
+    };
+  }
+
+  // 3. Environment variables (AIRBRIDGE_URL > AIRBRIDGE_HOST/AIRBRIDGE_PORT > AIRBRIDGE_HOST_ALIAS)
+  if (envConfig.url) {
+    const parts = parseUrlParts(envConfig.url, 'AIRBRIDGE_URL');
+    return {
+      host: parts.host,
+      port: parts.port,
+      baseUrl: parts.baseUrl,
+      url: parts.baseUrl,
+      portExplicit: true,
+      pin:
+        cliFlags.pin !== null && cliFlags.pin !== undefined
+          ? cliFlags.pin
+          : envConfig.pin || null,
+      hostAlias: null,
+      hostname: null,
+      targetSource: 'env',
+      disableAutoStart: true,
+    };
+  }
+
+  if (
+    envConfig.host ||
+    (envConfig.port !== null && envConfig.port !== undefined)
+  ) {
+    const host = envConfig.host || '127.0.0.1';
+    const port = envConfig.port ?? envConfig.legacyPort ?? 5050;
+    const baseUrl = formatBaseUrl(host, port);
+    return {
+      host,
+      port,
+      baseUrl,
+      url: null,
+      portExplicit: true,
+      pin:
+        cliFlags.pin !== null && cliFlags.pin !== undefined
+          ? cliFlags.pin
+          : envConfig.pin || null,
+      hostAlias: null,
+      hostname: null,
+      targetSource: 'env',
+      disableAutoStart: !isLoopbackHost(host),
+    };
+  }
+
+  if (envConfig.hostAlias) {
+    const profile = getHostProfile(envConfig.hostAlias, profileOptions);
+    if (!profile) {
+      throw new Error(
+        `Unknown host alias "${envConfig.hostAlias}" from AIRBRIDGE_HOST_ALIAS. Run "airbridge hosts list" to view saved hosts.`,
+      );
+    }
+    const parts = parseUrlParts(
+      profile.baseUrl,
+      `host alias "${profile.alias}"`,
+    );
+    const pin =
+      cliFlags.pin !== null && cliFlags.pin !== undefined
+        ? cliFlags.pin
+        : envConfig.pin || profile.pin || null;
+    return {
+      host: parts.host,
+      port: parts.port,
+      baseUrl: parts.baseUrl,
+      url: parts.baseUrl,
+      portExplicit: true,
+      pin,
+      hostAlias: profile.alias,
+      hostname: profile.hostname || null,
+      targetSource: 'env-host-alias',
+      disableAutoStart: true,
+    };
+  }
+
+  // 4. Configured default saved host in hosts.json
+  if (allowDefaultHost) {
+    const store = loadHostProfiles(profileOptions);
+    if (
+      store.defaultHost &&
+      Object.prototype.hasOwnProperty.call(store.hosts, store.defaultHost)
+    ) {
+      const profile = store.hosts[store.defaultHost];
+      const parts = parseUrlParts(
+        profile.baseUrl,
+        `default host "${profile.alias}"`,
+      );
+      const pin =
+        cliFlags.pin !== null && cliFlags.pin !== undefined
+          ? cliFlags.pin
+          : envConfig.pin || profile.pin || null;
+      return {
+        host: parts.host,
+        port: parts.port,
+        baseUrl: parts.baseUrl,
+        url: parts.baseUrl,
+        portExplicit: true,
+        pin,
+        hostAlias: profile.alias,
+        hostname: profile.hostname || null,
+        targetSource: 'default-host',
+        disableAutoStart: true,
+      };
+    }
+  }
+
+  // 5. Local loopback fallback (127.0.0.1:5050 or legacy PORT)
+  const host = (parsed && parsed.host) || '127.0.0.1';
+  const port = (parsed && parsed.port) || 5050;
+  return {
+    host,
+    port,
+    baseUrl: (parsed && parsed.baseUrl) || formatBaseUrl(host, port),
+    url: (parsed && parsed.url) || null,
+    portExplicit: Boolean(parsed && parsed.portExplicit),
+    pin:
+      cliFlags.pin !== null && cliFlags.pin !== undefined
+        ? cliFlags.pin
+        : envConfig.pin || (parsed && parsed.pin) || null,
+    hostAlias: null,
+    hostname: null,
+    targetSource: 'default-local',
+    disableAutoStart: !isLoopbackHost(host),
+  };
 }
 
 function resolveTargetServerEndpoint(options = {}) {
@@ -639,10 +907,12 @@ async function restartServer(options = {}) {
 
 module.exports = {
   isLoopbackHost,
+  probeAirBridge,
   ensureServerRunning,
   resolveConfiguredPort,
   findRuntimeTokenMetadata,
   resolveTargetServerEndpoint,
+  resolveCliConnectionTarget,
   getServerStatus,
   startServer,
   stopServer,

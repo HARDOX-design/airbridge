@@ -1,6 +1,7 @@
 const express = require('express');
 const { isHostRequest, getClientDeviceId } = require('../middleware/auth');
 const { MAX_CLIPBOARD_IMAGE_BYTES } = require('../lib/clipboardImages');
+const { MAX_PINNED_CLIPS } = require('../lib/stateStore');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
 
@@ -309,6 +310,73 @@ function createClipboardRouter(options) {
     return res.json({ success: true });
   });
 
+  router.patch('/:id/pin', async (req, res) => {
+    const isSimulatedPeer = Boolean(
+      req.headers && req.headers['x-airbridge-simulated-peer'],
+    );
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    const state = stateStore.getState();
+
+    if (
+      !isHost &&
+      state.roomSettings &&
+      state.roomSettings.allowClipboard === false
+    ) {
+      return res
+        .status(403)
+        .json({ error: 'Clipboard sync is disabled by the room host' });
+    }
+
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ error: 'Clipboard item ID is required' });
+    }
+
+    const target = state.clipboardHistory.find((c) => c && c.id === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Clipboard item not found' });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const nextPinned =
+      typeof body.pinned === 'boolean' ? body.pinned : !target.pinned;
+
+    if (nextPinned && target.pinned !== true) {
+      const pinnedCount = state.clipboardHistory.reduce(
+        (acc, c) => acc + (c && c.pinned === true ? 1 : 0),
+        0,
+      );
+      if (pinnedCount >= MAX_PINNED_CLIPS) {
+        return res.status(409).json({
+          error: `Maximum of ${MAX_PINNED_CLIPS} pinned clips reached. Unpin an item first.`,
+          code: 'CLIPBOARD_PIN_LIMIT',
+          maxPinned: MAX_PINNED_CLIPS,
+        });
+      }
+    }
+
+    const pinnedAt = nextPinned ? Date.now() : undefined;
+    await stateStore.recordClipboardPin(id, nextPinned, pinnedAt);
+
+    const updated = stateStore
+      .getState()
+      .clipboardHistory.find((c) => c && c.id === id) || {
+      ...target,
+      pinned: nextPinned,
+      ...(nextPinned ? { pinnedAt } : {}),
+    };
+
+    broadcast({
+      type: 'clipboard_pin',
+      id,
+      pinned: nextPinned,
+      ...(nextPinned ? { pinnedAt: updated.pinnedAt } : {}),
+      item: updated,
+    });
+
+    return res.json({ success: true, item: updated });
+  });
+
   router.delete('/:id', async (req, res) => {
     const id = String(req.params.id || '').trim();
     if (!id) {
@@ -349,12 +417,24 @@ function createClipboardRouter(options) {
         .status(403)
         .json({ error: 'Only the host machine can clear clipboard history' });
     }
-    await stateStore.recordClipboardClear();
+    const includePinned = Boolean(
+      req.body && typeof req.body === 'object' && req.body.includePinned,
+    );
+    await stateStore.recordClipboardClear({ includePinned });
     if (clipboardImageStore) {
-      await clipboardImageStore.clearAll();
+      if (includePinned) {
+        await clipboardImageStore.clearAll();
+      } else {
+        await clipboardImageStore.pruneToItems(
+          stateStore.getState().clipboardHistory,
+        );
+      }
     }
-    broadcast({ type: 'clipboard_cleared' });
-    res.json({ success: true });
+    broadcast({
+      type: 'clipboard_cleared',
+      preservedPinned: !includePinned,
+    });
+    res.json({ success: true, preservedPinned: !includePinned });
   });
 
   return router;
