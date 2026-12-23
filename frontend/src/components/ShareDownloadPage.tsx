@@ -1336,7 +1336,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       {/* Minimal non-interactive brand header (intentionally never links to room dashboard) */}
       <div className="mb-6 flex items-center gap-2.5 select-none">
         <div className="w-8 h-8 rounded-full bg-[#111827] dark:bg-white text-white dark:text-[#111113] flex items-center justify-center shadow-sm">
-          <AirBridgeEmblem className="w-4 h-4" />
+          <AirBridgeEmblem className="w-[18px] h-[18px]" />
         </div>
         <span className="font-display text-sm font-semibold tracking-tight">AirBridge</span>
         <span
