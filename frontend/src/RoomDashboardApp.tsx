@@ -1372,6 +1372,7 @@ const RoomDashboardContent: React.FC = () => {
               </Suspense>
             ) : (
               <AirDropRadar
+                isConnected={isConnected}
                 devices={cleanDevices}
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
@@ -1386,6 +1387,7 @@ const RoomDashboardContent: React.FC = () => {
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
+                onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
                 showToast={(message) => showToast(message, 'error')}

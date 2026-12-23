@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { Check, MessageSquare, Pencil, Pin, X } from 'lucide-react';
+import { Check, MessageSquare, Pencil, Pin, WifiOff, X } from 'lucide-react';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
   MAX_ROOM_ALIAS_LENGTH,
   formatLastSeen,
   getResolvedDeviceName,
+  markRoomDirectoryOffline,
   partitionRoomDirectory,
+  resolveNextRoomAlias,
   sanitizeAliasInput,
 } from '../utils/roomDirectory';
 import { DeviceOsIcon } from './DeviceOsIcon';
@@ -15,6 +17,7 @@ import { useTranslation } from '../i18n';
 export interface RoomDirectoryCardProps {
   entries: RoomDirectoryEntry[];
   isHost: boolean;
+  isConnected?: boolean;
   excludeDeviceId?: string;
   selectedTargetIds?: string[];
   hoveredTargetPeerId?: string | null;
@@ -29,12 +32,14 @@ export interface RoomDirectoryCardProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean> | void;
   onRemoveEntry?: (deviceId: string) => Promise<boolean> | void;
+  onOpenDiagnostics?: () => void;
   className?: string;
 }
 
 export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   entries,
   isHost,
+  isConnected = true,
   excludeDeviceId,
   selectedTargetIds = [],
   hoveredTargetPeerId = null,
@@ -46,15 +51,18 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onPeerDrop,
   onUpdateEntry,
   onRemoveEntry,
+  onOpenDiagnostics,
   className = '',
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
+  const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
 
+  const normalizedEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
   const { pinned, others, onlineCount, offlineCount, totalCount } = partitionRoomDirectory(
-    entries,
+    normalizedEntries,
     { excludeDeviceId }
   );
 
@@ -63,31 +71,41 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   }
 
   const startEditing = (entry: RoomDirectoryEntry) => {
+    if (!isConnected) return;
     setEditingDeviceId(entry.deviceId);
     setAliasDraft(entry.roomAlias || entry.lastKnownName || '');
+    setAliasError(null);
   };
 
   const cancelEditing = () => {
     setEditingDeviceId(null);
     setAliasDraft('');
+    setAliasError(null);
   };
 
   const submitAlias = async (entry: RoomDirectoryEntry) => {
-    if (!onUpdateEntry || busyDeviceId) return;
-    const cleaned = sanitizeAliasInput(aliasDraft).trim();
-    const nextAlias = cleaned && cleaned !== entry.lastKnownName ? cleaned : cleaned || null;
+    if (!isConnected || !onUpdateEntry || busyDeviceId) return;
+    const nextAlias = resolveNextRoomAlias(aliasDraft, entry.lastKnownName);
     setBusyDeviceId(entry.deviceId);
+    setAliasError(null);
     try {
-      await onUpdateEntry(entry.deviceId, { roomAlias: nextAlias });
+      const saved = await onUpdateEntry(entry.deviceId, { roomAlias: nextAlias });
+      if (saved === false) {
+        setAliasError(t('roomDirectory.aliasSaveFailed'));
+        return;
+      }
       setEditingDeviceId(null);
       setAliasDraft('');
+      setAliasError(null);
+    } catch {
+      setAliasError(t('roomDirectory.aliasSaveFailed'));
     } finally {
       setBusyDeviceId(null);
     }
   };
 
   const handleTogglePin = async (entry: RoomDirectoryEntry) => {
-    if (!onUpdateEntry || busyDeviceId) return;
+    if (!isConnected || !onUpdateEntry || busyDeviceId) return;
     setBusyDeviceId(entry.deviceId);
     try {
       await onUpdateEntry(entry.deviceId, { isPinned: !entry.isPinned });
@@ -97,7 +115,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   };
 
   const handleRemove = async (entry: RoomDirectoryEntry) => {
-    if (!onRemoveEntry || busyDeviceId) return;
+    if (!isConnected || !onRemoveEntry || busyDeviceId) return;
     setBusyDeviceId(entry.deviceId);
     try {
       if (editingDeviceId === entry.deviceId) {
@@ -116,17 +134,25 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const isDropHover = entry.isOnline && hoveredTargetPeerId === entry.deviceId;
     const isEditing = editingDeviceId === entry.deviceId;
     const isBusy = busyDeviceId === entry.deviceId;
+    const hostActionDisabled = !isConnected || isBusy;
     const canTarget = Boolean(entry.isOnline && onToggleTargetDevice);
 
     const statusLine = entry.isOnline
       ? isDropHover
-        ? 'Drop files to send directly'
+        ? t('roomDirectory.dropToSend')
         : hasCustomAlias
-          ? `Original: ${entry.lastKnownName} · ${entry.battery ? `${entry.battery.level}%` : 'Online'}`
+          ? entry.battery
+            ? t('roomDirectory.originalWithBattery', {
+                name: entry.lastKnownName,
+                battery: entry.battery.level,
+              })
+            : t('roomDirectory.originalOnline', { name: entry.lastKnownName })
           : entry.battery
             ? `${entry.os} · ${entry.battery.level}%`
-            : 'Online'
-      : `Offline · Last seen ${formatLastSeen(entry.lastSeenAt)}`;
+            : t('common.online')
+      : t('roomDirectory.offlineLastSeen', {
+          time: formatLastSeen(entry.lastSeenAt, undefined, locale),
+        });
 
     const rowBg = isDropHover || isTargeted
       ? 'var(--accent-soft)'
@@ -174,7 +200,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                   border: '1px solid var(--border)',
                 }}
               >
-                Offline
+                {t('common.offline')}
               </span>
             )}
           </div>
@@ -208,7 +234,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 onToggleTargetDevice?.(entry.deviceId);
               }}
               aria-pressed={isTargeted}
-              title={`Click to target ${resolvedName}`}
+              title={t('roomDirectory.clickToTarget', { name: resolvedName })}
               className="flex items-center min-w-0 flex-1 rounded-lg text-start"
             >
               {mainContent}
@@ -239,7 +265,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               <>
                 <button
                   type="button"
-                  disabled={isBusy}
+                  disabled={hostActionDisabled}
                   onClick={() => void handleTogglePin(entry)}
                   aria-pressed={entry.isPinned}
                   title={
@@ -276,7 +302,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
                 <button
                   type="button"
-                  disabled={isBusy}
+                  disabled={hostActionDisabled}
                   onClick={() => (isEditing ? cancelEditing() : startEditing(entry))}
                   title={t('roomDirectory.editAlias', { name: resolvedName })}
                   aria-label={t('roomDirectory.editAlias', { name: resolvedName })}
@@ -295,7 +321,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {isHost && onRemoveEntry && (!entry.isOnline || entry.isPinned || hasCustomAlias) && (
               <button
                 type="button"
-                disabled={isBusy}
+                disabled={hostActionDisabled}
                 onClick={() => void handleRemove(entry)}
                 title={t('roomDirectory.removeDevice', { name: resolvedName })}
                 aria-label={t('roomDirectory.removeDevice', { name: resolvedName })}
@@ -313,51 +339,66 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         </div>
 
         {isHost && isEditing && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitAlias(entry);
-            }}
-            className="flex items-center gap-1.5 pt-1 border-t"
-            style={{ borderColor: 'var(--border)' }}
-          >
-            <input
-              type="text"
-              value={aliasDraft}
-              onChange={(e) => setAliasDraft(sanitizeAliasInput(e.target.value))}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  cancelEditing();
-                }
+          <div className="space-y-1.5 pt-1 border-t" style={{ borderColor: 'var(--border)' }}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitAlias(entry);
               }}
-              maxLength={MAX_ROOM_ALIAS_LENGTH}
-              placeholder={entry.lastKnownName || t('roomDirectory.title')}
-              aria-label={t('roomDirectory.aliasInputLabel', { name: entry.lastKnownName })}
-              autoFocus
-              className="ab-input flex-1 min-w-0 h-8 px-2.5 text-xs"
-            />
-            <button
-              type="submit"
-              disabled={isBusy}
-              className="ab-btn ab-btn-primary h-8 px-2.5 text-xs shrink-0"
-              aria-label={t('common.save')}
-              title={t('common.save')}
+              className="flex items-center gap-1.5"
             >
-              <Check className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{t('common.save')}</span>
-            </button>
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={cancelEditing}
-              className="ab-btn ab-btn-ghost h-8 px-2 text-xs shrink-0"
-              aria-label={t('common.cancel')}
-              title={t('common.cancel')}
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </form>
+              <input
+                type="text"
+                value={aliasDraft}
+                onChange={(e) => {
+                  setAliasDraft(sanitizeAliasInput(e.target.value));
+                  if (aliasError) setAliasError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    cancelEditing();
+                  }
+                }}
+                maxLength={MAX_ROOM_ALIAS_LENGTH}
+                placeholder={entry.lastKnownName || t('roomDirectory.title')}
+                aria-label={t('roomDirectory.aliasInputLabel', { name: entry.lastKnownName })}
+                aria-invalid={Boolean(aliasError)}
+                autoFocus
+                className="ab-input flex-1 min-w-0 h-8 px-2.5 text-xs"
+                style={aliasError ? { borderColor: 'var(--danger)' } : undefined}
+              />
+              <button
+                type="submit"
+                disabled={hostActionDisabled}
+                className="ab-btn ab-btn-primary h-8 px-2.5 text-xs shrink-0"
+                aria-label={t('common.save')}
+                title={t('common.save')}
+              >
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('common.save')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={cancelEditing}
+                className="ab-btn ab-btn-ghost h-8 px-2 text-xs shrink-0"
+                aria-label={t('common.cancel')}
+                title={t('common.cancel')}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </form>
+            {aliasError && (
+              <p
+                role="alert"
+                className="text-[11px] font-medium"
+                style={{ color: 'var(--status-danger-text)' }}
+              >
+                {aliasError}
+              </p>
+            )}
+          </div>
         )}
       </div>
     );
@@ -413,6 +454,48 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Inline Offline Status Banner */}
+      {!isConnected && (
+        <div
+          role="status"
+          className="mb-4 px-3.5 py-2.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+              style={{
+                background: 'var(--surface)',
+                border: '1px solid var(--border)',
+                color: 'var(--status-warning-text)',
+              }}
+            >
+              <WifiOff className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 text-start">
+              <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {t('roomDirectory.offlineBannerTitle')}
+              </p>
+              <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                {t('roomDirectory.offlineBannerDesc')}
+              </p>
+            </div>
+          </div>
+          {onOpenDiagnostics && (
+            <button
+              type="button"
+              onClick={onOpenDiagnostics}
+              className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
+            >
+              {t('header.diagnostics')}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Pinned Devices Section */}
       {pinned.length > 0 && (

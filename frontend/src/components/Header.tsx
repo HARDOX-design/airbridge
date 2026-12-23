@@ -660,9 +660,18 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
                   </div>
                 ) : toast ? (
-                  <div className="px-4 py-2 flex items-center justify-center gap-2 text-xs">
+                  <div className="px-4 py-2 flex items-center justify-center gap-2.5 text-xs">
                     {toastIcon[toast.type]}
                     <span className="font-medium truncate">{toast.message}</span>
+                    {toast.actionLabel && toast.onAction && (
+                      <button
+                        type="button"
+                        onClick={toast.onAction}
+                        className={`apple-press ab-focus-inset shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
+                      >
+                        {toast.actionLabel}
+                      </button>
+                    )}
                   </div>
                 ) : null}
               </m.div>
