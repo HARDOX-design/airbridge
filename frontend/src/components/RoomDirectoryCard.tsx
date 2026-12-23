@@ -194,10 +194,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         onDragOver={entry.isOnline && onPeerDragOver ? (e) => onPeerDragOver(e, entry.deviceId) : undefined}
         onDragLeave={entry.isOnline && onPeerDragLeave ? (e) => onPeerDragLeave(e, entry.deviceId) : undefined}
         onDrop={entry.isOnline && onPeerDrop ? (e) => onPeerDrop(e, entry.deviceId) : undefined}
-        className={`flex flex-col gap-2 p-3 rounded-xl transition-colors ${!entry.isOnline ? 'opacity-80' : ''}`}
+        className="flex flex-col gap-2 p-3 rounded-xl transition-colors"
         style={{
           background: rowBg,
-          border: `1px solid ${rowBorder}`,
+          border: `1px ${entry.isOnline ? 'solid' : 'dashed'} ${rowBorder}`,
         }}
       >
         <div className="flex items-center justify-between gap-2.5">
