@@ -803,6 +803,7 @@ function broadcast(message, excludeWs = null) {
         }
       }
     }
+    resetDevicesBroadcastCache();
     return;
   }
 
@@ -1226,18 +1227,62 @@ function buildRoomDeviceSnapshot() {
   return { devices, roomDirectory };
 }
 
-function broadcastDevicesList(snapshot = null) {
+const devicesBroadcastCache = {
+  payload: null,
+  officeSecurityEnabled: null,
+};
+
+function resetDevicesBroadcastCache(cache = devicesBroadcastCache) {
+  cache.payload = null;
+  cache.officeSecurityEnabled = null;
+}
+
+function broadcastDevicesList(snapshot = null, deps = {}) {
+  const clients = deps.clients ?? wss.clients;
+  const store = deps.stateStore ?? stateStore;
+  const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+  const cache = deps.cache ?? devicesBroadcastCache;
+  const buildSnapshot = deps.buildRoomDeviceSnapshot ?? buildRoomDeviceSnapshot;
+
   const resolved =
     snapshot &&
     Array.isArray(snapshot.devices) &&
     Array.isArray(snapshot.roomDirectory)
       ? snapshot
-      : buildRoomDeviceSnapshot();
-  broadcast({
+      : buildSnapshot();
+
+  const isSecEnabled = Boolean(store.getState?.()?.officeSecurity?.enabled);
+  if (cache.officeSecurityEnabled !== isSecEnabled) {
+    cache.payload = null;
+    cache.officeSecurityEnabled = isSecEnabled;
+  }
+
+  const recipients = [];
+  for (const client of clients) {
+    if (client.readyState !== openReadyState) continue;
+    if (isSecEnabled && !client.isAuthenticated && !client.isHost) continue;
+    recipients.push(client);
+  }
+
+  if (recipients.length === 0) {
+    cache.payload = null;
+    return resolved;
+  }
+
+  const payload = JSON.stringify({
     type: 'devices_update',
     devices: resolved.devices,
     roomDirectory: resolved.roomDirectory,
   });
+
+  if (payload === cache.payload) {
+    return resolved;
+  }
+
+  cache.payload = payload;
+  for (const client of recipients) {
+    client.send(payload);
+  }
   return resolved;
 }
 
@@ -2280,16 +2325,28 @@ if (process.env.NODE_ENV !== 'test') {
 }
 
 // Periodic heartbeat
-const heartbeatInterval = setInterval(() => {
-  for (const [clientWs, info] of connectedClients.entries()) {
-    if (clientWs.isAlive === false || clientWs.readyState !== WebSocket.OPEN) {
+function runHeartbeatSweep(deps = {}) {
+  const clientMap = deps.connectedClients ?? connectedClients;
+  const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+  const unregisterIp =
+    deps.unregisterActiveDeviceIp ?? unregisterActiveDeviceIp;
+  const broadcastDevices = deps.broadcastDevicesList ?? broadcastDevicesList;
+  const clipboardPoller =
+    deps.osClipboardPoller !== undefined
+      ? deps.osClipboardPoller
+      : osClipboardPoller;
+
+  let prunedCount = 0;
+  for (const [clientWs, info] of clientMap.entries()) {
+    if (clientWs.isAlive === false || clientWs.readyState !== openReadyState) {
       if (info && info.id) {
-        unregisterActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
+        unregisterIp(info.id, clientWs.remoteIp || info.ip);
       }
-      connectedClients.delete(clientWs);
+      clientMap.delete(clientWs);
       try {
         clientWs.terminate();
       } catch {}
+      prunedCount += 1;
       continue;
     }
     clientWs.isAlive = false;
@@ -2297,8 +2354,20 @@ const heartbeatInterval = setInterval(() => {
       clientWs.ping();
     } catch {}
   }
-  broadcastDevicesList();
-  osClipboardPoller?.refresh();
+
+  if (prunedCount > 0) {
+    broadcastDevices();
+  }
+  clipboardPoller?.refresh();
+  return { prunedCount };
+}
+
+broadcast.broadcastDevicesList = broadcastDevicesList;
+broadcast.resetDevicesBroadcastCache = resetDevicesBroadcastCache;
+broadcast.runHeartbeatSweep = runHeartbeatSweep;
+
+const heartbeatInterval = setInterval(() => {
+  runHeartbeatSweep();
 }, 20000);
 if (heartbeatInterval.unref) {
   heartbeatInterval.unref();
