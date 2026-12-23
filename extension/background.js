@@ -200,7 +200,7 @@ async function persistContextMenuError(
   if (chromeApi.action && typeof chromeApi.action.setTitle === 'function') {
     try {
       await chromeApi.action.setTitle({
-        title: `AirBridge — ${errorMessage}`,
+        title: `AirBridge: ${errorMessage}`,
       });
     } catch {
       // Best-effort tooltip update.

@@ -634,7 +634,7 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     assert.equal(typeof persistedEmpty.timestamp, 'number');
     assert.equal(
       mock.actionTitles[mock.actionTitles.length - 1],
-      'AirBridge — Nothing to send.',
+      'AirBridge: Nothing to send.',
     );
 
     // Oversized payload failure overwrites persisted error
@@ -656,7 +656,7 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     );
     assert.equal(
       mock.actionTitles[mock.actionTitles.length - 1],
-      'AirBridge — Clipboard text exceeds the 256 KiB limit.',
+      'AirBridge: Clipboard text exceeds the 256 KiB limit.',
     );
 
     // Subsequent successful context-menu send clears persisted error and resets tooltip
