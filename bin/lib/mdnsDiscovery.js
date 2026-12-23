@@ -535,11 +535,10 @@ async function discoverAirBridgeHosts(options = {}) {
     }
   }
 
-  let membershipJoined = false;
   try {
     socket.addMembership(MDNS_MULTICAST_ADDR);
-    membershipJoined = true;
   } catch (err) {
+    let membershipJoined = false;
     const ifaces = getMulticastInterfaceAddresses();
     for (const addr of ifaces) {
       try {
