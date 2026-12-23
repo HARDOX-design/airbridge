@@ -736,7 +736,6 @@ async function uploadStdin(options) {
     }
 
     const payloadBuf = Buffer.concat(bufferedChunks, totalRead);
-    bufferedChunks = [];
     if (progress) {
       progress.start({
         phase: 'Uploading',
