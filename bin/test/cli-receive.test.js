@@ -24,6 +24,7 @@ const { createProgressReporter } = require('../lib/progress');
 const {
   DEFAULT_CONCURRENCY,
   getResumeSidecarPath,
+  getSha256CheckpointPath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
@@ -31,6 +32,7 @@ const {
   downloadUrlToFile,
   downloadTargets,
 } = require('../lib/receive');
+const { SerializableSha256 } = require('../lib/serializableSha256');
 const { computeCrc32, extractZipStream } = require('../lib/zipExtract');
 const { ZipArchive } = require('../../server/node_modules/archiver');
 const {
@@ -2272,5 +2274,476 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     assert.match(unitOutput, /60%/);
     assert.match(unitOutput, /1000 B\/s/);
     assert.match(unitOutput, /ETA 4s/);
+  });
+
+  function makeDeterministicPayload(length, seed = 0x9e3779b9) {
+    const out = Buffer.allocUnsafe(length);
+    let state = seed >>> 0;
+    for (let i = 0; i < length; i += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      out[i] = (state >>> 24) & 0xff;
+    }
+    return out;
+  }
+
+  it('matches node:crypto across empty, block-boundary, multi-megabyte, and checkpointed inputs', () => {
+    const crypto = require('node:crypto');
+    const boundaryLengths = [
+      0,
+      1,
+      55,
+      56,
+      63,
+      64,
+      65,
+      119,
+      120,
+      127,
+      128,
+      129,
+      2 * 1024 * 1024 + 17,
+    ];
+
+    for (const len of boundaryLengths) {
+      const data = makeDeterministicPayload(len, 0x12345678 + len);
+      const expected = crypto.createHash('sha256').update(data).digest('hex');
+      const hasher = new SerializableSha256();
+      hasher.update(data);
+      assert.equal(hasher.totalBytes, len);
+      assert.equal(hasher.digest('hex'), expected);
+      // Calling digest() must be non-destructive
+      assert.equal(hasher.digest('hex'), expected);
+    }
+
+    // Verify exportState / fromState round-trips across mid-block and block-aligned splits
+    const payload = makeDeterministicPayload(4096 + 37, 0x87654321);
+    const expectedFull = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+
+    for (const splitAt of [0, 1, 55, 63, 64, 65, 128, 1000, payload.length]) {
+      const part1 = new SerializableSha256().update(
+        payload.subarray(0, splitAt),
+      );
+      const state = part1.exportState();
+      assert.equal(state.totalBytes, splitAt);
+      const restored = SerializableSha256.fromState(state);
+      restored.update(payload.subarray(splitAt));
+      assert.equal(restored.totalBytes, payload.length);
+      assert.equal(restored.digest('hex'), expectedFull);
+    }
+
+    // Strict validation rejects malformed states
+    assert.throws(() => SerializableSha256.fromState(null));
+    assert.throws(() =>
+      SerializableSha256.fromState({ h: 'not-hex', buffer: '', totalBytes: 0 }),
+    );
+    assert.throws(() =>
+      SerializableSha256.fromState({
+        h: 'a'.repeat(64),
+        buffer: '00',
+        totalBytes: 64,
+      }),
+    );
+    assert.throws(() =>
+      SerializableSha256.fromState({
+        h: 'a'.repeat(64),
+        buffer: '',
+        totalBytes: -1,
+      }),
+    );
+  });
+
+  it('completes fresh 200 OK --resume downloads with 0 disk reads and no sidecar file', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-fresh-'),
+    );
+    const payload = makeDeterministicPayload(128 * 1024 + 19, 0x11223344);
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+
+    const destPath = path.join(outDir, 'fresh.bin');
+    const checkpointPath = getSha256CheckpointPath(destPath);
+    const readPaths = [];
+    const origCreateReadStream = fs.createReadStream;
+    fs.createReadStream = function spyCreateReadStream(target, ...rest) {
+      readPaths.push(path.resolve(String(target)));
+      return origCreateReadStream.call(this, target, ...rest);
+    };
+
+    try {
+      // 1. Streaming response.body path
+      const res = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/fresh.bin',
+        destPath,
+        resume: true,
+        fetchImpl: async () =>
+          new Response(payload, {
+            status: 200,
+            headers: {
+              'Content-Length': String(payload.length),
+              'X-Content-SHA256': expectedSha,
+            },
+          }),
+      });
+      assert.equal(res.bytesWritten, payload.length);
+      assert.deepEqual(fs.readFileSync(destPath), payload);
+      assert.equal(fs.existsSync(checkpointPath), false);
+      assert.equal(
+        readPaths.filter((p) => p === path.resolve(destPath)).length,
+        0,
+      );
+
+      // 2. response.arrayBuffer() fallback path (no response.body)
+      const bufDestPath = path.join(outDir, 'fresh-arraybuf.bin');
+      const bufCheckpointPath = getSha256CheckpointPath(bufDestPath);
+      const bufRes = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/fresh-arraybuf.bin',
+        destPath: bufDestPath,
+        resume: true,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            'Content-Length': String(payload.length),
+            'X-Content-SHA256': expectedSha,
+          }),
+          body: null,
+          async arrayBuffer() {
+            return payload.buffer.slice(
+              payload.byteOffset,
+              payload.byteOffset + payload.byteLength,
+            );
+          },
+        }),
+      });
+      assert.equal(bufRes.bytesWritten, payload.length);
+      assert.deepEqual(fs.readFileSync(bufDestPath), payload);
+      assert.equal(fs.existsSync(bufCheckpointPath), false);
+      assert.equal(
+        readPaths.filter((p) => p === path.resolve(bufDestPath)).length,
+        0,
+      );
+    } finally {
+      fs.createReadStream = origCreateReadStream;
+    }
+  });
+
+  it('persists sidecar checkpoints across multi-part drops, resumes with 0 disk reads on destPath, and removes sidecar on completion and 416', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-checkpoint-'),
+    );
+    const payload = makeDeterministicPayload(192 * 1024 + 31, 0x22334455);
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+    const destPath = path.join(outDir, 'multipart.bin');
+    const checkpointPath = getSha256CheckpointPath(destPath);
+
+    const cut1 = 64 * 1024 + 13;
+    const cut2 = 128 * 1024 + 27;
+
+    // Attempt 1: 200 OK fails after cut1 bytes -> writes sidecar checkpoint
+    let step1 = 0;
+    const stream1 = new ReadableStream({
+      async pull(controller) {
+        if (step1 === 0) {
+          step1 += 1;
+          controller.enqueue(payload.subarray(0, cut1));
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        controller.error(new Error('Drop 1'));
+      },
+    });
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/multipart.bin',
+          destPath,
+          resume: true,
+          fetchImpl: async () =>
+            new Response(stream1, {
+              status: 200,
+              headers: {
+                'Content-Length': String(payload.length),
+                'X-Content-SHA256': expectedSha,
+              },
+            }),
+        }),
+      /Drop 1/,
+    );
+    assert.equal(fs.readFileSync(destPath).length, cut1);
+    const cp1 = JSON.parse(fs.readFileSync(checkpointPath, 'utf8'));
+    assert.equal(cp1.version, 1);
+    assert.equal(cp1.size, cut1);
+    assert.equal(cp1.expectedSize, payload.length);
+    assert.equal(cp1.serverSha256, expectedSha);
+    assert.equal(cp1.state.totalBytes, cut1);
+
+    // Spy on fs.createReadStream to prove 0 disk reads on destPath during 206 resumes
+    const readPaths = [];
+    const origCreateReadStream = fs.createReadStream;
+    fs.createReadStream = function spyCreateReadStream(target, ...rest) {
+      readPaths.push(path.resolve(String(target)));
+      return origCreateReadStream.call(this, target, ...rest);
+    };
+
+    try {
+      // Attempt 2: 206 resume from cut1 fails after cut2 bytes -> updates sidecar checkpoint with 0 disk reads
+      let step2 = 0;
+      const stream2 = new ReadableStream({
+        async pull(controller) {
+          if (step2 === 0) {
+            step2 += 1;
+            controller.enqueue(payload.subarray(cut1, cut2));
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          controller.error(new Error('Drop 2'));
+        },
+      });
+      await assert.rejects(
+        () =>
+          downloadUrlToFile({
+            url: 'http://127.0.0.1:5050/api/files/multipart.bin',
+            destPath,
+            resume: true,
+            fetchImpl: async (_url, init) => {
+              assert.equal(init.headers.Range, `bytes=${cut1}-`);
+              return new Response(stream2, {
+                status: 206,
+                headers: {
+                  'Content-Range': `bytes ${cut1}-${payload.length - 1}/${payload.length}`,
+                  'Content-Length': String(payload.length - cut1),
+                  'X-Content-SHA256': expectedSha,
+                },
+              });
+            },
+          }),
+        /Drop 2/,
+      );
+      assert.equal(fs.readFileSync(destPath).length, cut2);
+      const cp2 = JSON.parse(fs.readFileSync(checkpointPath, 'utf8'));
+      assert.equal(cp2.size, cut2);
+      assert.equal(cp2.state.totalBytes, cut2);
+      assert.equal(
+        readPaths.filter((p) => p === path.resolve(destPath)).length,
+        0,
+      );
+
+      // Attempt 3: 206 resume from cut2 completes with 0 disk reads and removes sidecar
+      const finalRes = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/multipart.bin',
+        destPath,
+        resume: true,
+        fetchImpl: async (_url, init) => {
+          assert.equal(init.headers.Range, `bytes=${cut2}-`);
+          return new Response(payload.subarray(cut2), {
+            status: 206,
+            headers: {
+              'Content-Range': `bytes ${cut2}-${payload.length - 1}/${payload.length}`,
+              'Content-Length': String(payload.length - cut2),
+              'X-Content-SHA256': expectedSha,
+            },
+          });
+        },
+      });
+      assert.equal(finalRes.resumed, true);
+      assert.equal(finalRes.bytesWritten, payload.length);
+      assert.deepEqual(fs.readFileSync(destPath), payload);
+      assert.equal(fs.existsSync(checkpointPath), false);
+      assert.equal(
+        readPaths.filter((p) => p === path.resolve(destPath)).length,
+        0,
+      );
+    } finally {
+      fs.createReadStream = origCreateReadStream;
+    }
+  });
+
+  it('finalizes 416 Range Not Satisfiable from a matching sidecar checkpoint with 0 disk reads', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-416-cp-'),
+    );
+    const payload = makeDeterministicPayload(64 * 1024 + 29, 0x33445566);
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+    const destPath = path.join(outDir, 'complete416.bin');
+    const checkpointPath = getSha256CheckpointPath(destPath);
+
+    fs.writeFileSync(destPath, payload);
+    const st = fs.statSync(destPath);
+    const fullHasher = new SerializableSha256().update(payload);
+    fs.writeFileSync(
+      checkpointPath,
+      JSON.stringify({
+        version: 1,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        expectedSize: payload.length,
+        serverSha256: expectedSha,
+        state: fullHasher.exportState(),
+      }),
+    );
+
+    const readPaths = [];
+    const origCreateReadStream = fs.createReadStream;
+    fs.createReadStream = function spyCreateReadStream(target, ...rest) {
+      readPaths.push(path.resolve(String(target)));
+      return origCreateReadStream.call(this, target, ...rest);
+    };
+
+    try {
+      const done416 = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/complete416.bin',
+        destPath,
+        resume: true,
+        fetchImpl: async () =>
+          new Response(null, {
+            status: 416,
+            headers: {
+              'Content-Range': `bytes */${payload.length}`,
+              'X-Content-SHA256': expectedSha,
+            },
+          }),
+      });
+      assert.equal(done416.alreadyComplete, true);
+      assert.equal(fs.existsSync(checkpointPath), false);
+      assert.equal(
+        readPaths.filter((p) => p === path.resolve(destPath)).length,
+        0,
+      );
+    } finally {
+      fs.createReadStream = origCreateReadStream;
+    }
+  });
+
+  it('falls back to prefix hashing on modified destPath or corrupted sidecar, catches ECHECKSUM, and cleans up stale sidecars', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-fallback-'),
+    );
+    const payload = makeDeterministicPayload(16 * 1024 + 11, 0x44556677);
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+    const cut = 4096 + 5;
+
+    // 1. Corrupted sidecar JSON falls back to prefix hashing and catches modified bytes with ECHECKSUM
+    const corruptedPath = path.join(outDir, 'corrupted-cp.bin');
+    const corruptedCpPath = getSha256CheckpointPath(corruptedPath);
+    const badPrefix = Buffer.from(payload.subarray(0, cut));
+    badPrefix[0] ^= 0xff;
+    fs.writeFileSync(corruptedPath, badPrefix);
+    fs.writeFileSync(corruptedCpPath, '{not valid json');
+
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/corrupted-cp.bin',
+          destPath: corruptedPath,
+          resume: true,
+          fetchImpl: async () =>
+            new Response(payload.subarray(cut), {
+              status: 206,
+              headers: {
+                'Content-Range': `bytes ${cut}-${payload.length - 1}/${payload.length}`,
+                'X-Content-SHA256': expectedSha,
+              },
+            }),
+        }),
+      (err) => err && err.code === 'ECHECKSUM',
+    );
+    assert.equal(fs.existsSync(corruptedPath), false);
+    assert.equal(fs.existsSync(corruptedCpPath), false);
+
+    // 2. Modified destPath (different mtime + tampered bytes) invalidates sidecar, falls back to prefix hash, and rejects with ECHECKSUM
+    const tamperedPath = path.join(outDir, 'tampered.bin');
+    const tamperedCpPath = getSha256CheckpointPath(tamperedPath);
+    const tamperedFd = fs.openSync(tamperedPath, 'w+');
+    try {
+      const initialPrefix = payload.subarray(0, cut);
+      fs.writeSync(tamperedFd, initialPrefix, 0, initialPrefix.length, 0);
+      const origStat = fs.fstatSync(tamperedFd);
+      const goodPrefixState = new SerializableSha256()
+        .update(initialPrefix)
+        .exportState();
+      fs.writeFileSync(
+        tamperedCpPath,
+        JSON.stringify({
+          version: 1,
+          size: origStat.size,
+          mtimeMs: origStat.mtimeMs,
+          expectedSize: payload.length,
+          serverSha256: expectedSha,
+          state: goodPrefixState,
+        }),
+      );
+      // Tamper with file content and advance mtime so checkpoint mtime no longer matches
+      const tamperedBytes = Buffer.from(initialPrefix);
+      tamperedBytes[10] ^= 0xff;
+      fs.writeSync(tamperedFd, tamperedBytes, 0, tamperedBytes.length, 0);
+      const newTime = new Date(origStat.mtimeMs + 5000);
+      fs.futimesSync(tamperedFd, newTime, newTime);
+    } finally {
+      fs.closeSync(tamperedFd);
+    }
+
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/tampered.bin',
+          destPath: tamperedPath,
+          resume: true,
+          fetchImpl: async () =>
+            new Response(payload.subarray(cut), {
+              status: 206,
+              headers: {
+                'Content-Range': `bytes ${cut}-${payload.length - 1}/${payload.length}`,
+                'X-Content-SHA256': expectedSha,
+              },
+            }),
+        }),
+      (err) => err && err.code === 'ECHECKSUM',
+    );
+    assert.equal(fs.existsSync(tamperedPath), false);
+    assert.equal(fs.existsSync(tamperedCpPath), false);
+
+    // 3. HTTP 200 restart from byte 0 (with --overwrite) removes any stale sidecar checkpoint file
+    const restartPath = path.join(outDir, 'restart-cp.bin');
+    const restartCpPath = getSha256CheckpointPath(restartPath);
+    fs.writeFileSync(restartPath, Buffer.from('OLD_DATA'));
+    fs.writeFileSync(
+      restartCpPath,
+      JSON.stringify({ version: 1, stale: true }),
+    );
+    const restarted = await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/restart-cp.bin',
+      destPath: restartPath,
+      resume: true,
+      overwrite: true,
+      fetchImpl: async () =>
+        new Response(payload, {
+          status: 200,
+          headers: {
+            'Content-Length': String(payload.length),
+            'X-Content-SHA256': expectedSha,
+          },
+        }),
+    });
+    assert.equal(restarted.bytesWritten, payload.length);
+    assert.deepEqual(fs.readFileSync(restartPath), payload);
+    assert.equal(fs.existsSync(restartCpPath), false);
   });
 });
