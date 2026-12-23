@@ -32,6 +32,7 @@ const {
 } = require('./lib/uploadPreflight');
 const {
   normalizeCollisionPolicy,
+  createDirectoryNameAllocator,
   findAvailableSuffixedNameAsync,
 } = require('./lib/collisionPolicy');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
@@ -94,6 +95,7 @@ const {
   applyNoStoreHeaders,
   createApiRateLimiter,
   createSocketRateLimiter,
+  flushLockouts,
 } = require('./security');
 
 const { createInfoRouter, createServerInfoBuilder } = require('./routes/info');
@@ -102,6 +104,7 @@ const { createOfficeRouter } = require('./routes/office');
 const {
   createChatRouter,
   filterChatHistoryForClient,
+  sanitizeChatAttachments,
 } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
@@ -312,6 +315,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Per-request upload collision metadata keyed by req (avoids mutating multer req.file with internal paths)
 const uploadCollisionMeta = new WeakMap();
+const uploadNameAllocators = new WeakMap();
 
 function getUploadMetaMap(req) {
   let map = uploadCollisionMeta.get(req);
@@ -320,6 +324,24 @@ function getUploadMetaMap(req) {
     uploadCollisionMeta.set(req, map);
   }
   return map;
+}
+
+function getUploadNameAllocator(req, uploadsRoot) {
+  const resolvedRoot = path.resolve(uploadsRoot);
+  let byRoot = uploadNameAllocators.get(req);
+  if (!byRoot) {
+    byRoot = new Map();
+    uploadNameAllocators.set(req, byRoot);
+  }
+  let allocator = byRoot.get(resolvedRoot);
+  if (!allocator) {
+    allocator = createDirectoryNameAllocator({
+      uploadsRoot: resolvedRoot,
+      caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+    });
+    byRoot.set(resolvedRoot, allocator);
+  }
+  return allocator;
 }
 
 // Configure multer for file uploads (resolves active save folder, preflight session, & collision policy dynamically per request)
@@ -498,14 +520,23 @@ const storage = multer.diskStorage({
       }
 
       if (policy === 'auto_suffix') {
-        const available = await findAvailableSuffixedNameAsync(
-          uploadsRoot,
-          targetDir,
-          finalName,
-        );
-        finalName = available.fileName;
-        if (entry) {
-          entry.suffixed = available.suffixed;
+        const allocator = getUploadNameAllocator(req, uploadsRoot);
+        if (!destExists && !allocator.isReserved(targetDir, finalName)) {
+          allocator.reserve(targetDir, finalName);
+          if (entry) {
+            entry.suffixed = false;
+          }
+        } else {
+          const available = await findAvailableSuffixedNameAsync(
+            uploadsRoot,
+            targetDir,
+            finalName,
+            allocator,
+          );
+          finalName = available.fileName;
+          if (entry) {
+            entry.suffixed = available.suffixed;
+          }
         }
       }
 
@@ -778,13 +809,15 @@ function broadcast(message, excludeWs = null) {
         }
       }
     }
+    resetDevicesBroadcastCache();
     return;
   }
 
   if (
     message.type === 'device_approval_requested' ||
     message.type === 'incoming_transfer_review' ||
-    message.type === 'incoming_transfer_review_resolved'
+    message.type === 'incoming_transfer_review_resolved' ||
+    message.type === 'pairing_credential_consumed'
   ) {
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
@@ -1201,18 +1234,62 @@ function buildRoomDeviceSnapshot() {
   return { devices, roomDirectory };
 }
 
-function broadcastDevicesList(snapshot = null) {
+const devicesBroadcastCache = {
+  payload: null,
+  officeSecurityEnabled: null,
+};
+
+function resetDevicesBroadcastCache(cache = devicesBroadcastCache) {
+  cache.payload = null;
+  cache.officeSecurityEnabled = null;
+}
+
+function broadcastDevicesList(snapshot = null, deps = {}) {
+  const clients = deps.clients ?? wss.clients;
+  const store = deps.stateStore ?? stateStore;
+  const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+  const cache = deps.cache ?? devicesBroadcastCache;
+  const buildSnapshot = deps.buildRoomDeviceSnapshot ?? buildRoomDeviceSnapshot;
+
   const resolved =
     snapshot &&
     Array.isArray(snapshot.devices) &&
     Array.isArray(snapshot.roomDirectory)
       ? snapshot
-      : buildRoomDeviceSnapshot();
-  broadcast({
+      : buildSnapshot();
+
+  const isSecEnabled = Boolean(store.getState?.()?.officeSecurity?.enabled);
+  if (cache.officeSecurityEnabled !== isSecEnabled) {
+    cache.payload = null;
+    cache.officeSecurityEnabled = isSecEnabled;
+  }
+
+  const recipients = [];
+  for (const client of clients) {
+    if (client.readyState !== openReadyState) continue;
+    if (isSecEnabled && !client.isAuthenticated && !client.isHost) continue;
+    recipients.push(client);
+  }
+
+  if (recipients.length === 0) {
+    cache.payload = null;
+    return resolved;
+  }
+
+  const payload = JSON.stringify({
     type: 'devices_update',
     devices: resolved.devices,
     roomDirectory: resolved.roomDirectory,
   });
+
+  if (payload === cache.payload) {
+    return resolved;
+  }
+
+  cache.payload = payload;
+  for (const client of recipients) {
+    client.send(payload);
+  }
   return resolved;
 }
 
@@ -1572,7 +1649,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(
           -200,
         ),
-        clipboardHistory: s.clipboardHistory.slice(-50),
+        clipboardHistory: [
+          ...s.clipboardHistory.filter((c) => c && c.pinned === true),
+          ...s.clipboardHistory
+            .filter((c) => c && c.pinned !== true)
+            .slice(0, 50),
+        ],
         serverInfo: serverInfoPayload,
         isHost: ws.isHost,
         hostToken: resolvedHostToken,
@@ -1970,15 +2052,15 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             );
             break;
           }
-          if (
-            !msg.payload ||
-            typeof msg.payload !== 'object' ||
-            typeof msg.payload.text !== 'string'
-          ) {
+          if (!msg.payload || typeof msg.payload !== 'object') {
             break;
           }
-          const trimmedText = msg.payload.text.trim().slice(0, 16384);
-          if (!trimmedText) break;
+          const trimmedText =
+            typeof msg.payload.text === 'string'
+              ? msg.payload.text.trim().slice(0, 16384)
+              : '';
+          const attachments = sanitizeChatAttachments(msg.payload.attachments);
+          if (!trimmedText && attachments.length === 0) break;
 
           const rawTargetId =
             typeof msg.payload.targetId === 'string'
@@ -2054,6 +2136,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               fromId: clientId,
               targetId: rawTargetId,
               ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+              ...(attachments.length > 0 ? { attachments } : {}),
               timestamp:
                 typeof msg.payload.timestamp === 'number' &&
                 Number.isFinite(msg.payload.timestamp)
@@ -2093,6 +2176,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
                 msg.payload.from.trim().slice(0, 80)) ||
               initialDeviceInfo.name,
             fromId: clientId,
+            ...(attachments.length > 0 ? { attachments } : {}),
             timestamp:
               typeof msg.payload.timestamp === 'number' &&
               Number.isFinite(msg.payload.timestamp)
@@ -2167,8 +2251,10 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             break;
           }
           await stateStore.recordClipboardClear();
-          await clipboardImageStore.clearAll();
-          broadcast({ type: 'clipboard_cleared' });
+          await clipboardImageStore.pruneToItems(
+            stateStore.getState().clipboardHistory,
+          );
+          broadcast({ type: 'clipboard_cleared', preservedPinned: true });
           break;
         }
 
@@ -2255,16 +2341,28 @@ if (process.env.NODE_ENV !== 'test') {
 }
 
 // Periodic heartbeat
-const heartbeatInterval = setInterval(() => {
-  for (const [clientWs, info] of connectedClients.entries()) {
-    if (clientWs.isAlive === false || clientWs.readyState !== WebSocket.OPEN) {
+function runHeartbeatSweep(deps = {}) {
+  const clientMap = deps.connectedClients ?? connectedClients;
+  const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+  const unregisterIp =
+    deps.unregisterActiveDeviceIp ?? unregisterActiveDeviceIp;
+  const broadcastDevices = deps.broadcastDevicesList ?? broadcastDevicesList;
+  const clipboardPoller =
+    deps.osClipboardPoller !== undefined
+      ? deps.osClipboardPoller
+      : osClipboardPoller;
+
+  let prunedCount = 0;
+  for (const [clientWs, info] of clientMap.entries()) {
+    if (clientWs.isAlive === false || clientWs.readyState !== openReadyState) {
       if (info && info.id) {
-        unregisterActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
+        unregisterIp(info.id, clientWs.remoteIp || info.ip);
       }
-      connectedClients.delete(clientWs);
+      clientMap.delete(clientWs);
       try {
         clientWs.terminate();
       } catch {}
+      prunedCount += 1;
       continue;
     }
     clientWs.isAlive = false;
@@ -2272,8 +2370,20 @@ const heartbeatInterval = setInterval(() => {
       clientWs.ping();
     } catch {}
   }
-  broadcastDevicesList();
-  osClipboardPoller?.refresh();
+
+  if (prunedCount > 0) {
+    broadcastDevices();
+  }
+  clipboardPoller?.refresh();
+  return { prunedCount };
+}
+
+broadcast.broadcastDevicesList = broadcastDevicesList;
+broadcast.resetDevicesBroadcastCache = resetDevicesBroadcastCache;
+broadcast.runHeartbeatSweep = runHeartbeatSweep;
+
+const heartbeatInterval = setInterval(() => {
+  runHeartbeatSweep();
 }, 20000);
 if (heartbeatInterval.unref) {
   heartbeatInterval.unref();
@@ -2525,25 +2635,37 @@ const JOIN_PAGE_HTML = `<!doctype html>
       --card: #131315;
       --surface-alt: #0e0e10;
       --border: #26262a;
+      --input-border: #71717a;
+      --focus-ring: #60a5fa;
       --text: #f4f4f5;
       --muted: #a1a1aa;
       --accent: #ffffff;
       --accent-text: #0b0b0c;
       --danger: #f87171;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+      --danger-border: rgba(248, 113, 113, 0.35);
+      --danger-text: #fca5a5;
+      --danger-icon: #f87171;
       --success: #34d399;
     }
     @media (prefers-color-scheme: light) {
       :root {
-        --bg: #f8fafc;
+        --bg: #f6f7f9;
         --card: #ffffff;
-        --surface-alt: #f1f5f9;
+        --surface-alt: #f1f3f6;
         --border: #e2e8f0;
+        --input-border: #64748b;
+        --focus-ring: #2563eb;
         --text: #0f172a;
-        --muted: #475569;
+        --muted: #64748b;
         --accent: #111827;
         --accent-text: #ffffff;
         --danger: #dc2626;
-        --success: #059669;
+        --success: #047857;
+        --danger-bg: #fef2f2;
+        --danger-border: #fecaca;
+        --danger-text: #991b1b;
+        --danger-icon: #b91c1c;
       }
     }
     * { box-sizing: border-box; }
@@ -2603,27 +2725,35 @@ const JOIN_PAGE_HTML = `<!doctype html>
       color: var(--muted);
     }
     .digits {
+      width: 100%;
+      max-width: 328px;
+      margin: 0 auto 20px;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
-      margin-bottom: 20px;
     }
     .digit-group {
       display: flex;
+      flex: 1 1 0;
+      min-width: 0;
       gap: 8px;
     }
     .digit-sep {
+      flex: 0 0 auto;
       color: var(--muted);
       font-weight: 700;
       font-size: 18px;
       user-select: none;
     }
     .digit-input {
-      width: 44px;
+      flex: 1 1 0;
+      min-width: 0;
+      width: 100%;
       height: 54px;
+      padding: 0;
       border-radius: 12px;
-      border: 1.5px solid var(--border);
+      border: 1.5px solid var(--input-border);
       background: var(--surface-alt);
       color: var(--text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -2631,12 +2761,17 @@ const JOIN_PAGE_HTML = `<!doctype html>
       font-weight: 700;
       text-align: center;
       font-variant-numeric: tabular-nums;
-      outline: none;
       transition: border-color 120ms ease, box-shadow 120ms ease;
     }
     .digit-input:focus {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25);
+    }
+    .digit-input:focus-visible,
+    .submit-btn:focus-visible,
+    .back-link:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
     }
     .submit-btn {
       width: 100%;
@@ -2656,20 +2791,89 @@ const JOIN_PAGE_HTML = `<!doctype html>
     }
     .status {
       min-height: 20px;
-      margin-top: 14px;
+      margin-top: 16px;
       font-size: 13px;
       line-height: 1.4;
       color: var(--muted);
     }
-    .status[data-tone="error"] { color: var(--danger); }
+    .status:empty {
+      display: none;
+    }
+    .status[data-tone="error"] {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      text-align: left;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: var(--danger-text);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.4;
+    }
+    .status-icon {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      margin-top: 1px;
+      color: var(--danger-icon);
+    }
     .status[data-tone="success"] { color: var(--success); }
+    .cancel-btn {
+      width: 100%;
+      height: 40px;
+      margin-top: 10px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 120ms ease, border-color 120ms ease;
+    }
+    .cancel-btn:hover {
+      border-color: var(--muted);
+    }
+    .cancel-btn[hidden] {
+      display: none;
+    }
     .back-link {
-      display: inline-block;
-      margin-top: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 32px;
+      min-width: 24px;
+      padding: 4px 10px;
+      margin-top: 10px;
+      border-radius: 6px;
       font-size: 12px;
       color: var(--muted);
       text-decoration: underline;
       text-underline-offset: 3px;
+    }
+    @media (max-width: 380px) {
+      body {
+        padding: 12px;
+      }
+      .card {
+        padding: 24px 16px;
+        border-radius: 16px;
+      }
+      .digits,
+      .digit-group {
+        gap: 6px;
+      }
+      .digit-sep {
+        font-size: 16px;
+      }
+      .digit-input {
+        height: 48px;
+        border-radius: 10px;
+        font-size: 20px;
+      }
     }
   </style>
 </head>
@@ -2697,6 +2901,7 @@ const JOIN_PAGE_HTML = `<!doctype html>
       </div>
       <button id="join-submit" class="submit-btn" type="submit" disabled>Join Room</button>
       <div id="join-status" class="status" role="status" aria-live="assertive" aria-atomic="true"></div>
+      <button id="join-cancel" class="cancel-btn" type="button" hidden>Cancel</button>
     </form>
     <a class="back-link" href="/">Open AirBridge directly</a>
   </main>
@@ -2709,15 +2914,43 @@ const JOIN_PAGE_SCRIPT = `(function () {
   var inputs = Array.prototype.slice.call(document.querySelectorAll('.digit-input'));
   var submitBtn = document.getElementById('join-submit');
   var statusEl = document.getElementById('join-status');
+  var cancelBtn = document.getElementById('join-cancel');
   var submitting = false;
   var pollTimer = null;
+  var pollGeneration = 0;
 
   function setStatus(message, tone) {
-    statusEl.textContent = message || '';
+    var text = message || '';
+    statusEl.textContent = '';
     if (tone) {
       statusEl.setAttribute('data-tone', tone);
     } else {
       statusEl.removeAttribute('data-tone');
+    }
+    if (!text) {
+      statusEl.setAttribute('role', 'status');
+      return;
+    }
+    if (tone === 'error') {
+      statusEl.setAttribute('role', 'alert');
+      var svgNS = 'http://www.w3.org/2000/svg';
+      var icon = document.createElementNS(svgNS, 'svg');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.setAttribute('class', 'status-icon');
+      icon.setAttribute('fill', 'currentColor');
+      icon.setAttribute('viewBox', '0 0 20 20');
+      var path = document.createElementNS(svgNS, 'path');
+      path.setAttribute('fill-rule', 'evenodd');
+      path.setAttribute('clip-rule', 'evenodd');
+      path.setAttribute('d', 'M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z');
+      icon.appendChild(path);
+      var msgSpan = document.createElement('span');
+      msgSpan.textContent = text;
+      statusEl.appendChild(icon);
+      statusEl.appendChild(msgSpan);
+    } else {
+      statusEl.setAttribute('role', 'status');
+      statusEl.textContent = text;
     }
   }
 
@@ -2755,24 +2988,78 @@ const JOIN_PAGE_SCRIPT = `(function () {
     inputs.forEach(function (el) { el.disabled = disabled; });
   }
 
+  function stopApprovalPoll() {
+    pollGeneration++;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (cancelBtn) {
+      cancelBtn.hidden = true;
+    }
+  }
+
+  function resetForNewCode(message, tone) {
+    stopApprovalPoll();
+    submitting = false;
+    setInputsDisabled(false);
+    inputs.forEach(function (el) { el.value = ''; });
+    updateButton();
+    setStatus(message, tone);
+    if (inputs[0]) inputs[0].focus();
+  }
+
   function startApprovalPoll() {
-    if (pollTimer) clearInterval(pollTimer);
+    stopApprovalPoll();
+    var activeGeneration = pollGeneration;
+    if (cancelBtn) {
+      cancelBtn.hidden = false;
+    }
     pollTimer = setInterval(function () {
-      fetch('/api/office/approval-status', { credentials: 'same-origin' })
+      var deviceId = getStoredDeviceId();
+      var pollHeaders = {};
+      if (deviceId) {
+        pollHeaders['x-airbridge-device-id'] = deviceId;
+      }
+      fetch('/api/office/approval-status', {
+        credentials: 'same-origin',
+        headers: pollHeaders
+      })
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (data) {
-          if (data && data.approved) {
-            clearInterval(pollTimer);
-            pollTimer = null;
+          if (activeGeneration !== pollGeneration || !data) return;
+          if (data.approved || data.status === 'approved') {
+            stopApprovalPoll();
             window.location.replace('/');
+            return;
+          }
+          if (data.status === 'denied') {
+            resetForNewCode(
+              'Host denied this device. Ask the host for a fresh 6-digit code and enter it above.',
+              'error'
+            );
+            return;
+          }
+          if (data.status === 'expired') {
+            resetForNewCode(
+              'Approval request expired. Ask the host for a fresh 6-digit code and enter it above.',
+              'error'
+            );
           }
         })
         .catch(function () {});
     }, 2000);
   }
 
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', function () {
+      resetForNewCode('Approval cancelled. Enter a new 6-digit code to try again.', '');
+    });
+  }
+
   function redeemCode(code) {
     if (submitting || code.length !== 6) return;
+    stopApprovalPoll();
     submitting = true;
     setInputsDisabled(true);
     updateButton();
@@ -2853,10 +3140,6 @@ const JOIN_PAGE_SCRIPT = `(function () {
     var nextFocus = Math.min(cursor, inputs.length - 1);
     inputs[nextFocus].focus();
     updateButton();
-    var code = getCode();
-    if (code.length === 6) {
-      redeemCode(code);
-    }
   }
 
   inputs.forEach(function (input, idx) {
@@ -2871,10 +3154,6 @@ const JOIN_PAGE_SCRIPT = `(function () {
         inputs[idx + 1].focus();
       }
       updateButton();
-      var code = getCode();
-      if (code.length === 6) {
-        redeemCode(code);
-      }
     });
 
     input.addEventListener('keydown', function (e) {
@@ -3001,6 +3280,7 @@ function gracefulShutdown(exitCode = 1) {
           typeof filesRouter?.flushDigestCache === 'function'
             ? filesRouter.flushDigestCache()
             : Promise.resolve(),
+          flushLockouts(),
         ]),
       )
       .catch((err) => {

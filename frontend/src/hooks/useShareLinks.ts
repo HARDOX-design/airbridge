@@ -1,10 +1,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { getAuthHeaders } from '../utils/device';
-import { serverUrl } from '../utils/serverUrl';
+import { getAuthHeaders } from '../utils/device.ts';
+import { serverUrl } from '../utils/serverUrl.ts';
 import type {
   ShareLinkRecord,
   ShareRequestDecisionResult,
-} from '../utils/shareApprovalQueue';
+} from '../utils/shareApprovalQueue.ts';
 export {
   filterPendingShareRequests,
   collectPendingShareRequests,
@@ -15,7 +15,7 @@ export {
   type ShareLinkRecord,
   type QueuedShareRequest,
   type ShareRequestDecisionResult,
-} from '../utils/shareApprovalQueue';
+} from '../utils/shareApprovalQueue.ts';
 
 export interface ShareLinkRevokeResult {
   ok: boolean;
@@ -37,9 +37,14 @@ export function formatShareCountdown(expiresAt: number, nowMs: number): string {
   if (totalMinutes < 60) {
     return `${totalMinutes}m`;
   }
-  const hours = Math.floor(totalMinutes / 60);
+  const totalHours = Math.floor(totalMinutes / 60);
+  if (totalHours >= 24) {
+    const days = Math.floor(totalHours / 24);
+    const remHours = totalHours % 24;
+    return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+  }
   const mins = totalMinutes % 60;
-  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return mins > 0 ? `${totalHours}h ${mins}m` : `${totalHours}h`;
 }
 
 async function fetchShareLinksList(signal?: AbortSignal): Promise<ShareLinkRecord[] | null> {

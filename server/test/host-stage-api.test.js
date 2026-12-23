@@ -879,4 +879,214 @@ describe('POST /api/host/stage security & local staging', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('preserves exact first-error precedence across concurrent input paths and merges multi-path walks in input order', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+
+    const batchRoot = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'concurrent-walk-'),
+    );
+    const validFile = path.join(batchRoot, 'valid.txt');
+    fs.writeFileSync(validFile, 'ok');
+    const missingFile = path.join(batchRoot, 'does-not-exist.txt');
+    const symFile = path.join(batchRoot, 'sym-input.txt');
+    fs.symlinkSync(validFile, symFile);
+
+    const origLstat = fs.promises.lstat;
+    const origReaddir = fs.promises.readdir;
+
+    try {
+      // 1. Missing path (404) at index 0 must win over symlink (403) at index 1 even when index 0 is slower
+      fs.promises.lstat = async function delayedLstat(target, ...args) {
+        if (String(target) === missingFile) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        return origLstat.call(this, target, ...args);
+      };
+
+      const res404First = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [missingFile, symFile] }),
+      });
+      assert.equal(res404First.status, 404);
+
+      // 2. Symlink (403) at index 0 must win over missing path (404) at index 1 even when index 0 is slower
+      fs.promises.lstat = async function delayedSymLstat(target, ...args) {
+        if (String(target) === symFile) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        return origLstat.call(this, target, ...args);
+      };
+
+      const res403First = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [symFile, missingFile] }),
+      });
+      assert.equal(res403First.status, 403);
+
+      // Restore lstat before multi-path ordering and readdir tests
+      fs.promises.lstat = origLstat;
+
+      // 3. Multi-path concurrent walking merges files and skippedHidden strictly in original input order
+      const multiPaths = [];
+      const expectedRelPaths = [];
+      const expectedHidden = [];
+      for (let i = 0; i < 24; i++) {
+        const idx = String(i).padStart(2, '0');
+        if (i % 3 === 0) {
+          const dir = path.join(batchRoot, `dir_${idx}`);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, '.dot'), 'h');
+          fs.writeFileSync(path.join(dir, 'a.txt'), `a-${idx}`);
+          fs.writeFileSync(path.join(dir, 'b.txt'), `b-${idx}`);
+          multiPaths.push(dir);
+          expectedRelPaths.push(`dir_${idx}/a.txt`, `dir_${idx}/b.txt`);
+          expectedHidden.push(`dir_${idx}/.dot`);
+        } else {
+          const f = path.join(batchRoot, `file_${idx}.txt`);
+          fs.writeFileSync(f, `f-${idx}`);
+          multiPaths.push(f);
+          expectedRelPaths.push(`file_${idx}.txt`);
+        }
+      }
+
+      stateStore.getState().roomSettings.collisionPolicy = 'auto_suffix';
+      const multiRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: multiPaths }),
+      });
+      assert.equal(multiRes.status, 200);
+      const multiData = await multiRes.json();
+      assert.deepEqual(
+        multiData.files.map((f) => f.relativePath),
+        expectedRelPaths,
+      );
+      assert.deepEqual(multiData.skippedHidden, expectedHidden);
+
+      // 4. Re-staging colliding files calls readdir once on uploadsDir
+      const resolvedUploads = fs.realpathSync(uploadsDir);
+      let uploadsReaddirCount = 0;
+      fs.promises.readdir = async function countingReaddir(target, ...args) {
+        let resolvedTarget = path.resolve(String(target));
+        try {
+          resolvedTarget = fs.realpathSync(resolvedTarget);
+        } catch {
+          // keep resolved path if missing
+        }
+        if (resolvedTarget === resolvedUploads) {
+          uploadsReaddirCount += 1;
+        }
+        return origReaddir.call(this, target, ...args);
+      };
+
+      const collidingFiles = multiPaths.filter((p) => p.endsWith('.txt'));
+      const restageRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: collidingFiles }),
+      });
+      assert.equal(restageRes.status, 200);
+      const restageData = await restageRes.json();
+      assert.equal(restageData.files.length, collidingFiles.length);
+      assert.ok(
+        restageData.files.every((f) => f.name.endsWith(' (2).txt')),
+        'Expected every re-staged file to receive (2) suffix',
+      );
+      assert.equal(
+        uploadsReaddirCount,
+        1,
+        `Expected 1 readdir on uploadsDir for colliding batch, got ${uploadsReaddirCount}`,
+      );
+
+      // 5. MAX_STAGE_FILES (20,000) concurrent walk abort returns 413 without unhandled rejections
+      fs.promises.readdir = origReaddir;
+      const hugeDirA = path.join(batchRoot, 'huge_a');
+      const hugeDirB = path.join(batchRoot, 'huge_b');
+      fs.mkdirSync(hugeDirA, { recursive: true });
+      fs.mkdirSync(hugeDirB, { recursive: true });
+
+      const unhandled = [];
+      const onUnhandled = (reason) => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+
+      const fakeFileDirent = (name) => ({
+        name,
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+      });
+      const fakeFileStat = {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+        size: 1,
+      };
+
+      try {
+        fs.promises.readdir = async function hugeReaddir(target, ...args) {
+          const resolved = path.resolve(String(target));
+          if (resolved === hugeDirA || resolved === hugeDirB) {
+            return Array.from({ length: 10500 }, (_, i) =>
+              fakeFileDirent(`f_${i}.txt`),
+            );
+          }
+          return origReaddir.call(this, target, ...args);
+        };
+        fs.promises.lstat = async function hugeLstat(target, ...args) {
+          const s = String(target);
+          if (
+            s.startsWith(hugeDirA + path.sep) ||
+            s.startsWith(hugeDirB + path.sep)
+          ) {
+            return fakeFileStat;
+          }
+          return origLstat.call(this, target, ...args);
+        };
+
+        const limitRes = await fetch(`${baseUrl}/api/host/stage`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths: [hugeDirA, hugeDirB] }),
+        });
+        assert.equal(limitRes.status, 413);
+        assert.equal(
+          unhandled.length,
+          0,
+          'Expected no unhandled rejections during concurrent MAX_STAGE_FILES abort',
+        );
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    } finally {
+      fs.promises.lstat = origLstat;
+      fs.promises.readdir = origReaddir;
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });
