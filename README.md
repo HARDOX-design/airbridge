@@ -20,7 +20,7 @@
 
 <br />
 
-[Downloads](downloads/README.md) • [Overview](#overview) • [Capabilities](#core-capabilities) • [Getting Started](#getting-started) • [Chrome Extension](#chrome-extension-on-one-host-mac) • [CLI](#command-line-interface-cli) • [Comparison](#comparison-airbridge-vs-airdrop-localsend-pairdrop--cloud-storage) • [FAQ](#frequently-asked-questions-faq) • [Security](#security-model)
+[Downloads](downloads/README.md) • [Overview](#overview) • [Capabilities](#core-capabilities) • [Getting Started](#getting-started) • [CLI](#command-line-interface-cli) • [Comparison](#comparison-airbridge-vs-airdrop-localsend-pairdrop--cloud-storage) • [FAQ](#frequently-asked-questions-faq) • [Security](#security-model)
 
 <br />
 
@@ -127,7 +127,6 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 | macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | 21.2 MB |
 | Linux (64-bit) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
 | Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | 26.1 MB |
-| Chrome Extension | [AirBridge-Extension-v1.1.0.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-Extension-v1.1.0.zip) | 0.4 MB |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
 
 - **Default LAN IP URL**: Opens `http://<LAN-IP>:5050` on launch so phones and laptops on the same Wi-Fi connect immediately.
@@ -207,49 +206,33 @@ npm start
 3. For other office laptops or desktop PCs, enter the host computer's displayed LAN IP (e.g., `http://192.168.1.X:5050`) in any modern web browser.
 4. If Office Room PIN protection is active, peers enter the 4-digit PIN (or join automatically via the camera QR scan).
 
-### Chrome extension on one host Mac
-
-Download `AirBridge-Extension-v<version>.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/ursishant/airbridge/releases/latest) for free. The archive includes installation notes (`INSTALL.txt`), and the extension source is also in the [extension folder](extension).
-
-Verify the downloaded archive before loading it:
-
-```bash
-# Verify SHA-256 checksum (macOS)
-shasum -a 256 -c SHA256SUMS.txt
-
-# Verify SHA-256 checksum (Linux)
-sha256sum -c SHA256SUMS.txt
-
-# Verify SLSA build provenance attestation (requires GitHub CLI)
-gh attestation verify AirBridge-Extension-v<version>.zip --repo ursishant/airbridge
-```
-
-Run [install-host-macos.command](extension/install-host-macos.command) once on the Mac that will host AirBridge. The setup uses this project's Node.js installation, server dependencies, and compiled frontend and registers a local helper for Chrome, Edge, Brave, and Chromium. Keep the project folder on this Mac.
-
-For an extension installed from the Chrome Web Store, pass its assigned 32-letter ID to the helper: `bash extension/install-host-macos.command YOUR_EXTENSION_ID`. The ID is visible on the extension details page at `chrome://extensions`. Use a current project checkout so the local helper and server recognize that ID. Re-run this command if the extension ID changes.
-
-Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the [extension folder](extension). If AirBridge is already installed, reload the extension to enable its new native messaging permission.
-
-The dashboard opens after installation. The AirBridge toolbar icon opens a custom on/off switch: turning it on starts the local service and opens the dashboard; turning it off stops sharing and disables auto-start until you turn it on again. Live Clip uses Chrome's clipboard permissions and can be paused in the Transfer tab.
-
-Other phones and laptops on the same local network join by scanning **Pair** or opening the displayed LAN URL in their browsers. The host Mac must remain awake and connected to that network. Guest Wi-Fi isolation and host firewalls can prevent devices from reaching it.
-
-The folder includes the compiled dashboard. After editing the frontend, run `npm run build:extension` from the project root, then reload AirBridge on the Chrome extensions page.
-
 ### Command-Line Interface (CLI)
 
 AirBridge includes a terminal CLI (`bin/airbridge.js`) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts:
 
 ```bash
-# Send files or folders (optionally targeting specific peer IDs)
-airbridge send ./report.pdf ./slides --url http://192.168.1.20:5050 --pin 1234
-airbridge send ./report.pdf --device dev_abc123
+# Discover AirBridge servers on the local network via mDNS (_airbridge._tcp.local)
+airbridge discover
+airbridge discover --json --timeout 2000
+
+# Save and reuse named host profiles (stored in ~/.config/airbridge/hosts.json)
+airbridge hosts add studio --url http://192.168.1.20:5050
+airbridge hosts default studio
+airbridge hosts list
+
+# Or pass credentials safely via environment variables (avoids exposing --pin in process lists)
+export AIRBRIDGE_URL=http://192.168.1.20:5050
+export AIRBRIDGE_PIN=1234
+
+# Send files or folders and remember the remote host under an alias after success
+airbridge send ./report.pdf ./slides --remember studio
+airbridge send ./report.pdf --host-alias studio --device dev_abc123
 
 # List shared files and folders
-airbridge ls --url http://192.168.1.20:5050 --pin 1234
+airbridge ls --host-alias studio
 
 # Download a file, folder, or all shared items (with optional --zip or --overwrite)
-airbridge get report.csv --out ./downloads --url http://192.168.1.20:5050
+airbridge get report.csv --out ./downloads --host-alias studio
 airbridge get project --zip --out ./downloads
 airbridge get --all --out ./downloads
 
@@ -257,14 +240,50 @@ airbridge get --all --out ./downloads
 airbridge get report.csv --stdout | head -n 20
 
 # Push or read synced clipboard text
-airbridge clipboard "https://example.com"
+airbridge clipboard "https://example.com" --host-alias studio
 airbridge clipboard --get   # or: airbridge paste
 
 # List connected peer IDs for targeted transfers
-airbridge peers --url http://192.168.1.20:5050 --pin 1234
+# List connected peer IDs for targeted transfers
+airbridge peers --host-alias studio
+
+# Generate shell completions (Bash, Zsh, Fish)
+airbridge completions bash > ~/.local/share/bash-completion/completions/airbridge
+airbridge completions zsh > ~/.zsh/completions/_airbridge
+airbridge completions fish > ~/.config/fish/completions/airbridge.fish
 ```
 
+#### Shell Completions
+
+AirBridge can generate static tab-completion scripts offline for Bash, Zsh, and Fish:
+
+- **Bash**:
+  ```bash
+  # Persist for future shells (requires bash-completion)
+  mkdir -p ~/.local/share/bash-completion/completions
+  airbridge completions bash > ~/.local/share/bash-completion/completions/airbridge
+
+  # Or load in your current shell / ~/.bashrc
+  source <(airbridge completions bash)
+  ```
+- **Zsh**:
+  ```zsh
+  # Persist on fpath (ensure ~/.zsh/completions is in fpath before compinit)
+  mkdir -p ~/.zsh/completions
+  airbridge completions zsh > ~/.zsh/completions/_airbridge
+
+  # Or evaluate directly in ~/.zshrc
+  eval "$(airbridge completions zsh)"
+  ```
+- **Fish**:
+  ```fish
+  mkdir -p ~/.config/fish/completions
+  airbridge completions fish > ~/.config/fish/completions/airbridge.fish
+  ```
+
 > **Note on `airbridge peers`:** Peer discovery opens a short-lived WebSocket connection to read the server `init` device list, filters out the CLI's own temporary `clientId`, and closes the socket immediately. Because it uses an ephemeral WebSocket handshake, it briefly appears as a room join and requires Node.js 22+ (global `WebSocket`) or installed `server/node_modules/ws` on Node.js 20.
+>
+> **Note on streaming folder uploads:** When `airbridge send` uploads folders over HTTP (remote hosts or local-staging fallback), it streams discovered small files in bounded `POST /api/upload` batches while directory traversal continues. Splitting a folder across multiple batches emits one server upload notification per batch, shows live transferred bytes/speed/file count without an upfront percentage bar or ETA until directory discovery finishes, and means a late directory-walk error (for example, a permission error on a deep subdirectory) leaves earlier completed batches on the server.
 
 ---
 
@@ -358,7 +377,7 @@ If you ever wish to stop or completely remove AirBridge from your system:
 | Feature | AirBridge (Self-Hosted) | Apple AirDrop | LocalSend | PairDrop / Snapdrop | Cloud Storage (Drive / Dropbox) |
 |:---|:---|:---|:---|:---|:---|
 | **Cross-Platform Support** | Windows, macOS, Android, iOS, Linux | Apple devices only | Windows, macOS, Android, iOS, Linux | Browser on all OS | All platforms |
-| **Client App Required** | None (browser & QR code; optional Chrome extension & CLI) | Built-in (Apple only) | Native app on every device | None (browser) | App or login required |
+| **Client App Required** | None (browser & QR code; optional standalone host & CLI) | Built-in (Apple only) | Native app on every device | None (browser) | App or login required |
 | **Works Offline (No Internet)** | Yes (100% local Wi-Fi / LAN) | Yes (peer-to-peer) | Yes (local LAN) | Requires self-hosting for offline | No (requires internet upload) |
 | **Folder Hierarchy Preservation** | Yes (1,000+ nested files, streaming ZIP) | Flattened or zipped | Yes | Limited by browser | Yes (after cloud sync) |
 | **Shared Office Wi-Fi PIN & Approval** | Yes (4-digit PIN + Host Approval) | Contacts / Everyone only | Optional PIN | Pair rooms | Account-based |
@@ -375,7 +394,7 @@ If you ever wish to stop or completely remove AirBridge from your system:
 Download the standalone AirBridge binary for your Mac, Windows PC, or Linux host from [downloads/README.md](downloads/README.md) (no Node.js required), or run `npm start` from source. Scan the displayed QR code with your Android phone or iPhone, or open the LAN IP URL (`http://<LAN-IP>:5050`) in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi with no client app install.
 
 ### How is AirBridge different from LocalSend, Snapdrop, or PairDrop?
-Unlike LocalSend, receiving phones and laptops do not need a native app installed: any browser joins instantly via QR code. Unlike hosted Snapdrop or PairDrop instances, AirBridge runs 100% offline on your own host machine and adds recursive 10GB+ folder beaming, live text and image clipboard sync, broadcast and 1:1 peer chat, Office Room PIN protection, guest share links, a terminal CLI, and a Chrome extension.
+Unlike LocalSend, receiving phones and laptops do not need a native app installed: any browser joins instantly via QR code. Unlike hosted Snapdrop or PairDrop instances, AirBridge runs 100% offline on your own host machine and adds recursive 10GB+ folder beaming, live text and image clipboard sync, broadcast and 1:1 peer chat, Office Room PIN protection, guest share links, and a terminal CLI.
 
 ### Does AirBridge work without an internet connection?
 Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or mobile hotspot. No files ever leave your local network or touch external cloud servers.
@@ -408,8 +427,7 @@ Yes. Enable **Office Room Protection** from the Dynamic Island header to require
 - [Security Policy](SECURITY.md) for vulnerability reporting and security architecture notes
 - [Accessibility Statement](ACCESSIBILITY.md) covering WCAG 2.2 AA contrast, keyboard navigation, and RTL support
 - [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
-- [Chrome Extension Privacy Policy](store/chrome-web-store/PRIVACY.md)
-- [GitHub Releases](https://github.com/ursishant/airbridge/releases/latest) for verified extension packages and checksums
+- [GitHub Releases](https://github.com/ursishant/airbridge/releases/latest) for verified standalone binaries and checksums
 
 ## Contributing
 
