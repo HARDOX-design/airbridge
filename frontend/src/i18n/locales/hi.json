@@ -447,6 +447,7 @@
   "transferTray.pausedOffline": "रोका गया (ऑफ़लाइन)",
   "transferTray.pausedPercent": "रोका गया · {percent}%",
   "transferTray.savedOnHost": "होस्ट पर {size} सहेजा गया",
+  "transferTray.downloadedBytes": "{size} डाउनलोड किया गया",
   "transferTray.waitingForSlot": "ट्रांसफ़र स्लॉट की प्रतीक्षा है...",
   "transferTray.etaLeft": "~{eta} शेष",
   "transferTray.headlineActiveAndPaused": "{total} ट्रांसफ़र · {paused} रोके गए",

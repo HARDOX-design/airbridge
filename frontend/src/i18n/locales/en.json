@@ -447,6 +447,7 @@
   "transferTray.pausedOffline": "Paused (offline)",
   "transferTray.pausedPercent": "Paused · {percent}%",
   "transferTray.savedOnHost": "{size} saved on host",
+  "transferTray.downloadedBytes": "{size} downloaded",
   "transferTray.waitingForSlot": "Waiting for transfer slot...",
   "transferTray.etaLeft": "~{eta} left",
   "transferTray.headlineActiveAndPaused": "{total} transfers · {paused} paused",

@@ -447,6 +447,7 @@
   "transferTray.pausedOffline": "一時停止中（オフライン）",
   "transferTray.pausedPercent": "一時停止中 · {percent}%",
   "transferTray.savedOnHost": "ホストに {size} 保存済み",
+  "transferTray.downloadedBytes": "{size} ダウンロード済み",
   "transferTray.waitingForSlot": "転送スロットを待機中...",
   "transferTray.etaLeft": "残り約 {eta}",
   "transferTray.headlineActiveAndPaused": "{total} 件の転送 · {paused} 件一時停止",

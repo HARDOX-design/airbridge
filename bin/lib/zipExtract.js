@@ -271,16 +271,21 @@ async function writeChunkWithBackpressure(stream, chunk) {
   });
 }
 
-async function openOutputFileStream(destPath, overwrite) {
+async function openOutputFileStream(
+  destPath,
+  overwrite,
+  { flags = null, isAppend = false } = {},
+) {
   let createdFile = false;
+  const resolvedFlags = flags || (overwrite ? 'w' : 'wx');
   const fileStream = fs.createWriteStream(destPath, {
-    flags: overwrite ? 'w' : 'wx',
+    flags: resolvedFlags,
   });
 
   try {
     await new Promise((resolve, reject) => {
       const onOpen = () => {
-        createdFile = true;
+        createdFile = !isAppend;
         cleanup();
         resolve();
       };
@@ -335,12 +340,26 @@ async function closeOutputFileStream(fileStream) {
 async function cleanupOutputFileStream(
   fileStream,
   destPath,
-  { createdFile = false, overwrite = false } = {},
+  { createdFile = false, overwrite = false, preservePartial = false } = {},
 ) {
   if (fileStream && !fileStream.destroyed) {
-    fileStream.destroy();
+    if (preservePartial && !fileStream.writableEnded && !fileStream.errored) {
+      await new Promise((resolve) => {
+        const done = () => resolve();
+        fileStream.once('finish', done);
+        fileStream.once('close', done);
+        fileStream.once('error', done);
+        try {
+          fileStream.end();
+        } catch {
+          done();
+        }
+      });
+    } else {
+      fileStream.destroy();
+    }
   }
-  if (createdFile && !overwrite) {
+  if (createdFile && !overwrite && !preservePartial) {
     try {
       await fs.promises.unlink(destPath);
     } catch {

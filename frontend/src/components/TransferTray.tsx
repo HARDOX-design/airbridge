@@ -358,10 +358,10 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                     hasPerFileDrawer && (expandedOverrides[job.id] ?? hasFileFailures);
                   const drawerId = `transfer-files-${job.id}`;
                   const isResumableInterrupted =
-                    job.kind === 'upload' &&
                     Boolean(job.canPause) &&
                     job.canRetry &&
-                    (job.status === 'failed' || job.status === 'partial');
+                    (job.status === 'failed' || job.status === 'partial') &&
+                    (job.kind === 'upload' || (job.kind === 'download' && Boolean(job.hasCheckpoint)));
                   const isRetryable =
                     !isResumableInterrupted &&
                     job.canRetry &&
@@ -500,7 +500,12 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               >
                                 {job.pausedReason === 'offline' ? t('transferTray.pausedOffline') : t('transferTray.paused')}
                                 {savedBytes > 0
-                                  ? ` · ${t('transferTray.savedOnHost', { size: formatByteCount(savedBytes) })}`
+                                  ? ` · ${t(
+                                      job.kind === 'download'
+                                        ? 'transferTray.downloadedBytes'
+                                        : 'transferTray.savedOnHost',
+                                      { size: formatByteCount(savedBytes) }
+                                    )}`
                                   : ''}
                               </p>
                             )}

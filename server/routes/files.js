@@ -67,6 +67,7 @@ const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunk
 const MAX_TOTAL_CHUNKS = 1000000;
 const MAX_BULK_DELETE_FILES = 500;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
+const DOWNLOAD_RESUME_LEASE_TTL_MS = 24 * 60 * 60 * 1000; // 24-hour resume lease token window for paused downloads
 const UNSAFE_INLINE_EXTS = new Set([
   '.html',
   '.htm',
@@ -136,7 +137,20 @@ function createFilesRouter(options) {
     isWindows,
     stateStore,
     digestCache: injectedDigestCache,
+    downloadGrantTtlMs,
+    downloadResumeLeaseTtlMs,
   } = options;
+
+  const grantTtlMs = resolvePositiveInt(
+    downloadGrantTtlMs,
+    'AIRBRIDGE_DOWNLOAD_GRANT_TTL_MS',
+    DOWNLOAD_GRANT_TTL_MS,
+  );
+  const resumeLeaseTtlMs = resolvePositiveInt(
+    downloadResumeLeaseTtlMs,
+    'AIRBRIDGE_DOWNLOAD_RESUME_LEASE_TTL_MS',
+    DOWNLOAD_RESUME_LEASE_TTL_MS,
+  );
 
   const uploadPreflightManager =
     injectedPreflightManager || createUploadPreflightManager();
@@ -197,7 +211,11 @@ function createFilesRouter(options) {
   setInterval(() => {
     const now = Date.now();
     for (const [k, grant] of activeDownloadGrants.entries()) {
-      if (grant.expiresAt <= now) activeDownloadGrants.delete(k);
+      const resumeExpired =
+        !grant.resumeExpiresAt || grant.resumeExpiresAt <= now;
+      if (grant.expiresAt <= now && resumeExpired) {
+        activeDownloadGrants.delete(k);
+      }
     }
     pruneExpiredStoredZipPlans(now);
     pruneExpiredFolderCatalog(now);
@@ -593,28 +611,85 @@ function createFilesRouter(options) {
     if (!canonicalKey) return false;
     const key = getDownloadGrantKey(req, canonicalKey);
     const grant = activeDownloadGrants.get(key);
-    return Boolean(grant && grant.expiresAt > Date.now());
+    if (!grant) return false;
+    const now = Date.now();
+    if (grant.expiresAt > now) return true;
+    const rawResumeHeader =
+      req && req.headers ? req.headers['x-airbridge-resume-token'] : '';
+    const clientResumeToken =
+      typeof rawResumeHeader === 'string' ? rawResumeHeader.trim() : '';
+    return Boolean(
+      grant.resumeExpiresAt &&
+      grant.resumeExpiresAt > now &&
+      resumeTokensEqual(grant.resumeToken, clientResumeToken),
+    );
   }
 
-  function consumeTargetedDownload(req, access, range = null) {
+  function resumeTokensEqual(expectedToken, providedToken) {
+    if (
+      typeof expectedToken !== 'string' ||
+      typeof providedToken !== 'string' ||
+      !expectedToken ||
+      expectedToken.length !== providedToken.length
+    ) {
+      return false;
+    }
+    const a = Buffer.from(expectedToken, 'utf8');
+    const b = Buffer.from(providedToken, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  function consumeTargetedDownload(
+    req,
+    access,
+    range = null,
+    resumeOptions = null,
+  ) {
     if (!access || !access.targetInfo || !access.targetKey) return true;
     const targetInfo = access.targetInfo;
     if (!targetInfo.maxDownloads) return true;
 
+    const now = Date.now();
     const grantKey = getDownloadGrantKey(req, access.targetKey);
     const grant = activeDownloadGrants.get(grantKey);
+    const contentSha256 =
+      resumeOptions && typeof resumeOptions.contentSha256 === 'string'
+        ? resumeOptions.contentSha256
+        : null;
+    const rawResumeHeader =
+      req && req.headers ? req.headers['x-airbridge-resume-token'] : '';
+    const clientResumeToken =
+      typeof rawResumeHeader === 'string' ? rawResumeHeader.trim() : '';
 
-    if (
-      range &&
-      grant &&
-      grant.expiresAt > Date.now() &&
-      !grant.ranges.some(
+    if (range && grant) {
+      const overlaps = grant.ranges.some(
         ([start, end]) => range.start <= end && range.end >= start,
-      )
-    ) {
-      grant.ranges.push([range.start, range.end]);
-      grant.expiresAt = Date.now() + DOWNLOAD_GRANT_TTL_MS;
-      return true;
+      );
+      const withinActiveLease = grant.expiresAt > now;
+      const validResumeLease =
+        !withinActiveLease &&
+        Boolean(grant.resumeExpiresAt && grant.resumeExpiresAt > now) &&
+        resumeTokensEqual(grant.resumeToken, clientResumeToken) &&
+        Boolean(
+          grant.sha256 && contentSha256 && grant.sha256 === contentSha256,
+        );
+
+      if ((withinActiveLease || validResumeLease) && !overlaps) {
+        const rangeTuple = [range.start, range.end];
+        grant.ranges.push(rangeTuple);
+        grant.expiresAt = now + grantTtlMs;
+        grant.resumeExpiresAt = now + resumeLeaseTtlMs;
+        if (!grant.sha256 && contentSha256) {
+          grant.sha256 = contentSha256;
+        }
+        if (resumeOptions && typeof resumeOptions === 'object') {
+          resumeOptions.resumeToken = grant.resumeToken;
+          resumeOptions.grant = grant;
+          resumeOptions.rangeTuple = rangeTuple;
+        }
+        return true;
+      }
     }
 
     if (targetInfo.downloadCount >= targetInfo.maxDownloads) {
@@ -622,11 +697,23 @@ function createFilesRouter(options) {
     }
 
     targetInfo.downloadCount = (targetInfo.downloadCount || 0) + 1;
-    if (range)
-      activeDownloadGrants.set(grantKey, {
-        expiresAt: Date.now() + DOWNLOAD_GRANT_TTL_MS,
-        ranges: [[range.start, range.end]],
-      });
+    if (range) {
+      const resumeToken = crypto.randomBytes(24).toString('hex');
+      const rangeTuple = [range.start, range.end];
+      const nextGrant = {
+        expiresAt: now + grantTtlMs,
+        resumeExpiresAt: now + resumeLeaseTtlMs,
+        resumeToken,
+        sha256: contentSha256,
+        ranges: [rangeTuple],
+      };
+      activeDownloadGrants.set(grantKey, nextGrant);
+      if (resumeOptions && typeof resumeOptions === 'object') {
+        resumeOptions.resumeToken = resumeToken;
+        resumeOptions.grant = nextGrant;
+        resumeOptions.rangeTuple = rangeTuple;
+      }
+    }
     if (typeof stateStore.recordTargetedDownload === 'function') {
       stateStore.recordTargetedDownload(
         access.targetKey,
@@ -3943,6 +4030,45 @@ function createFilesRouter(options) {
       const parsedRange = rangeHeader
         ? { start: rangeStart, end: rangeEnd }
         : null;
+      let contentSha256 = !inlineSafe
+        ? lookupCachedFileSha256(relFromUploads, stat)
+        : null;
+      const wantsOnDemandSha256 =
+        !inlineSafe &&
+        allowOnDemandSha256 &&
+        req.method !== 'HEAD' &&
+        String(
+          (req.headers && req.headers['x-request-content-sha256']) || '',
+        ).trim() === '1';
+      const hasResumeTokenHeader = Boolean(
+        req.headers &&
+        typeof req.headers['x-airbridge-resume-token'] === 'string' &&
+        req.headers['x-airbridge-resume-token'].trim(),
+      );
+      const isTargetedQuotaRange = Boolean(
+        !onConsumeDownload &&
+        req.method !== 'HEAD' &&
+        parsedRange &&
+        access &&
+        access.targetInfo &&
+        access.targetInfo.maxDownloads,
+      );
+      if (
+        !inlineSafe &&
+        !contentSha256 &&
+        (wantsOnDemandSha256 || (isTargetedQuotaRange && hasResumeTokenHeader))
+      ) {
+        contentSha256 = await getCachedFileSha256(
+          filePath,
+          relFromUploads,
+          stat,
+        );
+        if (res.headersSent || res.destroyed) return;
+      }
+
+      const targetedResumeMeta = isTargetedQuotaRange
+        ? { contentSha256 }
+        : null;
       if (typeof onConsumeDownload === 'function') {
         const allowed = onConsumeDownload(req, parsedRange);
         if (allowed === false) {
@@ -3954,10 +4080,17 @@ function createFilesRouter(options) {
         }
       } else if (
         req.method !== 'HEAD' &&
-        !consumeTargetedDownload(req, access, parsedRange)
+        !consumeTargetedDownload(req, access, parsedRange, targetedResumeMeta)
       ) {
         // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
         return res.status(403).json({ error: 'File download limit reached' });
+      }
+
+      if (targetedResumeMeta && targetedResumeMeta.resumeToken) {
+        res.setHeader(
+          'X-AirBridge-Resume-Token',
+          targetedResumeMeta.resumeToken,
+        );
       }
 
       res.socket?.setNoDelay?.(true);
@@ -3987,22 +4120,6 @@ function createFilesRouter(options) {
           );
         }
         return res.sendFile(filePath);
-      }
-
-      let contentSha256 = lookupCachedFileSha256(relFromUploads, stat);
-      const wantsOnDemandSha256 =
-        allowOnDemandSha256 &&
-        req.method !== 'HEAD' &&
-        String(
-          (req.headers && req.headers['x-request-content-sha256']) || '',
-        ).trim() === '1';
-      if (!contentSha256 && wantsOnDemandSha256) {
-        contentSha256 = await getCachedFileSha256(
-          filePath,
-          relFromUploads,
-          stat,
-        );
-        if (res.headersSent || res.destroyed) return;
       }
 
       if (contentSha256) {
@@ -4107,7 +4224,24 @@ function createFilesRouter(options) {
         compressor = zlib.createGzip({ level: 3, chunkSize: 512 * 1024 });
       }
 
+      let rangeStreamEnded = false;
+      stream.on('end', () => {
+        rangeStreamEnded = true;
+      });
       const destroyPipeline = () => {
+        if (
+          !rangeStreamEnded &&
+          targetedResumeMeta &&
+          targetedResumeMeta.grant &&
+          targetedResumeMeta.rangeTuple
+        ) {
+          const idx = targetedResumeMeta.grant.ranges.indexOf(
+            targetedResumeMeta.rangeTuple,
+          );
+          if (idx !== -1) {
+            targetedResumeMeta.grant.ranges.splice(idx, 1);
+          }
+        }
         if (stream && !stream.destroyed) stream.destroy();
         if (compressor && !compressor.destroyed) compressor.destroy();
       };

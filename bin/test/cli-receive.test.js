@@ -24,6 +24,7 @@ const {
   resolveSafeOutputPath,
   encodeRemotePath,
   ensureDirCached,
+  downloadUrlToFile,
   downloadTargets,
 } = require('../lib/receive');
 const { computeCrc32, extractZipStream } = require('../lib/zipExtract');
@@ -1485,6 +1486,185 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
       }
       await new Promise((resolve) => wss.close(resolve));
       await new Promise((resolve) => httpSrv.close(resolve));
+    }
+  });
+});
+
+describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
+  it('parses --resume flag and documents it in help text', () => {
+    const parsed = parseArgs(['get', 'archive.bin', '--resume']);
+    assert.equal(parsed.command, 'get');
+    assert.equal(parsed.resume, true);
+    assert.deepEqual(parsed.paths, ['archive.bin']);
+    assert.match(getHelpText(), /--resume/);
+  });
+
+  it('preserves partial file on stream error, appends on HTTP 206, restarts on HTTP 200, completes on matching HTTP 416, and rejects stale SHA-256', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-resume-unit-'));
+    const fullContent = Buffer.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    const fullSha = crypto
+      .createHash('sha256')
+      .update(fullContent)
+      .digest('hex');
+
+    // 1. Preserves partial file on error when --resume is set
+    const partialPath = path.join(outDir, 'partial.bin');
+    let chunkIndex = 0;
+    const failingStream = new ReadableStream({
+      async pull(controller) {
+        if (chunkIndex === 0) {
+          chunkIndex += 1;
+          controller.enqueue(fullContent.subarray(0, 10));
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        controller.error(new Error('Simulated network drop'));
+      },
+    });
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/partial.bin',
+          destPath: partialPath,
+          resume: true,
+          fetchImpl: async () =>
+            new Response(failingStream, {
+              status: 200,
+              headers: { 'X-Content-SHA256': fullSha },
+            }),
+        }),
+      /Simulated network drop/,
+    );
+    assert.equal(fs.existsSync(partialPath), true);
+    assert.equal(fs.readFileSync(partialPath).length, 10);
+
+    // 2. Resumes from offset 10 with Range header, appends HTTP 206, and matches SHA-256
+    let seenRangeHeader = null;
+    const resumed = await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/partial.bin',
+      destPath: partialPath,
+      resume: true,
+      fetchImpl: async (_url, init) => {
+        seenRangeHeader = init.headers.Range;
+        return new Response(fullContent.subarray(10), {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes 10-${fullContent.length - 1}/${fullContent.length}`,
+            'X-Content-SHA256': fullSha,
+          },
+        });
+      },
+    });
+    assert.equal(seenRangeHeader, 'bytes=10-');
+    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.bytesWritten, fullContent.length);
+    assert.deepEqual(fs.readFileSync(partialPath), fullContent);
+
+    // 3. Matching-size HTTP 416 is treated as already complete
+    const alreadyDone = await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/partial.bin',
+      destPath: partialPath,
+      resume: true,
+      fetchImpl: async (_url, init) => {
+        assert.equal(init.headers.Range, `bytes=${fullContent.length}-`);
+        return new Response(null, {
+          status: 416,
+          headers: {
+            'Content-Range': `bytes */${fullContent.length}`,
+            'X-Content-SHA256': fullSha,
+          },
+        });
+      },
+    });
+    assert.equal(alreadyDone.alreadyComplete, true);
+    assert.equal(alreadyDone.bytesWritten, fullContent.length);
+
+    // 4. HTTP 200 restarts cleanly from byte 0
+    const restartPath = path.join(outDir, 'restart.bin');
+    fs.writeFileSync(restartPath, 'STALE_PREFIX');
+    const restarted = await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/restart.bin',
+      destPath: restartPath,
+      resume: true,
+      fetchImpl: async () =>
+        new Response(fullContent, {
+          status: 200,
+          headers: { 'X-Content-SHA256': fullSha },
+        }),
+    });
+    assert.equal(restarted.bytesWritten, fullContent.length);
+    assert.deepEqual(fs.readFileSync(restartPath), fullContent);
+
+    // 5. Stale partial file whose SHA-256 no longer matches host is discarded with clear error
+    const stalePath = path.join(outDir, 'stale.bin');
+    fs.writeFileSync(stalePath, Buffer.from('WRONG_BYTE'));
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/stale.bin',
+          destPath: stalePath,
+          resume: true,
+          fetchImpl: async () =>
+            new Response(fullContent.subarray(10), {
+              status: 206,
+              headers: {
+                'Content-Range': `bytes 10-${fullContent.length - 1}/${fullContent.length}`,
+                'X-Content-SHA256': fullSha,
+              },
+            }),
+        }),
+      /SHA-256 mismatch/i,
+    );
+    assert.equal(fs.existsSync(stalePath), false);
+  });
+
+  it('resumes a partial file end-to-end with `airbridge get <file> --resume` against the AirBridge server', async () => {
+    const crypto = require('node:crypto');
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-resume-e2e-'));
+    const payload = crypto.randomBytes(64 * 1024);
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.writeFileSync(path.join(uploadsDir, 'resume-e2e.bin'), payload);
+    // Seed first 20 KB locally to simulate an interrupted download
+    const localFile = path.join(outDir, 'resume-e2e.bin');
+    fs.writeFileSync(localFile, payload.subarray(0, 20 * 1024));
+
+    try {
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(
+        [
+          'get',
+          'resume-e2e.bin',
+          '--resume',
+          '--out',
+          outDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: out, stderr: err },
+      );
+      assert.equal(code, 0, err.getText());
+      const finalBytes = fs.readFileSync(localFile);
+      assert.equal(finalBytes.length, payload.length);
+      const actualSha = crypto
+        .createHash('sha256')
+        .update(finalBytes)
+        .digest('hex');
+      assert.equal(actualSha, expectedSha);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

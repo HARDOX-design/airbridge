@@ -447,6 +447,7 @@
   "transferTray.pausedOffline": "已暂停（离线）",
   "transferTray.pausedPercent": "已暂停 · {percent}%",
   "transferTray.savedOnHost": "已在主机保存 {size}",
+  "transferTray.downloadedBytes": "已下载 {size}",
   "transferTray.waitingForSlot": "正在等待传输队列...",
   "transferTray.etaLeft": "预计剩余 {eta}",
   "transferTray.headlineActiveAndPaused": "{total} 项传输 · {paused} 项已暂停",
