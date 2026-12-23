@@ -762,5 +762,11 @@
   "networkSettings.serverStopped": "تم إيقاف خادم AirBridge",
   "networkSettings.stopFailed": "فشل إيقاف الخادم",
   "networkSettings.wsServerRestarting": "يعيد خادم المضيف التشغيل على HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف"
+  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف",
+  "chat.attachFile": "إرفاق ملف",
+  "chat.removeAttachmentAria": "إزالة {name}",
+  "chat.offlineAttachmentsHint": "تتطلب المرفقات أن يكون {name} متصلاً. ستظل الرسائل النصية في قائمة الانتظار.",
+  "chat.dropFilesHint": "أسقط الملفات لإرفاقها إلى {target}",
+  "chat.attachmentUnavailable": "الملف لم يعد متاحًا في الخزنة",
+  "chat.uploadingAttachments": "جارٍ رفع المرفقات..."
 }

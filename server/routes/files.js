@@ -1525,8 +1525,10 @@ function createFilesRouter(options) {
 
         const { file, fileMeta, relFromUploads, topFolder } = item;
         if (targetedMeta && stateStore.setTargetedFile) {
+          const senderDeviceId = getClientDeviceId(req);
           const clonedMeta = {
             recipientIds: [...targetedMeta.recipientIds],
+            ...(senderDeviceId ? { senderId: senderDeviceId } : {}),
             maxDownloads: targetedMeta.maxDownloads,
             downloadCount: 0,
             expiresAt: targetedMeta.expiresAt,

@@ -104,6 +104,7 @@ const { createOfficeRouter } = require('./routes/office');
 const {
   createChatRouter,
   filterChatHistoryForClient,
+  sanitizeChatAttachments,
 } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
@@ -2040,15 +2041,15 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             );
             break;
           }
-          if (
-            !msg.payload ||
-            typeof msg.payload !== 'object' ||
-            typeof msg.payload.text !== 'string'
-          ) {
+          if (!msg.payload || typeof msg.payload !== 'object') {
             break;
           }
-          const trimmedText = msg.payload.text.trim().slice(0, 16384);
-          if (!trimmedText) break;
+          const trimmedText =
+            typeof msg.payload.text === 'string'
+              ? msg.payload.text.trim().slice(0, 16384)
+              : '';
+          const attachments = sanitizeChatAttachments(msg.payload.attachments);
+          if (!trimmedText && attachments.length === 0) break;
 
           const rawTargetId =
             typeof msg.payload.targetId === 'string'
@@ -2124,6 +2125,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               fromId: clientId,
               targetId: rawTargetId,
               ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+              ...(attachments.length > 0 ? { attachments } : {}),
               timestamp:
                 typeof msg.payload.timestamp === 'number' &&
                 Number.isFinite(msg.payload.timestamp)
@@ -2163,6 +2165,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
                 msg.payload.from.trim().slice(0, 80)) ||
               initialDeviceInfo.name,
             fromId: clientId,
+            ...(attachments.length > 0 ? { attachments } : {}),
             timestamp:
               typeof msg.payload.timestamp === 'number' &&
               Number.isFinite(msg.payload.timestamp)

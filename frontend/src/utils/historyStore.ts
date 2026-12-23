@@ -5,6 +5,7 @@ import {
   type PeerPreference,
 } from './peerPreferences.ts';
 import type { PendingOutboxMessage } from './chatChannels';
+import { sanitizeChatAttachments } from './chatAttachments.ts';
 
 export type { PeerPreference };
 
@@ -167,6 +168,7 @@ export function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
       targetId && typeof candidate.targetName === 'string' && candidate.targetName.trim().length > 0
         ? candidate.targetName.trim()
         : undefined;
+    const attachments = sanitizeChatAttachments(candidate.attachments);
     map.set(candidate.id, {
       id: candidate.id,
       text: typeof candidate.text === 'string' ? candidate.text : '',
@@ -175,6 +177,7 @@ export function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
       timestamp,
       ...(targetId ? { targetId } : {}),
       ...(targetName ? { targetName } : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
     });
   }
   const sorted = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
