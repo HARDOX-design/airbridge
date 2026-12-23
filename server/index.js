@@ -116,6 +116,8 @@ const {
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
 const { createAutoUpdater, isStandaloneSea } = require('./lib/autoUpdater');
+const { createBandwidthLimiter } = require('./lib/bandwidthLimiter');
+const { normalizeNetworkSettings } = require('./lib/networkSettings');
 
 function readAppVersion() {
   if (process.env.AIRBRIDGE_BUILD_VERSION) {
@@ -161,6 +163,12 @@ const clipboardImageStore = createClipboardImageStore({
 });
 
 // Resolve startup ports & HTTPS state (env vars override persisted networkSettings)
+const initialNetworkSettings = normalizeNetworkSettings(
+  stateStore.getState().networkSettings,
+);
+const transferBandwidthLimiter = createBandwidthLimiter(
+  initialNetworkSettings.transferRateLimitBytesPerSec,
+);
 const startupNetworkConfig = resolveStartupNetworkConfig(
   process.env,
   stateStore.getState().networkSettings,
@@ -523,6 +531,7 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
 
   const metaMap = getUploadMetaMap(req);
   const hash = crypto.createHash('sha256');
+  const throttleAbort = new AbortController();
   let isSkipped = false;
   let piped = false;
 
@@ -536,6 +545,24 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
           hash.update(chunk);
         }
       }
+      if (
+        !isSkipped &&
+        transferBandwidthLimiter.getRate() > 0 &&
+        chunk &&
+        chunk.length > 0
+      ) {
+        transferBandwidthLimiter
+          .consume(chunk.length, throttleAbort.signal)
+          .then(() => callback(null, chunk))
+          .catch((err) => {
+            if (throttleAbort.signal.aborted) {
+              callback();
+              return;
+            }
+            callback(err);
+          });
+        return;
+      }
       callback(null, chunk);
     },
   });
@@ -543,17 +570,26 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
   // Prevent unhandled 'error' events if hashStream is destroyed before DiskStorage attaches pipeline()
   hashStream.on('error', () => {});
 
+  const onReqAborted = () => {
+    throttleAbort.abort();
+  };
+  req.once('aborted', onReqAborted);
+  req.once('close', onReqAborted);
+
   const onSourceError = (err) => {
+    throttleAbort.abort();
     if (!hashStream.destroyed) {
       hashStream.destroy(err);
     }
   };
   const onSourceClose = () => {
     if (!sourceStream.readableEnded && !hashStream.destroyed) {
+      throttleAbort.abort();
       hashStream.destroy(new Error('Upload stream closed prematurely'));
     }
   };
   const onHashClose = () => {
+    throttleAbort.abort();
     if (piped) {
       sourceStream.unpipe(hashStream);
     }
@@ -580,6 +616,8 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
   };
 
   const cleanupListeners = () => {
+    req.off('aborted', onReqAborted);
+    req.off('close', onReqAborted);
     sourceStream.off('error', onSourceError);
     sourceStream.off('close', onSourceClose);
     hashStream.off('close', onHashClose);
@@ -2386,6 +2424,7 @@ app.use(
     getHttpsPort: () => activeHttpsPort,
     broadcast,
     serverLifecycle,
+    bandwidthLimiter: transferBandwidthLimiter,
   }),
 );
 
@@ -2448,6 +2487,7 @@ const filesRouter = createFilesRouter({
   isWindows,
   isLinux,
   stateStore,
+  bandwidthLimiter: transferBandwidthLimiter,
 });
 
 // Broadcast share-link lifecycle updates over the authenticated room WebSocket

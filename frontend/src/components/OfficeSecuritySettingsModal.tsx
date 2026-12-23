@@ -15,14 +15,20 @@ import { SlidingIndicator } from './SlidingIndicator';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
 import {
+  BYTES_PER_MB,
+  TRANSFER_SPEED_PRESETS_MBS,
   evaluateAdapterPreview,
   formatRestartSummary,
+  formatTransferSpeedMBs,
   isPortRestartRequired,
   isValidInterfacePattern,
+  parseCustomTransferSpeedMBs,
+  resolveTransferSpeedPreset,
   validateNetworkSettingsDraft,
   type InterfaceFilterMode,
   type NetworkAdapterEntry,
   type NetworkRuntimeInfo,
+  type TransferSpeedPresetId,
 } from '../utils/networkInterfaceFilter';
 import {
   createInitialSecurityAuditState,
@@ -96,6 +102,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [netFilterMode, setNetFilterMode] = useState<InterfaceFilterMode>('none');
   const [netPatterns, setNetPatterns] = useState<string[]>([]);
   const [netPatternInput, setNetPatternInput] = useState<string>('');
+  const [netSpeedPreset, setNetSpeedPreset] = useState<TransferSpeedPresetId>('unlimited');
+  const [netCustomSpeedMBs, setNetCustomSpeedMBs] = useState<string>('');
+  const customSpeedInputRef = useRef<HTMLInputElement | null>(null);
   const [netActiveRuntime, setNetActiveRuntime] = useState<NetworkRuntimeInfo | null>(() => {
     if (!serverInfo?.port) return null;
     const httpsPort = typeof serverInfo.httpsPort === 'number' ? serverInfo.httpsPort : null;
@@ -323,6 +332,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           if (Array.isArray(ns.interfacePatterns)) {
             setNetPatterns(ns.interfacePatterns.filter((p: unknown): p is string => typeof p === 'string'));
           }
+          if (typeof ns.transferRateLimitBytesPerSec === 'number') {
+            setNetSpeedPreset(resolveTransferSpeedPreset(ns.transferRateLimitBytesPerSec));
+            setNetCustomSpeedMBs(formatTransferSpeedMBs(ns.transferRateLimitBytesPerSec));
+          }
         }
         if (typeof data.restartRequired === 'boolean') {
           setNetSavedRestartRequired(data.restartRequired);
@@ -451,6 +464,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (netError) setNetError('');
   };
 
+  const resolveDraftTransferRateLimitBytes = (): number => {
+    if (netSpeedPreset === 'unlimited') return 0;
+    if (netSpeedPreset === '2' || netSpeedPreset === '10' || netSpeedPreset === '25') {
+      return Number(netSpeedPreset) * BYTES_PER_MB;
+    }
+    const parsed = parseCustomTransferSpeedMBs(netCustomSpeedMBs);
+    return parsed === null ? -1 : parsed;
+  };
+
   const handleSaveNetworkSettings = async () => {
     if (isSavingNetwork || loadingNetwork || netLoadFailed) return;
     let patternsToSave = netPatterns;
@@ -474,6 +496,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         httpsPort: netHttpsPort,
         interfaceFilterMode: netFilterMode,
         interfacePatterns: patternsToSave,
+        transferRateLimitBytesPerSec: resolveDraftTransferRateLimitBytes(),
       },
       t
     );
@@ -504,6 +527,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetHttpsPort(String(data.networkSettings.httpsPort));
         setNetFilterMode(data.networkSettings.interfaceFilterMode);
         setNetPatterns(Array.isArray(data.networkSettings.interfacePatterns) ? data.networkSettings.interfacePatterns : []);
+        if (typeof data.networkSettings.transferRateLimitBytesPerSec === 'number') {
+          setNetSpeedPreset(resolveTransferSpeedPreset(data.networkSettings.transferRateLimitBytesPerSec));
+          setNetCustomSpeedMBs(formatTransferSpeedMBs(data.networkSettings.transferRateLimitBytesPerSec));
+        }
       }
       if (data?.activeRuntime) {
         setNetActiveRuntime(data.activeRuntime);
@@ -539,6 +566,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         httpsPort: netHttpsPort,
         interfaceFilterMode: netFilterMode,
         interfacePatterns: netPatterns,
+        transferRateLimitBytesPerSec: resolveDraftTransferRateLimitBytes(),
       },
       t
     );
@@ -1012,6 +1040,104 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 />
               </div>
             </div>
+          </section>
+
+          {/* Transfer Speed Limit Card */}
+          <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+              {t('networkSettings.transferSpeedLimitTitle')}
+            </h4>
+
+            {/* 5-Segment Pill Selector */}
+            <div
+              role="group"
+              aria-label={t('networkSettings.transferSpeedLimitLabel')}
+              className="w-full bg-black/[0.05] dark:bg-zinc-950/80 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-5 gap-1"
+            >
+              {(
+                [
+                  { id: 'unlimited' as const, label: t('networkSettings.speedUnlimited') },
+                  ...TRANSFER_SPEED_PRESETS_MBS.map((mbs) => ({
+                    id: String(mbs) as TransferSpeedPresetId,
+                    label: `${mbs} MB/s`,
+                  })),
+                  { id: 'custom' as const, label: t('networkSettings.speedCustom') },
+                ]
+              ).map((option) => {
+                const active = netSpeedPreset === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={networkInputsDisabled}
+                    onClick={() => {
+                      setNetSpeedPreset(option.id);
+                      if (option.id === 'unlimited') {
+                        setNetCustomSpeedMBs('');
+                      } else if (option.id === '2' || option.id === '10' || option.id === '25') {
+                        setNetCustomSpeedMBs(option.id);
+                      } else if (option.id === 'custom') {
+                        if (!netCustomSpeedMBs.trim()) {
+                          setNetCustomSpeedMBs('10');
+                        }
+                        requestAnimationFrame(() => {
+                          customSpeedInputRef.current?.focus();
+                        });
+                      }
+                      if (netError) setNetError('');
+                    }}
+                    className={`min-h-[28px] py-1.5 px-1.5 rounded-full text-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed truncate ${
+                      active
+                        ? 'bg-[#111827] text-white dark:bg-white dark:text-zinc-950 font-semibold shadow-sm'
+                        : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Inline Custom Limit Row */}
+            <div className="flex items-center justify-between gap-4">
+              <label
+                htmlFor="airbridge-transfer-speed-limit"
+                className="text-sm font-medium text-[#0F1115] dark:text-white"
+              >
+                {t('networkSettings.customSpeedLimit')}
+              </label>
+              <div className="ab-input w-28 px-2.5 py-1.5 flex items-center justify-end gap-1.5 focus-within:ring-2 focus-within:ring-[#0071E3]">
+                <input
+                  ref={customSpeedInputRef}
+                  id="airbridge-transfer-speed-limit"
+                  type="text"
+                  dir="ltr"
+                  inputMode="decimal"
+                  value={netSpeedPreset === 'unlimited' ? '' : netCustomSpeedMBs}
+                  placeholder={netSpeedPreset === 'unlimited' ? '0' : '10'}
+                  onChange={(e) => {
+                    const sanitized = e.target.value
+                      .replace(/[^0-9.]/g, '')
+                      .replace(/(\..*)\./g, '$1')
+                      .slice(0, 8);
+                    setNetCustomSpeedMBs(sanitized);
+                    setNetSpeedPreset('custom');
+                    if (netError) setNetError('');
+                  }}
+                  disabled={networkInputsDisabled}
+                  className="w-full min-w-0 bg-transparent text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
+                />
+                <span className="text-xs font-mono text-[#475569] dark:text-zinc-400 shrink-0">
+                  MB/s
+                </span>
+              </div>
+            </div>
+
+            {/* Immediate Apply Helper Text */}
+            <p className="text-xs text-[#64748B] dark:text-zinc-400 leading-relaxed">
+              {t('networkSettings.transferSpeedLimitHint')}
+            </p>
           </section>
 
           {/* Adapter Filtering Card */}

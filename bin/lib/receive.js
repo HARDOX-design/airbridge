@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
 const {
   writeChunkWithBackpressure,
   openOutputFileStream,
@@ -14,6 +15,12 @@ const {
 
 const DEFAULT_CONCURRENCY = 6;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+function resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec) {
+  if (bandwidthLimiter) return bandwidthLimiter;
+  const rate = Number(throttleBytesPerSec) || 0;
+  return rate > 0 ? createBandwidthLimiter(rate) : null;
+}
 
 function normalizeSha256Header(value) {
   if (typeof value !== 'string') return null;
@@ -238,18 +245,48 @@ async function pipeResponseBodyToStream(
   response,
   destinationStream,
   onBytes = null,
+  options = {},
 ) {
+  const bandwidthLimiter =
+    options && options.bandwidthLimiter ? options.bandwidthLimiter : null;
+  const signal = options && options.signal ? options.signal : null;
   let bytesWritten = 0;
+
+  const writeBufferPaced = async (buf) => {
+    if (!buf || buf.length === 0) return;
+    if (!bandwidthLimiter || bandwidthLimiter.getRate() <= 0) {
+      await writeChunkWithBackpressure(destinationStream, buf);
+      bytesWritten += buf.length;
+      if (typeof onBytes === 'function') {
+        onBytes(buf.length);
+      }
+      return;
+    }
+
+    let offset = 0;
+    while (offset < buf.length) {
+      const sliceSize =
+        typeof bandwidthLimiter.getSliceSize === 'function'
+          ? bandwidthLimiter.getSliceSize()
+          : 64 * 1024;
+      const end = Math.min(buf.length, offset + sliceSize);
+      const slice =
+        offset === 0 && end === buf.length ? buf : buf.subarray(offset, end);
+      await bandwidthLimiter.consume(slice.length, signal);
+      await writeChunkWithBackpressure(destinationStream, slice);
+      bytesWritten += slice.length;
+      if (typeof onBytes === 'function') {
+        onBytes(slice.length);
+      }
+      offset = end;
+    }
+  };
 
   if (!response.body) {
     if (typeof response.arrayBuffer === 'function') {
       const buf = Buffer.from(await response.arrayBuffer());
       if (buf.length > 0) {
-        await writeChunkWithBackpressure(destinationStream, buf);
-        bytesWritten += buf.length;
-        if (typeof onBytes === 'function') {
-          onBytes(buf.length);
-        }
+        await writeBufferPaced(buf);
       }
     }
     return bytesWritten;
@@ -261,13 +298,15 @@ async function pipeResponseBodyToStream(
       : response.body;
 
   for await (const chunk of iterable) {
+    if (signal && signal.aborted) {
+      const err = new Error('Download cancelled.');
+      err.name = 'AbortError';
+      err.code = 'ABORT_ERR';
+      throw err;
+    }
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     if (buf.length > 0) {
-      await writeChunkWithBackpressure(destinationStream, buf);
-      bytesWritten += buf.length;
-      if (typeof onBytes === 'function') {
-        onBytes(buf.length);
-      }
+      await writeBufferPaced(buf);
     }
   }
 
@@ -343,11 +382,17 @@ async function downloadUrlToStream(options) {
     fetchImpl = fetch,
     progress = null,
     label = '',
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   const response = await fetchImpl(url, {
     method: 'GET',
     headers: buildAuthHeaders(pin),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
@@ -363,6 +408,7 @@ async function downloadUrlToStream(options) {
     response,
     destinationStream,
     progress ? (delta) => progress.addBytes(delta, label) : null,
+    { bandwidthLimiter: limiter, signal },
   );
   return { bytesWritten, contentLength };
 }
@@ -381,7 +427,12 @@ async function downloadUrlToFile(options) {
     progress = null,
     label = '',
     addTotalFromHeader = false,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   let existingSize = 0;
   if (resume) {
@@ -411,6 +462,7 @@ async function downloadUrlToFile(options) {
   const response = await fetchImpl(url, {
     method: 'GET',
     headers: buildAuthHeaders(pin, extraHeaders),
+    ...(signal ? { signal } : {}),
   });
 
   const getHeader = (name) =>
@@ -493,6 +545,7 @@ async function downloadUrlToFile(options) {
       response,
       fileStream,
       progress ? (delta) => progress.addBytes(delta, label) : null,
+      { bandwidthLimiter: limiter, signal },
     );
     await closeOutputFileStream(fileStream);
 
@@ -544,11 +597,17 @@ async function downloadArchiveToDir(options) {
     inFlightDirs = null,
     fetchImpl = fetch,
     progress = null,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   const response = await fetchImpl(url, {
     method: 'GET',
     headers: buildAuthHeaders(pin),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
@@ -598,6 +657,17 @@ async function downloadArchiveToDir(options) {
     }
   }
 
+  let throttleTransform = null;
+  if (limiter && limiter.getRate() > 0) {
+    const nodeStream =
+      typeof stream.getReader === 'function'
+        ? Readable.fromWeb(stream)
+        : stream;
+    throttleTransform = limiter.createThrottleTransform({ signal });
+    nodeStream.pipe(throttleTransform);
+    stream = throttleTransform;
+  }
+
   try {
     return await extractZipStream({
       stream,
@@ -613,6 +683,9 @@ async function downloadArchiveToDir(options) {
         : null,
     });
   } catch (err) {
+    if (throttleTransform && !throttleTransform.destroyed) {
+      throttleTransform.destroy();
+    }
     if (response.body && typeof response.body.cancel === 'function') {
       response.body.cancel().catch(() => {});
     }
@@ -633,6 +706,8 @@ async function downloadFolderViaManifest(options) {
     inFlightDirs = new Map(),
     fetchImpl = fetch,
     progress = null,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
 
   const manifest = await fetchFolderManifest({
@@ -686,6 +761,8 @@ async function downloadFolderViaManifest(options) {
         progress,
         label: combinedRel,
         addTotalFromHeader: manifest.totalBytes <= 0,
+        bandwidthLimiter,
+        signal,
       });
       return {
         remotePath: combinedRel,
@@ -712,6 +789,8 @@ async function downloadFolder(options) {
     inFlightDirs = new Map(),
     fetchImpl = fetch,
     progress = null,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
 
   if (archiveStream && !resume) {
@@ -726,6 +805,8 @@ async function downloadFolder(options) {
         inFlightDirs,
         fetchImpl,
         progress,
+        bandwidthLimiter,
+        signal,
       });
     } catch (err) {
       if (!err || !err.archiveStreamUnsupported) {
@@ -746,6 +827,8 @@ async function downloadFolder(options) {
     inFlightDirs,
     fetchImpl,
     progress,
+    bandwidthLimiter,
+    signal,
   });
 }
 
@@ -765,7 +848,12 @@ async function downloadTargets(options) {
     stdout = process.stdout,
     fetchImpl = fetch,
     progress = null,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   if (all && targets.length > 0) {
     throw new Error('Cannot specify both --all and explicit remote paths.');
@@ -812,6 +900,8 @@ async function downloadTargets(options) {
       inFlightDirs,
       fetchImpl,
       progress: activeProgress,
+      bandwidthLimiter: limiter,
+      signal,
     });
 
   try {
@@ -824,6 +914,8 @@ async function downloadTargets(options) {
             pin,
             destinationStream: stdout,
             fetchImpl,
+            bandwidthLimiter: limiter,
+            signal,
           });
           return {
             mode: 'stdout',
@@ -853,6 +945,8 @@ async function downloadTargets(options) {
           progress: activeProgress,
           label: 'AirBridge_Files.zip',
           addTotalFromHeader: true,
+          bandwidthLimiter: limiter,
+          signal,
         });
         downloaded.push({
           remotePath: 'AirBridge_Files.zip',
@@ -878,6 +972,8 @@ async function downloadTargets(options) {
             inFlightDirs,
             fetchImpl,
             progress: activeProgress,
+            bandwidthLimiter: limiter,
+            signal,
           });
           const totalBytes = extracted.reduce(
             (sum, f) => sum + (Number(f.size) || 0),
@@ -919,6 +1015,8 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: safeName,
             addTotalFromHeader: true,
+            bandwidthLimiter: limiter,
+            signal,
           });
           return [
             {
@@ -971,6 +1069,8 @@ async function downloadTargets(options) {
           pin,
           destinationStream: stdout,
           fetchImpl,
+          bandwidthLimiter: limiter,
+          signal,
         });
         return {
           mode: 'stdout',
@@ -993,6 +1093,8 @@ async function downloadTargets(options) {
           pin,
           destinationStream: stdout,
           fetchImpl,
+          bandwidthLimiter: limiter,
+          signal,
         });
         return {
           mode: 'stdout',
@@ -1034,6 +1136,8 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: zipName,
             addTotalFromHeader: true,
+            bandwidthLimiter: limiter,
+            signal,
           });
           return [
             {
@@ -1071,6 +1175,8 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: safeTarget,
             addTotalFromHeader: true,
+            bandwidthLimiter: limiter,
+            signal,
           });
           return [
             {
