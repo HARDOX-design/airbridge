@@ -10,6 +10,7 @@
 
 [![CI](https://github.com/ursishant/airbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/ursishant/airbridge/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/ursishant/airbridge?label=Release)](https://github.com/ursishant/airbridge/releases/latest)
+[![Standalone](https://img.shields.io/badge/Standalone-%3C30_MB_(No_Node.js)-0A84FF.svg)](downloads/README.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-black.svg)](#getting-started)
@@ -38,9 +39,13 @@
 |:---:|:---:|
 | ![AirBridge Expanded Dynamic Island with room capacity limits and permissions](docs/screenshots/dynamic-island-expanded.png) | ![AirBridge Office Wi-Fi Security Shield and 4-digit Room PIN modal](docs/screenshots/office-security-modal.png) |
 
-| Direct LAN Peer Chat |
+| Direct LAN Peer Chat (Dark Mode) | Direct LAN Peer Chat (Light Mode) |
+|:---:|:---:|
+| ![AirBridge Direct LAN Peer Chat in dark mode](docs/screenshots/chat-dark.png) | ![AirBridge Direct LAN Peer Chat in light mode](docs/screenshots/chat-light.png) |
+
+| On The Go (Install App, Hotspot & USB Cable Modes) |
 |:---:|
-| <img src="docs/screenshots/chat-dark.png" width="760" alt="AirBridge Direct LAN Peer Chat between macOS, Windows, and Android" /> |
+| <img src="docs/screenshots/on-the-go-modal.png" width="760" alt="AirBridge On The Go modal with install steps, Hotspot Mode, USB Cable mode, and standalone download link" /> |
 
 </div>
 
@@ -59,6 +64,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 - **Full Recursive Folder Beaming**: Drag and drop nested directories (1,000+ files) with full folder hierarchies preserved on disk.
 - **Native File Manager Integration**: Reveal beamed files directly in Windows File Explorer (`explorer.exe /select,`), macOS Finder (`open -R`), or Linux file managers.
 - **100% Private & Direct**: All traffic remains strictly within your local network. Zero cloud relays, zero third-party telemetry.
+- **Zero-Install Standalone Host Binaries (<30 MB)**: Single-file downloads for macOS (Apple Silicon & Intel), Windows, and Linux with no Node.js setup required, built-in SHA-256 auto-updates, and automatic LAN IP startup URLs (`http://<LAN-IP>:5050`).
 - **Always-On Background Service**: Includes Windows autostart service (`install-service-windows.bat`) and macOS `launchd` daemon (`install-service.sh`) consuming under 25MB RAM.
 
 ---
@@ -74,7 +80,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 ### 2. Dynamic Island Hub, Room Limits & Full Customization
 - **Theme-Adaptive Floating Dynamic Island**: Smoothly switches between a crisp frosted white capsule in Light Mode and deep obsidian in Dark Mode, expanding into a tabbed control hub (`Overview`, `Room & Limit`, `Customize`) and showing live upload progress and toast notifications.
 - **Customizable Room Capacity**: Hosts can rename the room, set an exact people limit (`Unlimited` or `1` to `100` participants) enforced over WebSocket and HTTP, kick devices, and toggle room-wide File Uploads, Clipboard Sync, or Peer Chat permissions in real time.
-- **UI Personalization**: Live accent color switcher, Light/Dark mode, confetti toggle, alert sound mute, drop-zone density, and a `Cmd+K` / `Ctrl+K` Command Palette.
+- **UI Personalization & Fluid Micro-Interactions**: Live accent color switcher, Light/Dark mode, confetti toggle, alert sound mute, drop-zone density, `Cmd+K` / `Ctrl+K` Command Palette, and unified spring animations (`SlidingIndicator` segmented tabs, panel slide/fade transitions, morphing icons, rotating close controls, and checkable `On The Go` steps with `prefers-reduced-motion` support).
 
 ### 3. Office Wi-Fi Security, Room PIN & Host Approval Whitelist
 - **Subnet Privacy**: Protects your shared files and clipboard from unauthorized devices on shared office or co-working Wi-Fi networks.
@@ -111,14 +117,36 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 ## Getting Started
 
-### System Requirements
+### Option 1: Standalone Download (Recommended, No Node.js Required)
+
+Run AirBridge on your host computer without installing Node.js or cloning the repository. Receiver devices (Android, iOS, tablets, other laptops) need zero downloads and connect directly in any browser.
+
+| Platform | Download (`v1.1.0`) | Compressed Size |
+|:---|:---|:---:|
+| macOS (Apple Silicon M1+) | [AirBridge-v1.1.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz) | 19.1 MB |
+| macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | 21.2 MB |
+| Linux (64-bit) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
+| Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | 26.1 MB |
+| Chrome Extension | [AirBridge-Extension-v1.1.0.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-Extension-v1.1.0.zip) | 0.4 MB |
+| SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
+
+- **Default LAN IP URL**: Opens `http://<LAN-IP>:5050` on launch so phones and laptops on the same Wi-Fi connect immediately.
+- **Built-in SHA-256 Auto-Updater**: Checks `releases/latest` in the background 3 seconds after startup, verifies the archive against `SHA256SUMS.txt` over HTTPS, and installs new version tags automatically (set `AIRBRIDGE_DISABLE_AUTO_UPDATE=1` to disable).
+- **Release Note**: Auto-updates trigger on published version tags. UI commits on `main` after `v1.1.0` are included in the next release tag.
+- See [downloads/README.md](downloads/README.md) for unsigned binary first-run notes and verification commands.
+
+---
+
+### Option 2: Run from Source (Node.js >= 20)
+
+#### System Requirements
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
 - **Node.js**: v20.0 or newer (tested in CI on Node.js 20 and 22).
 - **Network**: All devices connected to the same local Wi-Fi router, office LAN switch, or mobile hotspot.
 
 ---
 
-### Step 1: Installation
+#### Step 1: Installation
 
 ```bash
 # Clone the repository
@@ -131,7 +159,7 @@ npm run setup
 
 ---
 
-### Step 2: Running AirBridge
+#### Step 2: Running AirBridge
 
 #### On Windows
 
@@ -172,7 +200,7 @@ npm start
 
 ---
 
-### Step 3: Pairing Devices in the Office
+#### Step 3: Pairing Devices in the Office
 
 1. On your host computer, open `http://localhost:5050` and view the pairing QR code.
 2. Scan the QR code with any mobile camera (Android Camera, Google Lens, or iOS Camera).
@@ -344,7 +372,7 @@ If you ever wish to stop or completely remove AirBridge from your system:
 ## Frequently Asked Questions (FAQ)
 
 ### How do I transfer files between MacBook, Windows, Android, iPhone, and Linux without cables?
-Start AirBridge on your Mac, Windows PC, or Linux host (`npm start`), then scan the displayed QR code with your Android phone, iPhone, or open the local LAN URL in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi with no client app install.
+Download the standalone AirBridge binary for your Mac, Windows PC, or Linux host from [downloads/README.md](downloads/README.md) (no Node.js required), or run `npm start` from source. Scan the displayed QR code with your Android phone or iPhone, or open the LAN IP URL (`http://<LAN-IP>:5050`) in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi with no client app install.
 
 ### How is AirBridge different from LocalSend, Snapdrop, or PairDrop?
 Unlike LocalSend, receiving phones and laptops do not need a native app installed: any browser joins instantly via QR code. Unlike hosted Snapdrop or PairDrop instances, AirBridge runs 100% offline on your own host machine and adds recursive 10GB+ folder beaming, live text and image clipboard sync, broadcast and 1:1 peer chat, Office Room PIN protection, guest share links, a terminal CLI, and a Chrome extension.
@@ -376,6 +404,7 @@ Yes. Enable **Office Room Protection** from the Dynamic Island header to require
 
 ## Documentation & Community
 
+- [Standalone Downloads](downloads/README.md) for single-file macOS, Windows, and Linux builds (under 30 MB, no Node.js required)
 - [Security Policy](SECURITY.md) for vulnerability reporting and security architecture notes
 - [Accessibility Statement](ACCESSIBILITY.md) covering WCAG 2.2 AA contrast, keyboard navigation, and RTL support
 - [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
