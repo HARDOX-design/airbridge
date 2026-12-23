@@ -336,7 +336,6 @@ function fetchPeers(options) {
 }
 
 module.exports = {
-  DEFAULT_WS_TIMEOUT_MS,
   resolveWebSocketCtor,
   buildPeersWsUrl,
   fetchPeers,

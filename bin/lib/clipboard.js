@@ -120,7 +120,6 @@ async function fetchClipboardHistory(options) {
 }
 
 module.exports = {
-  MAX_CLIPBOARD_BYTES,
   readStdinText,
   pushClipboardText,
   fetchClipboardHistory,

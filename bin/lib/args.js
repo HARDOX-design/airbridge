@@ -493,9 +493,6 @@ function parseArgs(argv, env = process.env) {
 }
 
 module.exports = {
-  DEFAULT_HOST,
-  DEFAULT_PORT,
-  DEFAULT_CONCURRENCY,
   parseArgs,
   getHelpText,
 };

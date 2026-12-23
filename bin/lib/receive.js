@@ -963,13 +963,6 @@ module.exports = {
   resolveSafeOutputPath,
   encodeRemotePath,
   ensureDirCached,
-  runWithConcurrency,
   listRemoteFiles,
-  fetchFolderManifest,
-  downloadUrlToStream,
-  downloadUrlToFile,
-  downloadArchiveToDir,
-  downloadFolderViaManifest,
-  downloadFolder,
   downloadTargets,
 };
