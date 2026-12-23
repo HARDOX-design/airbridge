@@ -166,6 +166,7 @@ try {
   const page = await context.newPage();
 
   let currentCode = '482917';
+  let pairingCodeHandler = null;
   await page.route('**/api/office/join-ticket', async (route) => {
     await route.fulfill({
       status: 200,
@@ -174,6 +175,10 @@ try {
     });
   });
   await page.route('**/api/office/pairing-code', async (route) => {
+    if (pairingCodeHandler) {
+      await pairingCodeHandler(route);
+      return;
+    }
     const body = route.request().postDataJSON?.() || {};
     if (body.force) {
       currentCode = '903154';
@@ -190,6 +195,18 @@ try {
     });
   });
 
+  async function assertRefreshLabelInName(buttonLocator, expectedPattern) {
+    const visibleText = (await buttonLocator.locator('span').textContent())?.trim() || '';
+    const ariaLabel = await buttonLocator.getAttribute('aria-label');
+    assert.match(visibleText, expectedPattern, `Unexpected visible refresh button text: ${visibleText}`);
+    assert.ok(ariaLabel, 'Expected refresh button to define an aria-label');
+    assert.ok(
+      ariaLabel.startsWith(visibleText),
+      `Expected aria-label "${ariaLabel}" to start with visible text "${visibleText}" (WCAG 2.5.3)`
+    );
+    assert.equal(ariaLabel, `${visibleText}. Refresh pairing code`);
+  }
+
   // 1. Test FirstRunPairingStage (dark mode)
   await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`, { waitUntil: 'networkidle' });
 
@@ -197,6 +214,7 @@ try {
   await page.getByRole('tab', { name: '6-Digit Code' }).click();
   await page.getByTestId('first-run-pairing-code').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('first-run-pairing-code').textContent())?.trim(), '482 917');
+  await assertRefreshLabelInName(page.getByTestId('first-run-code-refresh'), /^Expires in \d+:\d{2}$/);
 
   // Switch protocol to HTTPS (PWA) and verify TLS SHA-256 fingerprint + cert download
   await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
@@ -241,11 +259,59 @@ try {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-light.png') });
   }
 
-  // 3. Test DevicePairingQR modal displays the same live 6-digit code & recovery link
+  // 3. Test DevicePairingQR modal displays the same live 6-digit code, recovery link,
+  // and satisfies WCAG 2.5.3 Label in Name across refreshing, active, expired, and retry states
   currentCode = '482917';
-  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`, { waitUntil: 'networkidle' });
+  let releaseInitialModalCode;
+  const initialModalCodeGate = new Promise((resolve) => {
+    releaseInitialModalCode = resolve;
+  });
+  let modalCodeRequests = 0;
+  pairingCodeHandler = async (route) => {
+    modalCodeRequests += 1;
+    if (modalCodeRequests === 1) {
+      await initialModalCodeGate;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          code: currentCode,
+          expiresInMs: 272000,
+          expiresAt: Date.now() + 272000,
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true,
+        code: '903154',
+        expiresInMs: 272000,
+        expiresAt: Date.now() + 272000,
+      }),
+    });
+  };
+
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`, { waitUntil: 'domcontentloaded' });
+  const modalRefreshButton = page.getByTestId('pairing-modal-code-refresh');
+  await modalRefreshButton.waitFor({ state: 'visible' });
+
+  // 3a. Refreshing state
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-testid="pairing-modal-code-refresh"]');
+    return btn && btn.textContent?.trim() === 'Refreshing...';
+  });
+  await assertRefreshLabelInName(modalRefreshButton, /^Refreshing\.\.\.$/);
+
+  // Release initial code -> 3b. Active countdown state
+  releaseInitialModalCode();
   await page.getByTestId('pairing-modal-code-value').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('pairing-modal-code-value').textContent())?.trim(), '482 917');
+  await assertRefreshLabelInName(modalRefreshButton, /^Expires in \d+:\d{2}$/);
+
   await page.getByRole('button', { name: /Connection trouble\? Run diagnostics/i }).click();
   const modalEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(modalEvents, ['modal-diagnostics']);
@@ -253,6 +319,58 @@ try {
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'device-pairing-modal-dark.png') });
   }
+
+  // 3c. Expired state -> 3d. Retry (error) state
+  let releaseAutoRefreshAsError;
+  const autoRefreshErrorGate = new Promise((resolve) => {
+    releaseAutoRefreshAsError = resolve;
+  });
+  let expiryFlowRequests = 0;
+  pairingCodeHandler = async (route) => {
+    expiryFlowRequests += 1;
+    if (expiryFlowRequests === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          code: '551209',
+          expiresInMs: 1100,
+          expiresAt: Date.now() + 1100,
+        }),
+      });
+      return;
+    }
+    await autoRefreshErrorGate;
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Host unavailable' }),
+    });
+  };
+
+  await modalRefreshButton.click();
+  await page.waitForFunction(
+    () => {
+      const btn = document.querySelector('[data-testid="pairing-modal-code-refresh"]');
+      return btn && btn.textContent?.trim() === 'Expired';
+    },
+    null,
+    { timeout: 5000 }
+  );
+  await assertRefreshLabelInName(modalRefreshButton, /^Expired$/);
+
+  releaseAutoRefreshAsError();
+  await page.waitForFunction(
+    () => {
+      const btn = document.querySelector('[data-testid="pairing-modal-code-refresh"]');
+      return btn && btn.textContent?.trim() === 'Retry';
+    },
+    null,
+    { timeout: 5000 }
+  );
+  await assertRefreshLabelInName(modalRefreshButton, /^Retry$/);
+  pairingCodeHandler = null;
 
   await context.close();
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');

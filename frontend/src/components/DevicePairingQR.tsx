@@ -70,9 +70,9 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     refreshJoinTicket,
     formattedPairingCode,
     loadingCode,
-    codeStatus,
     codeError,
-    codeCountdownText,
+    codeCountdownLabel,
+    codeRefreshAriaLabel,
     hasValidCode,
     refreshPairingCode,
     selectIp,
@@ -262,19 +262,11 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                   onClick={() => void refreshPairingCode()}
                   disabled={loadingCode}
                   data-testid="pairing-modal-code-refresh"
-                  aria-label={t('pairing.codeRefreshAriaLabel')}
+                  aria-label={codeRefreshAriaLabel}
                   className="ab-btn ab-btn-ghost ab-target-min px-2.5 py-1.5 rounded-xl text-[11px] font-medium tabular-nums shrink-0 inline-flex items-center gap-1.5 disabled:opacity-60"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingCode ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>
-                    {codeStatus === 'error'
-                      ? t('pairing.ticketRetry')
-                      : codeStatus === 'expired'
-                        ? t('pairing.ticketExpired')
-                        : hasValidCode
-                          ? t('pairing.expiresIn', { time: codeCountdownText })
-                          : t('pairing.ticketRefreshing')}
-                  </span>
+                  <span>{codeCountdownLabel}</span>
                 </button>
               </div>
             )}
