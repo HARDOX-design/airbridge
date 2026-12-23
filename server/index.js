@@ -32,6 +32,7 @@ const {
 } = require('./lib/uploadPreflight');
 const {
   normalizeCollisionPolicy,
+  createDirectoryNameAllocator,
   findAvailableSuffixedNameAsync,
 } = require('./lib/collisionPolicy');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
@@ -308,6 +309,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Per-request upload collision metadata keyed by req (avoids mutating multer req.file with internal paths)
 const uploadCollisionMeta = new WeakMap();
+const uploadNameAllocators = new WeakMap();
 
 function getUploadMetaMap(req) {
   let map = uploadCollisionMeta.get(req);
@@ -316,6 +318,24 @@ function getUploadMetaMap(req) {
     uploadCollisionMeta.set(req, map);
   }
   return map;
+}
+
+function getUploadNameAllocator(req, uploadsRoot) {
+  const resolvedRoot = path.resolve(uploadsRoot);
+  let byRoot = uploadNameAllocators.get(req);
+  if (!byRoot) {
+    byRoot = new Map();
+    uploadNameAllocators.set(req, byRoot);
+  }
+  let allocator = byRoot.get(resolvedRoot);
+  if (!allocator) {
+    allocator = createDirectoryNameAllocator({
+      uploadsRoot: resolvedRoot,
+      caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+    });
+    byRoot.set(resolvedRoot, allocator);
+  }
+  return allocator;
 }
 
 // Configure multer for file uploads (resolves active save folder, preflight session, & collision policy dynamically per request)
@@ -494,14 +514,23 @@ const storage = multer.diskStorage({
       }
 
       if (policy === 'auto_suffix') {
-        const available = await findAvailableSuffixedNameAsync(
-          uploadsRoot,
-          targetDir,
-          finalName,
-        );
-        finalName = available.fileName;
-        if (entry) {
-          entry.suffixed = available.suffixed;
+        const allocator = getUploadNameAllocator(req, uploadsRoot);
+        if (!destExists && !allocator.isReserved(targetDir, finalName)) {
+          allocator.reserve(targetDir, finalName);
+          if (entry) {
+            entry.suffixed = false;
+          }
+        } else {
+          const available = await findAvailableSuffixedNameAsync(
+            uploadsRoot,
+            targetDir,
+            finalName,
+            allocator,
+          );
+          finalName = available.fileName;
+          if (entry) {
+            entry.suffixed = available.suffixed;
+          }
         }
       }
 
