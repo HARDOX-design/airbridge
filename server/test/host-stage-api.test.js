@@ -983,10 +983,16 @@ describe('POST /api/host/stage security & local staging', () => {
       assert.deepEqual(multiData.skippedHidden, expectedHidden);
 
       // 4. Re-staging colliding files calls readdir once on uploadsDir
-      const resolvedUploads = path.resolve(uploadsDir);
+      const resolvedUploads = fs.realpathSync(uploadsDir);
       let uploadsReaddirCount = 0;
       fs.promises.readdir = async function countingReaddir(target, ...args) {
-        if (path.resolve(String(target)) === resolvedUploads) {
+        let resolvedTarget = path.resolve(String(target));
+        try {
+          resolvedTarget = fs.realpathSync(resolvedTarget);
+        } catch {
+          // keep resolved path if missing
+        }
+        if (resolvedTarget === resolvedUploads) {
           uploadsReaddirCount += 1;
         }
         return origReaddir.call(this, target, ...args);
