@@ -1779,7 +1779,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                   type="button"
                                   onClick={() => removeSelectedFile(idx)}
                                   aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
-                                  className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                                  className="ab-target-min p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
                                   style={{ color: 'var(--text-tertiary)' }}
                                 >
                                   <X className="w-3.5 h-3.5" aria-hidden="true" />
