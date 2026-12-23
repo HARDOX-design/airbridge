@@ -768,5 +768,17 @@
   "networkSettings.serverStopped": "تم إيقاف خادم AirBridge",
   "networkSettings.stopFailed": "فشل إيقاف الخادم",
   "networkSettings.wsServerRestarting": "يعيد خادم المضيف التشغيل على HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف"
+  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف",
+  "joinRoom.loading": "جاري تحميل صفحة الإقران...",
+  "joinRoom.title": "أدخل رمز الإقران المكون من 6 أرقام",
+  "joinRoom.subtitle": "اكتب الرمز المكون من 6 أرقام الظاهر على الجهاز المضيف للانضمام إلى هذه الغرفة المحلية.",
+  "joinRoom.codeGroupLabel": "رمز الإقران المكون من 6 أرقام",
+  "joinRoom.digitLabel": "الرقم {index} من 6",
+  "joinRoom.submit": "الانضمام إلى الغرفة",
+  "joinRoom.verifying": "جاري التحقق من رمز الإقران...",
+  "joinRoom.pendingApproval": "تم التحقق من الرمز. بانتظار موافقة المضيف...",
+  "joinRoom.connected": "تم الاتصال! جاري الدخول إلى الغرفة...",
+  "joinRoom.invalidCode": "رمز الإقران غير صالح أو منتهي الصلاحية.",
+  "joinRoom.networkError": "تعذر الوصول إلى المضيف. تحقق من شبكة Wi-Fi وحاول مرة أخرى.",
+  "joinRoom.openDirectly": "فتح AirBridge مباشرة"
 }

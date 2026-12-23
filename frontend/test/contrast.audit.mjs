@@ -793,6 +793,53 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await lockContext.close();
   }
 
+  // Pass 3b: /join lazy React route (default, error, and pending approval success status)
+  const joinContext = await createThemedContext();
+  try {
+    const page = await joinContext.newPage();
+    let joinResponseMode = 'error';
+    await page.route('**/api/office/redeem-code', (route) => {
+      if (joinResponseMode === 'error') {
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Invalid or expired pairing code.' }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: true,
+          message: 'Code verified. Waiting for host approval...',
+        }),
+      });
+    });
+    await page.route('**/api/office/approval-status', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ approved: false }) })
+    );
+
+    await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
+    await runContrastCheck(page, `${theme}: JoinRoomPage (/join default)`, failures);
+
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('123456');
+    await page.locator('#join-submit').click();
+    await page.waitForSelector('[data-testid="join-status"]:has-text("Invalid or expired pairing code.")', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: JoinRoomPage (/join error status)`, failures);
+
+    joinResponseMode = 'success';
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('654321');
+    await page.locator('#join-submit').click();
+    await page.waitForSelector('[data-testid="join-status"]:has-text("Code verified. Waiting for host approval...")', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: JoinRoomPage (/join success status)`, failures);
+  } finally {
+    await joinContext.close();
+  }
+
   // Pass 4: OnTheGoModal (all 3 sub-tabs + Install CTA + Ready badge) & DeviceOsIcon pills
   const harnessContext = await createThemedContext();
   try {

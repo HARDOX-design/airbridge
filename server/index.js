@@ -2499,7 +2499,7 @@ app.use(
 
 app.use('/api', requireOfficeAuthForFiles, filesRouter);
 
-// Lightweight /join entry route for camera-less peers redeeming a 6-digit pairing code
+// Minimal accessible fallback for /join when the built frontend (publicDir/index.html) is absent
 const JOIN_PAGE_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -2509,29 +2509,33 @@ const JOIN_PAGE_HTML = `<!doctype html>
   <style>
     :root {
       color-scheme: dark light;
-      --bg: #0b0b0c;
-      --card: #131315;
-      --surface-alt: #0e0e10;
-      --border: #26262a;
-      --text: #f4f4f5;
+      --bg: #18181b;
+      --card: #111113;
+      --surface-alt: #18181b;
+      --border: rgba(255, 255, 255, 0.14);
+      --input-border: #71717a;
+      --focus-ring: #60a5fa;
+      --text: #fafafa;
       --muted: #a1a1aa;
-      --accent: #ffffff;
-      --accent-text: #0b0b0c;
+      --accent: #fafafa;
+      --accent-text: #111113;
       --danger: #f87171;
       --success: #34d399;
     }
     @media (prefers-color-scheme: light) {
       :root {
-        --bg: #f8fafc;
+        --bg: #f3f4f6;
         --card: #ffffff;
-        --surface-alt: #f1f5f9;
-        --border: #e2e8f0;
-        --text: #0f172a;
-        --muted: #475569;
+        --surface-alt: #f3f4f6;
+        --border: #e5e7eb;
+        --input-border: #6b7280;
+        --focus-ring: #2563eb;
+        --text: #111827;
+        --muted: #4b5563;
         --accent: #111827;
         --accent-text: #ffffff;
-        --danger: #dc2626;
-        --success: #059669;
+        --danger: #b91c1c;
+        --success: #047857;
       }
     }
     * { box-sizing: border-box; }
@@ -2541,7 +2545,7 @@ const JOIN_PAGE_HTML = `<!doctype html>
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 20px;
+      padding: 12px;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
@@ -2552,16 +2556,15 @@ const JOIN_PAGE_HTML = `<!doctype html>
       max-width: 420px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 28px 24px;
+      border-radius: 16px;
+      padding: 20px 16px;
       text-align: center;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
     }
     .brand {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
       font-weight: 700;
       font-size: 15px;
       letter-spacing: -0.01em;
@@ -2585,21 +2588,17 @@ const JOIN_PAGE_HTML = `<!doctype html>
       letter-spacing: -0.02em;
     }
     p.subtitle {
-      margin: 0 0 22px;
+      margin: 0 0 20px;
       font-size: 13px;
       line-height: 1.5;
       color: var(--muted);
     }
     .digits {
-      display: flex;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr)) auto repeat(3, minmax(0, 1fr));
       align-items: center;
-      justify-content: center;
-      gap: 8px;
+      gap: clamp(4px, 1.5vw, 8px);
       margin-bottom: 20px;
-    }
-    .digit-group {
-      display: flex;
-      gap: 8px;
     }
     .digit-sep {
       color: var(--muted);
@@ -2608,23 +2607,27 @@ const JOIN_PAGE_HTML = `<!doctype html>
       user-select: none;
     }
     .digit-input {
-      width: 44px;
-      height: 54px;
+      width: 100%;
+      min-width: 0;
+      height: 48px;
       border-radius: 12px;
-      border: 1.5px solid var(--border);
+      border: 1.5px solid var(--input-border);
       background: var(--surface-alt);
       color: var(--text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 24px;
+      font-size: 20px;
       font-weight: 700;
       text-align: center;
       font-variant-numeric: tabular-nums;
-      outline: none;
-      transition: border-color 120ms ease, box-shadow 120ms ease;
+      transition: border-color 120ms ease;
     }
     .digit-input:focus {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25);
+      border-color: var(--focus-ring);
+    }
+    :focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 2px var(--card);
     }
     .submit-btn {
       width: 100%;
@@ -2652,9 +2655,15 @@ const JOIN_PAGE_HTML = `<!doctype html>
     .status[data-tone="error"] { color: var(--danger); }
     .status[data-tone="success"] { color: var(--success); }
     .back-link {
-      display: inline-block;
-      margin-top: 14px;
-      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      min-height: 24px;
+      margin-top: 10px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
       color: var(--muted);
       text-decoration: underline;
       text-underline-offset: 3px;
@@ -2670,21 +2679,17 @@ const JOIN_PAGE_HTML = `<!doctype html>
     <h1>Enter 6-digit pairing code</h1>
     <p class="subtitle">Type the 6-digit code shown on the host device to join this local room.</p>
     <form id="join-form" novalidate>
-      <div class="digits" role="group" aria-label="6-digit pairing code">
-        <div class="digit-group">
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1 of 6" data-index="0" autofocus />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2 of 6" data-index="1" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3 of 6" data-index="2" />
-        </div>
+      <div class="digits" role="group" dir="ltr" aria-label="6-digit pairing code">
+        <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1 of 6" data-index="0" autofocus />
+        <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2 of 6" data-index="1" />
+        <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3 of 6" data-index="2" />
         <span class="digit-sep" aria-hidden="true">-</span>
-        <div class="digit-group">
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4 of 6" data-index="3" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5 of 6" data-index="4" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6 of 6" data-index="5" />
-        </div>
+        <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4 of 6" data-index="3" />
+        <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5 of 6" data-index="4" />
+        <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6 of 6" data-index="5" />
       </div>
       <button id="join-submit" class="submit-btn" type="submit" disabled>Join Room</button>
-      <div id="join-status" class="status" role="status" aria-live="assertive" aria-atomic="true"></div>
+      <div id="join-status" class="status" role="status" aria-live="polite" aria-atomic="true"></div>
     </form>
     <a class="back-link" href="/">Open AirBridge directly</a>
   </main>
@@ -2702,6 +2707,13 @@ const JOIN_PAGE_SCRIPT = `(function () {
 
   function setStatus(message, tone) {
     statusEl.textContent = message || '';
+    if (tone === 'error') {
+      statusEl.setAttribute('role', 'alert');
+      statusEl.setAttribute('aria-live', 'assertive');
+    } else {
+      statusEl.setAttribute('role', 'status');
+      statusEl.setAttribute('aria-live', 'polite');
+    }
     if (tone) {
       statusEl.setAttribute('data-tone', tone);
     } else {
@@ -2841,10 +2853,6 @@ const JOIN_PAGE_SCRIPT = `(function () {
     var nextFocus = Math.min(cursor, inputs.length - 1);
     inputs[nextFocus].focus();
     updateButton();
-    var code = getCode();
-    if (code.length === 6) {
-      redeemCode(code);
-    }
   }
 
   inputs.forEach(function (input, idx) {
@@ -2859,10 +2867,6 @@ const JOIN_PAGE_SCRIPT = `(function () {
         inputs[idx + 1].focus();
       }
       updateButton();
-      var code = getCode();
-      if (code.length === 6) {
-        redeemCode(code);
-      }
     });
 
     input.addEventListener('keydown', function (e) {
@@ -2897,6 +2901,9 @@ const JOIN_PAGE_SCRIPT = `(function () {
   });
 })();`;
 
+const publicDir =
+  process.env.AIRBRIDGE_PUBLIC_DIR || path.join(__dirname, 'public');
+
 app.get('/join', (req, res) => {
   if (!extractVerifiedDeviceToken(req)) {
     const assignedId = generateDeviceId();
@@ -2906,7 +2913,11 @@ app.get('/join', (req, res) => {
     'Cache-Control',
     'no-store, no-cache, must-revalidate, private',
   );
-  res.type('text/html; charset=utf-8').send(JOIN_PAGE_HTML);
+  const publicIndexPath = path.join(publicDir, 'index.html');
+  if (fs.existsSync(publicIndexPath)) {
+    return res.sendFile(publicIndexPath);
+  }
+  return res.type('text/html; charset=utf-8').send(JOIN_PAGE_HTML);
 });
 
 app.get('/join.js', (_req, res) => {
@@ -2915,8 +2926,6 @@ app.get('/join.js', (_req, res) => {
 });
 
 // Serve frontend in production (static build)
-const publicDir =
-  process.env.AIRBRIDGE_PUBLIC_DIR || path.join(__dirname, 'public');
 if (fs.existsSync(publicDir)) {
   app.use((req, res, next) => {
     if (

@@ -768,5 +768,17 @@
   "networkSettings.serverStopped": "AirBridge server stopped",
   "networkSettings.stopFailed": "Failed to stop server",
   "networkSettings.wsServerRestarting": "Host server is restarting on HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Host server is shutting down"
+  "networkSettings.wsServerStopping": "Host server is shutting down",
+  "joinRoom.loading": "Loading pairing page...",
+  "joinRoom.title": "Enter 6-digit pairing code",
+  "joinRoom.subtitle": "Type the 6-digit code shown on the host device to join this local room.",
+  "joinRoom.codeGroupLabel": "6-digit pairing code",
+  "joinRoom.digitLabel": "Digit {index} of 6",
+  "joinRoom.submit": "Join Room",
+  "joinRoom.verifying": "Verifying pairing code...",
+  "joinRoom.pendingApproval": "Code verified. Waiting for host approval...",
+  "joinRoom.connected": "Connected! Entering room...",
+  "joinRoom.invalidCode": "Invalid or expired pairing code.",
+  "joinRoom.networkError": "Could not reach host. Check Wi-Fi and try again.",
+  "joinRoom.openDirectly": "Open AirBridge directly"
 }

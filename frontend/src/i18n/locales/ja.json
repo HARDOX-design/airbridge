@@ -768,5 +768,17 @@
   "networkSettings.serverStopped": "AirBridge サーバーを停止しました",
   "networkSettings.stopFailed": "サーバーの停止に失敗しました",
   "networkSettings.wsServerRestarting": "ホストサーバーが HTTP {httpPort} で再起動しています...",
-  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています"
+  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています",
+  "joinRoom.loading": "ペアリングページを読み込み中...",
+  "joinRoom.title": "6桁のペアリングコードを入力",
+  "joinRoom.subtitle": "ホスト端末に表示されている6桁のコードを入力してローカルルームに参加します。",
+  "joinRoom.codeGroupLabel": "6桁のペアリングコード",
+  "joinRoom.digitLabel": "6桁中 {index} 桁目",
+  "joinRoom.submit": "ルームに参加",
+  "joinRoom.verifying": "ペアリングコードを確認中...",
+  "joinRoom.pendingApproval": "コードを確認しました。ホストの承認を待っています...",
+  "joinRoom.connected": "接続しました！ルームに入室中...",
+  "joinRoom.invalidCode": "ペアリングコードが無効か期限切れです。",
+  "joinRoom.networkError": "ホストに接続できませんでした。Wi-Fi を確認して再試行してください。",
+  "joinRoom.openDirectly": "AirBridge を直接開く"
 }

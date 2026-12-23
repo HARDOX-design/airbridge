@@ -9,6 +9,7 @@
   --surface-alt: #F3F4F6;
   --border: #E5E7EB;
   --border-hover: #D1D5DB;
+  --input-border: #6B7280;
   --text-primary: #111827;
   --text-secondary: #4B5563;
   --text-tertiary: #59606D;
@@ -40,6 +41,7 @@
   --surface-alt: #18181B;
   --border: rgba(255, 255, 255, 0.08);
   --border-hover: rgba(255, 255, 255, 0.14);
+  --input-border: #71717A;
   --text-primary: #FAFAFA;
   --text-secondary: #A1A1AA;
   --text-tertiary: #8E8E98;
@@ -255,6 +257,26 @@ button, [role="button"], a {
     outline-offset: 2px;
     border-color: var(--focus-ring);
     box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+
+  .digit-input {
+    background: var(--surface-alt);
+    border: 1.5px solid var(--input-border);
+    color: var(--text-primary);
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+  .digit-input:focus {
+    border-color: var(--focus-ring);
+  }
+  .digit-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+  .digit-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   /* Inset two-color focus indicator for controls inside overflow-hidden containers */

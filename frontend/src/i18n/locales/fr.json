@@ -768,5 +768,17 @@
   "networkSettings.serverStopped": "Serveur AirBridge arrêté",
   "networkSettings.stopFailed": "Échec de l’arrêt du serveur",
   "networkSettings.wsServerRestarting": "Le serveur hôte redémarre sur HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt"
+  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt",
+  "joinRoom.loading": "Chargement de la page d'appairage...",
+  "joinRoom.title": "Saisir le code d'appairage à 6 chiffres",
+  "joinRoom.subtitle": "Tapez le code à 6 chiffres affiché sur l'appareil hôte pour rejoindre cette salle locale.",
+  "joinRoom.codeGroupLabel": "Code d'appairage à 6 chiffres",
+  "joinRoom.digitLabel": "Chiffre {index} sur 6",
+  "joinRoom.submit": "Rejoindre la salle",
+  "joinRoom.verifying": "Vérification du code d'appairage...",
+  "joinRoom.pendingApproval": "Code vérifié. En attente d'approbation de l'hôte...",
+  "joinRoom.connected": "Connecté ! Accès à la salle...",
+  "joinRoom.invalidCode": "Code d'appairage invalide ou expiré.",
+  "joinRoom.networkError": "Impossible de joindre l'hôte. Vérifiez le Wi-Fi et réessayez.",
+  "joinRoom.openDirectly": "Ouvrir AirBridge directement"
 }

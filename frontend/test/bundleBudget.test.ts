@@ -189,5 +189,17 @@ describe('frontend production bundle budget', () => {
       !shareGraph.includes(motionFeaturesChunk),
       `ShareDownloadPage static import graph should exclude ${motionFeaturesChunk}`
     );
+
+    const joinPageChunk = assets.find((file) => /^JoinRoomPage-.*\.js$/.test(file));
+    assert.ok(joinPageChunk, 'Expected JoinRoomPage-*.js chunk in build output');
+    assert.ok(
+      !initialGraph.includes(joinPageChunk),
+      `Lazy ${joinPageChunk} must not be in the synchronous initial import graph of RoomDashboardApp`
+    );
+    const joinGraph = collectStaticImportGraph([joinPageChunk]);
+    assert.ok(
+      !joinGraph.includes(motionFeaturesChunk),
+      `JoinRoomPage static import graph should exclude ${motionFeaturesChunk}`
+    );
   });
 });

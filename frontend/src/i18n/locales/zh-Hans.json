@@ -768,5 +768,17 @@
   "networkSettings.serverStopped": "AirBridge 服务器已停止",
   "networkSettings.stopFailed": "停止服务器失败",
   "networkSettings.wsServerRestarting": "主机服务器正在 HTTP {httpPort} 上重启...",
-  "networkSettings.wsServerStopping": "主机服务器正在关闭"
+  "networkSettings.wsServerStopping": "主机服务器正在关闭",
+  "joinRoom.loading": "正在加载配对页面...",
+  "joinRoom.title": "输入 6 位配对码",
+  "joinRoom.subtitle": "输入主机设备上显示的 6 位配对码以加入此本地房间。",
+  "joinRoom.codeGroupLabel": "6 位配对码",
+  "joinRoom.digitLabel": "第 {index} 位（共 6 位）",
+  "joinRoom.submit": "加入房间",
+  "joinRoom.verifying": "正在验证配对码...",
+  "joinRoom.pendingApproval": "配对码已验证，正在等待主机批准...",
+  "joinRoom.connected": "已连接！正在进入房间...",
+  "joinRoom.invalidCode": "配对码无效或已过期。",
+  "joinRoom.networkError": "无法连接主机，请检查 Wi-Fi 后重试。",
+  "joinRoom.openDirectly": "直接打开 AirBridge"
 }
