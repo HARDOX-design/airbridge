@@ -94,6 +94,7 @@ const {
   applyNoStoreHeaders,
   createApiRateLimiter,
   createSocketRateLimiter,
+  flushLockouts,
 } = require('./security');
 
 const { createInfoRouter, createServerInfoBuilder } = require('./routes/info');
@@ -2989,6 +2990,7 @@ function gracefulShutdown(exitCode = 1) {
           typeof filesRouter?.flushDigestCache === 'function'
             ? filesRouter.flushDigestCache()
             : Promise.resolve(),
+          flushLockouts(),
         ]),
       )
       .catch((err) => {
