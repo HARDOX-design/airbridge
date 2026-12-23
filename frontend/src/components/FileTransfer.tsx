@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -112,6 +112,10 @@ interface FileTransferProps {
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   decryptTarget?: TransferEncryptedSource | null;
   onDecryptTargetChange?: (target: TransferEncryptedSource | null) => void;
+  previewFile?: VaultFileItem | null;
+  onPreviewFileChange?: (file: VaultFileItem | null) => void;
+  pendingFolderToOpen?: VaultFileItem | null;
+  onPendingFolderConsumed?: () => void;
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
@@ -141,6 +145,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   showToast,
   decryptTarget: controlledDecryptTarget,
   onDecryptTargetChange,
+  previewFile: controlledPreviewFile,
+  onPreviewFileChange,
+  pendingFolderToOpen = null,
+  onPendingFolderConsumed,
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
@@ -158,7 +166,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [activeShareLinks]
   );
   const [isActiveLinksOpen, setIsActiveLinksOpen] = useState(false);
-  const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
+  const [localPreviewFile, setLocalPreviewFile] = useState<VaultFileItem | null>(null);
+  const previewFile =
+    onPreviewFileChange !== undefined ? (controlledPreviewFile ?? null) : localPreviewFile;
+  const setPreviewFile = (file: VaultFileItem | null) => {
+    if (onPreviewFileChange) {
+      onPreviewFileChange(file);
+    } else {
+      setLocalPreviewFile(file);
+    }
+  };
   const [localDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
@@ -489,6 +506,60 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       setLoadingFolderName(null);
     }
   };
+
+  useEffect(() => {
+    if (!pendingFolderToOpen || !pendingFolderToOpen.isDirectory) return;
+    let cancelled = false;
+    const folder = pendingFolderToOpen;
+    fetch(serverUrl(`/api/folder-manifest/${encodeURIComponent(folder.name)}`), {
+      headers: getAuthHeaders({ Accept: 'application/json' }),
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          showToast(errData.error || 'Could not open folder');
+          return;
+        }
+        const data = (await res.json()) as {
+          folderName: string;
+          totalBytes: number;
+          files: Array<{ relativePath: string; size: number; url: string }>;
+        };
+        if (cancelled) return;
+        const mappedFiles: VaultFileItem[] = (Array.isArray(data.files) ? data.files : []).map(
+          (entry) => ({
+            name: entry.relativePath,
+            size: entry.size,
+            path: entry.url,
+            isDirectory: false,
+          })
+        );
+        setSelectedFiles(new Set());
+        setShowBulkConfirm(false);
+        setOpenedFolder({
+          name: data.folderName || folder.name,
+          archivePath: folder.path,
+          totalBytes: Number.isFinite(Number(data.totalBytes))
+            ? Number(data.totalBytes)
+            : folder.size || 0,
+          files: mappedFiles,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          showToast('Could not load folder contents');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          onPendingFolderConsumed?.();
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingFolderToOpen, onPendingFolderConsumed, showToast]);
 
   const handleSafeDownload = (
     url: string,

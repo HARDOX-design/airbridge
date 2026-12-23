@@ -8,6 +8,7 @@ import type {
   ServerInfo,
   RoomDirectoryEntry,
   PendingOutboxMessage,
+  RingTarget,
 } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
@@ -42,7 +43,7 @@ interface PeerChatProps {
   onCancelOutboxMessage?: (id: string) => void;
   onRetryOutboxMessage?: (id: string) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
-  onRingDevice: (target: 'android' | 'mac') => void;
+  onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onOpenPairing?: () => void;
   onClearChat?: () => Promise<boolean> | void;
   isHost?: boolean;
@@ -521,7 +522,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             {isHost || isMac || isWindows ? (
               <button
                 type="button"
-                onClick={() => onRingDevice('android')}
+                onClick={() => onRingDevice('mobile')}
                 disabled={!hasMobilePeer}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
                 title={t('tools.findPhone')}

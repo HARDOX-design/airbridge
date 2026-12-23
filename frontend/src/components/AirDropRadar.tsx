@@ -57,7 +57,7 @@ interface AirDropRadarProps {
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
-  onRingDevice: (target: 'android' | 'mac') => void;
+  onRingDevice: (target: 'mobile' | 'android' | 'ios' | 'mac' | 'all', targetDeviceId?: string, targetLabel?: string) => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
   showToast: (message: string) => void;
   onOpenCameraSnap?: () => void;
