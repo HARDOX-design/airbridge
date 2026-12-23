@@ -4,20 +4,23 @@ import {
   sanitizePeerPreferences,
   type PeerPreference,
 } from './peerPreferences.ts';
+import type { PendingOutboxMessage } from './chatChannels';
 
 export type { PeerPreference };
 
 const DB_NAME = 'airbridge_history';
-export const HISTORY_DB_VERSION = 2;
+export const HISTORY_DB_VERSION = 3;
 
 const STORE_CHAT = 'chat';
 const STORE_CLIPBOARD = 'clipboard';
 const STORE_DEVICES = 'devices';
 const STORE_PEER_PREFERENCES = 'peerPreferences';
+const STORE_OUTBOX = 'dm_outbox';
 
 const INDEX_TIMESTAMP = 'timestamp';
 const INDEX_CONNECTED_AT = 'connectedAt';
 const INDEX_LAST_SEEN_AT = 'lastSeenAt';
+const INDEX_TARGET_ID = 'targetId';
 
 const LEGACY_CHAT_KEY = 'airbridge_chat_history';
 const LEGACY_CLIPBOARD_KEY = 'airbridge_clipboard_history';
@@ -25,6 +28,7 @@ const LEGACY_DEVICES_KEY = 'airbridge_cached_devices';
 
 export const CHAT_HISTORY_LIMIT = 500;
 export const CLIPBOARD_HISTORY_LIMIT = 50;
+export const OUTBOX_LIMIT_PER_PEER = 50;
 const CACHED_DEVICES_LIMIT = 50;
 
 export interface HydratedHistory {
@@ -32,15 +36,17 @@ export interface HydratedHistory {
   clipboardItems: ClipboardItem[];
   devices: ConnectedDevice[];
   peerPreferences: PeerPreference[];
+  outboxMessages: PendingOutboxMessage[];
 }
 
-type StoreKey = 'chat' | 'clipboard' | 'devices' | 'peerPreferences';
+type StoreKey = 'chat' | 'clipboard' | 'devices' | 'peerPreferences' | 'outbox';
 
 const storeGenerations: Record<StoreKey, number> = {
   chat: 0,
   clipboard: 0,
   devices: 0,
   peerPreferences: 0,
+  outbox: 0,
 };
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -77,6 +83,11 @@ function openHistoryDB(): Promise<IDBDatabase | null> {
           if (!db.objectStoreNames.contains(STORE_PEER_PREFERENCES)) {
             const prefStore = db.createObjectStore(STORE_PEER_PREFERENCES, { keyPath: 'deviceId' });
             prefStore.createIndex(INDEX_LAST_SEEN_AT, 'lastSeenAt', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(STORE_OUTBOX)) {
+            const outboxStore = db.createObjectStore(STORE_OUTBOX, { keyPath: 'id' });
+            outboxStore.createIndex(INDEX_TIMESTAMP, 'timestamp', { unique: false });
+            outboxStore.createIndex(INDEX_TARGET_ID, 'targetId', { unique: false });
           }
         } catch {
           // Schema upgrade errors will surface via request.onerror/onabort
@@ -168,6 +179,59 @@ export function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
   }
   const sorted = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
   return sorted.length > CHAT_HISTORY_LIMIT ? sorted.slice(-CHAT_HISTORY_LIMIT) : sorted;
+}
+
+export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[] {
+  const map = new Map<string, PendingOutboxMessage>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<PendingOutboxMessage>;
+    if (typeof candidate.id !== 'string' || !candidate.id.trim()) continue;
+    const targetId =
+      typeof candidate.targetId === 'string' && candidate.targetId.trim().length > 0
+        ? candidate.targetId.trim()
+        : '';
+    if (!targetId) continue;
+    const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
+    if (!text) continue;
+    const timestamp =
+      typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+        ? candidate.timestamp
+        : 0;
+    const targetName =
+      typeof candidate.targetName === 'string' && candidate.targetName.trim().length > 0
+        ? candidate.targetName.trim()
+        : undefined;
+    // Normalize in-flight 'sending' items back to 'queued' on hydration
+    const status = candidate.status === 'rejected' ? 'rejected' : 'queued';
+    const errorReason =
+      typeof candidate.errorReason === 'string' && candidate.errorReason.trim().length > 0
+        ? candidate.errorReason.trim()
+        : undefined;
+
+    map.set(candidate.id, {
+      id: candidate.id.trim(),
+      text,
+      from: typeof candidate.from === 'string' ? candidate.from : '',
+      fromId: typeof candidate.fromId === 'string' ? candidate.fromId : '',
+      targetId,
+      ...(targetName ? { targetName } : {}),
+      timestamp,
+      status,
+      ...(errorReason ? { errorReason } : {}),
+    });
+  }
+
+  const sorted = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+  const perPeerCounts = new Map<string, number>();
+  const capped: PendingOutboxMessage[] = [];
+  for (const msg of sorted) {
+    const count = perPeerCounts.get(msg.targetId) || 0;
+    if (count >= OUTBOX_LIMIT_PER_PEER) continue;
+    perPeerCounts.set(msg.targetId, count + 1);
+    capped.push(msg);
+  }
+  return capped;
 }
 
 export function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
@@ -277,6 +341,7 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
       clipboard: storeGenerations.clipboard,
       devices: storeGenerations.devices,
       peerPreferences: storeGenerations.peerPreferences,
+      outbox: storeGenerations.outbox,
     };
 
     const chatToMigrate = legacyChat.exists ? sanitizeChatMessages(legacyChat.items) : [];
@@ -370,30 +435,38 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
     clipboard: storeGenerations.clipboard,
     devices: storeGenerations.devices,
     peerPreferences: storeGenerations.peerPreferences,
+    outbox: storeGenerations.outbox,
   };
 
   await migrateLegacyStorageIfNeeded();
 
   const db = await openHistoryDB();
   if (!db) {
-    return { chatMessages: [], clipboardItems: [], devices: [], peerPreferences: [] };
+    return { chatMessages: [], clipboardItems: [], devices: [], peerPreferences: [], outboxMessages: [] };
   }
 
   try {
     const stores = [STORE_CHAT, STORE_CLIPBOARD, STORE_DEVICES];
     const hasPeerPrefsStore = db.objectStoreNames.contains(STORE_PEER_PREFERENCES);
+    const hasOutboxStore = db.objectStoreNames.contains(STORE_OUTBOX);
     if (hasPeerPrefsStore) {
       stores.push(STORE_PEER_PREFERENCES);
     }
+    if (hasOutboxStore) {
+      stores.push(STORE_OUTBOX);
+    }
 
     const tx = db.transaction(stores, 'readonly');
-    const [chatRaw, clipboardRaw, devicesRaw, peerPrefsRaw] = await Promise.all([
+    const [chatRaw, clipboardRaw, devicesRaw, peerPrefsRaw, outboxRaw] = await Promise.all([
       readAllByIndex<ChatMessage>(tx, STORE_CHAT, INDEX_TIMESTAMP),
       readAllByIndex<ClipboardItem>(tx, STORE_CLIPBOARD, INDEX_TIMESTAMP),
       readAllByIndex<ConnectedDevice>(tx, STORE_DEVICES, INDEX_CONNECTED_AT),
       hasPeerPrefsStore
         ? readAllByIndex<PeerPreference>(tx, STORE_PEER_PREFERENCES, INDEX_LAST_SEEN_AT)
-        : Promise.resolve([]),
+        : Promise.resolve<PeerPreference[]>([]),
+      hasOutboxStore
+        ? readAllByIndex<PendingOutboxMessage>(tx, STORE_OUTBOX, INDEX_TIMESTAMP)
+        : Promise.resolve<PendingOutboxMessage[]>([]),
     ]);
 
     const chatMessages =
@@ -412,10 +485,14 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
       storeGenerations.peerPreferences === capturedGenerations.peerPreferences
         ? sanitizePeerPreferences(peerPrefsRaw)
         : [];
+    const outboxMessages =
+      storeGenerations.outbox === capturedGenerations.outbox
+        ? sanitizeOutboxMessages(outboxRaw)
+        : [];
 
-    return { chatMessages, clipboardItems, devices, peerPreferences };
+    return { chatMessages, clipboardItems, devices, peerPreferences, outboxMessages };
   } catch {
-    return { chatMessages: [], clipboardItems: [], devices: [], peerPreferences: [] };
+    return { chatMessages: [], clipboardItems: [], devices: [], peerPreferences: [], outboxMessages: [] };
   }
 }
 
@@ -711,6 +788,25 @@ export async function putPeerPreference(preference: PeerPreference): Promise<voi
   });
 }
 
+export async function putOutboxMessage(message: PendingOutboxMessage): Promise<void> {
+  const gen = storeGenerations.outbox;
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.outbox !== gen || !db.objectStoreNames.contains(STORE_OUTBOX)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_OUTBOX, 'readwrite');
+      const store = tx.objectStore(STORE_OUTBOX);
+      store.put(message);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export async function deletePeerPreference(deviceId: string): Promise<void> {
   const cleanId = typeof deviceId === 'string' ? deviceId.trim() : '';
   if (!cleanId) return;
@@ -723,6 +819,43 @@ export async function deletePeerPreference(deviceId: string): Promise<void> {
     try {
       const tx = db.transaction(STORE_PEER_PREFERENCES, 'readwrite');
       tx.objectStore(STORE_PEER_PREFERENCES).delete(cleanId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function deleteOutboxMessage(id: string): Promise<void> {
+  if (!id) return;
+  const gen = storeGenerations.outbox;
+  const db = await openHistoryDB();
+  if (!db || storeGenerations.outbox !== gen || !db.objectStoreNames.contains(STORE_OUTBOX)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_OUTBOX, 'readwrite');
+      tx.objectStore(STORE_OUTBOX).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function clearOutboxMessages(): Promise<void> {
+  storeGenerations.outbox += 1;
+  const db = await openHistoryDB();
+  if (!db || !db.objectStoreNames.contains(STORE_OUTBOX)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_OUTBOX, 'readwrite');
+      tx.objectStore(STORE_OUTBOX).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

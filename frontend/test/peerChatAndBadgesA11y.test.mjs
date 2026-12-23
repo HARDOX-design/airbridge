@@ -395,16 +395,16 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
     // Offline peer tab remains trailing in tablist (index 2 of 3)
     await assertTabState(page, 2, 3);
 
-    // Navigate away via ArrowLeft -> focus must move to Pixel 8 (index 1) and offline tab unmounts (2 tabs left)
+    // Navigate away via ArrowLeft -> focus must move to Pixel 8 (index 1) and offline tab with DM history stays retained (3 tabs)
     await page.keyboard.press('ArrowLeft');
-    const afterLeaveOffline = await assertTabState(page, 1, 2);
+    const afterLeaveOffline = await assertTabState(page, 1, 3);
     assert.equal(
       afterLeaveOffline.activeElementId,
       afterLeaveOffline.tabs[1].id,
-      'Leaving offline peer tab via ArrowLeft must keep focus on target tab after offline tab unmounts'
+      'Leaving offline peer tab via ArrowLeft must move focus to target tab while retaining offline thread with history'
     );
 
-    // 4. axe-core ARIA check on PeerChat
+    // 4. axe-core ARIA check on PeerChat (while offline channel pill with dismiss button is visible)
     const axeResults = await new AxeBuilder({ page })
       .withRules(['aria-prohibited-attr', 'aria-required-children', 'aria-valid-attr-value', 'aria-roles'])
       .analyze();
@@ -413,6 +413,12 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
       [],
       `Expected zero ARIA violations in PeerChat, got: ${JSON.stringify(axeResults.violations, null, 2)}`
     );
+
+    // Navigate back to offline iPad Air tab and dismiss via the accessible header button (2 tabs left)
+    await page.keyboard.press('ArrowRight');
+    await assertTabState(page, 2, 3);
+    await page.getByRole('button', { name: 'Dismiss iPad Air channel' }).click();
+    await assertTabState(page, 0, 2);
 
     console.log('  [PASS] PeerChat useTabList keyboard navigation, tabpanel wiring, offline tab focus, and unread labels');
   } finally {

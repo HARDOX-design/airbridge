@@ -726,5 +726,12 @@
   "peerPrefs.offlineLastSeen": "غير متصل · آخر ظهور {time}",
   "shareLink.embedPinInQr": "تضمين رمز PIN في رمز QR",
   "shareLink.zoomQr": "تكبير QR",
-  "shareLink.zoomQrTitle": "مسح رمز QR"
+  "shareLink.zoomQrTitle": "مسح رمز QR",
+  "chat.queuePlaceholder": "أضف رسالة خاصة إلى قائمة الانتظار لـ {name}...",
+  "chat.queueMessageAria": "إضافة رسالة إلى قائمة الانتظار لـ {name}",
+  "chat.dismissChannelAria": "إغلاق قناة {name}",
+  "chat.outboxQueued": "في الانتظار · بانتظار إعادة الاتصال",
+  "chat.outboxSending": "جارٍ الإرسال...",
+  "chat.outboxRejected": "انقطع اتصال الجهاز · جاهز لإعادة المحاولة",
+  "chat.editingQueued": "تعديل الرسالة في قائمة الانتظار"
 }

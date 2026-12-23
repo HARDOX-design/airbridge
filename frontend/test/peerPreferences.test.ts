@@ -316,8 +316,8 @@ describe('historyStore IndexedDB v2 peerPreferences persistence & isolation', ()
     }
   });
 
-  it('opens airbridge_history at version 2 and preserves peerPreferences across replaceCachedDevices()', async () => {
-    assert.equal(HISTORY_DB_VERSION, 2);
+  it('opens airbridge_history at version 3 and preserves peerPreferences across replaceCachedDevices()', async () => {
+    assert.equal(HISTORY_DB_VERSION, 3);
     const mock = createMockIndexedDB();
     (globalThis as any).indexedDB = mock.fakeIndexedDB;
     resetHistoryDBForTesting();
@@ -332,7 +332,7 @@ describe('historyStore IndexedDB v2 peerPreferences persistence & isolation', ()
       lastSeenAt: 2000,
     });
 
-    assert.equal(mock.getOpenedVersion(), 2);
+    assert.equal(mock.getOpenedVersion(), 3);
 
     // Populate and then clear/replace cached online devices
     await replaceCachedDevices([

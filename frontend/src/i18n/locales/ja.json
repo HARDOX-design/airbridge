@@ -726,5 +726,12 @@
   "peerPrefs.offlineLastSeen": "オフライン · 最終接続 {time}",
   "shareLink.embedPinInQr": "QR コードに PIN を埋め込む",
   "shareLink.zoomQr": "QR を拡大",
-  "shareLink.zoomQrTitle": "QR コードをスキャン"
+  "shareLink.zoomQrTitle": "QR コードをスキャン",
+  "chat.queuePlaceholder": "{name} 宛のプライベートメッセージをキューに追加...",
+  "chat.queueMessageAria": "{name} 宛のメッセージをキューに追加",
+  "chat.dismissChannelAria": "{name} チャンネルを閉じる",
+  "chat.outboxQueued": "キュー済み · 再接続を待機中",
+  "chat.outboxSending": "送信中...",
+  "chat.outboxRejected": "相手がオフラインになりました · 再試行可能",
+  "chat.editingQueued": "キュー内のメッセージを編集中"
 }

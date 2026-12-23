@@ -1995,11 +1995,30 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
             if (targetSockets.length === 0 && rawTargetId !== clientId) {
               const offlineLabel = resolvedTargetName || 'Recipient';
+              const rejectedId =
+                (typeof msg.payload.id === 'string' &&
+                  msg.payload.id.trim().slice(0, 80)) ||
+                'msg_' +
+                  Date.now() +
+                  '_' +
+                  Math.random().toString(36).substring(2, 6);
+              ws.send(
+                JSON.stringify({
+                  type: 'chat_message_rejected',
+                  id: rejectedId,
+                  targetId: rawTargetId,
+                  ...(resolvedTargetName
+                    ? { targetName: resolvedTargetName }
+                    : {}),
+                  reason: 'peer_offline',
+                }),
+              );
               ws.send(
                 JSON.stringify({
                   type: 'toast',
                   toastType: 'error',
                   message: `${offlineLabel} is offline: private message not sent`,
+                  rejectedMessageId: rejectedId,
                 }),
               );
               break;

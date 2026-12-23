@@ -328,15 +328,27 @@ describe('Peer chat 1:1 direct messages and room broadcast channels', () => {
         }),
       );
 
-      const offlineToast = await waitForMessage(
-        peerA.messages,
-        peerA.ws,
-        (m) =>
-          m.type === 'toast' &&
-          typeof m.message === 'string' &&
-          m.message.includes('offline'),
-      );
+      const [offlineRejection, offlineToast] = await Promise.all([
+        waitForMessage(
+          peerA.messages,
+          peerA.ws,
+          (m) => m.type === 'chat_message_rejected' && m.id === offlineMsgId,
+        ),
+        waitForMessage(
+          peerA.messages,
+          peerA.ws,
+          (m) =>
+            m.type === 'toast' &&
+            typeof m.message === 'string' &&
+            m.message.includes('offline'),
+        ),
+      ]);
+      assert.equal(offlineRejection.id, offlineMsgId);
+      assert.equal(offlineRejection.targetId, 'peer-offline-999');
+      assert.equal(offlineRejection.targetName, 'GhostDevice');
+      assert.equal(offlineRejection.reason, 'peer_offline');
       assert.equal(offlineToast.toastType, 'error');
+      assert.equal(offlineToast.rejectedMessageId, offlineMsgId);
       await delay(150);
       assert.equal(
         peerB.messages.some(

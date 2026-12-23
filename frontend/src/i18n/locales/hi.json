@@ -726,5 +726,12 @@
   "peerPrefs.offlineLastSeen": "ऑफ़लाइन · अंतिम बार देखा गया {time}",
   "shareLink.embedPinInQr": "QR कोड में PIN शामिल करें",
   "shareLink.zoomQr": "QR ज़ूम करें",
-  "shareLink.zoomQrTitle": "QR कोड स्कैन करें"
+  "shareLink.zoomQrTitle": "QR कोड स्कैन करें",
+  "chat.queuePlaceholder": "{name} के लिए निजी संदेश कतार में जोड़ें...",
+  "chat.queueMessageAria": "{name} के लिए संदेश कतार में जोड़ें",
+  "chat.dismissChannelAria": "{name} चैनल बंद करें",
+  "chat.outboxQueued": "कतार में · पुनः कनेक्शन की प्रतीक्षा",
+  "chat.outboxSending": "भेजा जा रहा है...",
+  "chat.outboxRejected": "डिवाइस ऑफ़लाइन हो गया · पुनः प्रयास के लिए तैयार",
+  "chat.editingQueued": "कतारबद्ध संदेश संपादित कर रहे हैं"
 }

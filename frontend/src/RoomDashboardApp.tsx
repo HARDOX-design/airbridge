@@ -62,7 +62,7 @@ const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites } from './utils/peerPreferences';
-import { ROOM_BROADCAST_CHANNEL, getMessageChannelId } from './utils/chatChannels';
+import { ROOM_BROADCAST_CHANNEL, getMessageChannelId, getOfflineDmActivityIds } from './utils/chatChannels';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
   collectPendingShareRequests,
@@ -198,6 +198,7 @@ const RoomDashboardContent: React.FC = () => {
     handleApproveDevice,
     clipboardItems,
     chatMessages,
+    outboxMessages,
     isRinging,
     ringSource,
     recentUploadedFiles,
@@ -214,6 +215,10 @@ const RoomDashboardContent: React.FC = () => {
     pingMac,
     pingHost,
     sendChatMessage,
+    queueChatMessage,
+    updateOutboxMessage,
+    cancelOutboxMessage,
+    retryOutboxMessage,
     clearChat,
     showToast,
   } = useWebSocket({
@@ -457,6 +462,17 @@ const RoomDashboardContent: React.FC = () => {
     window.addEventListener('keydown', handleCmdK);
     return () => window.removeEventListener('keydown', handleCmdK);
   }, []);
+
+  const offlineDmDeviceIds = useMemo(
+    () =>
+      getOfflineDmActivityIds({
+        chatMessages,
+        unreadByChannel,
+        outboxMessages,
+        myDeviceId,
+      }),
+    [chatMessages, unreadByChannel, outboxMessages, myDeviceId]
+  );
 
   const handleSelectChatChannel = useCallback((channelId: string) => {
     setActiveChatChannelId(channelId);
@@ -1401,6 +1417,7 @@ const RoomDashboardContent: React.FC = () => {
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
+                offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 peerPreferences={peerPreferences}
@@ -1653,10 +1670,16 @@ const RoomDashboardContent: React.FC = () => {
             >
               <PeerChat
                 devices={cleanDevices}
+                roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 deviceName={deviceName}
                 chatMessages={chatMessages}
+                outboxMessages={outboxMessages}
                 onSendMessage={sendChatMessage}
+                onQueueMessage={queueChatMessage}
+                onUpdateOutboxMessage={updateOutboxMessage}
+                onCancelOutboxMessage={cancelOutboxMessage}
+                onRetryOutboxMessage={retryOutboxMessage}
                 onPasteFiles={handleClipboardFilePaste}
                 onRingDevice={ringDevice}
                 onOpenPairing={handleReopenPairingStage}

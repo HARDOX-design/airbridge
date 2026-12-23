@@ -726,5 +726,12 @@
   "peerPrefs.offlineLastSeen": "Offline · Last seen {time}",
   "shareLink.embedPinInQr": "Embed PIN in QR code",
   "shareLink.zoomQr": "Zoom QR",
-  "shareLink.zoomQrTitle": "Scan QR Code"
+  "shareLink.zoomQrTitle": "Scan QR Code",
+  "chat.queuePlaceholder": "Queue a private message for {name}...",
+  "chat.queueMessageAria": "Queue message for {name}",
+  "chat.dismissChannelAria": "Dismiss {name} channel",
+  "chat.outboxQueued": "Queued · Waiting for reconnect",
+  "chat.outboxSending": "Sending...",
+  "chat.outboxRejected": "Peer went offline · Ready to retry",
+  "chat.editingQueued": "Editing queued message"
 }

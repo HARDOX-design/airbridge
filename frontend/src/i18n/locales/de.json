@@ -726,5 +726,12 @@
   "peerPrefs.offlineLastSeen": "Offline · Zuletzt gesehen {time}",
   "shareLink.embedPinInQr": "PIN in QR-Code einbetten",
   "shareLink.zoomQr": "QR vergrößern",
-  "shareLink.zoomQrTitle": "QR-Code scannen"
+  "shareLink.zoomQrTitle": "QR-Code scannen",
+  "chat.queuePlaceholder": "Private Nachricht für {name} einreihen...",
+  "chat.queueMessageAria": "Nachricht für {name} in Warteschlange stellen",
+  "chat.dismissChannelAria": "Kanal {name} ausblenden",
+  "chat.outboxQueued": "In Warteschlange · Warte auf Wiederverbindung",
+  "chat.outboxSending": "Wird gesendet...",
+  "chat.outboxRejected": "Gerät ging offline · Bereit für neuen Versuch",
+  "chat.editingQueued": "Nachricht in Warteschlange bearbeiten"
 }

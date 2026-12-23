@@ -3,11 +3,20 @@ import { describe, it } from 'node:test';
 import {
   ROOM_BROADCAST_CHANNEL,
   isPrivateChatMessage,
+  isOwnChatMessage,
   getMessageChannelId,
   filterMessagesForChannel,
+  filterOutboxMessagesForChannel,
+  getOfflineDmActivityIds,
+  buildDmChannelList,
+  type PendingOutboxMessage,
 } from '../src/utils/chatChannels.ts';
-import { sanitizeChatMessages } from '../src/utils/historyStore.ts';
-import type { ChatMessage } from '../src/hooks/useWebSocket.ts';
+import {
+  OUTBOX_LIMIT_PER_PEER,
+  sanitizeChatMessages,
+  sanitizeOutboxMessages,
+} from '../src/utils/historyStore.ts';
+import type { ChatMessage, ConnectedDevice } from '../src/hooks/useWebSocket.ts';
 
 describe('chatChannels & historyStore target metadata', () => {
   const myId = 'device-me';
@@ -101,5 +110,140 @@ describe('chatChannels & historyStore target metadata', () => {
     assert.equal(sanitized[1].id, 'dm-1');
     assert.equal(sanitized[1].targetId, 'device-pixel');
     assert.equal(sanitized[1].targetName, 'Pixel 9 Pro');
+  });
+
+  it('attributes ownership strictly by fromId when present, avoiding shared default name collisions', () => {
+    // Two devices both named "MacBook"
+    assert.equal(
+      isOwnChatMessage({ fromId: 'peer-mac-2', from: 'MacBook' }, 'my-mac-1', 'MacBook'),
+      false
+    );
+    assert.equal(
+      isOwnChatMessage({ fromId: 'my-mac-1', from: 'MacBook' }, 'my-mac-1', 'MacBook'),
+      true
+    );
+    // Legacy messages without fromId fall back to case-insensitive name match
+    assert.equal(
+      isOwnChatMessage({ fromId: '', from: 'android phone' }, 'my-phone-1', 'Android Phone'),
+      true
+    );
+    assert.equal(
+      isOwnChatMessage({ fromId: '', from: 'iPad' }, 'my-phone-1', 'Android Phone'),
+      false
+    );
+  });
+
+  it('builds DM channels from online peers, offline history, unread counts, and queued outbox items with dismiss support', () => {
+    const onlineDevices: ConnectedDevice[] = [
+      { id: 'peer-ipad', name: 'iPad', os: 'iOS', ip: '192.168.1.5', connectedAt: 500 },
+    ];
+    const outbox: PendingOutboxMessage[] = [
+      {
+        id: 'q1',
+        text: 'Send raw export when back',
+        from: 'MacBook',
+        fromId: myId,
+        targetId: peerB,
+        targetName: 'MacBook',
+        timestamp: 5000,
+        status: 'queued',
+      },
+    ];
+
+    const channels = buildDmChannelList({
+      otherDevices: onlineDevices,
+      chatMessages: sampleMessages,
+      unreadByChannel: { 'peer-android': 2 },
+      outboxMessages: outbox,
+      myDeviceId: myId,
+      activeChannelId: peerB,
+      roomDirectory: [
+        {
+          deviceId: 'peer-android',
+          lastKnownName: 'Android Phone',
+          roomAlias: null,
+          os: 'Android',
+          isOnline: false,
+          isPinned: false,
+          lastSeenAt: 4500,
+        },
+      ],
+    });
+
+    assert.deepEqual(
+      channels.map((c) => ({ id: c.id, isOnline: c.isOnline, name: c.name })),
+      [
+        { id: 'peer-ipad', isOnline: true, name: 'iPad' },
+        { id: peerB, isOnline: false, name: 'MacBook' },
+        { id: 'peer-android', isOnline: false, name: 'Android Phone' },
+        { id: peerA, isOnline: false, name: 'Pixel 9 Pro' },
+      ]
+    );
+    assert.equal(channels[1].queuedCount, 1);
+    assert.equal(channels[2].unreadCount, 2);
+
+    // Dismissing inactive offline peer hides it, but active offline peer & online peer stay visible
+    const afterDismiss = buildDmChannelList({
+      otherDevices: onlineDevices,
+      chatMessages: sampleMessages,
+      unreadByChannel: { 'peer-android': 2 },
+      outboxMessages: outbox,
+      myDeviceId: myId,
+      activeChannelId: peerB,
+      dismissedChannelIds: new Set([peerA, peerB, 'peer-ipad']),
+    });
+    assert.deepEqual(
+      afterDismiss.map((c) => c.id),
+      ['peer-ipad', peerB, 'peer-android']
+    );
+
+    const activityIds = getOfflineDmActivityIds({
+      chatMessages: sampleMessages,
+      unreadByChannel: { 'peer-android': 2 },
+      outboxMessages: outbox,
+      myDeviceId: myId,
+    });
+    assert.equal(activityIds.has(peerA), true);
+    assert.equal(activityIds.has(peerB), true);
+    assert.equal(activityIds.has('peer-android'), true);
+    assert.equal(activityIds.has(myId), false);
+    assert.equal(activityIds.has(ROOM_BROADCAST_CHANNEL), false);
+  });
+
+  it('sanitizes outbox messages, resets sending to queued, and enforces per-peer cap', () => {
+    const rawItems: unknown[] = [];
+    for (let i = 0; i < OUTBOX_LIMIT_PER_PEER + 10; i++) {
+      rawItems.push({
+        id: `a-${i}`,
+        text: `Message ${i}`,
+        from: 'Me',
+        fromId: myId,
+        targetId: peerA,
+        targetName: 'Pixel',
+        timestamp: 1000 + i,
+        status: i === 0 ? 'sending' : 'queued',
+      });
+    }
+    rawItems.push({
+      id: 'b-1',
+      text: 'Mid-flight rejected',
+      from: 'Me',
+      fromId: myId,
+      targetId: peerB,
+      targetName: 'MacBook',
+      timestamp: 500,
+      status: 'rejected',
+      errorReason: 'peer_offline',
+    });
+
+    const sanitized = sanitizeOutboxMessages(rawItems);
+    const peerAItems = filterOutboxMessagesForChannel(sanitized, peerA);
+    const peerBItems = filterOutboxMessagesForChannel(sanitized, peerB);
+
+    assert.equal(peerAItems.length, OUTBOX_LIMIT_PER_PEER);
+    assert.equal(peerAItems[0].status, 'queued');
+    assert.equal(peerBItems.length, 1);
+    assert.equal(peerBItems[0].status, 'rejected');
+    assert.equal(peerBItems[0].errorReason, 'peer_offline');
   });
 });
