@@ -5,6 +5,8 @@ const {
   compareSemver,
   resolvePlatformAssetName,
   isAllowedDownloadUrl,
+  isAllowedReleaseNotesUrl,
+  resolveReleaseNotesUrl,
   parseSha256Sums,
   createAutoUpdater,
 } = require('../lib/autoUpdater');
@@ -148,5 +150,88 @@ describe('autoUpdater helpers', () => {
     const status = await updater.checkAndUpdate();
     assert.equal(status.status, 'error');
     assert.equal(status.downloadedVersion, null);
+  });
+
+  it('validates release notes URLs strictly against GitHub repository releases', () => {
+    assert.equal(
+      isAllowedReleaseNotesUrl(
+        'https://github.com/ursishant/airbridge/releases/tag/v1.2.0',
+      ),
+      true,
+    );
+    assert.equal(
+      isAllowedReleaseNotesUrl(
+        'https://github.com/ursishant/airbridge/releases',
+      ),
+      true,
+    );
+    assert.equal(
+      isAllowedReleaseNotesUrl(
+        'https://github.com/other/repo/releases/tag/v1.2.0',
+      ),
+      false,
+    );
+    assert.equal(
+      isAllowedReleaseNotesUrl('https://evil.example.com/releases/tag/v1.2.0'),
+      false,
+    );
+    assert.equal(
+      resolveReleaseNotesUrl('https://evil.example.com/phish', '1.2.0'),
+      'https://github.com/ursishant/airbridge/releases/tag/v1.2.0',
+    );
+  });
+
+  it('supports metadata-only checkForUpdates on non-standalone installs without downloading binaries', async () => {
+    const requestedUrls = [];
+    const updater = createAutoUpdater({
+      currentVersion: '1.1.0',
+      isStandalone: false,
+      platform: 'linux',
+      arch: 'arm64',
+      env: {},
+      fetchImpl: async (url) => {
+        requestedUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.2.0',
+            html_url:
+              'https://github.com/ursishant/airbridge/releases/tag/v1.2.0',
+            assets: [
+              {
+                name: 'AirBridge-v1.2.0-linux-x64.tar.xz',
+                browser_download_url:
+                  'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-x64.tar.xz',
+              },
+              {
+                name: 'SHA256SUMS.txt',
+                browser_download_url:
+                  'https://github.com/ursishant/airbridge/releases/download/v1.2.0/SHA256SUMS.txt',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const initial = updater.getStatus();
+    assert.equal(initial.isStandalone, false);
+    assert.equal(
+      initial.releaseUrl,
+      'https://github.com/ursishant/airbridge/releases',
+    );
+
+    const status = await updater.checkForUpdates();
+    assert.equal(requestedUrls.length, 1);
+    assert.ok(requestedUrls[0].endsWith('/releases/latest'));
+    assert.equal(status.status, 'available');
+    assert.equal(status.latestVersion, '1.2.0');
+    assert.equal(status.downloadedVersion, null);
+    assert.equal(status.isStandalone, false);
+    assert.equal(
+      status.releaseUrl,
+      'https://github.com/ursishant/airbridge/releases/tag/v1.2.0',
+    );
+    assert.ok(typeof status.checkedAt === 'string');
   });
 });
