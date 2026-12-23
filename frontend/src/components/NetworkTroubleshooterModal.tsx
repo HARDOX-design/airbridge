@@ -788,7 +788,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             onClick={() => setLogsExpanded((prev) => !prev)}
             aria-expanded={logsExpanded}
             aria-controls={logsPanelId}
-            className="flex items-center gap-1.5 text-start font-display text-xs font-bold transition-opacity hover:opacity-80"
+            className="ab-target-min justify-start gap-1.5 py-0.5 rounded text-start font-display text-xs font-bold transition-opacity hover:opacity-80"
             style={{ color: 'var(--text-primary)' }}
           >
             <Terminal className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />

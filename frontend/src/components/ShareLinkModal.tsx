@@ -37,7 +37,7 @@ export type ShareLinkModalConfig =
   | { mode: 'send'; items: ShareLinkTarget[] }
   | { mode: 'receive'; linkId?: string };
 
-type ExpiryOption = '15m' | '1h' | '24h';
+type ExpiryOption = '15m' | '1h' | '24h' | '3d' | '7d';
 interface ShareLinkModalProps {
   target?: ShareLinkTarget | null;
   config?: ShareLinkModalConfig | null;
@@ -51,7 +51,29 @@ const EXPIRY_OPTIONS: Array<{ key: ExpiryOption; label: string }> = [
   { key: '15m', label: '15m' },
   { key: '1h', label: '1h' },
   { key: '24h', label: '24h' },
+  { key: '3d', label: '3d' },
+  { key: '7d', label: '7d' },
 ];
+
+const DOWNLOAD_LIMIT_PRESET_VALUES = [1, 3, 5] as const;
+const MAX_CUSTOM_DOWNLOAD_LIMIT = 1000;
+
+function isExpiryOption(value: unknown): value is ExpiryOption {
+  return (
+    value === '15m' ||
+    value === '1h' ||
+    value === '24h' ||
+    value === '3d' ||
+    value === '7d'
+  );
+}
+
+function resolveRecordMaxDownloads(record: ShareLinkRecord): number | null {
+  if (typeof record.maxDownloads === 'number' && Number.isInteger(record.maxDownloads) && record.maxDownloads >= 1) {
+    return record.maxDownloads;
+  }
+  return record.singleUse ? 1 : null;
+}
 
 function buildConfigKey(cfg: ShareLinkModalConfig | null): string | null {
   if (!cfg) return null;
@@ -112,7 +134,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const seenRequestsLinkIdRef = useRef<string | null>(null);
   const [expiresIn, setExpiresIn] = useState<ExpiryOption>('1h');
   const [requirePin, setRequirePin] = useState(false);
-  const [singleUse, setSingleUse] = useState(false);
+  const [maxDownloads, setMaxDownloads] = useState<number | null>(null);
+  const [customLimitOpen, setCustomLimitOpen] = useState(false);
+  const [customLimitInput, setCustomLimitInput] = useState('10');
   const [autoAccept, setAutoAccept] = useState(false);
   const [protocol, setProtocol] = useState<'http' | 'https'>(() =>
     isEncryptedTarget && hasHttps ? 'https' : 'http'
@@ -134,7 +158,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         next: {
           expiresIn: ExpiryOption;
           requirePin: boolean;
-          singleUse: boolean;
+          maxDownloads: number | null;
           autoAccept: boolean;
           regeneratePin?: boolean;
         };
@@ -166,7 +190,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setLink(null);
       setExpiresIn('1h');
       setRequirePin(false);
-      setSingleUse(false);
+      setMaxDownloads(null);
+      setCustomLimitOpen(false);
+      setCustomLimitInput('10');
       setAutoAccept(false);
       setError('');
       setCopied(false);
@@ -181,7 +207,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setLink(null);
       setExpiresIn('1h');
       setRequirePin(false);
-      setSingleUse(false);
+      setMaxDownloads(null);
+      setCustomLimitOpen(false);
+      setCustomLimitInput('10');
       setAutoAccept(false);
       setIsLoading(true);
       setError('');
@@ -202,11 +230,16 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       }
     }
     setLink(record);
-    setExpiresIn(
-      record.expiresIn === '15m' || record.expiresIn === '24h' ? record.expiresIn : '1h'
-    );
+    setExpiresIn(isExpiryOption(record.expiresIn) ? record.expiresIn : '1h');
     setRequirePin(Boolean(record.requirePin));
-    setSingleUse(Boolean(record.singleUse));
+    const resolvedMax = resolveRecordMaxDownloads(record);
+    setMaxDownloads(resolvedMax);
+    if (resolvedMax !== null && !DOWNLOAD_LIMIT_PRESET_VALUES.includes(resolvedMax as 1 | 3 | 5)) {
+      setCustomLimitOpen(true);
+      setCustomLimitInput(String(resolvedMax));
+    } else {
+      setCustomLimitOpen(false);
+    }
     setAutoAccept(Boolean(record.autoAccept));
   }, []);
 
@@ -364,7 +397,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             mode: 'receive',
             expiresIn,
             requirePin,
-            singleUse,
+            maxDownloads,
+            singleUse: maxDownloads === 1,
             autoAccept,
           }
         : resolvedConfig.items.length > 1
@@ -373,7 +407,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               paths: resolvedConfig.items.map((item) => item.relPath),
               expiresIn,
               requirePin,
-              singleUse,
+              maxDownloads,
+              singleUse: maxDownloads === 1,
               autoAccept,
             }
           : {
@@ -381,7 +416,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               path: resolvedConfig.items[0].relPath,
               expiresIn,
               requirePin,
-              singleUse,
+              maxDownloads,
+              singleUse: maxDownloads === 1,
               autoAccept,
             };
 
@@ -406,13 +442,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     } finally {
       setIsCreating(false);
     }
-  }, [resolvedConfig, expiresIn, requirePin, singleUse, autoAccept, syncFromLink, showToast]);
+  }, [resolvedConfig, expiresIn, requirePin, maxDownloads, autoAccept, syncFromLink, showToast]);
 
   const applySettings = useCallback(
     async (next: {
       expiresIn: ExpiryOption;
       requirePin: boolean;
-      singleUse: boolean;
+      maxDownloads: number | null;
       autoAccept: boolean;
       regeneratePin?: boolean;
     }) => {
@@ -422,7 +458,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       if (!link) {
         setExpiresIn(next.expiresIn);
         setRequirePin(next.requirePin);
-        setSingleUse(next.singleUse);
+        setMaxDownloads(next.maxDownloads);
         setAutoAccept(next.autoAccept);
         setError('');
         setFailedAction(null);
@@ -432,14 +468,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       const previous = {
         expiresIn,
         requirePin,
-        singleUse,
+        maxDownloads,
         autoAccept,
         pin: link.pin ?? null,
       };
 
       setExpiresIn(next.expiresIn);
       setRequirePin(next.requirePin);
-      setSingleUse(next.singleUse);
+      setMaxDownloads(next.maxDownloads);
       setAutoAccept(next.autoAccept);
       setIsUpdating(true);
       setError('');
@@ -452,7 +488,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           body: JSON.stringify({
             expiresIn: next.expiresIn,
             requirePin: next.requirePin,
-            singleUse: next.singleUse,
+            maxDownloads: next.maxDownloads,
+            singleUse: next.maxDownloads === 1,
             autoAccept: next.autoAccept,
             regeneratePin: Boolean(next.regeneratePin),
           }),
@@ -481,7 +518,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         // Roll back optimistic toggles on failure
         setExpiresIn(previous.expiresIn);
         setRequirePin(previous.requirePin);
-        setSingleUse(previous.singleUse);
+        setMaxDownloads(previous.maxDownloads);
         setAutoAccept(previous.autoAccept);
         setError(err instanceof Error ? err.message : 'Failed to update share link');
         setFailedAction({ type: 'update', next });
@@ -489,8 +526,17 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         setIsUpdating(false);
       }
     },
-    [resolvedConfig, link, expiresIn, requirePin, singleUse, autoAccept, syncFromLink, showToast]
+    [resolvedConfig, link, expiresIn, requirePin, maxDownloads, autoAccept, syncFromLink, showToast]
   );
+
+  const handleApplyCustomLimit = () => {
+    const parsed = Number(customLimitInput.trim());
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_CUSTOM_DOWNLOAD_LIMIT) {
+      setError(t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT }));
+      return;
+    }
+    void applySettings({ expiresIn, requirePin, maxDownloads: parsed, autoAccept });
+  };
 
   const handleRetry = () => {
     if (failedAction?.type === 'create') {
@@ -776,7 +822,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       Configure access before creating a link
                     </p>
                     <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      Choose expiry, PIN protection, single-use limits, or approval mode below, then create your link. You can update settings in place later without changing the URL.
+                      Choose expiry, download limits, PIN protection, or approval mode below, then create your link. You can update settings in place later without changing the URL.
                     </p>
                   </div>
                 </div>
@@ -823,12 +869,12 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               {/* Settings Stack */}
               <div className="w-full flex flex-col gap-3.5 pt-1">
                 {/* Setting 1: Expires in */}
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col gap-1.5">
                   <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                     {t('shareLink.expiry')}
                   </span>
                   <div
-                    className="inline-flex items-center p-0.5 rounded-lg"
+                    className="grid grid-cols-5 items-center p-0.5 rounded-lg"
                     style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
                     role="group"
                     aria-label={t('shareLink.expirationDurationAria')}
@@ -841,8 +887,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                           type="button"
                           disabled={isBusy}
                           aria-pressed={active}
-                          onClick={() => void applySettings({ expiresIn: opt.key, requirePin, singleUse, autoAccept })}
-                          className={`px-2.5 py-1 rounded-md text-[11px] transition-colors ${
+                          onClick={() => void applySettings({ expiresIn: opt.key, requirePin, maxDownloads, autoAccept })}
+                          className={`py-1.5 rounded-md text-[11px] transition-colors ${
                             active
                               ? 'font-semibold bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
                               : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
@@ -855,7 +901,137 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   </div>
                 </div>
 
-                {/* Setting 2: Require 4-digit PIN */}
+                {/* Setting 2: Download / Upload Limit */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      {resolvedConfig?.mode === 'receive'
+                        ? t('shareLink.uploadLimit')
+                        : t('shareLink.downloadLimit')}
+                    </span>
+                    {maxDownloads !== null && (
+                      <span
+                        className="text-[11px] font-mono tabular-nums"
+                        style={{ color: 'var(--text-secondary)' }}
+                        data-testid="share-link-limit-usage"
+                      >
+                        {t('shareLink.usedOfLimit', {
+                          used:
+                            resolvedConfig?.mode === 'receive'
+                              ? (link?.uploadCount ?? 0)
+                              : (link?.downloadCount ?? 0),
+                          limit: maxDownloads,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className="grid grid-cols-5 items-center p-0.5 rounded-lg"
+                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                    role="group"
+                    aria-label={
+                      resolvedConfig?.mode === 'receive'
+                        ? t('shareLink.uploadLimitAria')
+                        : t('shareLink.downloadLimitAria')
+                    }
+                  >
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      aria-pressed={maxDownloads === null && !customLimitOpen}
+                      onClick={() => {
+                        setCustomLimitOpen(false);
+                        void applySettings({ expiresIn, requirePin, maxDownloads: null, autoAccept });
+                      }}
+                      className={`py-1.5 rounded-md text-[11px] transition-colors ${
+                        maxDownloads === null && !customLimitOpen
+                          ? 'font-semibold bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
+                          : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {t('shareLink.unlimited')}
+                    </button>
+                    {DOWNLOAD_LIMIT_PRESET_VALUES.map((presetVal) => {
+                      const active = !customLimitOpen && maxDownloads === presetVal;
+                      return (
+                        <button
+                          key={presetVal}
+                          type="button"
+                          disabled={isBusy}
+                          aria-pressed={active}
+                          onClick={() => {
+                            setCustomLimitOpen(false);
+                            void applySettings({ expiresIn, requirePin, maxDownloads: presetVal, autoAccept });
+                          }}
+                          className={`py-1.5 rounded-md text-[11px] tabular-nums transition-colors ${
+                            active
+                              ? 'font-semibold bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
+                              : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
+                          }`}
+                        >
+                          {presetVal}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      aria-pressed={customLimitOpen}
+                      onClick={() => {
+                        setCustomLimitOpen(true);
+                        if (maxDownloads !== null && !DOWNLOAD_LIMIT_PRESET_VALUES.includes(maxDownloads as 1 | 3 | 5)) {
+                          setCustomLimitInput(String(maxDownloads));
+                        }
+                      }}
+                      className={`py-1.5 rounded-md text-[11px] transition-colors ${
+                        customLimitOpen
+                          ? 'font-semibold bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
+                          : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {t('shareLink.custom')}
+                    </button>
+                  </div>
+
+                  {customLimitOpen && (
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_CUSTOM_DOWNLOAD_LIMIT}
+                        step={1}
+                        inputMode="numeric"
+                        value={customLimitInput}
+                        disabled={isBusy}
+                        aria-label={t('shareLink.customLimitInputAria')}
+                        data-testid="share-link-custom-limit-input"
+                        onChange={(e) => {
+                          setCustomLimitInput(e.target.value);
+                          if (error) setError('');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleApplyCustomLimit();
+                          }
+                        }}
+                        className="ab-input h-8 text-xs font-mono tabular-nums flex-1"
+                        placeholder="1 - 1000"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={handleApplyCustomLimit}
+                        data-testid="share-link-custom-limit-apply"
+                        className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
+                      >
+                        {t('shareLink.applyLimit')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Setting 3: Require 4-digit PIN */}
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -866,7 +1042,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       aria-label={t('shareLink.requirePin')}
                       disabled={isBusy}
                       onChange={(nextRequirePin) =>
-                        void applySettings({ expiresIn, requirePin: nextRequirePin, singleUse, autoAccept })
+                        void applySettings({ expiresIn, requirePin: nextRequirePin, maxDownloads, autoAccept })
                       }
                     />
                   </div>
@@ -901,7 +1077,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                               void applySettings({
                                 expiresIn,
                                 requirePin: true,
-                                singleUse,
+                                maxDownloads,
                                 autoAccept,
                                 regeneratePin: true,
                               })
@@ -930,21 +1106,6 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   )}
                 </div>
 
-                {/* Setting 3: Single-use */}
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {t('shareLink.singleUse')}
-                  </span>
-                  <AccessibleSwitch
-                    checked={singleUse}
-                    aria-label={t('shareLink.singleUse')}
-                    disabled={isBusy}
-                    onChange={(nextSingleUse) =>
-                      void applySettings({ expiresIn, requirePin, singleUse: nextSingleUse, autoAccept })
-                    }
-                  />
-                </div>
-
                 {/* Setting 4: Auto Accept */}
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -955,7 +1116,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     aria-label={t('shareLink.autoAccept')}
                     disabled={isBusy}
                     onChange={(nextAutoAccept) =>
-                      void applySettings({ expiresIn, requirePin, singleUse, autoAccept: nextAutoAccept })
+                      void applySettings({ expiresIn, requirePin, maxDownloads, autoAccept: nextAutoAccept })
                     }
                   />
                 </div>

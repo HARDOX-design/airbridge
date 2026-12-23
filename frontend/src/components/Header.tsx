@@ -459,7 +459,7 @@ export const Header: React.FC<HeaderProps> = ({
               title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
             >
               <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandPillActive}`}>
-                <AirBridgeEmblem className="w-3.5 h-3.5" />
+                <AirBridgeEmblem className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </span>
               <span className="font-display font-bold text-xs tracking-tight truncate max-w-[88px] sm:max-w-[130px]">
                 {brandTitle}
@@ -685,7 +685,7 @@ export const Header: React.FC<HeaderProps> = ({
                       <button
                         type="button"
                         onClick={toast.onAction}
-                        className={`apple-press ab-focus-inset shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
+                        className={`apple-press ab-focus-inset ab-target-pill shrink-0 text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
                       >
                         {toast.actionLabel}
                       </button>

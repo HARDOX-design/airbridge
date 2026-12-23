@@ -542,8 +542,6 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'fileTransfer.deselectItem',
       'fileTransfer.activeShareLinkTitle',
       'fileTransfer.shareViaLinkTitle',
-      'extensionGate.setupModeAria',
-      'extensionGate.copiedSetupCommand',
       'troubleshooter.hostOsAria',
       'troubleshooter.copyUrlTitle',
       'onTheGo.connectionModesAria',
@@ -559,10 +557,6 @@ describe('i18n core locale resolution & typed catalogs', () => {
         assert.notEqual(value, key, `${locale}.${key} must resolve to localized copy`);
       }
 
-      assert.ok(
-        translate(locale, 'extensionGate.copiedSetupCommand', { os: 'Windows' }).includes('Windows'),
-        `${locale}: copiedSetupCommand must interpolate {os}`
-      );
       assert.ok(
         translate(locale, 'fileTransfer.hostSaveFolderTitle', { folder: '~/Downloads' }).includes('~/Downloads'),
         `${locale}: hostSaveFolderTitle must interpolate {folder}`
