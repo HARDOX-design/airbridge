@@ -1,5 +1,5 @@
 import React, { useState, useRef, Suspense } from 'react';
-import { FolderUp, Upload, Clock, QrCode } from 'lucide-react';
+import { FolderUp, Upload, Clock, QrCode, Star, Pencil, MessageSquare } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -8,8 +8,17 @@ import {
   M3CameraIcon,
   M3AirDropIcon,
 } from './M3Icons';
-import { RoomDirectoryCard } from './RoomDirectoryCard';
-import { getResolvedDeviceName } from '../utils/roomDirectory';
+import { DeviceOsIcon } from './DeviceOsIcon';
+import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { PeerRenamePopover } from './PeerRenamePopover';
+import { formatLastSeen } from '../utils/roomDirectory';
+import {
+  getOfflineFavorites,
+  resolvePeerLabel,
+  sortPeersWithFavorites,
+  type PeerPreference,
+} from '../utils/peerPreferences';
+import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { InlineLoadingShell } from './LoadingShells';
 import {
   LazyCameraRapidSnap,
@@ -47,6 +56,9 @@ interface AirDropRadarProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
+  peerPreferences?: Record<string, PeerPreference>;
+  onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
@@ -68,9 +80,9 @@ interface AirDropRadarProps {
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
-  isConnected = true,
+  isConnected: _isConnected = true,
   devices,
-  roomDirectory = [],
+  roomDirectory: _roomDirectory = [],
   myDeviceId,
   serverInfo,
   lastUploadSummary = null,
@@ -78,10 +90,13 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onToggleTargetDevice,
   onClearTargetDevices,
   onMessagePeer,
-  onUpdateRoomDirectoryEntry,
-  onRemoveRoomDirectoryEntry,
+  onUpdateRoomDirectoryEntry: _onUpdateRoomDirectoryEntry,
+  onRemoveRoomDirectoryEntry: _onRemoveRoomDirectoryEntry,
+  peerPreferences = {},
+  onToggleFavoritePeer,
+  onSetPeerNickname,
   onOpenQR,
-  onOpenDiagnostics,
+  onOpenDiagnostics: _onOpenDiagnostics,
   onRingDevice: _onRingDevice,
   onDropFiles,
   showToast,
@@ -102,6 +117,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+  const [renamingDeviceId, setRenamingDeviceId] = useState<string | null>(null);
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const encryptionActive = encryptEnabled && webCryptoReady;
@@ -112,29 +128,15 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
-  const resolvedOtherDevices = otherDevices.map((d) => ({
+  const sortedOnlinePeers = sortPeersWithFavorites(otherDevices, peerPreferences);
+  const onlineDeviceIds = new Set(otherDevices.map((d) => d.id));
+  const offlineFavorites = getOfflineFavorites(onlineDeviceIds, peerPreferences, myDeviceId);
+  const resolvedOtherDevices = sortedOnlinePeers.map((d) => ({
     ...d,
-    name: getResolvedDeviceName(d),
+    name: resolvePeerLabel(d, peerPreferences[d.id]).displayName,
   }));
   const recipientSummary = formatRecipientSummary(selectedTargetIds, resolvedOtherDevices);
   const hasStagedItems = stagedItems.length > 0;
-  const isHost = Boolean(serverInfo?.isHost);
-
-  const effectiveDirectory: RoomDirectoryEntry[] =
-    roomDirectory.length > 0
-      ? roomDirectory
-      : devices.map((dev) => ({
-          deviceId: dev.id,
-          roomAlias: dev.roomAlias ?? null,
-          isPinned: Boolean(dev.isPinned),
-          lastKnownName: dev.name,
-          os: dev.os,
-          lastSeenAt: dev.connectedAt,
-          isOnline: isConnected,
-          battery: dev.battery ?? null,
-          ip: dev.ip,
-        }));
-  const hasDirectoryPeers = effectiveDirectory.some((entry) => entry.deviceId !== myDeviceId);
 
   const handlePeerDrop = async (e: React.DragEvent, targetDeviceId: string) => {
     e.preventDefault();
@@ -362,8 +364,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         )}
       </div>
 
-      {/* Room Directory (or compact Pair prompt when zero remote peers and zero directory entries exist) */}
-      {!hasDirectoryPeers ? (
+      {/* Connected Peers Strip (or compact Pair prompt when zero remote peers are online) */}
+      {sortedOnlinePeers.length === 0 ? (
         <div
           role="region"
           aria-label={t('radar.title')}
@@ -388,32 +390,385 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </button>
         </div>
       ) : (
-        <RoomDirectoryCard
-          className="mt-4"
-          entries={effectiveDirectory}
-          isHost={isHost}
-          isConnected={isConnected}
-          excludeDeviceId={myDeviceId}
-          selectedTargetIds={selectedTargetIds}
-          hoveredTargetPeerId={hoveredTargetPeerId}
-          onToggleTargetDevice={onToggleTargetDevice}
-          onClearTargetDevices={onClearTargetDevices}
-          onMessagePeer={onMessagePeer}
-          onPeerDragOver={(e, deviceId) => {
-            e.preventDefault();
-            e.stopPropagation();
-            void LazyStagingQueueCard.preload();
-            setHoveredTargetPeerId(deviceId);
-          }}
-          onPeerDragLeave={(e, deviceId) => {
-            e.stopPropagation();
-            setHoveredTargetPeerId((c) => (c === deviceId ? null : c));
-          }}
-          onPeerDrop={handlePeerDrop}
-          onUpdateEntry={onUpdateRoomDirectoryEntry}
-          onRemoveEntry={onRemoveRoomDirectoryEntry}
-          onOpenDiagnostics={onOpenDiagnostics}
-        />
+        <section
+          aria-label={t('peerPrefs.connectedPeersCount', { count: sortedOnlinePeers.length })}
+          className="mt-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 px-1">
+            <div className="flex items-center gap-2">
+              <h2
+                className="text-[11px] font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {t('peerPrefs.connectedPeersCount', { count: sortedOnlinePeers.length })}
+              </h2>
+              {selectedTargetIds.length > 0 && (
+                <span
+                  className="text-[11px] font-mono px-2 py-0.5 rounded-full"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  {t('fileTransfer.selectedCount', { count: selectedTargetIds.length })}
+                </span>
+              )}
+              {selectedTargetIds.length > 0 && onClearTargetDevices && (
+                <button
+                  type="button"
+                  onClick={onClearTargetDevices}
+                  className={`text-xs font-medium underline-offset-2 hover:underline rounded px-1 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={{ color: 'var(--accent)' }}
+                >
+                  {t('roomDirectory.clearTarget')}
+                </button>
+              )}
+            </div>
+            <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              {t('peerPrefs.privateHint')}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+            {sortedOnlinePeers.map((dev) => {
+              const pref = peerPreferences[dev.id];
+              const isFavorite = Boolean(pref?.isFavorite);
+              const resolved = resolvePeerLabel(dev, pref);
+              const isTargeted = selectedTargetIds.includes(dev.id);
+              const isDropHover = hoveredTargetPeerId === dev.id;
+              const isRenaming = renamingDeviceId === dev.id;
+
+              const secondaryText = isDropHover
+                ? 'Drop files to send directly'
+                : resolved.isOverridden
+                  ? `${resolved.rawName} · ${dev.os}`
+                  : dev.os;
+
+              const chipBorderColor =
+                isDropHover || isTargeted
+                  ? 'var(--accent)'
+                  : isFavorite
+                    ? 'rgba(245, 158, 11, 0.45)'
+                    : 'var(--border)';
+
+              const chipBackground =
+                isDropHover || isTargeted ? 'var(--accent-soft)' : 'var(--surface-alt)';
+
+              return (
+                <div key={dev.id} className="relative">
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void LazyStagingQueueCard.preload();
+                      setHoveredTargetPeerId(dev.id);
+                    }}
+                    onDragLeave={(e) => {
+                      e.stopPropagation();
+                      setHoveredTargetPeerId((c) => (c === dev.id ? null : c));
+                    }}
+                    onDrop={(e) => void handlePeerDrop(e, dev.id)}
+                    className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl transition-colors"
+                    style={{
+                      background: chipBackground,
+                      border: `1px solid ${chipBorderColor}`,
+                      boxShadow: isFavorite ? '0 0 14px rgba(245, 158, 11, 0.06)' : undefined,
+                    }}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {onToggleFavoritePeer && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onToggleFavoritePeer({
+                              deviceId: dev.id,
+                              name: dev.name,
+                              os: dev.os,
+                              lastSeenAt: Date.now(),
+                            });
+                          }}
+                          aria-pressed={isFavorite}
+                          aria-label={
+                            isFavorite
+                              ? t('peerPrefs.unfavoritePeerAria', { name: resolved.displayName })
+                              : t('peerPrefs.favoritePeerAria', { name: resolved.displayName })
+                          }
+                          title={
+                            isFavorite
+                              ? t('peerPrefs.unfavoritePeerAria', { name: resolved.displayName })
+                              : t('peerPrefs.favoritePeerAria', { name: resolved.displayName })
+                          }
+                          className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                          style={{
+                            color: isFavorite ? 'var(--status-warning-text)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          <Star
+                            className="w-3.5 h-3.5"
+                            fill={isFavorite ? 'currentColor' : 'none'}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
+
+                      {onToggleTargetDevice ? (
+                        <InteractiveSurface
+                          onClick={() => {
+                            if ('vibrate' in navigator) navigator.vibrate?.(8);
+                            onToggleTargetDevice(dev.id);
+                          }}
+                          aria-pressed={isTargeted}
+                          title={`Click to target ${resolved.displayName}`}
+                          className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg text-start py-0.5"
+                        >
+                          <div
+                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                            style={{
+                              background: 'var(--surface)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            <DeviceOsIcon os={dev.os} className="w-4 h-4" active />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className="text-xs font-semibold truncate"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {resolved.displayName}
+                            </p>
+                            <p
+                              className="text-[11px] truncate"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              {secondaryText}
+                            </p>
+                          </div>
+                        </InteractiveSurface>
+                      ) : (
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <div
+                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                            style={{
+                              background: 'var(--surface)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            <DeviceOsIcon os={dev.os} className="w-4 h-4" active />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className="text-xs font-semibold truncate"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {resolved.displayName}
+                            </p>
+                            <p
+                              className="text-[11px] truncate"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              {secondaryText}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {dev.battery && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-md text-[10px] font-medium tabular-nums"
+                          style={{
+                            background: 'var(--surface)',
+                            border: '1px solid rgba(16, 185, 129, 0.35)',
+                            color: 'var(--status-success-text)',
+                          }}
+                        >
+                          {dev.battery.level}%
+                        </span>
+                      )}
+
+                      {onMessagePeer && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMessagePeer(dev.id);
+                          }}
+                          aria-label={t('radar.messagePeer', { name: resolved.displayName })}
+                          title={t('radar.messagePeer', { name: resolved.displayName })}
+                          className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      {onSetPeerNickname && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingDeviceId((curr) => (curr === dev.id ? null : dev.id));
+                          }}
+                          aria-expanded={isRenaming}
+                          aria-label={t('peerPrefs.renamePeerAria', { name: resolved.displayName })}
+                          title={t('peerPrefs.renamePeerAria', { name: resolved.displayName })}
+                          className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                          style={{
+                            background: isRenaming ? 'var(--accent-soft)' : 'transparent',
+                            color: isRenaming ? 'var(--accent)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          <Pencil className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isRenaming && onSetPeerNickname && (
+                    <PeerRenamePopover
+                      rawName={resolved.rawName}
+                      currentNickname={pref?.nickname ?? null}
+                      onSave={async (nextNickname) => {
+                        await onSetPeerNickname(
+                          {
+                            deviceId: dev.id,
+                            name: dev.name,
+                            os: dev.os,
+                            lastSeenAt: Date.now(),
+                          },
+                          nextNickname
+                        );
+                        setRenamingDeviceId(null);
+                      }}
+                      onCancel={() => setRenamingDeviceId(null)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Offline Favorites Row (visible even when zero remote peers are online) */}
+      {offlineFavorites.length > 0 && (
+        <section
+          aria-label={t('peerPrefs.offlineFavoritesCount', { count: offlineFavorites.length })}
+          className="mt-5"
+        >
+          <div className="flex items-center justify-between mb-2.5 px-1">
+            <h2
+              className="text-[11px] font-semibold uppercase tracking-wider"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {t('peerPrefs.offlineFavoritesCount', { count: offlineFavorites.length })}
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+            {offlineFavorites.map((pref) => {
+              const resolved = resolvePeerLabel(
+                { deviceId: pref.deviceId, lastKnownName: pref.lastKnownName },
+                pref
+              );
+              const isRenaming = renamingDeviceId === pref.deviceId;
+              const lastSeenText = formatLastSeen(pref.lastSeenAt);
+
+              return (
+                <div key={pref.deviceId} className="relative">
+                  <div
+                    className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl transition-opacity opacity-80 hover:opacity-100"
+                    style={{
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {onToggleFavoritePeer && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onToggleFavoritePeer({
+                              deviceId: pref.deviceId,
+                              name: pref.lastKnownName,
+                              os: pref.lastKnownOs,
+                              lastSeenAt: pref.lastSeenAt,
+                            })
+                          }
+                          aria-pressed={true}
+                          aria-label={t('peerPrefs.unfavoritePeerAria', { name: resolved.displayName })}
+                          title={t('peerPrefs.unfavoritePeerAria', { name: resolved.displayName })}
+                          className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                          style={{ color: 'var(--status-warning-text)' }}
+                        >
+                          <Star className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className="text-xs font-medium truncate"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {resolved.displayName}
+                        </p>
+                        <p
+                          className="text-[11px] truncate"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {t('peerPrefs.offlineLastSeen', { time: lastSeenText })}
+                        </p>
+                      </div>
+                    </div>
+
+                    {onSetPeerNickname && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRenamingDeviceId((curr) =>
+                            curr === pref.deviceId ? null : pref.deviceId
+                          )
+                        }
+                        aria-expanded={isRenaming}
+                        aria-label={t('peerPrefs.renamePeerAria', { name: resolved.displayName })}
+                        title={t('peerPrefs.renamePeerAria', { name: resolved.displayName })}
+                        className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                        style={{
+                          background: isRenaming ? 'var(--accent-soft)' : 'transparent',
+                          color: isRenaming ? 'var(--accent)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        <Pencil className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  {isRenaming && onSetPeerNickname && (
+                    <PeerRenamePopover
+                      rawName={resolved.rawName}
+                      currentNickname={pref.nickname}
+                      onSave={async (nextNickname) => {
+                        await onSetPeerNickname(
+                          {
+                            deviceId: pref.deviceId,
+                            name: pref.lastKnownName,
+                            os: pref.lastKnownOs,
+                            lastSeenAt: pref.lastSeenAt,
+                          },
+                          nextNickname
+                        );
+                        setRenamingDeviceId(null);
+                      }}
+                      onCancel={() => setRenamingDeviceId(null)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
     </div>
   );

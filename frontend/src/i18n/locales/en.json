@@ -712,5 +712,16 @@
   "roomDirectory.toastDeviceUnpinned": "Device unpinned",
   "roomDirectory.toastUpdateFailed": "Failed to update room directory",
   "roomDirectory.toastRemovedWithUndo": "Removed {name} from room directory",
-  "roomDirectory.toastRemoveFailed": "Failed to remove device from directory"
+  "roomDirectory.toastRemoveFailed": "Failed to remove device from directory",
+  "peerPrefs.connectedPeersCount": "Connected Peers ({count})",
+  "peerPrefs.privateHint": "Private favorites & nicknames",
+  "peerPrefs.offlineFavoritesCount": "Offline Favorites ({count})",
+  "peerPrefs.renamePeer": "Rename peer",
+  "peerPrefs.renamePeerAria": "Rename {name}",
+  "peerPrefs.originalNameHint": "Original name: {name} (saved on this device only)",
+  "peerPrefs.resetName": "Reset",
+  "peerPrefs.favoritePeerAria": "Favorite {name}",
+  "peerPrefs.unfavoritePeerAria": "Remove {name} from favorites",
+  "peerPrefs.nicknamePlaceholder": "Enter local nickname...",
+  "peerPrefs.offlineLastSeen": "Offline · Last seen {time}"
 }

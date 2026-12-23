@@ -712,5 +712,16 @@
   "roomDirectory.toastDeviceUnpinned": "डिवाइस अनपिन किया गया",
   "roomDirectory.toastUpdateFailed": "रूम डायरेक्टरी अपडेट करने में विफल",
   "roomDirectory.toastRemovedWithUndo": "{name} को रूम डायरेक्टरी से हटाया गया",
-  "roomDirectory.toastRemoveFailed": "डायरेक्टरी से डिवाइस हटाने में विफल"
+  "roomDirectory.toastRemoveFailed": "डायरेक्टरी से डिवाइस हटाने में विफल",
+  "peerPrefs.connectedPeersCount": "जुड़े हुए डिवाइस ({count})",
+  "peerPrefs.privateHint": "निजी पसंदीदा और उपनाम",
+  "peerPrefs.offlineFavoritesCount": "ऑफ़लाइन पसंदीदा ({count})",
+  "peerPrefs.renamePeer": "डिवाइस का नाम बदलें",
+  "peerPrefs.renamePeerAria": "{name} का नाम बदलें",
+  "peerPrefs.originalNameHint": "मूल नाम: {name} (केवल इस डिवाइस पर सहेजा गया)",
+  "peerPrefs.resetName": "रीसेट करें",
+  "peerPrefs.favoritePeerAria": "{name} को पसंदीदा बनाएं",
+  "peerPrefs.unfavoritePeerAria": "{name} को पसंदीदा से हटाएं",
+  "peerPrefs.nicknamePlaceholder": "स्थानीय उपनाम दर्ज करें...",
+  "peerPrefs.offlineLastSeen": "ऑफ़लाइन · अंतिम बार देखा गया {time}"
 }

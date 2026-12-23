@@ -8,6 +8,8 @@ import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
 import { useTranslation } from '../i18n';
+import type { PeerPreference } from '../utils/peerPreferences';
+import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 
 interface DeviceRemoteToolsProps {
   isConnected: boolean;
@@ -22,6 +24,9 @@ interface DeviceRemoteToolsProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
+  peerPreferences?: Record<string, PeerPreference>;
+  onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   showToast: (msg: string) => void;
   onOpenPairing?: () => void;
   onOpenDiagnostics?: () => void;
@@ -37,6 +42,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onPingMac,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
+  peerPreferences = {},
+  onToggleFavoritePeer,
+  onSetPeerNickname,
   showToast,
   onOpenPairing,
   onOpenDiagnostics,
@@ -154,14 +162,18 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       )}
 
       {/* Room Directory */}
-      {effectiveDirectory.length > 0 ? (
+      {effectiveDirectory.length > 0 || Object.values(peerPreferences).some((p) => p.isFavorite) ? (
         <RoomDirectoryCard
           entries={effectiveDirectory}
           isHost={isHost}
+          myDeviceId={myDeviceId}
           isConnected={isConnected}
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
           onOpenDiagnostics={onOpenDiagnostics}
+          peerPreferences={peerPreferences}
+          onToggleFavoritePeer={onToggleFavoritePeer}
+          onSetPeerNickname={onSetPeerNickname}
         />
       ) : (
         <div className="ab-card-flush p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

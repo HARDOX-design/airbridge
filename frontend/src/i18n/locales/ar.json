@@ -712,5 +712,16 @@
   "roomDirectory.toastDeviceUnpinned": "تم إلغاء تثبيت الجهاز",
   "roomDirectory.toastUpdateFailed": "فشل تحديث دليل الغرفة",
   "roomDirectory.toastRemovedWithUndo": "تمت إزالة {name} من دليل الغرفة",
-  "roomDirectory.toastRemoveFailed": "فشلت إزالة الجهاز من الدليل"
+  "roomDirectory.toastRemoveFailed": "فشلت إزالة الجهاز من الدليل",
+  "peerPrefs.connectedPeersCount": "الأجهزة المتصلة ({count})",
+  "peerPrefs.privateHint": "المفضلة والأسماء المستعارة الخاصة",
+  "peerPrefs.offlineFavoritesCount": "المفضلة غير المتصلة ({count})",
+  "peerPrefs.renamePeer": "إعادة تسمية الجهاز",
+  "peerPrefs.renamePeerAria": "إعادة تسمية {name}",
+  "peerPrefs.originalNameHint": "الاسم الأصلي: {name} (محفوظ على هذا الجهاز فقط)",
+  "peerPrefs.resetName": "إعادة تعيين",
+  "peerPrefs.favoritePeerAria": "إضافة {name} إلى المفضلة",
+  "peerPrefs.unfavoritePeerAria": "إزالة {name} من المفضلة",
+  "peerPrefs.nicknamePlaceholder": "أدخل اسماً مستعاراً محلياً...",
+  "peerPrefs.offlineLastSeen": "غير متصل · آخر ظهور {time}"
 }

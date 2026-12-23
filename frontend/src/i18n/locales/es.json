@@ -712,5 +712,16 @@
   "roomDirectory.toastDeviceUnpinned": "Dispositivo desfijado",
   "roomDirectory.toastUpdateFailed": "No se pudo actualizar el directorio de sala",
   "roomDirectory.toastRemovedWithUndo": "{name} se quitó del directorio de sala",
-  "roomDirectory.toastRemoveFailed": "No se pudo quitar el dispositivo del directorio"
+  "roomDirectory.toastRemoveFailed": "No se pudo quitar el dispositivo del directorio",
+  "peerPrefs.connectedPeersCount": "Dispositivos conectados ({count})",
+  "peerPrefs.privateHint": "Favoritos y apodos privados",
+  "peerPrefs.offlineFavoritesCount": "Favoritos sin conexión ({count})",
+  "peerPrefs.renamePeer": "Renombrar dispositivo",
+  "peerPrefs.renamePeerAria": "Renombrar {name}",
+  "peerPrefs.originalNameHint": "Nombre original: {name} (guardado solo en este dispositivo)",
+  "peerPrefs.resetName": "Restablecer",
+  "peerPrefs.favoritePeerAria": "Marcar {name} como favorito",
+  "peerPrefs.unfavoritePeerAria": "Quitar {name} de favoritos",
+  "peerPrefs.nicknamePlaceholder": "Introduce un apodo local...",
+  "peerPrefs.offlineLastSeen": "Sin conexión · Visto {time}"
 }
