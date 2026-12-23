@@ -2,6 +2,10 @@ const crypto = require('crypto');
 const { verifyPinTimingSafe } = require('./session');
 const { getNormalizedRemoteAddress } = require('./networkOrigin');
 const { normalizeManifestRelativePath } = require('./vaultPaths');
+const {
+  createRangeGrant,
+  insertCommittedRange,
+} = require('../lib/rangeIntervals');
 
 // Dedicated per-boot secret strictly isolated from SESSION_SECRET so share
 // tokens and PIN access grants can never be verified as office_user sessions.
@@ -32,7 +36,7 @@ const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
 /** @type {Map<string, object>} */
 const shareLinksById = new Map();
 
-/** @type {Map<string, { expiresAt: number, ranges: Array<[number, number]> }>} */
+/** @type {Map<string, { expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>} */
 const activeShareDownloadGrants = new Map();
 
 /** @type {Map<string, Set<object>>} */
@@ -1014,20 +1018,19 @@ function consumeShareDownload(req, link, range = null) {
     return true;
   }
 
+  const now = Date.now();
   const leaseKey = getShareDownloadLeaseKey(req, link.id);
   const grant = activeShareDownloadGrants.get(leaseKey);
 
-  if (
-    range &&
-    grant &&
-    grant.expiresAt > Date.now() &&
-    !grant.ranges.some(
-      ([start, end]) => range.start <= end && range.end >= start,
-    )
-  ) {
-    grant.ranges.push([range.start, range.end]);
-    grant.expiresAt = Date.now() + SHARE_DOWNLOAD_LEASE_TTL_MS;
-    return true;
+  if (range && grant && grant.expiresAt > now) {
+    const committed = insertCommittedRange(grant, range.start, range.end);
+    if (committed.ok) {
+      grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
+      return true;
+    }
+    if (committed.reason !== 'overlap') {
+      return false;
+    }
   }
 
   if (link.downloadCount >= 1) {
@@ -1036,10 +1039,11 @@ function consumeShareDownload(req, link, range = null) {
 
   link.downloadCount = (link.downloadCount || 0) + 1;
   if (range) {
-    activeShareDownloadGrants.set(leaseKey, {
-      expiresAt: Date.now() + SHARE_DOWNLOAD_LEASE_TTL_MS,
-      ranges: [[range.start, range.end]],
+    const nextGrant = createRangeGrant({
+      expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
     });
+    insertCommittedRange(nextGrant, range.start, range.end);
+    activeShareDownloadGrants.set(leaseKey, nextGrant);
   }
   return true;
 }
