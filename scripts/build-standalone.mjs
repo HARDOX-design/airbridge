@@ -107,8 +107,9 @@ function collectPublicAssets(publicDir) {
 }
 
 function runTool(cmd, args, options = {}) {
-  const runner = /\.m?js$/i.test(cmd) || /[\\/]bin[\\/]esbuild$/i.test(cmd);
-  if (runner) {
+  const isWinEsbuild =
+    process.platform === 'win32' && /[\\/]bin[\\/]esbuild$/i.test(cmd);
+  if (/\.m?js$/i.test(cmd) || isWinEsbuild) {
     execFileSync(process.execPath, [cmd, ...args], {
       stdio: 'inherit',
       ...options,
@@ -173,7 +174,11 @@ function main() {
 
   console.log('[2/5] Generating Node SEA blob with embedded public assets');
   const assets = collectPublicAssets(publicDir);
-  console.log(`Embedding ${Object.keys(assets).length} frontend assets`);
+  const assetKeys = Object.keys(assets).sort();
+  const manifestPath = path.join(workDir, 'asset-manifest.json');
+  fs.writeFileSync(manifestPath, JSON.stringify(assetKeys));
+  assets['asset-manifest.json'] = manifestPath;
+  console.log(`Embedding ${assetKeys.length} frontend assets`);
   fs.writeFileSync(
     seaConfigPath,
     JSON.stringify(

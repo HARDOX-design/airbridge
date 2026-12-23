@@ -28,9 +28,13 @@ try {
 if (sea && typeof sea.isSea === 'function' && sea.isSea()) {
   cleanupOldBinary(process.execPath);
 
-  const keys = sea
-    .getAssetKeys()
-    .filter((key) => key.startsWith('public/') && !key.includes('..'));
+  const manifest = JSON.parse(sea.getAsset('asset-manifest.json', 'utf8'));
+  const keys = manifest.filter(
+    (key) =>
+      typeof key === 'string' &&
+      key.startsWith('public/') &&
+      !key.includes('..'),
+  );
   const hash = crypto.createHash('sha256');
   for (const key of [...keys].sort()) {
     hash.update(key);
