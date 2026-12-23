@@ -1930,8 +1930,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
       );
       assert.equal(code1, 1);
       assert.ok(capturedToken && capturedToken.length >= 16);
-      assert.equal(fs.existsSync(localFile), true);
-      assert.equal(fs.statSync(localFile).size, 64 * 1024);
+      assert.equal(fs.readFileSync(localFile).length, 64 * 1024);
       assert.equal(fs.existsSync(sidecarPath), true);
       assert.equal(out1.getText().includes(capturedToken), false);
       assert.equal(err1.getText().includes(capturedToken), false);
