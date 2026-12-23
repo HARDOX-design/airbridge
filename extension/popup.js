@@ -166,16 +166,30 @@ function initPopup() {
   let activeTabUrl = '';
   let lastConnectedCount = null;
 
+  let feedbackAnnouncementFrame = 0;
+
   function setQuickSendFeedback(kind, text) {
     if (!quickSendStatus || !quickSendStatusText) return;
+    if (feedbackAnnouncementFrame) {
+      cancelAnimationFrame(feedbackAnnouncementFrame);
+      feedbackAnnouncementFrame = 0;
+    }
     if (!text) {
-      quickSendStatus.hidden = true;
-      quickSendStatus.className = 'quick-send-status';
+      quickSendStatus.className = 'quick-send-status is-empty';
       quickSendStatusText.textContent = '';
       return;
     }
-    quickSendStatus.hidden = false;
-    quickSendStatus.className = `quick-send-status is-${kind}`;
+    const nextClassName = `quick-send-status is-${kind}`;
+    if (quickSendStatusText.textContent === text) {
+      quickSendStatus.className = nextClassName;
+      quickSendStatusText.textContent = '';
+      feedbackAnnouncementFrame = requestAnimationFrame(() => {
+        feedbackAnnouncementFrame = 0;
+        quickSendStatusText.textContent = text;
+      });
+      return;
+    }
+    quickSendStatus.className = nextClassName;
     quickSendStatusText.textContent = text;
   }
 

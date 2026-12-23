@@ -1187,9 +1187,302 @@ async function runExtensionPopupSwitchContrastCheck(page, label, state, failures
   }
 }
 
+async function runExtensionPopupComposerCheck(page, label, failures, { minRatio = 3.0 } = {}) {
+  await page.waitForTimeout(260);
+
+  const measureComposer = async () =>
+    page.evaluate(() => {
+      function parseRgba(cssColor) {
+        if (!cssColor || cssColor === 'transparent') {
+          return { r: 0, g: 0, b: 0, a: 0 };
+        }
+        const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!match) return null;
+        return {
+          r: Number(match[1]),
+          g: Number(match[2]),
+          b: Number(match[3]),
+          a: match[4] !== undefined ? Number(match[4]) : 1,
+        };
+      }
+
+      function compositeOver(fg, bg) {
+        const a = fg.a;
+        return {
+          r: fg.r * a + bg.r * (1 - a),
+          g: fg.g * a + bg.g * (1 - a),
+          b: fg.b * a + bg.b * (1 - a),
+          a: 1,
+        };
+      }
+
+      function resolveEffectiveBackground(element) {
+        const layers = [];
+        let current = element;
+        while (current && current.nodeType === 1) {
+          const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+          if (parsed && parsed.a > 0) {
+            layers.push(parsed);
+            if (parsed.a >= 0.999) break;
+          }
+          current = current.parentElement;
+        }
+        let result = { r: 255, g: 255, b: 255, a: 1 };
+        for (let i = layers.length - 1; i >= 0; i -= 1) {
+          result = compositeOver(layers[i], result);
+        }
+        return result;
+      }
+
+      function toLinear(channel) {
+        const s = channel / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      }
+
+      function relativeLuminance(color) {
+        return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+      }
+
+      function contrastRatio(c1, c2) {
+        const l1 = relativeLuminance(c1);
+        const l2 = relativeLuminance(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      }
+
+      function toHex(color) {
+        return (
+          '#' +
+          [color.r, color.g, color.b]
+            .map((v) => Math.round(v).toString(16).padStart(2, '0'))
+            .join('')
+            .toUpperCase()
+        );
+      }
+
+      const card = document.querySelector('.quick-send-card');
+      const composerBox = document.querySelector('.composer-box');
+      const input = document.querySelector('#quick-send-input');
+      const labelEl = document.querySelector('label[for="quick-send-input"]');
+      const sendBtn = document.querySelector('#send-note-btn.send-btn');
+      const statusEl = document.querySelector('#quick-send-status');
+      const statusTextEl = document.querySelector('#quick-send-status-text');
+
+      if (!card || !composerBox || !input || !sendBtn || !statusEl || !statusTextEl) {
+        return { missing: true };
+      }
+
+      const cardBg = resolveEffectiveBackground(card);
+      const boxBg = resolveEffectiveBackground(composerBox);
+      const boxStyle = getComputedStyle(composerBox);
+      const parsedBoxBorder = parseRgba(boxStyle.borderTopColor);
+      const boxBorderVisible =
+        boxStyle.borderTopStyle !== 'none' && parseFloat(boxStyle.borderTopWidth) > 0 && parsedBoxBorder;
+      const boxBorderColor = boxBorderVisible ? compositeOver(parsedBoxBorder, cardBg) : null;
+
+      const btnBg = resolveEffectiveBackground(sendBtn);
+      const btnStyle = getComputedStyle(sendBtn);
+      const parsedBtnBorder = parseRgba(btnStyle.borderTopColor);
+      const btnBorderVisible =
+        btnStyle.borderTopStyle !== 'none' && parseFloat(btnStyle.borderTopWidth) > 0 && parsedBtnBorder;
+      const btnBorderColor = btnBorderVisible ? compositeOver(parsedBtnBorder, boxBg) : null;
+
+      let labelVisible = false;
+      let labelText = '';
+      if (labelEl) {
+        const labelStyle = getComputedStyle(labelEl);
+        const rect = labelEl.getBoundingClientRect();
+        labelText = (labelEl.textContent || '').trim();
+        labelVisible =
+          labelStyle.display !== 'none' &&
+          labelStyle.visibility !== 'hidden' &&
+          parseFloat(labelStyle.opacity) > 0 &&
+          rect.width > 1 &&
+          rect.height > 1 &&
+          labelText.length > 0;
+      }
+
+      const statusStyle = getComputedStyle(statusEl);
+
+      return {
+        missing: false,
+        cardHex: toHex(cardBg),
+        boxHex: toHex(boxBg),
+        boxBorderHex: boxBorderColor ? toHex(boxBorderColor) : 'none',
+        boxBorderVsCard: boxBorderColor ? Number(contrastRatio(boxBorderColor, cardBg).toFixed(2)) : 0,
+        boxBorderVsBox: boxBorderColor ? Number(contrastRatio(boxBorderColor, boxBg).toFixed(2)) : 0,
+        btnHex: toHex(btnBg),
+        btnBorderHex: btnBorderColor ? toHex(btnBorderColor) : 'none',
+        btnBorderVsBtn: btnBorderColor ? Number(contrastRatio(btnBorderColor, btnBg).toFixed(2)) : 0,
+        btnBorderVsBox: btnBorderColor ? Number(contrastRatio(btnBorderColor, boxBg).toFixed(2)) : 0,
+        labelPresent: Boolean(labelEl),
+        labelVisible,
+        labelText,
+        inputHasAriaLabel: input.hasAttribute('aria-label'),
+        statusRole: statusEl.getAttribute('role'),
+        statusAriaLive: statusEl.getAttribute('aria-live'),
+        statusAriaAtomic: statusEl.getAttribute('aria-atomic'),
+        statusHiddenAttr: statusEl.hasAttribute('hidden'),
+        statusDisplay: statusStyle.display,
+        statusHasEmptyClass: statusEl.classList.contains('is-empty'),
+        statusHasErrorClass: statusEl.classList.contains('is-error'),
+        statusText: (statusTextEl.textContent || '').trim(),
+        composerHtml: composerBox.outerHTML,
+        sendBtnHtml: sendBtn.outerHTML,
+        statusHtml: statusEl.outerHTML,
+      };
+    });
+
+  const resting = await measureComposer();
+  if (resting.missing) {
+    failures.push({
+      label,
+      target: '.quick-send-card .composer-box',
+      summary: 'Expected .quick-send-card, .composer-box, #quick-send-input, #send-note-btn.send-btn, and #quick-send-status in extension popup.',
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: composer elements missing`);
+    return;
+  }
+
+  // Hover .send-btn to verify hover border contrast
+  await page.locator('#send-note-btn').hover();
+  await page.waitForTimeout(200);
+  const hovered = await measureComposer();
+  await page.mouse.move(0, 0);
+
+  const pairChecks = [
+    {
+      name: '.composer-box border vs .quick-send-card',
+      target: '.composer-box',
+      fg: resting.boxBorderHex,
+      bg: resting.cardHex,
+      ratio: resting.boxBorderVsCard,
+      html: resting.composerHtml,
+    },
+    {
+      name: '.composer-box border vs .composer-box fill',
+      target: '.composer-box',
+      fg: resting.boxBorderHex,
+      bg: resting.boxHex,
+      ratio: resting.boxBorderVsBox,
+      html: resting.composerHtml,
+    },
+    {
+      name: '.send-btn border vs .send-btn fill',
+      target: '#send-note-btn.send-btn',
+      fg: resting.btnBorderHex,
+      bg: resting.btnHex,
+      ratio: resting.btnBorderVsBtn,
+      html: resting.sendBtnHtml,
+    },
+    {
+      name: '.send-btn border vs .composer-box fill',
+      target: '#send-note-btn.send-btn',
+      fg: resting.btnBorderHex,
+      bg: resting.boxHex,
+      ratio: resting.btnBorderVsBox,
+      html: resting.sendBtnHtml,
+    },
+    {
+      name: '.send-btn:hover border vs .send-btn:hover fill',
+      target: '#send-note-btn.send-btn:hover',
+      fg: hovered.btnBorderHex,
+      bg: hovered.btnHex,
+      ratio: hovered.btnBorderVsBtn,
+      html: hovered.sendBtnHtml,
+    },
+    {
+      name: '.send-btn:hover border vs .composer-box fill',
+      target: '#send-note-btn.send-btn:hover',
+      fg: hovered.btnBorderHex,
+      bg: hovered.boxHex,
+      ratio: hovered.btnBorderVsBox,
+      html: hovered.sendBtnHtml,
+    },
+  ];
+
+  let failedCount = 0;
+  for (const pair of pairChecks) {
+    if (pair.ratio < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${pair.target} (${pair.name})`,
+        summary: `SC 1.4.11 non-text contrast failed: ${pair.fg} vs ${pair.bg} is ${pair.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: pair.html,
+      });
+    }
+  }
+
+  // SC 3.3.2: Persistent visible <label for="quick-send-input">
+  if (!resting.labelPresent || !resting.labelVisible) {
+    failedCount += 1;
+    failures.push({
+      label,
+      target: 'label[for="quick-send-input"]',
+      summary: 'SC 3.3.2 failed: expected a persistent visible <label for="quick-send-input"> for #quick-send-input.',
+      html: resting.composerHtml,
+    });
+  }
+  if (resting.inputHasAriaLabel) {
+    failedCount += 1;
+    failures.push({
+      label,
+      target: '#quick-send-input',
+      summary: 'Expected redundant aria-label to be removed from #quick-send-input now that a visible <label> exists.',
+      html: resting.composerHtml,
+    });
+  }
+
+  // SC 4.1.3: #quick-send-status stays mounted without hidden or display: none when empty
+  if (
+    resting.statusRole !== 'status' ||
+    resting.statusAriaLive !== 'polite' ||
+    resting.statusAriaAtomic !== 'true' ||
+    resting.statusHiddenAttr ||
+    resting.statusDisplay === 'none' ||
+    !resting.statusHasEmptyClass
+  ) {
+    failedCount += 1;
+    failures.push({
+      label,
+      target: '#quick-send-status (idle)',
+      summary: `SC 4.1.3 failed: idle #quick-send-status must stay mounted (role="status", aria-live="polite", aria-atomic="true", no hidden, display !== "none", .is-empty). Got hidden=${resting.statusHiddenAttr}, display=${resting.statusDisplay}, is-empty=${resting.statusHasEmptyClass}.`,
+      html: resting.statusHtml,
+    });
+  }
+
+  // Trigger validation feedback by clicking Send with empty textarea
+  await page.locator('#send-note-btn').click();
+  await page.waitForTimeout(100);
+  const withFeedback = await measureComposer();
+  if (
+    withFeedback.statusHiddenAttr ||
+    withFeedback.statusDisplay === 'none' ||
+    withFeedback.statusHasEmptyClass ||
+    !withFeedback.statusHasErrorClass ||
+    !withFeedback.statusText
+  ) {
+    failedCount += 1;
+    failures.push({
+      label,
+      target: '#quick-send-status (validation feedback)',
+      summary: `SC 4.1.3 failed: validation feedback must remain mounted without hidden/display:none, remove .is-empty, add .is-error, and populate text. Got hidden=${withFeedback.statusHiddenAttr}, display=${withFeedback.statusDisplay}, is-empty=${withFeedback.statusHasEmptyClass}, text="${withFeedback.statusText}".`,
+      html: withFeedback.statusHtml,
+    });
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} composer accessibility check(s) failed`);
+  } else {
+    const summary = pairChecks.map((p) => `${p.name} ${p.fg}/${p.bg} (${p.ratio}:1)`).join('; ');
+    console.log(`  [PASS] ${label} [label="${resting.labelText}"; live-region mounted; ${summary}]`);
+  }
+}
+
 async function auditExtensionPopup(browser, baseUrl, failures) {
   const popupContext = await browser.newContext({
-    viewport: { width: 330, height: 420 },
+    viewport: { width: 330, height: 520 },
     serviceWorkers: 'block',
   });
   await popupContext.addInitScript(() => {
@@ -1216,6 +1509,7 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
       },
       tabs: {
         create: async () => ({ id: 1 }),
+        query: async () => [{ url: 'https://airbridge.local/docs' }],
       },
     };
   });
@@ -1226,6 +1520,7 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
     // Off state (active interactive switch)
     await page.goto(`${baseUrl}/extension-popup/popup.html?running=false`, { waitUntil: 'networkidle' });
     await page.waitForSelector('#toggle.power-switch[aria-checked="false"]:not([disabled])', { timeout: 5000 });
+    await runContrastCheck(page, 'extension-popup: off state (axe-core color-contrast)', failures);
     await runExtensionPopupSwitchContrastCheck(
       page,
       'extension-popup: off state (SC 1.4.11 switch contrast)',
@@ -1233,10 +1528,29 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
       failures
     );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-off.png') });
+      await page.screenshot({
+        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-off.png'),
+        fullPage: true,
+      });
+    }
+
+    // Composer contrast, visible label, and live status region checks
+    await runExtensionPopupComposerCheck(
+      page,
+      'extension-popup: composer (SC 1.4.11, SC 3.3.2, SC 4.1.3)',
+      failures
+    );
+    await runContrastCheck(page, 'extension-popup: validation feedback (axe-core color-contrast)', failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({
+        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-composer-error.png'),
+        fullPage: true,
+      });
     }
 
     // Keyboard focus state (:focus-visible outline)
+    await page.goto(`${baseUrl}/extension-popup/popup.html?running=false`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#toggle.power-switch[aria-checked="false"]:not([disabled])', { timeout: 5000 });
     for (let step = 0; step < 10; step += 1) {
       await page.keyboard.press('Tab');
       const isToggleFocused = await page.evaluate(() => document.activeElement?.id === 'toggle');
@@ -1250,12 +1564,16 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
       { checkFocus: true }
     );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-off-focus.png') });
+      await page.screenshot({
+        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-off-focus.png'),
+        fullPage: true,
+      });
     }
 
     // On state (.power-switch.is-on)
     await page.goto(`${baseUrl}/extension-popup/popup.html?running=true`, { waitUntil: 'networkidle' });
     await page.waitForSelector('#toggle.power-switch.is-on[aria-checked="true"]:not([disabled])', { timeout: 5000 });
+    await runContrastCheck(page, 'extension-popup: on state (axe-core color-contrast)', failures);
     await runExtensionPopupSwitchContrastCheck(
       page,
       'extension-popup: on state (SC 1.4.11 switch contrast)',
@@ -1263,7 +1581,10 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
       failures
     );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-on.png') });
+      await page.screenshot({
+        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-on.png'),
+        fullPage: true,
+      });
     }
   } finally {
     await popupContext.close();
