@@ -271,10 +271,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
               <button
                 onClick={onClose}
-                className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
+                className="group apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                 aria-label={t('common.close')}
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
               </button>
             </div>
           </m.div>

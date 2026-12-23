@@ -299,7 +299,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" {...getSetupTabListProps()}>
                   <button
                     {...getSetupTabProps('host')}
-                    className="apple-press text-start p-3.5 rounded-xl border transition-colors"
+                    className="apple-press text-start p-3.5 rounded-xl border transition-all duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
                     style={{
                       background: setupPath === 'host' ? 'var(--accent-soft)' : 'var(--surface-alt)',
                       borderColor: setupPath === 'host' ? 'var(--accent)' : 'var(--border)',
@@ -316,7 +316,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
 
                   <button
                     {...getSetupTabProps('join')}
-                    className="apple-press text-start p-3.5 rounded-xl border transition-colors"
+                    className="apple-press text-start p-3.5 rounded-xl border transition-all duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
                     style={{
                       background: setupPath === 'join' ? 'var(--accent-soft)' : 'var(--surface-alt)',
                       borderColor: setupPath === 'join' ? 'var(--accent)' : 'var(--border)',
@@ -350,7 +350,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                             type="button"
                             aria-pressed={active}
                             onClick={() => setSelectedOs(os)}
-                            className="px-3 py-1 rounded-lg text-xs font-semibold transition-colors"
+                            className="apple-press px-3 py-1 rounded-lg text-xs font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
                             style={
                               active
                                 ? { background: 'var(--text-primary)', color: 'var(--surface)' }

@@ -317,9 +317,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           onClick={handleDecline}
           disabled={isSubmitting}
           aria-label={t('common.close')}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#64748B] dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-zinc-800 hover:text-[#0F1115] dark:hover:text-zinc-200 transition-colors cursor-pointer"
+          className="group flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#64748B] dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-zinc-800 hover:text-[#0F1115] dark:hover:text-zinc-200 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
         >
-          <X className="h-4 w-4" />
+          <X className="h-4 w-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
         </button>
       </div>
 

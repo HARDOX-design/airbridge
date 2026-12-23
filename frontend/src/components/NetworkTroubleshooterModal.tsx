@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { m, useReducedMotion } from 'framer-motion';
 import {
   Activity,
   AlertTriangle,
@@ -22,6 +23,7 @@ import {
 import { AccessibleModal } from './AccessibleModal';
 import { useTabList } from '../hooks/useTabList';
 import { ScrollableRegion } from './ScrollableRegion';
+import { SlidingIndicator } from './SlidingIndicator';
 import type { ConnectionState, DisconnectInfo, ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
 import {
@@ -87,6 +89,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
 }) => {
   const { t, locale } = useTranslation();
   const titleId = useId();
+  const shouldReduceMotion = Boolean(useReducedMotion());
   const logsPanelId = useId();
   const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() => createInitialProbes());
   const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(null);
@@ -415,11 +418,11 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 end-4 w-8 h-8 rounded-full flex items-center justify-center transition-colors"
+        className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
         style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
         aria-label={t('common.close')}
       >
-        <X className="w-4 h-4" />
+        <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
       </button>
 
       {/* Header */}
@@ -691,22 +694,28 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             )}
 
             <div
-              className="inline-flex items-center p-0.5 rounded-lg border text-[11px]"
+              className="relative inline-flex items-center p-0.5 rounded-lg border text-[11px]"
               style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
               {...getFirewallTabListProps()}
             >
+              <SlidingIndicator
+                activeKey={effectiveOs}
+                className="rounded-md shadow-sm"
+                style={{ background: 'var(--text-primary)' }}
+                stiffness={500}
+                damping={36}
+              />
               {FIREWALL_OS_TABS.map((osTab) => {
                 const active = effectiveOs === osTab.id;
                 return (
                   <button
                     key={osTab.id}
                     {...getFirewallTabProps(osTab.id)}
-                    className="px-2.5 py-1 rounded-md font-medium transition-colors"
-                    style={
-                      active
-                        ? { background: 'var(--text-primary)', color: 'var(--surface)' }
-                        : { color: 'var(--text-secondary)' }
-                    }
+                    data-sliding-active={active ? 'true' : undefined}
+                    className="apple-press relative z-10 px-2.5 py-1 rounded-md font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                    style={{
+                      color: active ? 'var(--surface)' : 'var(--text-secondary)',
+                    }}
                   >
                     {osTab.label}
                   </button>
@@ -716,7 +725,14 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           </div>
         </div>
 
-        <div {...getFirewallTabPanelProps()} className="space-y-2">
+        <m.div
+          key={effectiveOs}
+          {...getFirewallTabPanelProps()}
+          initial={shouldReduceMotion ? false : { opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-2"
+        >
           {activeOsCommands.map((entry, idx) => {
             const cmdKey = `fw_${effectiveOs}_${idx}`;
             return (
@@ -758,7 +774,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
               </div>
             );
           })}
-        </div>
+        </m.div>
       </section>
 
       {/* Collapsible Recent Connection Logs */}

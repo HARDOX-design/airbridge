@@ -1,4 +1,5 @@
 import React, { useId, useState } from 'react';
+import { m, useReducedMotion } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Activity,
@@ -18,6 +19,7 @@ import type { ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
 import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
+import { SlidingIndicator } from './SlidingIndicator';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverUrl } from '../utils/serverUrl';
 import {
@@ -53,6 +55,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 }) => {
   const { t } = useTranslation();
   const recoveryPanelId = useId();
+  const shouldReduceMotion = Boolean(useReducedMotion());
   const [activeTab, setActiveTab] = useState<PairingMethodTab>('qr');
   const [isRecoveryOpen, setIsRecoveryOpen] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -137,17 +140,24 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
           {isHost && (
             <div
               {...getTabListProps()}
-              className="grid grid-cols-2 p-1 rounded-xl border"
+              className="relative grid grid-cols-2 p-1 rounded-xl border"
               style={{
                 background: 'var(--surface-alt)',
                 borderColor: 'var(--border)',
               }}
             >
+              <SlidingIndicator
+                activeKey={activeTab}
+                className="rounded-lg bg-[#111827] dark:bg-[#F8FAFC] shadow-sm"
+                stiffness={500}
+                damping={36}
+              />
               <button
                 {...getTabProps('qr')}
-                className={`ab-target-min py-1.5 px-3 rounded-lg text-xs transition-colors ${
+                data-sliding-active={activeTab === 'qr' ? 'true' : undefined}
+                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
                   activeTab === 'qr'
-                    ? 'font-semibold bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11] shadow-sm'
+                    ? 'font-semibold text-white dark:text-[#0B0D11]'
                     : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                 }`}
               >
@@ -155,9 +165,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               </button>
               <button
                 {...getTabProps('code')}
-                className={`ab-target-min py-1.5 px-3 rounded-lg text-xs transition-colors ${
+                data-sliding-active={activeTab === 'code' ? 'true' : undefined}
+                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
                   activeTab === 'code'
-                    ? 'font-semibold bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11] shadow-sm'
+                    ? 'font-semibold text-white dark:text-[#0B0D11]'
                     : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                 }`}
               >
@@ -168,8 +179,12 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
           {/* Tab Panel: Scan QR */}
           {(!isHost || activeTab === 'qr') && (
-            <div
+            <m.div
+              key="pairing-tab-qr"
               {...(isHost ? getTabPanelProps('qr') : {})}
+              initial={shouldReduceMotion ? false : { opacity: 0, x: -12 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               className="flex-1 flex flex-col items-center justify-center gap-3 rounded-xl border px-4 py-5"
               style={{
                 background: 'var(--surface-alt)',
@@ -246,13 +261,17 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </p>
                 )}
               </div>
-            </div>
+            </m.div>
           )}
 
           {/* Tab Panel: 6-Digit Code */}
           {isHost && activeTab === 'code' && (
-            <div
+            <m.div
+              key="pairing-tab-code"
               {...getTabPanelProps('code')}
+              initial={shouldReduceMotion ? false : { opacity: 0, x: 12 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               data-testid="first-run-code-panel"
               className="flex-1 flex flex-col items-center justify-center text-center rounded-xl border px-5 py-6"
               style={{
@@ -317,7 +336,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </p>
                 </>
               )}
-            </div>
+            </m.div>
           )}
 
           {/* Bottom Controls: Protocol Toggle, Address Mode Toggle & Copy Join Link */}
