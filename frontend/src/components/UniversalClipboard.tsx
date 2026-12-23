@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2, ImagePlus, Download, X, ClipboardPaste, Search } from 'lucide-react';
-import type { ClipboardItem } from '../hooks/useWebSocket';
+import type { ClipboardItem, RoomDirectoryEntry } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
@@ -17,7 +17,9 @@ import {
   filterClipboardItems,
   getClipboardImageSrc,
   readTextFromClipboard,
+  resolveClipboardSenderName,
 } from '../utils/clipboard';
+import type { PeerPreference } from '../utils/peerPreferences';
 import { requestHostAction } from '../utils/hostActions';
 import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
@@ -215,6 +217,7 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
 
 interface ClipboardHistoryCardProps {
   item: ClipboardItem;
+  resolvedFrom: string;
   isCopied: boolean;
   isHost: boolean;
   canDelete: boolean;
@@ -228,6 +231,7 @@ interface ClipboardHistoryCardProps {
 
 const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   item,
+  resolvedFrom,
   isCopied,
   isHost,
   canDelete,
@@ -265,7 +269,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
         <div className="flex items-center gap-2 min-w-0">
           <DeviceOsIcon os={item.from} className="w-3.5 h-3.5 shrink-0" active />
           <span className="font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
-            {item.from}
+            {resolvedFrom}
           </span>
         </div>
 
@@ -306,7 +310,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
       ) : (
         <ScrollableRegion
           role="group"
-          aria-label={t('clipboard.entryFrom', { from: item.from })}
+          aria-label={t('clipboard.entryFrom', { from: resolvedFrom })}
           className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
           style={{
             background: 'var(--surface-alt)',
@@ -394,6 +398,8 @@ ClipboardHistoryCard.displayName = 'ClipboardHistoryCard';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
+  roomDirectory?: RoomDirectoryEntry[];
+  peerPreferences?: Record<string, PeerPreference>;
   onSendClipboard: (text: string) => boolean;
   onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
@@ -411,6 +417,8 @@ interface UniversalClipboardProps {
 
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   items,
+  roomDirectory = [],
+  peerPreferences = {},
   onSendClipboard,
   onSendClipboardImage,
   onPasteFiles,
@@ -435,8 +443,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
   const canClearClipboard = Boolean(isHost);
   const filteredItems = useMemo(
-    () => filterClipboardItems(items, searchQuery),
-    [items, searchQuery],
+    () => filterClipboardItems(items, searchQuery, { peerPreferences, roomDirectory }),
+    [items, searchQuery, peerPreferences, roomDirectory],
   );
   const isSearching = searchQuery.trim().length > 0;
 
@@ -639,6 +647,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                 <ClipboardHistoryCard
                   key={item.id}
                   item={item}
+                  resolvedFrom={resolveClipboardSenderName(item, {
+                    peerPreferences,
+                    roomDirectory,
+                  })}
                   isCopied={copiedId === item.id}
                   isHost={isHost}
                   canDelete={Boolean(
