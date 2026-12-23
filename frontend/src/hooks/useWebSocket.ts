@@ -33,6 +33,7 @@ import {
   putOutboxMessage,
   replaceCachedClipboard,
   replaceCachedDevices,
+  type PeerPreference,
 } from '../utils/historyStore';
 import type { PendingOutboxMessage } from '../utils/chatChannels';
 import {
@@ -366,6 +367,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Persistent Chat messages hydrated asynchronously from IndexedDB
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [outboxMessages, setOutboxMessages] = useState<PendingOutboxMessage[]>([]);
+  const [hydratedPeerPreferences, setHydratedPeerPreferences] = useState<PeerPreference[] | null>(null);
 
   const hasLiveDevicesRef = useRef(false);
   const hasLiveClipboardRef = useRef(false);
@@ -521,8 +523,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const startClipboardEpoch = clipboardClearEpochRef.current;
 
     hydrateHistory()
-      .then(({ chatMessages: persistedChat, clipboardItems: persistedClipboard, devices: persistedDevices, outboxMessages: persistedOutbox }) => {
+      .then(({
+        chatMessages: persistedChat,
+        clipboardItems: persistedClipboard,
+        devices: persistedDevices,
+        peerPreferences: persistedPeerPreferences,
+        outboxMessages: persistedOutbox,
+      }) => {
         if (cancelled) return;
+
+        setHydratedPeerPreferences(persistedPeerPreferences);
 
         if (!hasLiveDevicesRef.current && persistedDevices.length > 0) {
           const clean = deduplicateDevices(persistedDevices);
@@ -583,7 +593,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setHydratedPeerPreferences([]);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -2746,6 +2760,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     clipboardItems,
     chatMessages,
     outboxMessages,
+    hydratedPeerPreferences,
     isRinging,
     ringSource,
     recentUploadedFiles,
