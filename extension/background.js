@@ -1,6 +1,18 @@
-const API_BASE = 'http://localhost:5050';
-const NATIVE_HOST_NAME = 'com.airbridge.host';
-const MAX_CLIPBOARD_BYTES = 256 * 1024;
+if (
+  typeof globalThis.AirBridgeClipboardClient === 'undefined' &&
+  typeof importScripts === 'function'
+) {
+  importScripts('clipboard-client.js');
+}
+
+const clipboardClient =
+  typeof module !== 'undefined' &&
+  module.exports &&
+  typeof require === 'function'
+    ? require('./clipboard-client.js')
+    : globalThis.AirBridgeClipboardClient;
+
+const { API_BASE, MAX_CLIPBOARD_BYTES } = clipboardClient;
 const BADGE_DURATION_MS = 2500;
 
 const MENU_IDS = {
@@ -43,10 +55,6 @@ async function openDashboard() {
     }
   }
   await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
-}
-
-function getUtf8ByteLength(text) {
-  return new TextEncoder().encode(text).length;
 }
 
 function extractContextMenuPayload(info, tab) {
@@ -148,71 +156,22 @@ function flashBadge(
   }, durationMs);
 }
 
-async function ensureServerRunning(
-  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
-) {
-  if (
-    !chromeApi ||
-    !chromeApi.runtime ||
-    typeof chromeApi.runtime.sendNativeMessage !== 'function'
-  ) {
-    throw new Error('Native host unavailable.');
-  }
-  const response = await chromeApi.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
-    action: 'ensureServer',
-  });
-  if (!response || response.ok !== true) {
-    throw new Error(response?.error || 'Could not start AirBridge server.');
-  }
-  return response;
-}
-
-async function postClipboardText(text, options = {}) {
-  const apiBase = options.apiBase || API_BASE;
-  const fetchImpl = options.fetchImpl || fetch;
-  const response = await fetchImpl(`${apiBase}/api/clipboard`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text }),
-  });
-
-  if (!response.ok) {
-    let errorMessage = `Failed to send (${response.status})`;
-    try {
-      const data = await response.json();
-      if (data && typeof data.error === 'string' && data.error) {
-        errorMessage = data.error;
-      }
-    } catch {
-      // Ignore non-JSON error bodies.
-    }
-    const err = new Error(errorMessage);
-    err.status = response.status;
-    throw err;
-  }
-
-  return response.json();
-}
-
 async function sendTextToAirBridge(text, options = {}) {
   const chromeApi =
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
-  if (typeof text !== 'string' || text.trim().length === 0) {
-    throw new Error('Clipboard text is required.');
-  }
-  if (getUtf8ByteLength(text) > MAX_CLIPBOARD_BYTES) {
-    throw new Error('Clipboard text exceeds the 256 KiB limit.');
-  }
-
-  try {
-    return await postClipboardText(text, options);
-  } catch (error) {
-    if (error && typeof error.status === 'number') {
-      throw error;
-    }
-    await ensureServerRunning(chromeApi);
-    return postClipboardText(text, options);
-  }
+  const { data } = await clipboardClient.sendClipboardWithAutoStart(text, {
+    ...options,
+    ensureServer:
+      typeof options.ensureServer === 'function'
+        ? options.ensureServer
+        : () =>
+            clipboardClient.sendNativeHostMessage('ensureServer', {
+              chromeApi,
+              unavailableMessage: 'Native host unavailable.',
+              fallbackErrorMessage: 'Could not start AirBridge server.',
+            }),
+  });
+  return data;
 }
 
 async function handleContextMenuClick(info, tab, options = {}) {
