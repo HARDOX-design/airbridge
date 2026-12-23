@@ -58,6 +58,9 @@ interface OpfsDirectoryHandleLike {
 }
 
 interface WorkerGlobalLike {
+  location?: {
+    origin?: string;
+  };
   navigator?: {
     storage?: {
       getDirectory?: () => Promise<OpfsDirectoryHandleLike>;
@@ -155,6 +158,7 @@ async function handleRequest(msg: OpfsWorkerRequest): Promise<void> {
 }
 
 workerScope.addEventListener('message', (event: MessageEvent<OpfsWorkerRequest>) => {
+  if (event.origin && event.origin !== workerScope.location?.origin) return;
   const msg = event.data;
   if (!msg || typeof msg !== 'object') return;
   operationQueue = operationQueue.then(() => handleRequest(msg));

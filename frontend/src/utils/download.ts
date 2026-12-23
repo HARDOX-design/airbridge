@@ -1580,7 +1580,7 @@ export async function downloadParallelViaOpfsServiceWorker(
   signal?.addEventListener('abort', onExternalAbort, { once: true });
   const combinedSignal = internalAbort.signal;
 
-  let wasResumed = Boolean(
+  const wasResumed = Boolean(
     checkpoint && checkpoint.completedRanges.size > 0 && checkpoint.opfsFileName
   );
   let writer: OpfsStagingWriter | null = null;
@@ -1596,7 +1596,6 @@ export async function downloadParallelViaOpfsServiceWorker(
         });
       } catch {
         // Staging file was evicted or missing; reset checkpoint and start cleanly.
-        wasResumed = false;
         stagingFileName = undefined;
         clearDownloadCheckpoint(checkpoint);
       }
