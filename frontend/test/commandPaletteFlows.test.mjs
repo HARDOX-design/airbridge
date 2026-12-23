@@ -85,6 +85,11 @@ function HarnessApp() {
             record({ type: 'configure-security' });
             return false;
           },
+          roomSettings: { maxParticipants: 5, requireReceiveReview: false },
+          onUpdateRoomSettings: async () => {
+            record({ type: 'update-room-settings' });
+            return false;
+          },
           showToast: (msg) => record({ type: 'toast', msg }),
         })
       )
@@ -247,12 +252,20 @@ async function main() {
     await combobox.fill('Office Security');
     assert.equal(await options.count(), 0);
 
-    // 5. Non-host peer: OfficeSecuritySettingsModal has disabled toggle + host-only notice
+    // 5. Non-host peer: OfficeSecuritySettingsModal has disabled controls + host-only notice
     await page.goto(`${baseUrl}?mode=security&isHost=false`, { waitUntil: 'networkidle' });
     const notice = page.getByTestId('office-security-host-only-notice');
     await notice.waitFor({ state: 'visible' });
-    const protectionSwitch = page.locator('button[role="switch"]').first();
-    assert.equal(await protectionSwitch.isDisabled(), true);
+    const switches = page.locator('button[role="switch"]');
+    assert.equal(await switches.nth(0).isDisabled(), true);
+    assert.equal(await switches.nth(1).isDisabled(), true);
+    const limitInput = page.locator('input[type="number"]');
+    assert.equal(await limitInput.isDisabled(), true);
+    for (const label of ['Unlimited', '2', '5', '10', '20']) {
+      assert.equal(await page.getByRole('button', { name: label, exact: true }).isDisabled(), true);
+    }
+    const regenBtn = page.getByRole('button', { name: /New PIN/i });
+    assert.equal(await regenBtn.isDisabled(), true);
     await page.screenshot({ path: '/tmp/office-security-non-host.png' });
 
     console.log('PASS: All Command Palette sub-action, ring picker, and non-host security Playwright checks passed.');
