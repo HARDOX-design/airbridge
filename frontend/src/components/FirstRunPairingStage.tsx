@@ -577,36 +577,38 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 </button>
 
                 {/* Tile 4: TLS Certificate */}
-                <a
-                  href={serverUrl('/api/office/tls-cert')}
-                  download="airbridge-local-cert.pem"
-                  className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
-                  style={{
-                    background: 'var(--surface)',
-                    borderColor: 'var(--border)',
-                  }}
-                >
-                  <span
-                    className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                {serverInfo?.tlsFingerprint && (
+                  <a
+                    href={serverUrl('/api/office/tls-cert')}
+                    download="airbridge-local-cert.pem"
+                    className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
                     style={{
-                      background: 'var(--surface-alt)',
+                      background: 'var(--surface)',
                       borderColor: 'var(--border)',
                     }}
                   >
-                    <Shield className="w-3.5 h-3.5" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0">
-                    <div
-                      className="text-xs font-semibold mb-0.5"
-                      style={{ color: 'var(--text-primary)' }}
+                    <span
+                      className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                      style={{
+                        background: 'var(--surface-alt)',
+                        borderColor: 'var(--border)',
+                      }}
                     >
-                      {t('pairing.troubleTlsTitle')}
+                      <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <div
+                        className="text-xs font-semibold mb-0.5"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {t('pairing.troubleTlsTitle')}
+                      </div>
+                      <p className="text-[11px] text-ab-textSecondary leading-snug">
+                        {t('pairing.troubleTlsDesc')}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-ab-textSecondary leading-snug">
-                      {t('pairing.troubleTlsDesc')}
-                    </p>
-                  </div>
-                </a>
+                  </a>
+                )}
               </div>
             )}
           </div>

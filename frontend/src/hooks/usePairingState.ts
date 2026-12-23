@@ -1,8 +1,10 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ServerInfo } from './useWebSocket';
 import { usePairingTicket } from './usePairingTicket';
 import { usePairingCode } from './usePairingCode';
 import { useTranslation } from '../i18n';
+import { getHostToken } from '../utils/device';
+import { serverUrl } from '../utils/serverUrl';
 import {
   buildJoinPathUrl,
   buildPairingBaseUrl,
@@ -102,6 +104,45 @@ export function usePairingState({
     enabled: codeEnabled,
     resetKey,
   });
+
+  const isHost = Boolean(serverInfo?.isHost);
+  useEffect(() => {
+    if (!isHost || (!enabled && !codeEnabled) || typeof EventSource !== 'function') {
+      return;
+    }
+    const hostToken = getHostToken();
+    if (!hostToken) {
+      return;
+    }
+
+    const streamUrl = serverUrl(
+      `/api/office/pairing-events?hostToken=${encodeURIComponent(hostToken)}`
+    );
+    const eventSource = new EventSource(streamUrl);
+
+    const handleCredentialConsumed = (event: MessageEvent) => {
+      try {
+        const data = JSON.parse(String(event.data || '{}')) as {
+          credentialType?: string;
+        };
+        if (data.credentialType === 'code' && codeEnabled) {
+          void refreshPairingCode();
+        } else if (data.credentialType === 'ticket' && enabled) {
+          void refreshJoinTicket();
+        }
+      } catch {}
+    };
+
+    eventSource.addEventListener('credential_consumed', handleCredentialConsumed as EventListener);
+
+    return () => {
+      eventSource.removeEventListener(
+        'credential_consumed',
+        handleCredentialConsumed as EventListener
+      );
+      eventSource.close();
+    };
+  }, [codeEnabled, enabled, isHost, refreshJoinTicket, refreshPairingCode]);
 
   const setAddressMode = useCallback((mode: PairingAddressMode) => {
     setAddressModeOverride(mode);

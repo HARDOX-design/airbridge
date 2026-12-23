@@ -34,6 +34,13 @@ import { DevicePairingQR } from '/src/components/DevicePairingQR.tsx';
 const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
+const httpOnly = params.get('httpOnly') === '1';
+const hostToken = params.get('hostToken') || '';
+if (hostToken) {
+  sessionStorage.setItem('airbridge_host_token', hostToken);
+} else {
+  sessionStorage.removeItem('airbridge_host_token');
+}
 if (theme === 'light') {
   document.documentElement.classList.remove('dark');
 } else {
@@ -43,12 +50,12 @@ if (theme === 'light') {
 const serverInfo = {
   primaryIp: '192.168.1.42',
   port: 5050,
-  httpsPort: 5443,
+  httpsPort: httpOnly ? null : 5443,
   localHostname: 'airbridge.local',
   mdnsUrl: 'http://airbridge.local:5050',
-  mdnsHttpsUrl: 'https://airbridge.local:5443',
+  mdnsHttpsUrl: httpOnly ? undefined : 'https://airbridge.local:5443',
   mdnsActive: true,
-  tlsFingerprint: 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
+  tlsFingerprint: httpOnly ? undefined : 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
   isHost: true,
   allIps: [
     { interface: 'en0', address: '192.168.1.42', isWifi: true },
@@ -241,7 +248,17 @@ try {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-light.png') });
   }
 
-  // 3. Test DevicePairingQR modal displays the same live 6-digit code & recovery link
+  // 3. Test HTTP-only host omits Tile 4 (TLS Certificate) from Connection Trouble drawer
+  currentCode = '482917';
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&httpOnly=1`, { waitUntil: 'networkidle' });
+  assert.equal(await page.getByTestId('first-run-recovery-grid').count(), 1);
+  assert.equal(
+    await page.locator('a[href*="/api/office/tls-cert"]').count(),
+    0,
+    'HTTP-only host without tlsFingerprint must not render Tile 4 TLS cert link'
+  );
+
+  // 4. Test DevicePairingQR modal displays the same live 6-digit code & recovery link
   currentCode = '482917';
   await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`, { waitUntil: 'networkidle' });
   await page.getByTestId('pairing-modal-code-value').waitFor({ state: 'visible' });
@@ -253,6 +270,35 @@ try {
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'device-pairing-modal-dark.png') });
   }
+
+  // 5. Test host SSE credential_consumed event automatically rotates 6-digit code and QR ticket
+  let ticketCounter = 1;
+  await page.route('**/api/office/join-ticket', async (route) => {
+    ticketCounter += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, ticket: `tkt_test_${ticketCounter}`, expiresInMs: 300000 }),
+    });
+  });
+  await page.route('**/api/office/pairing-events*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      },
+      body: 'event: credential_consumed\ndata: {"credentialType":"code"}\n\nevent: credential_consumed\ndata: {"credentialType":"ticket"}\n\n',
+    });
+  });
+  currentCode = '482917';
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&hostToken=test_host_secret`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('tab', { name: '6-Digit Code' }).click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="first-run-pairing-code"]');
+    return el && el.textContent.trim() === '903 154';
+  });
+  assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
 
   await context.close();
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');

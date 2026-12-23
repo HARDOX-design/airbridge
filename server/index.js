@@ -283,7 +283,10 @@ if (compression) {
           url.includes('/api/files') ||
           url.includes('/api/download') ||
           url.includes('/api/upload') ||
-          url.includes('/events')
+          url.includes('/events') ||
+          url.includes('/pairing-events') ||
+          (req.headers.accept &&
+            req.headers.accept.includes('text/event-stream'))
         ) {
           return false;
         }
@@ -2518,6 +2521,8 @@ const JOIN_PAGE_HTML = `<!doctype html>
       --accent: #ffffff;
       --accent-text: #0b0b0c;
       --danger: #f87171;
+      --danger-soft: rgba(239, 68, 68, 0.14);
+      --waiting-soft: rgba(148, 163, 184, 0.14);
       --success: #34d399;
     }
     @media (prefers-color-scheme: light) {
@@ -2527,14 +2532,17 @@ const JOIN_PAGE_HTML = `<!doctype html>
         --surface-alt: #f1f5f9;
         --border: #e2e8f0;
         --text: #0f172a;
-        --muted: #475569;
-        --accent: #111827;
+        --muted: #64748b;
+        --accent: #0f172a;
         --accent-text: #ffffff;
         --danger: #dc2626;
+        --danger-soft: #fef2f2;
+        --waiting-soft: #f1f5f9;
         --success: #059669;
       }
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body {
       margin: 0;
       min-height: 100vh;
@@ -2549,21 +2557,22 @@ const JOIN_PAGE_HTML = `<!doctype html>
     }
     .card {
       width: 100%;
-      max-width: 420px;
+      max-width: 392px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 28px 24px;
+      border-radius: 24px;
+      padding: 32px 24px;
       text-align: center;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
     }
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      margin-bottom: 18px;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 24px;
       font-weight: 700;
-      font-size: 15px;
+      font-size: 16px;
       letter-spacing: -0.01em;
     }
     .brand-icon {
@@ -2575,19 +2584,53 @@ const JOIN_PAGE_HTML = `<!doctype html>
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-weight: 800;
-      font-size: 14px;
+    }
+    .brand-icon svg {
+      width: 16px;
+      height: 16px;
+    }
+    .state-badge {
+      width: 56px;
+      height: 56px;
+      border-radius: 999px;
+      margin: 0 auto 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .state-badge--waiting {
+      background: var(--waiting-soft);
+      color: var(--text);
+    }
+    .state-badge--denied {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+    .state-badge svg {
+      width: 28px;
+      height: 28px;
+    }
+    .spinner {
+      animation: ab-spin 1s linear infinite;
+    }
+    @keyframes ab-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation: none; }
     }
     h1 {
-      margin: 0 0 8px;
+      margin: 0 0 10px;
       font-size: 20px;
       font-weight: 700;
       letter-spacing: -0.02em;
     }
     p.subtitle {
-      margin: 0 0 22px;
-      font-size: 13px;
-      line-height: 1.5;
+      margin: 0 auto 24px;
+      max-width: 280px;
+      font-size: 14px;
+      line-height: 1.55;
       color: var(--muted);
     }
     .digits {
@@ -2626,21 +2669,35 @@ const JOIN_PAGE_HTML = `<!doctype html>
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25);
     }
-    .submit-btn {
+    .submit-btn,
+    .secondary-btn {
       width: 100%;
-      height: 44px;
-      border: none;
+      height: 48px;
       border-radius: 12px;
-      background: var(--accent);
-      color: var(--accent-text);
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
-      transition: opacity 120ms ease;
+      transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+    }
+    .submit-btn {
+      border: none;
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+    .submit-btn:focus-visible,
+    .secondary-btn:focus-visible,
+    .back-link:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
     .submit-btn:disabled {
       opacity: 0.55;
       cursor: not-allowed;
+    }
+    .secondary-btn {
+      border: 1.5px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
     }
     .status {
       min-height: 20px;
@@ -2649,43 +2706,85 @@ const JOIN_PAGE_HTML = `<!doctype html>
       line-height: 1.4;
       color: var(--muted);
     }
+    .waiting-status {
+      margin-top: 0;
+      margin-bottom: 24px;
+      font-size: 13px;
+      color: var(--muted);
+    }
     .status[data-tone="error"] { color: var(--danger); }
     .status[data-tone="success"] { color: var(--success); }
     .back-link {
       display: inline-block;
-      margin-top: 14px;
+      margin-top: 28px;
       font-size: 12px;
+      font-weight: 500;
       color: var(--muted);
       text-decoration: underline;
-      text-underline-offset: 3px;
+      text-underline-offset: 4px;
     }
   </style>
 </head>
 <body>
   <main class="card">
-    <div class="brand">
-      <span class="brand-icon" aria-hidden="true">-&gt;</span>
+    <header class="brand">
+      <span class="brand-icon" aria-hidden="true">
+        <svg fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" viewBox="0 0 24 24">
+          <path d="M5 12h14"></path>
+          <path d="m12 5 7 7-7 7"></path>
+        </svg>
+      </span>
       <span>AirBridge</span>
-    </div>
-    <h1>Enter 6-digit pairing code</h1>
-    <p class="subtitle">Type the 6-digit code shown on the host device to join this local room.</p>
-    <form id="join-form" novalidate>
-      <div class="digits" role="group" aria-label="6-digit pairing code">
-        <div class="digit-group">
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1 of 6" data-index="0" autofocus />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2 of 6" data-index="1" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3 of 6" data-index="2" />
+    </header>
+
+    <section id="join-entry-view" aria-labelledby="entry-heading">
+      <h1 id="entry-heading">Enter 6-digit pairing code</h1>
+      <p class="subtitle">Type the 6-digit code shown on the host device to join this local room.</p>
+      <form id="join-form" novalidate>
+        <div class="digits" role="group" aria-label="6-digit pairing code">
+          <div class="digit-group">
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1 of 6" data-index="0" autofocus />
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2 of 6" data-index="1" />
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3 of 6" data-index="2" />
+          </div>
+          <span class="digit-sep" aria-hidden="true">-</span>
+          <div class="digit-group">
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4 of 6" data-index="3" />
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5 of 6" data-index="4" />
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6 of 6" data-index="5" />
+          </div>
         </div>
-        <span class="digit-sep" aria-hidden="true">-</span>
-        <div class="digit-group">
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4 of 6" data-index="3" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5 of 6" data-index="4" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6 of 6" data-index="5" />
-        </div>
+        <button id="join-submit" class="submit-btn" type="submit" disabled>Join Room</button>
+        <div id="join-status" class="status" role="status" aria-live="assertive" aria-atomic="true"></div>
+      </form>
+    </section>
+
+    <section id="join-waiting-view" aria-labelledby="waiting-heading" hidden>
+      <div class="state-badge state-badge--waiting" aria-hidden="true">
+        <svg class="spinner" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" stroke-opacity="0.2"></circle>
+          <path d="M21 12a9 9 0 0 0-9-9"></path>
+        </svg>
       </div>
-      <button id="join-submit" class="submit-btn" type="submit" disabled>Join Room</button>
-      <div id="join-status" class="status" role="status" aria-live="assertive" aria-atomic="true"></div>
-    </form>
+      <h1 id="waiting-heading">Waiting for host approval</h1>
+      <p id="waiting-subtitle" class="subtitle">Code verified. Ask the host to approve your request.</p>
+      <div id="waiting-status" class="status waiting-status" role="status" aria-live="polite" aria-atomic="true">Listening for live approval update...</div>
+      <button id="waiting-cancel" class="secondary-btn" type="button">Cancel</button>
+    </section>
+
+    <section id="join-denied-view" aria-labelledby="denied-heading" hidden>
+      <div class="state-badge state-badge--denied" aria-hidden="true">
+        <svg fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          <path d="m9.5 9.5 5 5"></path>
+          <path d="m14.5 9.5-5 5"></path>
+        </svg>
+      </div>
+      <h1 id="denied-heading">Access denied by host</h1>
+      <p id="denied-subtitle" class="subtitle">The host declined the join request. Ask the host for a new 6-digit code to try again.</p>
+      <button id="denied-retry" class="submit-btn" type="button">Enter new code</button>
+    </section>
+
     <a class="back-link" href="/">Open AirBridge directly</a>
   </main>
   <script src="/join.js" defer></script>
@@ -2693,12 +2792,24 @@ const JOIN_PAGE_HTML = `<!doctype html>
 </html>`;
 
 const JOIN_PAGE_SCRIPT = `(function () {
+  var entryView = document.getElementById('join-entry-view');
+  var waitingView = document.getElementById('join-waiting-view');
+  var deniedView = document.getElementById('join-denied-view');
+  var waitingSubtitle = document.getElementById('waiting-subtitle');
+  var waitingStatus = document.getElementById('waiting-status');
+  var waitingCancelBtn = document.getElementById('waiting-cancel');
+  var deniedHeading = document.getElementById('denied-heading');
+  var deniedSubtitle = document.getElementById('denied-subtitle');
+  var deniedRetryBtn = document.getElementById('denied-retry');
   var form = document.getElementById('join-form');
   var inputs = Array.prototype.slice.call(document.querySelectorAll('.digit-input'));
   var submitBtn = document.getElementById('join-submit');
   var statusEl = document.getElementById('join-status');
   var submitting = false;
+  var currentView = 'entry';
+  var activeDeviceName = '';
   var pollTimer = null;
+  var eventSource = null;
 
   function setStatus(message, tone) {
     statusEl.textContent = message || '';
@@ -2743,20 +2854,121 @@ const JOIN_PAGE_SCRIPT = `(function () {
     inputs.forEach(function (el) { el.disabled = disabled; });
   }
 
+  function stopApprovalWatch() {
+    if (eventSource) {
+      try { eventSource.close(); } catch (e) {}
+      eventSource = null;
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function showView(nextView, opts) {
+    currentView = nextView;
+    entryView.hidden = nextView !== 'entry';
+    waitingView.hidden = nextView !== 'waiting';
+    deniedView.hidden = nextView !== 'denied';
+
+    if (nextView === 'waiting') {
+      var deviceLabel = (opts && opts.deviceName) || activeDeviceName || inferDeviceName();
+      waitingSubtitle.textContent = 'Code verified for ' + deviceLabel + '. Ask the host to approve your request.';
+      waitingStatus.textContent = (opts && opts.statusText) || 'Waiting for host response...';
+    } else if (nextView === 'denied') {
+      var deniedDevice = (opts && opts.deviceName) || activeDeviceName || inferDeviceName();
+      if (opts && opts.reason === 'expired') {
+        deniedHeading.textContent = 'Approval request expired';
+        deniedSubtitle.textContent = 'The join request from ' + deniedDevice + ' expired before the host responded. Ask the host for a new 6-digit code to try again.';
+      } else {
+        deniedHeading.textContent = 'Access denied by host';
+        deniedSubtitle.textContent = 'The host declined the join request from ' + deniedDevice + '. Ask the host for a new 6-digit code to try again.';
+      }
+      if (deniedRetryBtn) deniedRetryBtn.focus();
+    }
+  }
+
+  function resetToCodeEntry() {
+    stopApprovalWatch();
+    submitting = false;
+    setInputsDisabled(false);
+    inputs.forEach(function (el) { el.value = ''; });
+    setStatus('', '');
+    updateButton();
+    showView('entry');
+    if (inputs[0]) inputs[0].focus();
+  }
+
+  function handleApprovalResolution(data) {
+    if (!data || currentView !== 'waiting') return;
+    if (data.approved || data.status === 'approved') {
+      stopApprovalWatch();
+      waitingStatus.textContent = 'Approved! Entering room...';
+      window.location.replace('/');
+      return;
+    }
+    if (data.denied || data.status === 'denied' || data.approved === false) {
+      stopApprovalWatch();
+      submitting = false;
+      showView('denied', { deviceName: activeDeviceName, reason: 'denied' });
+      return;
+    }
+    if (data.expired || data.status === 'expired') {
+      stopApprovalWatch();
+      submitting = false;
+      showView('denied', { deviceName: activeDeviceName, reason: 'expired' });
+    }
+  }
+
+  function checkApprovalStatusOnce() {
+    if (currentView !== 'waiting') return;
+    fetch('/api/office/approval-status', { credentials: 'same-origin' })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (!data || currentView !== 'waiting') return;
+        if (data.approved || data.status === 'approved') {
+          handleApprovalResolution({ status: 'approved', approved: true });
+        } else if (data.denied || data.status === 'denied') {
+          handleApprovalResolution({ status: 'denied', approved: false });
+        } else if (data.expired || data.status === 'expired') {
+          handleApprovalResolution({ status: 'expired' });
+        }
+      })
+      .catch(function () {});
+  }
+
   function startApprovalPoll() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(function () {
-      fetch('/api/office/approval-status', { credentials: 'same-origin' })
-        .then(function (res) { return res.ok ? res.json() : null; })
-        .then(function (data) {
-          if (data && data.approved) {
-            clearInterval(pollTimer);
-            pollTimer = null;
-            window.location.replace('/');
-          }
-        })
-        .catch(function () {});
-    }, 2000);
+    if (pollTimer || currentView !== 'waiting') return;
+    waitingStatus.textContent = 'Checking host approval status...';
+    checkApprovalStatusOnce();
+    pollTimer = setInterval(checkApprovalStatusOnce, 2000);
+  }
+
+  function startApprovalWatch() {
+    stopApprovalWatch();
+    if (typeof EventSource !== 'function') {
+      startApprovalPoll();
+      return;
+    }
+    try {
+      var es = new EventSource('/api/office/pairing-events');
+      eventSource = es;
+      es.addEventListener('approval_resolved', function (event) {
+        if (eventSource !== es || currentView !== 'waiting') return;
+        try {
+          var payload = JSON.parse(event.data || '{}');
+          handleApprovalResolution(payload);
+        } catch (e) {}
+      });
+      es.onerror = function () {
+        if (eventSource !== es || currentView !== 'waiting') return;
+        try { es.close(); } catch (e) {}
+        eventSource = null;
+        startApprovalPoll();
+      };
+    } catch (e) {
+      startApprovalPoll();
+    }
   }
 
   function redeemCode(code) {
@@ -2767,6 +2979,7 @@ const JOIN_PAGE_SCRIPT = `(function () {
     setStatus('Verifying pairing code...', '');
 
     var deviceId = getStoredDeviceId();
+    activeDeviceName = inferDeviceName();
     var headers = { 'Content-Type': 'application/json' };
     if (deviceId) {
       headers['x-airbridge-device-id'] = deviceId;
@@ -2779,7 +2992,7 @@ const JOIN_PAGE_SCRIPT = `(function () {
       body: JSON.stringify({
         code: code,
         deviceId: deviceId || undefined,
-        deviceName: inferDeviceName()
+        deviceName: activeDeviceName
       })
     })
       .then(function (res) {
@@ -2802,8 +3015,11 @@ const JOIN_PAGE_SCRIPT = `(function () {
           } catch (e) {}
 
           if (result.data.pendingApproval) {
-            setStatus(result.data.message || 'Code verified. Waiting for host approval...', 'success');
-            startApprovalPoll();
+            showView('waiting', {
+              deviceName: activeDeviceName,
+              statusText: 'Waiting for host response...'
+            });
+            startApprovalWatch();
             return;
           }
 
@@ -2829,6 +3045,15 @@ const JOIN_PAGE_SCRIPT = `(function () {
         updateButton();
       });
   }
+
+  if (waitingCancelBtn) {
+    waitingCancelBtn.addEventListener('click', resetToCodeEntry);
+  }
+  if (deniedRetryBtn) {
+    deniedRetryBtn.addEventListener('click', resetToCodeEntry);
+  }
+  window.addEventListener('pagehide', stopApprovalWatch);
+  window.addEventListener('beforeunload', stopApprovalWatch);
 
   function fillFromString(raw, startIndex) {
     var digits = String(raw || '').replace(/[^0-9]/g, '');
