@@ -2904,7 +2904,7 @@ const JOIN_PAGE_SCRIPT = `(function () {
 const publicDir =
   process.env.AIRBRIDGE_PUBLIC_DIR || path.join(__dirname, 'public');
 
-app.get('/join', (req, res) => {
+app.get('/join', apiLimiter, (req, res) => {
   if (!extractVerifiedDeviceToken(req)) {
     const assignedId = generateDeviceId();
     setDeviceIdentityCookie(res, issueDeviceToken(assignedId));
