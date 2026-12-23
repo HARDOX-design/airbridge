@@ -1,0 +1,13 @@
+{
+  "name": "airbridge-standalone-tools",
+  "private": true,
+  "description": "Pinned standalone executable build toolchain (esbuild and postject)",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "postject": "1.0.0-alpha.6"
+  }
+}

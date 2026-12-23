@@ -13,6 +13,7 @@ const ALLOWED_UPDATE_HOSTS = new Set([
 ]);
 const MAX_METADATA_BYTES = 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const STREAM_CHUNK_BYTES = 256 * 1024;
 const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 10000;
 const METADATA_TIMEOUT_MS = 5000;
@@ -129,6 +130,17 @@ function cleanupOldBinary(execPath = process.execPath) {
   return false;
 }
 
+async function cleanupOldBinaryAsync(execPath = process.execPath) {
+  if (!execPath || typeof execPath !== 'string') return false;
+  const oldPath = `${execPath}.old`;
+  try {
+    await fs.promises.unlink(oldPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function fetchWithAllowedRedirects(
   url,
   headers,
@@ -196,6 +208,82 @@ async function readBoundedBuffer(res, maxBytes) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, total);
+}
+
+async function writeAndHashChunk(fileHandle, hash, chunk) {
+  for (let offset = 0; offset < chunk.length; offset += STREAM_CHUNK_BYTES) {
+    const slice =
+      offset === 0 && chunk.length <= STREAM_CHUNK_BYTES
+        ? chunk
+        : chunk.subarray(offset, offset + STREAM_CHUNK_BYTES);
+    hash.update(slice);
+    let written = 0;
+    while (written < slice.length) {
+      const { bytesWritten } = await fileHandle.write(
+        slice,
+        written,
+        slice.length - written,
+      );
+      if (bytesWritten <= 0) {
+        throw new Error('Failed to write update archive');
+      }
+      written += bytesWritten;
+    }
+  }
+}
+
+async function downloadToFileWithSha256(res, destPath, maxBytes) {
+  const contentLength = Number(res.headers?.get?.('content-length') || '0');
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    if (res.body && typeof res.body.cancel === 'function') {
+      await res.body.cancel().catch(() => {});
+    }
+    throw new Error('Update payload exceeds maximum allowed size');
+  }
+
+  const hash = crypto.createHash('sha256');
+  const fileHandle = await fs.promises.open(destPath, 'w');
+  let reader = null;
+  let doneReading = false;
+  try {
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > maxBytes) {
+        throw new Error('Update payload exceeds maximum allowed size');
+      }
+      await writeAndHashChunk(fileHandle, hash, buf);
+      return hash.digest('hex');
+    }
+
+    reader = res.body.getReader();
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        doneReading = true;
+        break;
+      }
+      if (!value || value.byteLength === 0) continue;
+      const chunk = Buffer.isBuffer(value)
+        ? value
+        : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      total += chunk.length;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        doneReading = true;
+        throw new Error('Update payload exceeds maximum allowed size');
+      }
+      await writeAndHashChunk(fileHandle, hash, chunk);
+    }
+    return hash.digest('hex');
+  } catch (err) {
+    if (reader && !doneReading) {
+      await reader.cancel().catch(() => {});
+    }
+    throw err;
+  } finally {
+    await fileHandle.close().catch(() => {});
+  }
 }
 
 function runExecFile(cmd, args, options, execFileImpl) {
@@ -341,23 +429,22 @@ function createAutoUpdater(options = {}) {
       if (!archiveRes.ok) {
         throw new Error(`Update download failed (HTTP ${archiveRes.status})`);
       }
-      const archiveBuffer = await readBoundedBuffer(
+
+      tempDir = await fs.promises.mkdtemp(
+        path.join(os.tmpdir(), 'airbridge-update-'),
+      );
+      const archivePath = path.join(tempDir, assetName);
+      const actualDigest = await downloadToFileWithSha256(
         archiveRes,
+        archivePath,
         MAX_DOWNLOAD_BYTES,
       );
-      const actualDigest = crypto
-        .createHash('sha256')
-        .update(archiveBuffer)
-        .digest('hex');
       if (actualDigest !== expectedDigest) {
         throw new Error('SHA-256 verification failed for downloaded update');
       }
 
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-update-'));
-      const archivePath = path.join(tempDir, assetName);
       const extractDir = path.join(tempDir, 'extract');
-      fs.mkdirSync(extractDir, { recursive: true });
-      fs.writeFileSync(archivePath, archiveBuffer);
+      await fs.promises.mkdir(extractDir, { recursive: true });
 
       if (target.ext === '.tar.xz') {
         await runExecFile(
@@ -388,21 +475,21 @@ function createAutoUpdater(options = {}) {
       }
 
       const extractedBin = path.join(extractDir, target.binName);
-      const stat = fs.lstatSync(extractedBin);
+      const stat = await fs.promises.lstat(extractedBin);
       if (!stat.isFile() || stat.isSymbolicLink()) {
         throw new Error('Extracted update binary is invalid');
       }
 
       const stagedPath = `${execPath}.new`;
-      fs.copyFileSync(extractedBin, stagedPath);
+      await fs.promises.copyFile(extractedBin, stagedPath);
       if (platform !== 'win32') {
-        fs.chmodSync(stagedPath, 0o755);
-        fs.renameSync(stagedPath, execPath);
+        await fs.promises.chmod(stagedPath, 0o755);
+        await fs.promises.rename(stagedPath, execPath);
       } else {
         const oldPath = `${execPath}.old`;
-        cleanupOldBinary(execPath);
-        fs.renameSync(execPath, oldPath);
-        fs.renameSync(stagedPath, execPath);
+        await cleanupOldBinaryAsync(execPath);
+        await fs.promises.rename(execPath, oldPath);
+        await fs.promises.rename(stagedPath, execPath);
       }
 
       state.downloadedVersion = latestVersion;
@@ -423,7 +510,7 @@ function createAutoUpdater(options = {}) {
     } finally {
       if (tempDir) {
         try {
-          fs.rmSync(tempDir, { recursive: true, force: true });
+          await fs.promises.rm(tempDir, { recursive: true, force: true });
         } catch {}
       }
     }
