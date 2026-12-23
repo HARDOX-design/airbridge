@@ -102,6 +102,84 @@ import {
   readAndClearShareQueryParams,
 } from './utils/shareTarget';
 
+type ConnectionStatusBannerIconTone = 'danger' | 'warning';
+
+const CONNECTION_STATUS_BANNER_ICON_STYLES: Record<ConnectionStatusBannerIconTone, React.CSSProperties> = {
+  danger: { background: 'rgba(225, 29, 72, 0.1)', color: 'var(--status-danger-text)' },
+  warning: { background: 'rgba(245, 158, 11, 0.12)', color: 'var(--status-warning-text)' },
+};
+
+interface ConnectionStatusBannerProps {
+  role: 'alert' | 'region' | 'status';
+  ariaLabel: string;
+  borderClassName: string;
+  paddingClassName: string;
+  iconTone: ConnectionStatusBannerIconTone;
+  icon: React.ReactNode;
+  title: string;
+  description: React.ReactNode;
+  primaryActionLabel: string;
+  diagnosticsLabel: string;
+  onPrimaryAction: () => void;
+  onOpenDiagnostics: () => void;
+}
+
+const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
+  role,
+  ariaLabel,
+  borderClassName,
+  paddingClassName,
+  iconTone,
+  icon,
+  title,
+  description,
+  primaryActionLabel,
+  diagnosticsLabel,
+  onPrimaryAction,
+  onOpenDiagnostics,
+}) => (
+  <div
+    role={role}
+    aria-label={ariaLabel}
+    className={`ab-card ${paddingClassName} flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 ${borderClassName}`}
+  >
+    <div className="flex items-center gap-3 min-w-0">
+      <div
+        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+        style={CONNECTION_STATUS_BANNER_ICON_STYLES[iconTone]}
+      >
+        {icon}
+      </div>
+      <div className="min-w-0">
+        <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+          {title}
+        </h2>
+        <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+          {description}
+        </p>
+      </div>
+    </div>
+    <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+      <button
+        type="button"
+        onClick={onPrimaryAction}
+        className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+      >
+        <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>{primaryActionLabel}</span>
+      </button>
+      <button
+        type="button"
+        onClick={onOpenDiagnostics}
+        className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+      >
+        <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>{diagnosticsLabel}</span>
+      </button>
+    </div>
+  </div>
+);
+
 const RoomDashboardContent: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const { t, languagePreference, setLanguagePreference } = useTranslation();
@@ -1256,144 +1334,75 @@ const RoomDashboardContent: React.FC = () => {
       >
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
-          <div
+          <ConnectionStatusBanner
             role="alert"
-            aria-label={t('app.removedByHostAria')}
-            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                style={{ background: 'rgba(225, 29, 72, 0.1)', color: 'var(--status-danger-text)' }}
-              >
-                <UserX className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {t('app.kickedTitle')}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}{' '}
-                  <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-              <button
-                type="button"
-                onClick={retryConnection}
-                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('app.rejoin')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDiagnosticsOpen(true)}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-              >
-                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('header.diagnostics')}</span>
-              </button>
-            </div>
-          </div>
+            ariaLabel={t('app.removedByHostAria')}
+            borderClassName="border-rose-500/40"
+            paddingClassName="p-5"
+            iconTone="danger"
+            icon={<UserX className="w-5 h-5" aria-hidden="true" />}
+            title={t('app.kickedTitle')}
+            description={
+              <>
+                {kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}{' '}
+                <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
+              </>
+            }
+            primaryActionLabel={t('app.rejoin')}
+            diagnosticsLabel={t('header.diagnostics')}
+            onPrimaryAction={retryConnection}
+            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+          />
         )}
 
         {/* Room Full Capacity Notice (4003) */}
         {(roomFullInfo || (!isConnected && connectionState === 'room_full')) && (
-          <div
+          <ConnectionStatusBanner
             role="region"
-            aria-label={t('app.roomFullTitle')}
-            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--status-warning-text)' }}
-              >
-                <Users className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {roomFullInfo
-                    ? `${t('app.roomFullTitle')} (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
-                    : t('app.roomFullTitle')}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {roomFullInfo
-                    ? t('app.roomFullDesc', { limit: roomFullInfo.maxParticipants })
-                    : lastCloseEvent?.reason || t('app.roomFullDesc', { limit: '' })}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-              <button
-                type="button"
-                onClick={retryConnection}
-                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('common.retry')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDiagnosticsOpen(true)}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-              >
-                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('header.diagnostics')}</span>
-              </button>
-            </div>
-          </div>
+            ariaLabel={t('app.roomFullTitle')}
+            borderClassName="border-amber-500/40"
+            paddingClassName="p-5"
+            iconTone="warning"
+            icon={<Users className="w-5 h-5" aria-hidden="true" />}
+            title={
+              roomFullInfo
+                ? `${t('app.roomFullTitle')} (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
+                : t('app.roomFullTitle')
+            }
+            description={
+              roomFullInfo
+                ? t('app.roomFullDesc', { limit: roomFullInfo.maxParticipants })
+                : lastCloseEvent?.reason || t('app.roomFullDesc', { limit: '' })
+            }
+            primaryActionLabel={t('common.retry')}
+            diagnosticsLabel={t('header.diagnostics')}
+            onPrimaryAction={retryConnection}
+            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+          />
         )}
 
         {/* Persistent Offline / Reconnecting Recovery Banner */}
         {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
-          <div
+          <ConnectionStatusBanner
             role="status"
-            aria-label={t('common.disconnected')}
-            className="ab-card p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                style={{
-                  background: connectionState === 'offline' ? 'rgba(225, 29, 72, 0.1)' : 'rgba(245, 158, 11, 0.12)',
-                  color: connectionState === 'offline' ? 'var(--status-danger-text)' : 'var(--status-warning-text)',
-                }}
-              >
-                <WifiOff className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {lastCloseEvent?.reason || t('app.offlineBanner')}
-                  {lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}
-                  {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-              <button
-                type="button"
-                onClick={retryConnection}
-                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('troubleshooter.reconnect')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDiagnosticsOpen(true)}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-              >
-                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('header.diagnostics')}</span>
-              </button>
-            </div>
-          </div>
+            ariaLabel={t('common.disconnected')}
+            borderClassName="border-amber-500/40"
+            paddingClassName="p-4 sm:p-5"
+            iconTone={connectionState === 'offline' ? 'danger' : 'warning'}
+            icon={<WifiOff className="w-5 h-5" aria-hidden="true" />}
+            title={connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}
+            description={
+              <>
+                {lastCloseEvent?.reason || t('app.offlineBanner')}
+                {lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}
+                {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}
+              </>
+            }
+            primaryActionLabel={t('troubleshooter.reconnect')}
+            diagnosticsLabel={t('header.diagnostics')}
+            onPrimaryAction={retryConnection}
+            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+          />
         )}
         {/* Live Host Connection Approval Banner */}
         <AnimatePresence>
