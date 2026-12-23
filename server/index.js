@@ -2415,6 +2415,421 @@ app.use(
 
 app.use('/api', requireOfficeAuthForFiles, filesRouter);
 
+// Lightweight /join entry route for camera-less peers redeeming a 6-digit pairing code
+const JOIN_PAGE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AirBridge - Join Room</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0b0b0c;
+      --card: #131315;
+      --surface-alt: #0e0e10;
+      --border: #26262a;
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #ffffff;
+      --accent-text: #0b0b0c;
+      --danger: #f87171;
+      --success: #34d399;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --surface-alt: #f1f5f9;
+        --border: #e2e8f0;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #111827;
+        --accent-text: #ffffff;
+        --danger: #dc2626;
+        --success: #059669;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 18px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: var(--accent-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 14px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    p.subtitle {
+      margin: 0 0 22px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    .digits {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+    .digit-group {
+      display: flex;
+      gap: 8px;
+    }
+    .digit-sep {
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 18px;
+      user-select: none;
+    }
+    .digit-input {
+      width: 44px;
+      height: 54px;
+      border-radius: 12px;
+      border: 1.5px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 24px;
+      font-weight: 700;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+      outline: none;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .digit-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25);
+    }
+    .submit-btn {
+      width: 100%;
+      height: 44px;
+      border: none;
+      border-radius: 12px;
+      background: var(--accent);
+      color: var(--accent-text);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 120ms ease;
+    }
+    .submit-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .status {
+      min-height: 20px;
+      margin-top: 14px;
+      font-size: 13px;
+      line-height: 1.4;
+      color: var(--muted);
+    }
+    .status[data-tone="error"] { color: var(--danger); }
+    .status[data-tone="success"] { color: var(--success); }
+    .back-link {
+      display: inline-block;
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--muted);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true">-&gt;</span>
+      <span>AirBridge</span>
+    </div>
+    <h1>Enter 6-digit pairing code</h1>
+    <p class="subtitle">Type the 6-digit code shown on the host device to join this local room.</p>
+    <form id="join-form" novalidate>
+      <div class="digits" role="group" aria-label="6-digit pairing code">
+        <div class="digit-group">
+          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1 of 6" data-index="0" autofocus />
+          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2 of 6" data-index="1" />
+          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3 of 6" data-index="2" />
+        </div>
+        <span class="digit-sep" aria-hidden="true">-</span>
+        <div class="digit-group">
+          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4 of 6" data-index="3" />
+          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5 of 6" data-index="4" />
+          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6 of 6" data-index="5" />
+        </div>
+      </div>
+      <button id="join-submit" class="submit-btn" type="submit" disabled>Join Room</button>
+      <div id="join-status" class="status" role="status" aria-live="assertive" aria-atomic="true"></div>
+    </form>
+    <a class="back-link" href="/">Open AirBridge directly</a>
+  </main>
+  <script src="/join.js" defer></script>
+</body>
+</html>`;
+
+const JOIN_PAGE_SCRIPT = `(function () {
+  var form = document.getElementById('join-form');
+  var inputs = Array.prototype.slice.call(document.querySelectorAll('.digit-input'));
+  var submitBtn = document.getElementById('join-submit');
+  var statusEl = document.getElementById('join-status');
+  var submitting = false;
+  var pollTimer = null;
+
+  function setStatus(message, tone) {
+    statusEl.textContent = message || '';
+    if (tone) {
+      statusEl.setAttribute('data-tone', tone);
+    } else {
+      statusEl.removeAttribute('data-tone');
+    }
+  }
+
+  function getCode() {
+    return inputs.map(function (el) { return el.value.replace(/[^0-9]/g, ''); }).join('');
+  }
+
+  function updateButton() {
+    submitBtn.disabled = submitting || getCode().length !== 6;
+  }
+
+  function inferDeviceName() {
+    try {
+      var saved = localStorage.getItem('airbridge_device_name');
+      if (saved) return saved;
+    } catch (e) {}
+    var ua = navigator.userAgent || '';
+    if (/iPad|iPhone|iPod/.test(ua)) return 'iPhone';
+    if (/Android/.test(ua)) return 'Android Device';
+    if (/Macintosh/.test(ua)) return 'MacBook';
+    if (/Windows/.test(ua)) return 'Windows PC';
+    if (/Linux/.test(ua)) return 'Linux Device';
+    return 'Colleague Device';
+  }
+
+  function getStoredDeviceId() {
+    try {
+      return localStorage.getItem('airbridge_device_id') || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function setInputsDisabled(disabled) {
+    inputs.forEach(function (el) { el.disabled = disabled; });
+  }
+
+  function startApprovalPoll() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(function () {
+      fetch('/api/office/approval-status', { credentials: 'same-origin' })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (data) {
+          if (data && data.approved) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+            window.location.replace('/');
+          }
+        })
+        .catch(function () {});
+    }, 2000);
+  }
+
+  function redeemCode(code) {
+    if (submitting || code.length !== 6) return;
+    submitting = true;
+    setInputsDisabled(true);
+    updateButton();
+    setStatus('Verifying pairing code...', '');
+
+    var deviceId = getStoredDeviceId();
+    var headers = { 'Content-Type': 'application/json' };
+    if (deviceId) {
+      headers['x-airbridge-device-id'] = deviceId;
+    }
+
+    fetch('/api/office/redeem-code', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: headers,
+      body: JSON.stringify({
+        code: code,
+        deviceId: deviceId || undefined,
+        deviceName: inferDeviceName()
+      })
+    })
+      .then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (data) {
+          return { ok: res.ok, status: res.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (result.ok && result.data && result.data.success) {
+          try {
+            if (result.data.deviceId) {
+              localStorage.setItem('airbridge_device_id', result.data.deviceId);
+            }
+            if (result.data.token) {
+              sessionStorage.setItem('airbridge_session_token', result.data.token);
+            }
+            if (result.data.deviceToken) {
+              sessionStorage.setItem('airbridge_device_token', result.data.deviceToken);
+            }
+          } catch (e) {}
+
+          if (result.data.pendingApproval) {
+            setStatus(result.data.message || 'Code verified. Waiting for host approval...', 'success');
+            startApprovalPoll();
+            return;
+          }
+
+          setStatus('Connected! Entering room...', 'success');
+          window.location.replace('/');
+          return;
+        }
+
+        submitting = false;
+        setInputsDisabled(false);
+        setStatus(
+          (result.data && result.data.error) || 'Invalid or expired pairing code.',
+          'error'
+        );
+        inputs.forEach(function (el) { el.value = ''; });
+        updateButton();
+        if (inputs[0]) inputs[0].focus();
+      })
+      .catch(function () {
+        submitting = false;
+        setInputsDisabled(false);
+        setStatus('Could not reach host. Check Wi-Fi and try again.', 'error');
+        updateButton();
+      });
+  }
+
+  function fillFromString(raw, startIndex) {
+    var digits = String(raw || '').replace(/[^0-9]/g, '');
+    if (!digits) return;
+    var cursor = startIndex;
+    for (var i = 0; i < digits.length && cursor < inputs.length; i++) {
+      inputs[cursor].value = digits.charAt(i);
+      cursor++;
+    }
+    var nextFocus = Math.min(cursor, inputs.length - 1);
+    inputs[nextFocus].focus();
+    updateButton();
+    var code = getCode();
+    if (code.length === 6) {
+      redeemCode(code);
+    }
+  }
+
+  inputs.forEach(function (input, idx) {
+    input.addEventListener('input', function (e) {
+      var val = String(e.target.value || '').replace(/[^0-9]/g, '');
+      if (val.length > 1) {
+        fillFromString(val, idx);
+        return;
+      }
+      e.target.value = val;
+      if (val && idx < inputs.length - 1) {
+        inputs[idx + 1].focus();
+      }
+      updateButton();
+      var code = getCode();
+      if (code.length === 6) {
+        redeemCode(code);
+      }
+    });
+
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Backspace' && !input.value && idx > 0) {
+        inputs[idx - 1].value = '';
+        inputs[idx - 1].focus();
+        updateButton();
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        e.preventDefault();
+        inputs[idx - 1].focus();
+      } else if (e.key === 'ArrowRight' && idx < inputs.length - 1) {
+        e.preventDefault();
+        inputs[idx + 1].focus();
+      }
+    });
+
+    input.addEventListener('paste', function (e) {
+      var text = (e.clipboardData || window.clipboardData).getData('text');
+      if (text) {
+        e.preventDefault();
+        fillFromString(text, idx);
+      }
+    });
+  });
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var code = getCode();
+    if (code.length === 6) {
+      redeemCode(code);
+    }
+  });
+})();`;
+
+app.get('/join', (req, res) => {
+  if (!extractVerifiedDeviceToken(req)) {
+    const assignedId = generateDeviceId();
+    setDeviceIdentityCookie(res, issueDeviceToken(assignedId));
+  }
+  res.setHeader(
+    'Cache-Control',
+    'no-store, no-cache, must-revalidate, private',
+  );
+  res.type('text/html; charset=utf-8').send(JOIN_PAGE_HTML);
+});
+
+app.get('/join.js', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type('application/javascript; charset=utf-8').send(JOIN_PAGE_SCRIPT);
+});
+
 // Serve frontend in production (static build)
 const publicDir = path.join(__dirname, 'public');
 if (fs.existsSync(publicDir)) {

@@ -1,22 +1,44 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { ArrowRight, Check, Copy } from 'lucide-react';
+import {
+  Activity,
+  AlertCircle,
+  ArrowRight,
+  Cable,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  RefreshCw,
+  Shield,
+  Wifi,
+} from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
+import type { OnTheGoTab } from './OnTheGoModal';
 import { usePairingState } from '../hooks/usePairingState';
+import { useTabList } from '../hooks/useTabList';
 import { copyToClipboard } from '../utils/clipboard';
+import { serverUrl } from '../utils/serverUrl';
 import {
   PairingAddressModeToggle,
   PairingIpSelector,
+  PairingProtocolToggle,
   PairingQrFrame,
   PairingTicketRefreshButton,
 } from './PairingControls';
 import { useTranslation } from '../i18n';
+
+type PairingMethodTab = 'qr' | 'code';
+const PAIRING_METHOD_TABS: readonly PairingMethodTab[] = ['qr', 'code'];
 
 interface FirstRunPairingStageProps {
   serverInfo: ServerInfo | null;
   officeSecurityEnabled?: boolean;
   officePin?: string;
   onSkipToDropzone: () => void;
+  onOpenDiagnostics?: () => void;
+  onOpenOnTheGo?: (tab?: OnTheGoTab) => void;
   showToast?: (message: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
 }
 
@@ -25,9 +47,14 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   officeSecurityEnabled = false,
   officePin = '',
   onSkipToDropzone,
+  onOpenDiagnostics,
+  onOpenOnTheGo,
   showToast,
 }) => {
   const { t } = useTranslation();
+  const recoveryPanelId = useId();
+  const [activeTab, setActiveTab] = useState<PairingMethodTab>('qr');
+  const [isRecoveryOpen, setIsRecoveryOpen] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
@@ -38,13 +65,24 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     ticketError,
     autoRefreshCount,
     refreshJoinTicket,
+    formattedPairingCode,
+    loadingCode,
+    codeStatus,
+    codeError,
+    codeCountdownText,
+    hasValidCode,
+    refreshPairingCode,
     selectIp,
+    setProtocol,
     setAddressMode,
+    hasHttps,
+    useHttps,
     hasMdns,
     useMdns,
     activeIp,
     fallbackIpPort,
     baseUrl,
+    joinUrl,
     hasValidTicket,
     currentUrl,
     qrLabel,
@@ -52,12 +90,23 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   } = usePairingState({
     serverInfo,
     enabled: shouldFetchTicket,
+    codeEnabled: isHost,
     resetKey: officePin,
   });
 
+  const { getTabListProps, getTabProps, getTabPanelProps } = useTabList<PairingMethodTab>({
+    tabs: PAIRING_METHOD_TABS,
+    activeTab,
+    onChange: setActiveTab,
+    label: t('pairing.methodAriaLabel'),
+    panelMode: 'per-tab',
+  });
+
+  const linkToCopy = activeTab === 'code' ? (joinUrl || baseUrl) : currentUrl;
+
   const handleCopy = async () => {
-    if (!currentUrl) return;
-    const success = await copyToClipboard(currentUrl);
+    if (!linkToCopy) return;
+    const success = await copyToClipboard(linkToCopy);
     if (success) {
       setCopied(true);
       showToast?.(t('pairing.linkCopied'), 'success');
@@ -67,96 +116,232 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     }
   };
 
+  const codeCountdownLabel =
+    codeStatus === 'error'
+      ? t('pairing.ticketRetry')
+      : codeStatus === 'expired'
+        ? t('pairing.ticketExpired')
+        : hasValidCode
+          ? t('pairing.expiresIn', { time: codeCountdownText })
+          : t('pairing.ticketRefreshing');
+
   return (
     <section
       aria-label={t('pairing.sectionLabel')}
-      className="ab-card p-5 sm:p-7 transition-colors"
+      className="ab-card relative p-5 sm:p-7 transition-colors"
     >
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-center">
-        {/* Left Column: QR Code, PIN Badge, LAN URL & IP Selector */}
-        <div className="md:col-span-5 flex flex-col items-center justify-center gap-3">
-          <PairingQrFrame
-            variant="stage"
-            isPending={shouldFetchTicket && !hasValidTicket}
-            error={ticketError}
-            onRetry={refreshJoinTicket}
-            errorTestId="first-run-qr-error"
-            loadingTestId="first-run-qr-loading"
-            autoRefreshCount={autoRefreshCount}
-            autoRefreshTestId="first-run-qr-autorefresh-status"
-          >
-            <QRCodeSVG
-              value={currentUrl || 'http://localhost:5050'}
-              size={160}
-              level="H"
-              marginSize={2}
-              title={qrLabel}
-              aria-label={qrLabel}
-            />
-          </PairingQrFrame>
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-7 items-stretch">
+        {/* Left Column: Tabbed Pairing Card (Scan QR / 6-Digit Code), Protocol & Copy Controls */}
+        <div className="md:col-span-5 flex flex-col justify-between gap-3.5">
+          {/* Two-tab Segmented Control */}
+          {isHost && (
+            <div
+              {...getTabListProps()}
+              className="grid grid-cols-2 p-1 rounded-xl border"
+              style={{
+                background: 'var(--surface-alt)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <button
+                {...getTabProps('qr')}
+                className={`ab-target-min py-1.5 px-3 rounded-lg text-xs transition-colors ${
+                  activeTab === 'qr'
+                    ? 'font-semibold bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11] shadow-sm'
+                    : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
+                }`}
+              >
+                {t('pairing.tabScanQr')}
+              </button>
+              <button
+                {...getTabProps('code')}
+                className={`ab-target-min py-1.5 px-3 rounded-lg text-xs transition-colors ${
+                  activeTab === 'code'
+                    ? 'font-semibold bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11] shadow-sm'
+                    : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
+                }`}
+              >
+                {t('pairing.tabSixDigitCode')}
+              </button>
+            </div>
+          )}
 
-          {officeSecurityEnabled && (officePin || isHost) && (
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {officePin && (
-                <span className="inline-flex items-center px-2.5 py-1 rounded-full ab-badge-success text-xs font-mono font-semibold tabular-nums">
-                  {t('pairing.roomPin', { pin: officePin })}
-                </span>
+          {/* Tab Panel: Scan QR */}
+          {(!isHost || activeTab === 'qr') && (
+            <div
+              {...(isHost ? getTabPanelProps('qr') : {})}
+              className="flex-1 flex flex-col items-center justify-center gap-3 rounded-xl border px-4 py-5"
+              style={{
+                background: 'var(--surface-alt)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <PairingQrFrame
+                variant="stage"
+                isPending={shouldFetchTicket && !hasValidTicket}
+                error={ticketError}
+                onRetry={refreshJoinTicket}
+                errorTestId="first-run-qr-error"
+                loadingTestId="first-run-qr-loading"
+                autoRefreshCount={autoRefreshCount}
+                autoRefreshTestId="first-run-qr-autorefresh-status"
+              >
+                <QRCodeSVG
+                  value={currentUrl || 'http://localhost:5050'}
+                  size={160}
+                  level="H"
+                  marginSize={2}
+                  title={qrLabel}
+                  aria-label={qrLabel}
+                />
+              </PairingQrFrame>
+
+              {officeSecurityEnabled && (officePin || isHost) && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {officePin && (
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-full ab-badge-success text-xs font-mono font-semibold tabular-nums">
+                      {t('pairing.roomPin', { pin: officePin })}
+                    </span>
+                  )}
+                  {isHost && (
+                    <PairingTicketRefreshButton
+                      loading={loadingTicket}
+                      status={ticketStatus}
+                      label={ticketButtonLabel}
+                      onRefresh={refreshJoinTicket}
+                      testId="first-run-ticket-refresh"
+                      variant="stage"
+                    />
+                  )}
+                </div>
               )}
-              {isHost && (
-                <PairingTicketRefreshButton
-                  loading={loadingTicket}
-                  status={ticketStatus}
-                  label={ticketButtonLabel}
-                  onRefresh={refreshJoinTicket}
-                  testId="first-run-ticket-refresh"
-                  variant="stage"
+
+              <div className="flex flex-col items-center gap-1.5 w-full max-w-xs">
+                <div
+                  className="w-full text-center px-3 py-1.5 rounded-full font-mono text-xs tabular-nums truncate select-all"
+                  style={{
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border)',
+                    color: shouldFetchTicket && !hasValidTicket && ticketError
+                      ? 'var(--status-danger-text)'
+                      : shouldFetchTicket && !hasValidTicket
+                        ? 'var(--text-secondary)'
+                        : 'var(--text-primary)',
+                  }}
+                  title={currentUrl || undefined}
+                >
+                  {shouldFetchTicket && !hasValidTicket
+                    ? ticketError
+                      ? t('pairing.ticketError')
+                      : t('pairing.ticketLoading')
+                    : baseUrl || t('pairing.detectingAddress')}
+                </div>
+
+                {useMdns && fallbackIpPort && (
+                  <p className="text-[11px] text-ab-textSecondary tabular-nums text-center">
+                    {t('pairing.fallbackIp')}{' '}
+                    <span dir="ltr" className="font-mono inline-block">
+                      {fallbackIpPort}
+                    </span>
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tab Panel: 6-Digit Code */}
+          {isHost && activeTab === 'code' && (
+            <div
+              {...getTabPanelProps('code')}
+              data-testid="first-run-code-panel"
+              className="flex-1 flex flex-col items-center justify-center text-center rounded-xl border px-5 py-6"
+              style={{
+                background: 'var(--surface-alt)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              {codeError ? (
+                <div className="flex flex-col items-center gap-2.5 py-4" role="alert">
+                  <AlertCircle className="w-6 h-6 text-ab-statusDanger" aria-hidden="true" />
+                  <p className="text-xs font-medium text-ab-statusDanger">
+                    {t('pairing.codeError')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void refreshPairingCode()}
+                    className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full inline-flex items-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('pairing.ticketRetry')}</span>
+                  </button>
+                </div>
+              ) : !hasValidCode ? (
+                <div className="flex flex-col items-center gap-2.5 py-6" role="status">
+                  <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
+                  <p className="text-xs text-ab-textSecondary">
+                    {t('pairing.codeLoading')}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div
+                    dir="ltr"
+                    data-testid="first-run-pairing-code"
+                    className="font-mono tabular-nums text-4xl sm:text-[42px] font-bold tracking-[0.14em] leading-none mb-3.5 select-all"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {formattedPairingCode}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void refreshPairingCode()}
+                    disabled={loadingCode}
+                    data-testid="first-run-code-refresh"
+                    aria-label={`${codeCountdownLabel}. ${t('pairing.codeRefreshAriaLabel')}`}
+                    className="apple-press ab-target-min inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-medium tabular-nums mb-4 transition-colors disabled:opacity-60 text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white"
+                    style={{
+                      background: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    <span>{codeCountdownLabel}</span>
+                    <RefreshCw
+                      className={`w-3 h-3 ${loadingCode ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <p className="text-xs text-ab-textSecondary leading-relaxed max-w-[270px] break-words">
+                    {t('pairing.codeInstruction', { url: joinUrl || '/join' })}
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Bottom Controls: Protocol Toggle, Address Mode Toggle & Copy Join Link */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {hasHttps && (
+                <PairingProtocolToggle
+                  useHttps={useHttps}
+                  onSelectProtocol={setProtocol}
+                />
+              )}
+              {hasMdns && (
+                <PairingAddressModeToggle
+                  useMdns={useMdns}
+                  onSelectAddressMode={setAddressMode}
                 />
               )}
             </div>
-          )}
-
-          {hasMdns && (
-            <PairingAddressModeToggle
-              useMdns={useMdns}
-              onSelectAddressMode={setAddressMode}
-            />
-          )}
-
-          <div className="flex flex-col items-center gap-2 w-full max-w-xs">
-            <div
-              className="w-full text-center px-3 py-1.5 rounded-full font-mono text-xs tabular-nums truncate select-all"
-              style={{
-                background: 'var(--surface-alt)',
-                border: '1px solid var(--border)',
-                color: shouldFetchTicket && !hasValidTicket && ticketError
-                  ? 'var(--status-danger-text)'
-                  : shouldFetchTicket && !hasValidTicket
-                    ? 'var(--text-secondary)'
-                    : 'var(--text-primary)',
-              }}
-              title={currentUrl || undefined}
-            >
-              {shouldFetchTicket && !hasValidTicket
-                ? ticketError
-                  ? t('pairing.ticketError')
-                  : t('pairing.ticketLoading')
-                : baseUrl || t('pairing.detectingAddress')}
-            </div>
-
-            {useMdns && fallbackIpPort && (
-              <p className="text-[11px] text-ab-textSecondary tabular-nums text-center">
-                {t('pairing.fallbackIp')}{' '}
-                <span dir="ltr" className="font-mono inline-block">
-                  {fallbackIpPort}
-                </span>
-              </p>
-            )}
 
             <button
               type="button"
               onClick={handleCopy}
-              disabled={!currentUrl}
-              className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs rounded-full"
+              disabled={!linkToCopy}
+              className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full ms-auto"
             >
               {copied ? (
                 <>
@@ -166,11 +351,42 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               ) : (
                 <>
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('common.copyLink')}</span>
+                  <span>{t('pairing.copyJoinLink')}</span>
                 </>
               )}
             </button>
           </div>
+
+          {/* TLS SHA-256 Fingerprint & Cert Download when HTTPS is selected */}
+          {useHttps && serverInfo?.tlsFingerprint && (
+            <div
+              className="p-2.5 rounded-xl border flex items-center justify-between gap-2 text-[11px]"
+              style={{
+                background: 'var(--surface-alt)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <div className="min-w-0">
+                <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
+                  {t('pairing.tlsFingerprint')}
+                </span>
+                <span
+                  dir="ltr"
+                  className="font-mono text-[10px] text-ab-textSecondary truncate block text-start"
+                >
+                  {serverInfo.tlsFingerprint}
+                </span>
+              </div>
+              <a
+                href={serverUrl('/api/office/tls-cert')}
+                download="airbridge-local-cert.pem"
+                className="ab-btn ab-btn-ghost ab-target-min px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
+              >
+                <Download className="w-3 h-3" aria-hidden="true" />
+                <span>{t('pairing.certDownload')}</span>
+              </a>
+            </div>
+          )}
 
           {serverInfo && (
             <PairingIpSelector
@@ -183,87 +399,197 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
           )}
         </div>
 
-        {/* Right Column: Heading, 3-Step Checklist & Skip Toggle */}
+        {/* Right Column: Heading & Collapsible Guided Recovery Drawer */}
         <div className="md:col-span-7 flex flex-col justify-between gap-5">
-          <div className="space-y-1.5">
-            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {t('pairing.heading')}
-            </h1>
-            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-              {t('pairing.subheading')}
-            </p>
-          </div>
-
-          <ol className="space-y-3">
-            <li className="flex items-start gap-3">
-              <span
-                className="w-6 h-6 rounded-full font-mono text-xs font-semibold flex items-center justify-center shrink-0 mt-0.5"
-                style={{
-                  background: 'var(--surface-alt)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-primary)',
-                }}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1.5 min-w-0 flex-1">
+              <h1
+                className="font-display text-xl sm:text-2xl font-bold tracking-tight"
+                style={{ color: 'var(--text-primary)' }}
               >
-                1
-              </span>
-              <span className="text-sm pt-0.5" style={{ color: 'var(--text-primary)' }}>
-                {t('pairing.step1Desc')}
-              </span>
-            </li>
-            <li className="flex items-start gap-3">
-              <span
-                className="w-6 h-6 rounded-full font-mono text-xs font-semibold flex items-center justify-center shrink-0 mt-0.5"
-                style={{
-                  background: 'var(--surface-alt)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                2
-              </span>
-              <span className="text-sm pt-0.5" style={{ color: 'var(--text-primary)' }}>
-                {t('pairing.step2Desc')}
-              </span>
-            </li>
-            <li className="flex items-start gap-3">
-              <span
-                className="w-6 h-6 rounded-full font-mono text-xs font-semibold flex items-center justify-center shrink-0 mt-0.5"
-                style={{
-                  background: 'var(--surface-alt)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                3
-              </span>
-              <div className="flex items-center gap-2.5 pt-1">
-                <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
-                  <span
-                    className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75"
-                    style={{ background: 'var(--accent)' }}
-                  />
-                  <span
-                    className="relative inline-flex rounded-full h-2.5 w-2.5"
-                    style={{ background: 'var(--accent)' }}
-                  />
-                </span>
-                <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  {t('pairing.step3Desc')}
-                </span>
-              </div>
-            </li>
-          </ol>
-
-          <div className="pt-1">
+                {t('pairing.heading')}
+              </h1>
+              <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                {t('pairing.subheading')}
+              </p>
+            </div>
             <button
               type="button"
               onClick={onSkipToDropzone}
-              className="apple-press ab-target-min py-1 gap-1.5 text-xs font-medium underline underline-offset-4 transition-colors"
-              style={{ color: 'var(--text-secondary)' }}
+              className="apple-press ab-target-min inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium shrink-0 transition-colors text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white"
             >
               <span>{t('pairing.skipToDropzone')}</span>
               <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
             </button>
+          </div>
+
+          {/* Collapsible Connection Trouble? Guided Recovery Drawer */}
+          <div
+            className="rounded-xl border p-4"
+            style={{
+              background: 'var(--surface-alt)',
+              borderColor: 'var(--border)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setIsRecoveryOpen((prev) => !prev)}
+              aria-expanded={isRecoveryOpen}
+              aria-controls={recoveryPanelId}
+              data-testid="first-run-recovery-toggle"
+              className="w-full flex items-center justify-between gap-2 text-start ab-target-min py-0.5 transition-colors"
+            >
+              <span
+                className="text-xs font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {t('pairing.troubleHeading')}
+              </span>
+              {isRecoveryOpen ? (
+                <ChevronUp className="w-4 h-4 text-ab-textSecondary shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-ab-textSecondary shrink-0" aria-hidden="true" />
+              )}
+            </button>
+
+            {isRecoveryOpen && (
+              <div
+                id={recoveryPanelId}
+                data-testid="first-run-recovery-grid"
+                className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+              >
+                {/* Tile 1: Run Diagnostics */}
+                <button
+                  type="button"
+                  onClick={() => onOpenDiagnostics?.()}
+                  disabled={!onOpenDiagnostics}
+                  className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group disabled:opacity-60 hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
+                  style={{
+                    background: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                  }}
+                >
+                  <span
+                    className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div
+                      className="text-xs font-semibold mb-0.5"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('pairing.troubleDiagnosticsTitle')}
+                    </div>
+                    <p className="text-[11px] text-ab-textSecondary leading-snug">
+                      {t('pairing.troubleDiagnosticsDesc')}
+                    </p>
+                  </div>
+                </button>
+
+                {/* Tile 2: Hotspot Mode */}
+                <button
+                  type="button"
+                  onClick={() => onOpenOnTheGo?.('hotspot')}
+                  disabled={!onOpenOnTheGo}
+                  className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group disabled:opacity-60 hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
+                  style={{
+                    background: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                  }}
+                >
+                  <span
+                    className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div
+                      className="text-xs font-semibold mb-0.5"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('pairing.troubleHotspotTitle')}
+                    </div>
+                    <p className="text-[11px] text-ab-textSecondary leading-snug">
+                      {t('pairing.troubleHotspotDesc')}
+                    </p>
+                  </div>
+                </button>
+
+                {/* Tile 3: USB Cable */}
+                <button
+                  type="button"
+                  onClick={() => onOpenOnTheGo?.('usb')}
+                  disabled={!onOpenOnTheGo}
+                  className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group disabled:opacity-60 hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
+                  style={{
+                    background: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                  }}
+                >
+                  <span
+                    className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    <Cable className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div
+                      className="text-xs font-semibold mb-0.5"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('pairing.troubleUsbTitle')}
+                    </div>
+                    <p className="text-[11px] text-ab-textSecondary leading-snug">
+                      {t('pairing.troubleUsbDesc')}
+                    </p>
+                  </div>
+                </button>
+
+                {/* Tile 4: TLS Certificate */}
+                <a
+                  href={serverUrl('/api/office/tls-cert')}
+                  download="airbridge-local-cert.pem"
+                  className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
+                  style={{
+                    background: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                  }}
+                >
+                  <span
+                    className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div
+                      className="text-xs font-semibold mb-0.5"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('pairing.troubleTlsTitle')}
+                    </div>
+                    <p className="text-[11px] text-ab-textSecondary leading-snug">
+                      {t('pairing.troubleTlsDesc')}
+                    </p>
+                  </div>
+                </a>
+              </div>
+            )}
           </div>
         </div>
       </div>

@@ -128,7 +128,7 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
           onClick={() => void onRetry()}
           className={
             isModal
-              ? 'bento-btn-secondary px-3 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5'
+              ? 'ab-btn ab-btn-ghost px-3 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5'
               : 'ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full'
           }
         >
@@ -403,7 +403,7 @@ export const PairingIpSelector: React.FC<PairingIpSelectorProps> = ({
       <select
         value={activeIp}
         onChange={(e) => onSelectIp(e.target.value)}
-        className="bento-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
+        className="ab-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
       >
         {allIps.map((ip) => (
           <option key={ip.address} value={ip.address}>

@@ -213,7 +213,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                         aria-invalid={Boolean(errorMsg)}
                         aria-describedby={errorMsg ? pinErrorId : undefined}
                         autoFocus
-                        className="bento-input ps-10 pe-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
+                        className="ab-input ps-10 pe-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
                       />
                     </div>
 
@@ -227,7 +227,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                   <button
                     type="submit"
                     disabled={isVerifying || !pinInput}
-                    className="bento-btn-primary w-full py-3 text-xs shadow-md"
+                    className="ab-btn ab-btn-primary w-full py-3 text-xs shadow-md"
                   >
                     {isVerifying ? t('officeLock.verifying') : t('officeLock.unlockButton')}
                   </button>

@@ -1,9 +1,17 @@
 import React, { useEffect, useId, useState } from 'react';
-import { X, Copy, Check, Info, Link2, Inbox, RefreshCw } from 'lucide-react';
+import { X, Copy, Check, Info, Link2, Inbox } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
-import { formatShareCountdown, type ShareLinkRecord } from '../hooks/useShareLinks';
+import {
+  filterPendingShareRequests,
+  formatShareCountdown,
+  type ShareLinkRecord,
+  type ShareLinkRevokeResult,
+  type ShareRequestDecisionResult,
+} from '../hooks/useShareLinks';
+import { useShareLinksContext } from '../hooks/useShareLinksContext';
 import { AccessibleModal } from './AccessibleModal';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
+import { ShareRequestCard } from './ShareRequestCard';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverOrigin } from '../utils/serverUrl';
 import { useTranslation } from '../i18n';
@@ -11,15 +19,15 @@ import { useTranslation } from '../i18n';
 interface ActiveLinksDrawerProps {
   isOpen: boolean;
   onClose: () => void;
-  links: ShareLinkRecord[];
+  links?: ShareLinkRecord[];
   serverInfo?: ServerInfo | null;
   onEditLink: (link: ShareLinkRecord) => void;
-  onRevokeLink: (id: string) => Promise<boolean>;
+  onRevokeLink?: (id: string) => Promise<boolean | ShareLinkRevokeResult>;
   onDecideRequest?: (
     linkId: string,
     requestId: string,
     decision: 'accept' | 'decline'
-  ) => Promise<boolean>;
+  ) => Promise<boolean | ShareRequestDecisionResult>;
   decidingRequestId?: string | null;
   showToast?: (msg: string) => void;
 }
@@ -32,11 +40,15 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
   onEditLink,
   onRevokeLink,
   onDecideRequest,
-  decidingRequestId = null,
+  decidingRequestId,
   showToast,
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
+  const shareLinksContext = useShareLinksContext();
+  const resolvedLinks = links ?? shareLinksContext.links;
+  const effectiveDecidingRequestId =
+    decidingRequestId !== undefined ? decidingRequestId : shareLinksContext.decidingShareRequestId;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -58,7 +70,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
       ? serverOrigin()
       : '';
 
-  const activeLinks = links.filter((item) => !item.revoked && item.expiresAt > nowMs);
+  const activeLinks = resolvedLinks.filter((item) => !item.revoked && item.expiresAt > nowMs);
 
   const handleCopyUrl = async (item: ShareLinkRecord) => {
     const fullUrl = `${baseOrigin}${item.sharePath}`;
@@ -75,11 +87,20 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
   const handleRevoke = async (item: ShareLinkRecord) => {
     setRevokingId(item.id);
     try {
-      const ok = await onRevokeLink(item.id);
-      if (ok) {
-        showToast?.(t('shareLink.revoked'));
+      if (onRevokeLink) {
+        const result = await onRevokeLink(item.id);
+        const ok = typeof result === 'boolean' ? result : result.ok;
+        if (ok) {
+          showToast?.(t('shareLink.revoked'));
+        } else {
+          const errorMsg =
+            typeof result === 'object' && result?.error
+              ? result.error
+              : 'Could not revoke share link';
+          showToast?.(errorMsg);
+        }
       } else {
-        showToast?.('Could not revoke share link');
+        await shareLinksContext.revokeShareLink(item.id, { showToast });
       }
     } finally {
       setRevokingId((curr) => (curr === item.id ? null : curr));
@@ -91,13 +112,16 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
     requestId: string,
     decision: 'accept' | 'decline'
   ) => {
-    if (!onDecideRequest) return;
-    setLocalDecidingRequestId(requestId);
-    try {
-      await onDecideRequest(linkId, requestId, decision);
-    } finally {
-      setLocalDecidingRequestId((curr) => (curr === requestId ? null : curr));
+    if (onDecideRequest) {
+      setLocalDecidingRequestId(requestId);
+      try {
+        await onDecideRequest(linkId, requestId, decision);
+      } finally {
+        setLocalDecidingRequestId((curr) => (curr === requestId ? null : curr));
+      }
+      return;
     }
+    await shareLinksContext.decideShareRequest(linkId, requestId, decision, { showToast });
   };
 
   return (
@@ -193,9 +217,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                       : countValue === 1
                         ? 'download'
                         : 'downloads';
-                    const pendingRequests = (item.pendingRequests || []).filter(
-                      (req) => (!req.status || req.status === 'pending') && req.expiresAt > nowMs
-                    );
+                    const pendingRequests = filterPendingShareRequests(item.pendingRequests, nowMs);
 
                     return (
                       <article
@@ -285,67 +307,18 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                           <div className="space-y-2" aria-label={t('shareLink.pendingRequestsFor', { name: item.name })}>
                             {pendingRequests.map((reqItem) => {
                               const isDeciding =
-                                decidingRequestId === reqItem.id || localDecidingRequestId === reqItem.id;
-                              const requestLabel =
-                                reqItem.summary?.trim() ||
-                                (reqItem.action === 'upload' ? 'Upload request' : 'Download request');
+                                effectiveDecidingRequestId === reqItem.id ||
+                                localDecidingRequestId === reqItem.id;
                               return (
-                                <div
+                                <ShareRequestCard
                                   key={reqItem.id}
-                                  className="rounded-xl p-3 space-y-2.5"
-                                  style={{
-                                    background: 'rgba(245, 158, 11, 0.10)',
-                                    border: '1px solid rgba(245, 158, 11, 0.28)',
-                                  }}
-                                >
-                                  <div
-                                    className="flex items-center gap-2 text-xs font-medium min-w-0"
-                                    style={{ color: 'var(--status-warning-text)' }}
-                                  >
-                                    <span
-                                      className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                    <span className="truncate">
-                                      {reqItem.deviceLabel} · {requestLabel}
-                                    </span>
-                                  </div>
-                                  {onDecideRequest && (
-                                    <div className="grid grid-cols-2 gap-2">
-                                      <button
-                                        type="button"
-                                        disabled={isDeciding}
-                                        onClick={() =>
-                                          void handleRequestDecision(item.id, reqItem.id, 'accept')
-                                        }
-                                        className="ab-btn ab-btn-success w-full h-8 text-xs"
-                                      >
-                                        {isDeciding && (
-                                          <RefreshCw
-                                            className="w-3 h-3 animate-spin"
-                                            aria-hidden="true"
-                                          />
-                                        )}
-                                        <span>Accept</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isDeciding}
-                                        onClick={() =>
-                                          void handleRequestDecision(item.id, reqItem.id, 'decline')
-                                        }
-                                        className="apple-press w-full h-8 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 hover:bg-rose-500/20"
-                                        style={{
-                                          background: 'rgba(225, 29, 72, 0.12)',
-                                          border: '1px solid rgba(225, 29, 72, 0.28)',
-                                          color: 'var(--status-danger-text)',
-                                        }}
-                                      >
-                                        Decline
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
+                                  request={reqItem}
+                                  variant="drawer"
+                                  isDeciding={isDeciding}
+                                  onDecide={(decision) =>
+                                    void handleRequestDecision(item.id, reqItem.id, decision)
+                                  }
+                                />
                               );
                             })}
                           </div>

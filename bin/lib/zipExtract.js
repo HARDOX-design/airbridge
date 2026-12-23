@@ -328,6 +328,23 @@ async function closeOutputFileStream(fileStream) {
   });
 }
 
+async function cleanupOutputFileStream(
+  fileStream,
+  destPath,
+  { createdFile = false, overwrite = false } = {},
+) {
+  if (fileStream && !fileStream.destroyed) {
+    fileStream.destroy();
+  }
+  if (createdFile && !overwrite) {
+    try {
+      await fs.promises.unlink(destPath);
+    } catch {
+      // Ignore cleanup failures
+    }
+  }
+}
+
 async function readAndVerifyDataDescriptor(
   reader,
   expectedCrc,
@@ -904,16 +921,10 @@ async function extractZipStream(options) {
 
         await closeOutputFileStream(fileStream);
       } catch (entryErr) {
-        if (!fileStream.destroyed) {
-          fileStream.destroy();
-        }
-        if (createdFile && !overwrite) {
-          try {
-            await fs.promises.unlink(destPath);
-          } catch {
-            // Ignore cleanup failures
-          }
-        }
+        await cleanupOutputFileStream(fileStream, destPath, {
+          createdFile,
+          overwrite,
+        });
         throw entryErr;
       }
 
@@ -935,5 +946,9 @@ async function extractZipStream(options) {
 
 module.exports = {
   computeCrc32,
+  writeChunkWithBackpressure,
+  openOutputFileStream,
+  closeOutputFileStream,
+  cleanupOutputFileStream,
   extractZipStream,
 };
