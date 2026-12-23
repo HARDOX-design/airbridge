@@ -5,7 +5,10 @@ import {
   SHARE_LINK_FALLBACK_POLL_MS,
   SHARE_LINK_UPDATED_EVENT,
   areShareLinkRecordsEqual,
+  buildShareQrUrl,
+  canPreviewSharedItem,
   createShareLinkSyncController,
+  extractAndStripSharePinFromUrl,
   mergeShareLinkRecord,
   shouldPollShareLink,
   shouldRefreshShareLinkForEvent,
@@ -371,6 +374,109 @@ describe('shareLinkSync', () => {
 
       assert.equal(maxConcurrentRequests, 1);
       slowController.dispose();
+    });
+  });
+
+  describe('buildShareQrUrl', () => {
+    it('appends ?pin= when PIN protection and embedding are active while keeping plain shareUrl PIN-free', () => {
+      const shareUrl = 'http://192.168.1.42:5050/s/tok-abc';
+      const qrUrl = buildShareQrUrl(shareUrl, {
+        requirePin: true,
+        pin: '8546',
+        embedPin: true,
+      });
+      assert.equal(qrUrl, 'http://192.168.1.42:5050/s/tok-abc?pin=8546');
+      assert.equal(shareUrl, 'http://192.168.1.42:5050/s/tok-abc');
+      assert.equal(shareUrl.includes('pin='), false);
+    });
+
+    it('omits ?pin= when embedPin is false, requirePin is false, or pin is empty', () => {
+      const shareUrl = 'http://192.168.1.42:5050/s/tok-abc';
+      assert.equal(
+        buildShareQrUrl(shareUrl, { requirePin: true, pin: '8546', embedPin: false }),
+        shareUrl
+      );
+      assert.equal(
+        buildShareQrUrl(shareUrl, { requirePin: false, pin: '8546', embedPin: true }),
+        shareUrl
+      );
+      assert.equal(
+        buildShareQrUrl(shareUrl, { requirePin: true, pin: null, embedPin: true }),
+        shareUrl
+      );
+      assert.equal(
+        buildShareQrUrl('', { requirePin: true, pin: '8546', embedPin: true }),
+        ''
+      );
+    });
+
+    it('preserves existing query parameters and hash fragments', () => {
+      assert.equal(
+        buildShareQrUrl('http://192.168.1.42:5050/s/tok-abc?foo=1#top', {
+          requirePin: true,
+          pin: '1234',
+          embedPin: true,
+        }),
+        'http://192.168.1.42:5050/s/tok-abc?foo=1&pin=1234#top'
+      );
+    });
+  });
+
+  describe('extractAndStripSharePinFromUrl', () => {
+    it('extracts ?pin= and strips only pin from full URLs and relative paths', () => {
+      assert.deepEqual(
+        extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc?pin=8546'),
+        { pin: '8546', cleanPath: '/s/tok-abc' }
+      );
+      assert.deepEqual(
+        extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc?foo=1&pin=8546&bar=2#sec'),
+        { pin: '8546', cleanPath: '/s/tok-abc?foo=1&bar=2#sec' }
+      );
+      assert.deepEqual(extractAndStripSharePinFromUrl('/s/tok-abc?pin=0420'), {
+        pin: '0420',
+        cleanPath: '/s/tok-abc',
+      });
+    });
+
+    it('returns null pin and clean path when ?pin= is absent or empty', () => {
+      assert.deepEqual(extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc'), {
+        pin: null,
+        cleanPath: '/s/tok-abc',
+      });
+      assert.deepEqual(extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc?pin=  '), {
+        pin: null,
+        cleanPath: '/s/tok-abc',
+      });
+    });
+  });
+
+  describe('canPreviewSharedItem', () => {
+    const baseEligible = {
+      mode: 'send' as const,
+      verified: true,
+      autoAccept: true,
+      singleUse: false,
+      isDirectory: false,
+      name: 'photo.png',
+    };
+
+    it('allows verified, auto-accepted, non-single-use, non-encrypted previewable files', () => {
+      assert.equal(canPreviewSharedItem(baseEligible), true);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'clip.mp4' }), true);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'track.mp3' }), true);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'report.pdf' }), true);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'notes.md' }), true);
+    });
+
+    it('blocks unverified, approval-gated, single-use, receive-mode, directory, encrypted, and unsupported files', () => {
+      assert.equal(canPreviewSharedItem({ ...baseEligible, verified: false }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, autoAccept: false }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, singleUse: true }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, mode: 'receive' }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, isDirectory: true }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'photo.png.abenc' }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'archive.zip' }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'page.html' }), false);
     });
   });
 });

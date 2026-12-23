@@ -723,5 +723,8 @@
   "peerPrefs.favoritePeerAria": "收藏 {name}",
   "peerPrefs.unfavoritePeerAria": "取消收藏 {name}",
   "peerPrefs.nicknamePlaceholder": "输入本地昵称...",
-  "peerPrefs.offlineLastSeen": "离线 · 上次在线 {time}"
+  "peerPrefs.offlineLastSeen": "离线 · 上次在线 {time}",
+  "shareLink.embedPinInQr": "在二维码中嵌入 PIN",
+  "shareLink.zoomQr": "放大二维码",
+  "shareLink.zoomQrTitle": "扫描二维码"
 }

@@ -723,5 +723,8 @@
   "peerPrefs.favoritePeerAria": "{name} को पसंदीदा बनाएं",
   "peerPrefs.unfavoritePeerAria": "{name} को पसंदीदा से हटाएं",
   "peerPrefs.nicknamePlaceholder": "स्थानीय उपनाम दर्ज करें...",
-  "peerPrefs.offlineLastSeen": "ऑफ़लाइन · अंतिम बार देखा गया {time}"
+  "peerPrefs.offlineLastSeen": "ऑफ़लाइन · अंतिम बार देखा गया {time}",
+  "shareLink.embedPinInQr": "QR कोड में PIN शामिल करें",
+  "shareLink.zoomQr": "QR ज़ूम करें",
+  "shareLink.zoomQrTitle": "QR कोड स्कैन करें"
 }

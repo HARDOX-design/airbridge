@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock } from 'lucide-react';
+import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock, Maximize2 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import {
   filterPendingShareRequests,
@@ -20,6 +20,7 @@ import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import { useTranslation } from '../i18n';
 import {
+  buildShareQrUrl,
   createShareLinkSyncController,
   mergeShareLinkRecord,
 } from '../utils/shareLinkSync';
@@ -79,6 +80,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
+  const qrZoomTitleId = useId();
   const hasHttps = Boolean(serverInfo?.httpsPort);
 
   const resolvedConfig = useMemo<ShareLinkModalConfig | null>(() => {
@@ -121,6 +123,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [isRevoking, setIsRevoking] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [embedPinInQr, setEmbedPinInQr] = useState(true);
+  const [qrZoomOpen, setQrZoomOpen] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [failedAction, setFailedAction] = useState<
     | { type: 'load' }
@@ -149,6 +153,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       : '';
 
   const shareUrl = link ? `${baseOrigin}${link.sharePath}` : '';
+  const qrUrl = buildShareQrUrl(shareUrl, {
+    requirePin,
+    pin: link?.pin,
+    embedPin: embedPinInQr,
+  });
 
   const [prevConfigKey, setPrevConfigKey] = useState<string | null>(configKey);
   if (configKey !== prevConfigKey) {
@@ -161,6 +170,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setAutoAccept(false);
       setError('');
       setCopied(false);
+      setEmbedPinInQr(true);
+      setQrZoomOpen(false);
       setIsLoading(false);
       setIsCreating(false);
       setIsUpdating(false);
@@ -175,6 +186,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setIsLoading(true);
       setError('');
       setCopied(false);
+      setEmbedPinInQr(true);
+      setQrZoomOpen(false);
       setFailedAction(null);
     }
   }
@@ -531,6 +544,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       seenRequestsLinkIdRef.current = null;
       seenRequestIdsRef.current.clear();
       setRequestStatusMessage('');
+      setQrZoomOpen(false);
       setLink(null);
       onClose();
     } finally {
@@ -592,6 +606,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const isBusy = isLoading || isCreating || isUpdating || isRevoking;
 
   return (
+    <>
     <AccessibleModal
       isOpen={Boolean(resolvedConfig)}
       onClose={onClose}
@@ -684,15 +699,31 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   )}
 
                   {/* Center QR Code Container */}
-                  <div className="p-3.5 bg-white rounded-2xl shadow-md border border-black/[0.06] flex items-center justify-center min-w-[172px] min-h-[172px]">
-                    <QRCodeSVG
-                      value={shareUrl}
-                      size={144}
-                      level="M"
-                      marginSize={0}
-                      title={qrLabel}
-                      aria-label={qrLabel}
-                    />
+                  <div className="flex flex-col items-center gap-2.5">
+                    <div className="p-3.5 bg-white rounded-2xl shadow-md border border-black/[0.06] flex items-center justify-center min-w-[172px] min-h-[172px]">
+                      <QRCodeSVG
+                        value={qrUrl}
+                        size={144}
+                        level="M"
+                        marginSize={0}
+                        title={qrLabel}
+                        aria-label={qrLabel}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQrZoomOpen(true)}
+                      data-testid="share-qr-zoom-btn"
+                      className="apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                      style={{
+                        background: 'var(--surface-alt)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('shareLink.zoomQr')}</span>
+                    </button>
                   </div>
 
                   {/* Recessed Link Box */}
@@ -851,35 +882,49 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   </span>
 
                   {requirePin && link?.pin && (
-                    <div className="flex items-center justify-end">
-                      <div
-                        className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md"
-                        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                      >
-                        <span
-                          className="text-[11px] font-mono tracking-wider font-semibold"
-                          style={{ color: 'var(--text-primary)' }}
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-end">
+                        <div
+                          className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md"
+                          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
                         >
-                          PIN: {link.pin}
+                          <span
+                            className="text-[11px] font-mono tracking-wider font-semibold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            PIN: {link.pin}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void applySettings({
+                                expiresIn,
+                                requirePin: true,
+                                singleUse,
+                                autoAccept,
+                                regeneratePin: true,
+                              })
+                            }
+                            className="ab-target-min -my-1 -me-1 rounded text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
+                            title="Regenerate PIN"
+                            aria-label={t('shareLink.regeneratePinAria')}
+                          >
+                            <RefreshCw className={`w-3 h-3 ${isUpdating ? 'animate-spin' : ''}`} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                          {t('shareLink.embedPinInQr')}
                         </span>
-                        <button
-                          type="button"
+                        <AccessibleSwitch
+                          checked={embedPinInQr}
+                          aria-label={t('shareLink.embedPinInQr')}
                           disabled={isBusy}
-                          onClick={() =>
-                            void applySettings({
-                              expiresIn,
-                              requirePin: true,
-                              singleUse,
-                              autoAccept,
-                              regeneratePin: true,
-                            })
-                          }
-                          className="ab-target-min -my-1 -me-1 rounded text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
-                          title="Regenerate PIN"
-                          aria-label={t('shareLink.regeneratePinAria')}
-                        >
-                          <RefreshCw className={`w-3 h-3 ${isUpdating ? 'animate-spin' : ''}`} />
-                        </button>
+                          onChange={setEmbedPinInQr}
+                        />
                       </div>
                     </div>
                   )}
@@ -1055,5 +1100,109 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         </button>
       </div>
     </AccessibleModal>
+
+    <AccessibleModal
+      isOpen={Boolean(resolvedConfig) && Boolean(link) && qrZoomOpen}
+      onClose={() => setQrZoomOpen(false)}
+      role="dialog"
+      ariaLabelledBy={qrZoomTitleId}
+      wrapperClassName="fixed inset-0 z-[60] flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
+      className="max-w-[440px] w-full overflow-hidden p-0"
+      panelInitial={{ opacity: 0, scale: 0.96, y: 8 }}
+      panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
+      panelExit={{ opacity: 0, scale: 0.97, y: 6 }}
+    >
+      <div
+        className="px-6 pt-5 pb-4 flex items-start justify-between gap-4"
+        style={{ borderBottom: '1px solid var(--border)' }}
+      >
+        <div className="min-w-0">
+          <h3
+            id={qrZoomTitleId}
+            className="font-display text-base font-semibold tracking-tight"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            {t('shareLink.zoomQrTitle')}
+          </h3>
+          {modalSubtitle && (
+            <p className="text-xs mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
+              {modalSubtitle}
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setQrZoomOpen(false)}
+          aria-label={t('common.close')}
+          className="apple-press w-7 h-7 rounded-lg bg-black/[0.05] dark:bg-white/[0.05] hover:bg-black/[0.1] dark:hover:bg-white/[0.1] flex items-center justify-center shrink-0 transition-colors"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="p-6 flex flex-col items-center gap-4">
+        <div className="p-5 bg-white rounded-2xl shadow-md border border-black/[0.06] flex items-center justify-center">
+          <QRCodeSVG
+            value={qrUrl}
+            size={264}
+            level="M"
+            marginSize={0}
+            title={qrLabel}
+            aria-label={qrLabel}
+          />
+        </div>
+
+        {requirePin && link?.pin && (
+          <div
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+            data-testid="share-qr-zoom-pin"
+          >
+            <Lock className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+            <span
+              className="font-mono text-base tracking-[0.25em] font-bold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              PIN: {link.pin}
+            </span>
+          </div>
+        )}
+
+        <div
+          className="w-full flex items-center gap-2 p-1.5 rounded-xl"
+          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+        >
+          <input
+            type="text"
+            readOnly
+            value={shareUrl}
+            aria-label={t('shareLink.scopedUrlAria')}
+            onFocus={(e) => e.currentTarget.select()}
+            className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono focus:ring-0 focus:outline-none truncate"
+            style={{ color: 'var(--text-primary)' }}
+          />
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            disabled={!shareUrl}
+            className="ab-btn ab-btn-primary h-8 px-3.5 rounded-lg text-xs shrink-0"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>{t('common.copied')}</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>{t('common.copy')}</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </AccessibleModal>
+    </>
   );
 };

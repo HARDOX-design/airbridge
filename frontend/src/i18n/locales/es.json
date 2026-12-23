@@ -723,5 +723,8 @@
   "peerPrefs.favoritePeerAria": "Marcar {name} como favorito",
   "peerPrefs.unfavoritePeerAria": "Quitar {name} de favoritos",
   "peerPrefs.nicknamePlaceholder": "Introduce un apodo local...",
-  "peerPrefs.offlineLastSeen": "Sin conexión · Visto {time}"
+  "peerPrefs.offlineLastSeen": "Sin conexión · Visto {time}",
+  "shareLink.embedPinInQr": "Incluir PIN en el código QR",
+  "shareLink.zoomQr": "Ampliar QR",
+  "shareLink.zoomQrTitle": "Escanear código QR"
 }

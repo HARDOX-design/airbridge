@@ -723,5 +723,8 @@
   "peerPrefs.favoritePeerAria": "{name} をお気に入りに追加",
   "peerPrefs.unfavoritePeerAria": "{name} をお気に入りから削除",
   "peerPrefs.nicknamePlaceholder": "ローカルニックネームを入力...",
-  "peerPrefs.offlineLastSeen": "オフライン · 最終接続 {time}"
+  "peerPrefs.offlineLastSeen": "オフライン · 最終接続 {time}",
+  "shareLink.embedPinInQr": "QR コードに PIN を埋め込む",
+  "shareLink.zoomQr": "QR を拡大",
+  "shareLink.zoomQrTitle": "QR コードをスキャン"
 }

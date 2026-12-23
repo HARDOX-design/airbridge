@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useId } from 'react';
+import { LazyMotion, m } from 'framer-motion';
 import {
   Download,
   Upload,
@@ -11,6 +12,7 @@ import {
   CheckCircle2,
   FolderArchive,
   FileText,
+  FileCode2,
   Image as ImageIcon,
   Film,
   Music,
@@ -19,6 +21,9 @@ import {
   X,
   Files,
   ShieldCheck,
+  Eye,
+  ZoomIn,
+  ZoomOut,
   Info,
   RefreshCw,
   XCircle,
@@ -26,12 +31,19 @@ import {
 import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
+import { AccessibleModal } from './AccessibleModal';
+import { MediaPreviewSurface } from './MediaPreviewSurface';
 import { PassphraseInput } from './PassphraseInput';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { classifyVaultFile } from '../utils/fileClassification';
+import { getPreviewKind } from '../utils/filePreview';
+import {
+  canPreviewSharedItem,
+  extractAndStripSharePinFromUrl,
+} from '../utils/shareLinkSync';
 import {
   extractFilesFromList,
   scanDataTransferItems,
@@ -94,6 +106,51 @@ interface ShareDownloadPageProps {
   token: string;
 }
 
+interface SharePreviewTarget {
+  name: string;
+  size: number;
+  itemIndex: number | null;
+}
+
+const loadMotionFeatures = () => import('../motionFeatures').then((mod) => mod.default);
+const PREVIEW_MAX_BYTES = 262144;
+const PREVIEW_MAX_CHARS = 250000;
+const PREVIEW_TRUNCATED_SUFFIX = '\n\n... [Preview truncated at 250 KB]';
+
+function isEmptyFileRangeResponse(status: number, contentRange: string | null): boolean {
+  return status === 416 && /^bytes\s+\*\/0$/i.test((contentRange || '').trim());
+}
+
+function decodeBoundedTextPreview(
+  buffer: ArrayBuffer,
+  status: number,
+  contentRange: string | null,
+  expectedFileSize?: number
+): string {
+  const bytes = new Uint8Array(buffer);
+  let isPartialRange = false;
+
+  if (status === 206) {
+    const match = (contentRange || '').trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+    if (match && match[3] !== '*') {
+      const rangeEnd = Number(match[2]);
+      const totalSize = Number(match[3]);
+      isPartialRange = rangeEnd + 1 < totalSize;
+    } else if (typeof expectedFileSize === 'number' && expectedFileSize > bytes.byteLength) {
+      isPartialRange = true;
+    }
+  }
+
+  const decoder = new TextDecoder('utf-8');
+  const decoded = isPartialRange
+    ? decoder.decode(bytes, { stream: true })
+    : decoder.decode(bytes);
+
+  const wasTruncated = isPartialRange || decoded.length > PREVIEW_MAX_CHARS;
+  const clipped = decoded.length > PREVIEW_MAX_CHARS ? decoded.slice(0, PREVIEW_MAX_CHARS) : decoded;
+  return wasTruncated ? clipped + PREVIEW_TRUNCATED_SUFFIX : clipped;
+}
+
 function getFileExtensionLabel(name: string, isDirectory: boolean): string {
   if (isDirectory) return 'FOLDER ZIP';
   const dot = name.lastIndexOf('.');
@@ -121,6 +178,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
   const { t, formatDuration } = useTranslation();
+  const previewTitleId = useId();
 
   const formatExpiry = (expiresAtMs: number, currentMs: number): string => {
     const diffMs = expiresAtMs - currentMs;
@@ -163,6 +221,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [approvalFeedback, setApprovalFeedback] = useState('');
   const [isRequestingAccess, setIsRequestingAccess] = useState(false);
 
+  // Inline preview & lightbox state
+  const [previewTarget, setPreviewTarget] = useState<SharePreviewTarget | null>(null);
+  const [previewZoomed, setPreviewZoomed] = useState(false);
+  const [previewCodeContent, setPreviewCodeContent] = useState<string | null>(null);
+  const [previewCodeError, setPreviewCodeError] = useState<string | null>(null);
+  const [previewCodeRetryNonce, setPreviewCodeRetryNonce] = useState(0);
+  const [previewCodeLoading, setPreviewCodeLoading] = useState(false);
+  const [inlineImageError, setInlineImageError] = useState(false);
+
   // Receive-via-Link upload state
   const [selectedFiles, setSelectedFiles] = useState<TraversedFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -204,6 +271,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setVerified(false);
     setPendingApproval(null);
     setApprovalFeedback('');
+    setPreviewTarget(null);
+    setPreviewZoomed(false);
+    setPreviewCodeContent(null);
+    setPreviewCodeError(null);
+    setPreviewCodeRetryNonce(0);
+    setPreviewCodeLoading(false);
+    setInlineImageError(false);
     setUploadDoneCount(null);
     setSelectedFiles([]);
     setIsUploading(false);
@@ -224,6 +298,19 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    const extractedPin =
+      typeof window !== 'undefined'
+        ? extractAndStripSharePinFromUrl(window.location.href)
+        : { pin: null, cleanPath: '' };
+
+    if (
+      typeof window !== 'undefined' &&
+      window.location.search &&
+      new URLSearchParams(window.location.search).has('pin')
+    ) {
+      window.history.replaceState(null, '', extractedPin.cleanPath);
+    }
+
     fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -242,10 +329,58 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           return;
         }
         const data = (await res.json()) as ShareMeta;
-        if (!cancelled) {
-          setMeta(data);
-          setErrorState(null);
-          setNowMs(Date.now());
+        if (cancelled) return;
+
+        setMeta(data);
+        setErrorState(null);
+        setNowMs(Date.now());
+
+        if (data.requirePin && !data.verified && extractedPin.pin) {
+          setVerified(false);
+          setVerifyingPin(true);
+          try {
+            const verifyRes = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/verify`), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin: extractedPin.pin }),
+              signal: controller.signal,
+            });
+            const verifyData = await verifyRes.json().catch(() => ({}));
+            if (cancelled) return;
+
+            if (verifyRes.status === 410 || verifyRes.status === 404) {
+              setMeta(null);
+              setErrorState({
+                status: (verifyData.status as ShareErrorStatus) || 'expired',
+                message: verifyData.error || 'This share link is no longer active',
+              });
+              return;
+            }
+
+            if (verifyRes.ok && verifyData.verified) {
+              if (typeof verifyData.accessToken === 'string') {
+                setAccessToken(verifyData.accessToken);
+              }
+              setVerified(true);
+              setPinError('');
+            } else if (verifyRes.status === 429) {
+              setPinError(verifyData.error || 'Too many failed PIN attempts. Please try again later.');
+            } else if (typeof verifyData.remainingAttempts === 'number') {
+              setPinError(
+                `${verifyData.error || 'Incorrect PIN'} (${verifyData.remainingAttempts} ${
+                  verifyData.remainingAttempts === 1 ? 'attempt' : 'attempts'
+                } remaining)`
+              );
+            } else {
+              setPinError(verifyData.error || 'Incorrect PIN');
+            }
+          } catch (verifyErr) {
+            if (cancelled || (verifyErr instanceof Error && verifyErr.name === 'AbortError')) return;
+            setPinError('Could not verify PIN. Check your connection.');
+          } finally {
+            if (!cancelled) setVerifyingPin(false);
+          }
+        } else {
           setVerified(Boolean(data.verified || !data.requirePin));
         }
       })
@@ -301,18 +436,22 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         const status = payload.status;
         if (status === 'revoked') {
           es.close();
+          setPreviewTarget(null);
           setMeta(null);
           setErrorState({ status: 'revoked', message: 'This share link has been revoked' });
         } else if (status === 'expired') {
           es.close();
+          setPreviewTarget(null);
           setMeta(null);
           setErrorState({ status: 'expired', message: 'This share link has expired' });
         } else if (status === 'unavailable') {
           es.close();
+          setPreviewTarget(null);
           setMeta(null);
           setErrorState({ status: 'unavailable', message: 'The shared item is no longer available' });
         } else if (status === 'exhausted') {
           es.close();
+          setPreviewTarget(null);
           if (downloadStartedRef.current) {
             setDownloadStarted((prev) => prev || 'completed');
             setMeta((prev) => (prev ? { ...prev, singleUse: true, downloadCount: Math.max(1, prev.downloadCount) } : prev));
@@ -337,6 +476,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               : prev
           );
           if (nextRequirePin) {
+            setPreviewTarget(null);
             setVerified(false);
             setAccessToken('');
             setPinInput('');
@@ -390,6 +530,81 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     },
     [accessToken, token]
   );
+
+  const buildPreviewUrl = useCallback(
+    (itemIndex: number | null) => {
+      const params = new URLSearchParams();
+      if (accessToken) params.set('access', accessToken);
+      if (itemIndex !== null) params.set('item', String(itemIndex));
+
+      const query = params.toString();
+      const base = serverUrl(`/api/share/${encodeURIComponent(token)}/preview`);
+      return query ? `${base}?${query}` : base;
+    },
+    [accessToken, token]
+  );
+
+  const previewKind = previewTarget ? getPreviewKind(previewTarget.name) : 'unknown';
+  const previewMediaUrl = previewTarget ? buildPreviewUrl(previewTarget.itemIndex) : '';
+  const previewKey = previewTarget
+    ? `${previewTarget.itemIndex ?? 'single'}:${previewTarget.name}:${previewTarget.size}:${previewKind}:${accessToken}`
+    : null;
+
+  const [prevPreviewKey, setPrevPreviewKey] = useState<string | null>(previewKey);
+  if (prevPreviewKey !== previewKey) {
+    setPrevPreviewKey(previewKey);
+    setPreviewZoomed(false);
+    setPreviewCodeContent(null);
+    setPreviewCodeError(null);
+    setPreviewCodeRetryNonce(0);
+    setPreviewCodeLoading(Boolean(previewTarget && previewKind === 'code'));
+  }
+
+  useEffect(() => {
+    if (!previewTarget || previewKind !== 'code' || !previewMediaUrl) return;
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const headers: Record<string, string> = {};
+    if (previewTarget.size > 0) {
+      headers.Range = `bytes=0-${PREVIEW_MAX_BYTES - 1}`;
+    }
+
+    fetch(previewMediaUrl, { headers, signal: controller.signal })
+      .then(async (res) => {
+        const contentRange = res.headers.get('content-range');
+        if (isEmptyFileRangeResponse(res.status, contentRange)) {
+          if (!cancelled) setPreviewCodeContent('');
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buffer = await res.arrayBuffer();
+        if (!cancelled) {
+          setPreviewCodeContent(
+            decodeBoundedTextPreview(buffer, res.status, contentRange, previewTarget.size)
+          );
+        }
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === 'AbortError') return;
+        setPreviewCodeError(err?.message || 'Unable to load preview');
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewCodeLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [previewCodeRetryNonce, previewKind, previewMediaUrl, previewTarget]);
+
+  const handleRetryPreviewCode = () => {
+    setPreviewCodeError(null);
+    setPreviewCodeContent(null);
+    setPreviewCodeLoading(true);
+    setPreviewCodeRetryNonce((prev) => prev + 1);
+  };
 
   const triggerBrowserDownload = useCallback(
     async (itemIndex: number | null, approvalToken?: string) => {
@@ -955,6 +1170,26 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const isSingleUseCompleted = Boolean(meta?.singleUse && downloadStarted);
   const isReceiveMode = meta?.mode === 'receive';
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
+  const canPreviewSingleFile = Boolean(
+    meta &&
+      !isReceiveMode &&
+      !isBundle &&
+      canPreviewSharedItem({
+        mode: meta.mode,
+        verified,
+        autoAccept: meta.autoAccept,
+        singleUse: meta.singleUse,
+        isDirectory: meta.isDirectory,
+        name: meta.name,
+      })
+  );
+  const singlePreviewKind = canPreviewSingleFile && meta ? getPreviewKind(meta.name) : 'unknown';
+  const singlePreviewUrl = canPreviewSingleFile ? buildPreviewUrl(null) : '';
+  const [prevInlinePreviewUrl, setPrevInlinePreviewUrl] = useState(singlePreviewUrl);
+  if (prevInlinePreviewUrl !== singlePreviewUrl) {
+    setPrevInlinePreviewUrl(singlePreviewUrl);
+    setInlineImageError(false);
+  }
   const selectionSummary = summarizeGuestUploadSelection(selectedFiles);
   const totalSelectedUploadSize = selectionSummary.totalBytes;
   const badgeLabel = isReceiveMode
@@ -1830,6 +2065,116 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 )
               ) : (
                 <div className="flex flex-col gap-3">
+                  {!isBundle && canPreviewSingleFile && meta && (
+                    <div
+                      className="rounded-xl overflow-hidden"
+                      style={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                      }}
+                      data-testid="share-inline-preview"
+                    >
+                      {singlePreviewKind === 'image' && !inlineImageError && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewTarget({
+                              name: meta.name,
+                              size: meta.size,
+                              itemIndex: null,
+                            })
+                          }
+                          aria-label={t('fileTransfer.previewItemAria', { name: meta.name })}
+                          className="group relative block w-full bg-black/[0.03] dark:bg-white/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset"
+                        >
+                          <img
+                            src={singlePreviewUrl}
+                            alt={meta.name}
+                            onError={() => setInlineImageError(true)}
+                            className="w-full max-h-56 object-contain mx-auto"
+                          />
+                          <span className="absolute bottom-2.5 end-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-black/70 text-white backdrop-blur-sm">
+                            <Eye className="w-3 h-3" aria-hidden="true" />
+                            <span>{t('common.preview')}</span>
+                          </span>
+                        </button>
+                      )}
+
+                      {singlePreviewKind === 'video' && (
+                        <div className="p-2.5 flex flex-col gap-2">
+                          <video
+                            src={singlePreviewUrl}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            className="w-full max-h-56 rounded-lg bg-black"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewTarget({
+                                name: meta.name,
+                                size: meta.size,
+                                itemIndex: null,
+                              })
+                            }
+                            aria-label={t('fileTransfer.previewItemAria', { name: meta.name })}
+                            className="ab-btn ab-btn-ghost w-full h-8 text-xs"
+                          >
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{t('common.preview')}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {singlePreviewKind === 'audio' && (
+                        <div className="p-3 flex flex-col gap-2.5">
+                          <audio
+                            src={singlePreviewUrl}
+                            controls
+                            preload="metadata"
+                            className="w-full"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewTarget({
+                                name: meta.name,
+                                size: meta.size,
+                                itemIndex: null,
+                              })
+                            }
+                            aria-label={t('fileTransfer.previewItemAria', { name: meta.name })}
+                            className="ab-btn ab-btn-ghost w-full h-8 text-xs"
+                          >
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{t('common.preview')}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {(singlePreviewKind === 'pdf' ||
+                        singlePreviewKind === 'code' ||
+                        (singlePreviewKind === 'image' && inlineImageError)) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewTarget({
+                              name: meta.name,
+                              size: meta.size,
+                              itemIndex: null,
+                            })
+                          }
+                          aria-label={t('fileTransfer.previewItemAria', { name: meta.name })}
+                          className="ab-btn ab-btn-ghost w-full h-10 text-xs rounded-none border-0"
+                        >
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{t('common.preview')}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {isBundle && (
                     <div
                       className="rounded-xl overflow-hidden divide-y max-h-60 overflow-y-auto"
@@ -1838,40 +2183,70 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         border: '1px solid var(--border)',
                       }}
                     >
-                      {meta.items.map((item) => (
-                        <div
-                          key={item.index}
-                          className="px-3.5 py-2.5 flex items-center justify-between gap-3"
-                          style={{ borderColor: 'var(--border)' }}
-                        >
-                          <div className="min-w-0 flex items-center gap-2.5">
-                            {item.isDirectory ? (
-                              <FolderArchive className="w-4 h-4 text-amber-500 shrink-0" />
-                            ) : (
-                              <FileText className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                            )}
-                            <div className="min-w-0">
-                              <div className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                                {item.name}
-                              </div>
-                              <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                                {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
-                                {formatByteCount(item.size)}
+                      {meta.items.map((item) => {
+                        const itemCanPreview = canPreviewSharedItem({
+                          mode: meta.mode,
+                          verified,
+                          autoAccept: meta.autoAccept,
+                          singleUse: meta.singleUse,
+                          isDirectory: item.isDirectory,
+                          name: item.name,
+                        });
+                        return (
+                          <div
+                            key={item.index}
+                            className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                            style={{ borderColor: 'var(--border)' }}
+                          >
+                            <div className="min-w-0 flex items-center gap-2.5">
+                              {item.isDirectory ? (
+                                <FolderArchive className="w-4 h-4 text-amber-500 shrink-0" />
+                              ) : (
+                                renderGuestFileIcon(item.name)
+                              )}
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                                  {item.name}
+                                </div>
+                                <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                                  {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
+                                  {formatByteCount(item.size)}
+                                </div>
                               </div>
                             </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {itemCanPreview && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewTarget({
+                                      name: item.name,
+                                      size: item.size,
+                                      itemIndex: item.index,
+                                    })
+                                  }
+                                  className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                                  aria-label={t('fileTransfer.previewItemAria', { name: item.name })}
+                                  data-testid={`share-bundle-preview-${item.index}`}
+                                >
+                                  <Eye className="w-3 h-3" aria-hidden="true" />
+                                  <span>{t('common.preview')}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                                onClick={() => handleDownloadAction(item.index)}
+                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                                aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>{t('shareDownload.downloadNow')}</span>
+                              </button>
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
-                            onClick={() => handleDownloadAction(item.index)}
-                            className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
-                            aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>{t('shareDownload.downloadNow')}</span>
-                          </button>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
@@ -1944,6 +2319,118 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       <p className="mt-5 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
         Direct LAN transfer · {isReceiveMode ? 'Uploads only · Vault contents stay private' : 'Access scoped strictly to shared items'}
       </p>
+
+      <LazyMotion features={loadMotionFeatures} strict>
+        <AccessibleModal
+          isOpen={Boolean(previewTarget)}
+          onClose={() => setPreviewTarget(null)}
+          role="dialog"
+          ariaLabelledBy={previewTitleId}
+          barePanel
+          wrapperClassName="fixed inset-0 z-50 flex flex-col items-center justify-center p-3 sm:p-6"
+          backdropClassName="!bg-black/85 !backdrop-blur-2xl"
+          className="w-full h-full flex flex-col items-center justify-center"
+          panelInitial={{ opacity: 0 }}
+          panelAnimate={{ opacity: 1 }}
+          panelExit={{ opacity: 0 }}
+          panelTransition={{ duration: 0.18 }}
+          backdropTransition={{ duration: 0.18 }}
+        >
+          {previewTarget && (
+            <>
+              <m.div
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[#121621]/90 border border-white/10 text-white shadow-2xl"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0 text-[#60A5FA]">
+                    {previewKind === 'image' && <ImageIcon className="w-4 h-4" />}
+                    {previewKind === 'video' && <Film className="w-4 h-4" />}
+                    {previewKind === 'audio' && <Music className="w-4 h-4" />}
+                    {previewKind === 'code' && <FileCode2 className="w-4 h-4" />}
+                    {(previewKind === 'pdf' || previewKind === 'unknown') && <FileText className="w-4 h-4" />}
+                  </div>
+                  <div className="min-w-0">
+                    <p id={previewTitleId} className="font-display text-xs sm:text-sm font-bold truncate text-white">
+                      {previewTarget.name}
+                    </p>
+                    <p className="font-mono text-[10px] text-slate-400">
+                      {formatByteCount(previewTarget.size)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {previewKind === 'image' && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewZoomed((z) => !z)}
+                      aria-pressed={previewZoomed}
+                      aria-label={
+                        previewZoomed
+                          ? `${t('filePreview.zoomOut')} ${previewTarget.name}`
+                          : `${t('filePreview.zoomIn')} ${previewTarget.name}`
+                      }
+                      className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
+                      title={previewZoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
+                    >
+                      {previewZoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadAction(previewTarget.itemIndex)}
+                    className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{t('filePreview.download')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTarget(null)}
+                    className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
+                    aria-label={t('common.close')}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </m.div>
+
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="relative w-full max-w-5xl flex-1 min-h-0 flex items-center justify-center"
+              >
+                <m.div
+                  key={previewKey || previewTarget.name}
+                  initial={{ opacity: 0, scale: 0.97 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.97 }}
+                  transition={{ duration: 0.2 }}
+                  className="w-full h-full max-h-[82vh] flex items-center justify-center rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl"
+                >
+                  <MediaPreviewSurface
+                    kind={previewKind}
+                    fileName={previewTarget.name}
+                    mediaUrl={previewMediaUrl}
+                    zoomed={previewZoomed}
+                    onToggleZoom={() => setPreviewZoomed((z) => !z)}
+                    onDownload={() => handleDownloadAction(previewTarget.itemIndex)}
+                    codeLoading={previewCodeLoading}
+                    codeError={previewCodeError}
+                    codeContent={previewCodeContent}
+                    onRetryCode={handleRetryPreviewCode}
+                  />
+                </m.div>
+              </div>
+            </>
+          )}
+        </AccessibleModal>
+      </LazyMotion>
     </div>
   );
 };

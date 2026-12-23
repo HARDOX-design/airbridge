@@ -723,5 +723,8 @@
   "peerPrefs.favoritePeerAria": "إضافة {name} إلى المفضلة",
   "peerPrefs.unfavoritePeerAria": "إزالة {name} من المفضلة",
   "peerPrefs.nicknamePlaceholder": "أدخل اسماً مستعاراً محلياً...",
-  "peerPrefs.offlineLastSeen": "غير متصل · آخر ظهور {time}"
+  "peerPrefs.offlineLastSeen": "غير متصل · آخر ظهور {time}",
+  "shareLink.embedPinInQr": "تضمين رمز PIN في رمز QR",
+  "shareLink.zoomQr": "تكبير QR",
+  "shareLink.zoomQrTitle": "مسح رمز QR"
 }
