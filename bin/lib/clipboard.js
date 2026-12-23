@@ -20,6 +20,26 @@ async function readStdinText(stdin = process.stdin) {
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
+async function parseJsonResponse(response, fallbackMessage) {
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const reason =
+      (payload && payload.error) ||
+      `${fallbackMessage} with HTTP ${response.status}`;
+    const err = new Error(reason);
+    err.statusCode = response.status;
+    throw err;
+  }
+
+  return payload;
+}
+
 async function pushClipboardText(options) {
   const {
     baseUrl,
@@ -53,23 +73,7 @@ async function pushClipboardText(options) {
     }),
   });
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Clipboard sync failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
-
-  return payload;
+  return parseJsonResponse(response, 'Clipboard sync failed');
 }
 
 async function fetchClipboardHistory(options) {
@@ -87,21 +91,7 @@ async function fetchClipboardHistory(options) {
     headers,
   });
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Clipboard fetch failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
+  const payload = await parseJsonResponse(response, 'Clipboard fetch failed');
 
   const items = Array.isArray(payload && payload.items) ? payload.items : [];
   const latest =
