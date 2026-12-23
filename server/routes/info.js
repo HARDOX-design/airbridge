@@ -258,6 +258,7 @@ function createInfoRouter(options) {
     maxWsClients,
     stateStore,
     getHostBattery,
+    getUpdateStatus,
     getDiskSpaceInfo,
     execFileImpl = execFile,
   } = options;
@@ -455,6 +456,14 @@ function createInfoRouter(options) {
   router.get('/battery', async (req, res) => {
     const battery = await getHostBattery();
     res.json({ battery });
+  });
+
+  router.get('/update/status', (_req, res) => {
+    const status =
+      typeof getUpdateStatus === 'function'
+        ? getUpdateStatus()
+        : { status: 'disabled', enabled: false };
+    res.json(status);
   });
 
   return router;
