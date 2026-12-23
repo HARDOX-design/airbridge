@@ -380,7 +380,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       } else if (e.key === 'Backspace' && shouldPopPaletteView(view, query)) {
         e.preventDefault();
         popToRoot();
-      } else if (e.key === 'Enter' && items[safeActiveIndex]) {
+      } else if (e.key === 'Enter' && !e.isComposing && items[safeActiveIndex]) {
+        const target = e.target;
+        const isButtonTarget =
+          target instanceof Element && Boolean(target.closest('button, [role="button"]'));
+        if (isButtonTarget) return;
         e.preventDefault();
         activateItem(items[safeActiveIndex]);
       }

@@ -205,6 +205,39 @@ async function main() {
     await page.keyboard.press('Backspace');
     await breadcrumb.waitFor({ state: 'hidden' });
 
+    // 1b. vault-item sub-view: focusing Back button and pressing Enter restores root view with zero unintended actions
+    await page.evaluate(() => {
+      window.__EVENTS__ = [];
+    });
+    await combobox.fill('quarterly-report');
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'visible' });
+
+    const backButton = page.getByTestId('command-palette-back');
+    await backButton.focus();
+    await page.screenshot({ path: '/tmp/command-palette-back-focus.png' });
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'hidden' });
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('role')),
+      'combobox',
+      'Focus should return to combobox input after Enter on Back button in vault-item sub-view'
+    );
+    assert.deepEqual(
+      await page.evaluate(() => window.__EVENTS__),
+      [],
+      'Pressing Enter on Back button in vault-item sub-view must not trigger any command'
+    );
+
+    // Space also activates the Back button in vault-item sub-view
+    await combobox.fill('quarterly-report');
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'visible' });
+    await backButton.focus();
+    await page.keyboard.press('Space');
+    await breadcrumb.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.__EVENTS__), []);
+
     // 2. Folder sub-menu ("Browse folder" first, "Download as .zip" second)
     await combobox.fill('DesignAssets');
     await page.keyboard.press('Enter');
@@ -236,9 +269,33 @@ async function main() {
     assert.ok((await options.nth(2).textContent()).includes('Ring all mobile devices'));
     await page.screenshot({ path: '/tmp/command-palette-ring-picker.png' });
 
-    // Select iPhone 16 Pro
+    // 3b. ring-picker sub-view: focusing Back button and pressing Enter restores root view with zero unintended actions
+    await backButton.focus();
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'hidden' });
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('role')),
+      'combobox',
+      'Focus should return to combobox input after Enter on Back button in ring-picker sub-view'
+    );
+    assert.deepEqual(
+      await page.evaluate(() => window.__EVENTS__),
+      [],
+      'Pressing Enter on Back button in ring-picker sub-view must not trigger any ring action'
+    );
+
+    // Re-enter ring-picker and verify programmatic focus on an option button fires activateItem only once
+    await combobox.fill('Find My Phone');
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'visible' });
+    await options.nth(0).focus();
     await page.keyboard.press('Enter');
     events = await page.evaluate(() => window.__EVENTS__);
+    assert.equal(
+      events.filter((ev) => ev.type === 'ring').length,
+      1,
+      'Enter on a programmatically focused option button must only fire activateItem once'
+    );
     assert.deepEqual(events[0], {
       type: 'ring',
       target: 'ios',
