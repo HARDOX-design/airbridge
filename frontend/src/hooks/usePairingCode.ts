@@ -11,6 +11,7 @@ import {
 export interface UsePairingCodeOptions {
   enabled: boolean;
   resetKey?: string;
+  consumedVersion?: number;
 }
 
 export interface UsePairingCodeResult {
@@ -20,6 +21,7 @@ export interface UsePairingCodeResult {
   expiresAt: number | null;
   remainingSeconds: number;
   error: string | null;
+  autoRefreshCount: number;
   refreshPairingCode: () => Promise<void>;
 }
 
@@ -30,6 +32,7 @@ function isDocumentHidden(): boolean {
 export function usePairingCode({
   enabled,
   resetKey = '',
+  consumedVersion = 0,
 }: UsePairingCodeOptions): UsePairingCodeResult {
   const syncKey = enabled ? resetKey : null;
   const [pairingCode, setPairingCode] = useState('');
@@ -38,10 +41,13 @@ export function usePairingCode({
   const [ttlMs, setTtlMs] = useState<number | undefined>(undefined);
   const [remainingSeconds, setRemainingSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [autoRefreshCount, setAutoRefreshCount] = useState(0);
   const [prevSyncKey, setPrevSyncKey] = useState<string | null>(syncKey);
 
   const controllerRef = useRef<AbortController | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  const codeRef = useRef<string>('');
+  const lastConsumedVersionRef = useRef<number>(consumedVersion);
   const expiresAtRef = useRef<number | null>(null);
   const ttlMsRef = useRef<number | undefined>(undefined);
   const errorRef = useRef<string | null>(null);
@@ -53,6 +59,7 @@ export function usePairingCode({
     setTtlMs(undefined);
     setRemainingSeconds(0);
     setError(null);
+    setAutoRefreshCount(0);
     setLoadingCode(loading);
   }, []);
 
@@ -62,11 +69,12 @@ export function usePairingCode({
   }
 
   useEffect(() => {
+    codeRef.current = pairingCode;
     expiresAtRef.current = expiresAt;
     ttlMsRef.current = ttlMs;
     errorRef.current = error;
     loadingRef.current = loadingCode;
-  }, [expiresAt, ttlMs, error, loadingCode]);
+  }, [pairingCode, expiresAt, ttlMs, error, loadingCode]);
 
   const clearRefreshTimer = useCallback(() => {
     if (refreshTimerRef.current !== null) {
@@ -75,10 +83,11 @@ export function usePairingCode({
     }
   }, []);
 
-  const startCodeMint = useCallback((force: boolean = false): {
+  const startCodeMint = useCallback((force: boolean = false, source: 'manual' | 'auto' = 'manual'): {
     controller: AbortController;
     promise: Promise<void>;
   } => {
+    const hadActiveCode = Boolean(codeRef.current);
     clearRefreshTimer();
     controllerRef.current?.abort();
     const controller = new AbortController();
@@ -94,6 +103,7 @@ export function usePairingCode({
       setLoadingCode(false);
 
       if (result.ok) {
+        codeRef.current = result.code;
         expiresAtRef.current = result.expiresAt;
         ttlMsRef.current = result.expiresInMs;
         errorRef.current = null;
@@ -102,7 +112,11 @@ export function usePairingCode({
         setTtlMs(result.expiresInMs);
         setRemainingSeconds(computeRemainingSeconds(result.expiresAt));
         setError(null);
+        if (source === 'auto' && hadActiveCode) {
+          setAutoRefreshCount((count) => count + 1);
+        }
       } else {
+        codeRef.current = '';
         expiresAtRef.current = null;
         ttlMsRef.current = undefined;
         errorRef.current = result.error;
@@ -153,6 +167,17 @@ export function usePairingCode({
       controllerRef.current = null;
     };
   }, [clearRefreshTimer, enabled, resetKey, startCodeMint]);
+
+  useEffect(() => {
+    if (consumedVersion === lastConsumedVersionRef.current) {
+      return;
+    }
+    lastConsumedVersionRef.current = consumedVersion;
+    if (!enabled || consumedVersion <= 0) {
+      return;
+    }
+    startCodeMint(true, 'auto');
+  }, [consumedVersion, enabled, startCodeMint]);
 
   useEffect(() => {
     if (!enabled || expiresAt === null) {
@@ -250,6 +275,7 @@ export function usePairingCode({
     expiresAt,
     remainingSeconds,
     error,
+    autoRefreshCount,
     refreshPairingCode,
   };
 }

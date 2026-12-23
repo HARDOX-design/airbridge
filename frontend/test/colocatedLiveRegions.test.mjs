@@ -34,7 +34,6 @@ import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshoote
 import { ShareDownloadPage } from '/src/components/ShareDownloadPage.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { FolderBrowser } from '/src/components/FolderBrowser.tsx';
-import { ExtensionHostGate } from '/src/components/ExtensionHostGate.tsx';
 import { FileTransfer } from '/src/components/FileTransfer.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
@@ -395,14 +394,6 @@ function ColocatedLiveRegionsHarness() {
         onPreviewFile: () => {},
         onDecryptFile: () => {},
       })
-    );
-  }
-
-  if (flow === 'extension-gate') {
-    return React.createElement(
-      ExtensionHostGate,
-      null,
-      React.createElement('div', null, 'Host Ready')
     );
   }
 
@@ -1721,57 +1712,6 @@ async function testFolderBrowser(browser, baseUrl) {
   }
 }
 
-async function testExtensionHostGate(browser, baseUrl) {
-  console.log('Testing ExtensionHostGate (standalone)...');
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
-  try {
-    const page = await context.newPage();
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, 'clipboard', {
-        value: {
-          writeText: async () => {},
-        },
-        configurable: true,
-      });
-    });
-
-    await page.route('**/api/info', (route) =>
-      route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'offline' }) })
-    );
-
-    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=extension-gate`);
-    await page.waitForSelector('text=Set up AirBridge', { timeout: 5000 });
-
-    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
-
-    // Pre-mounted sr-only role="status" element exists beside the copy button
-    const copyStatusSelector = '[data-testid="extension-copy-status"][role="status"][aria-live="polite"].sr-only';
-    assert.equal(await page.locator(copyStatusSelector).count(), 1);
-    assert.equal((await page.locator(copyStatusSelector).textContent()) || '', '');
-
-    const copyBtn = page.getByRole('button', { name: /Copy .* setup command/i });
-    await copyBtn.click();
-    const copiedText = await waitForStatusText(page, copyStatusSelector, 'setup command to clipboard');
-    assert.match(copiedText, /Copied (macOS|Windows|Linux) setup command to clipboard/);
-
-    await page.getByRole('button', { name: 'Windows' }).click();
-    await page.getByRole('button', { name: 'Copy Windows setup command' }).click();
-    const winCopiedText = await waitForStatusText(page, copyStatusSelector, 'Copied Windows setup command to clipboard');
-    assert.equal(winCopiedText, 'Copied Windows setup command to clipboard');
-    await runAxeAudit(page, 'ExtensionHostGate (setup)');
-
-    // Verify existing role="alert" error element remains intact on the Join tab
-    await page.getByRole('tab', { name: /Join a LAN host/i }).click();
-    await page.getByRole('button', { name: /Open LAN host in browser tab/i }).click();
-    const alertEl = page.locator('[role="alert"]');
-    await alertEl.waitFor({ state: 'visible' });
-
-    console.log('  [PASS] ExtensionHostGate');
-  } finally {
-    await context.close();
-  }
-}
-
 async function testOfficeSecuritySettingsModal(browser, baseUrl) {
   console.log('Testing OfficeSecuritySettingsModal (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
@@ -2624,7 +2564,6 @@ async function main() {
     await testShareLinkModalWithProvider(browser, baseUrl);
     await testFileTransferSaveFolderError(browser, baseUrl);
     await testFolderBrowser(browser, baseUrl);
-    await testExtensionHostGate(browser, baseUrl);
     await testOfficeSecuritySettingsModal(browser, baseUrl);
     await testOfficeSecurityNetworkSettingsStates(browser, baseUrl);
     await testStagingQueueCard(browser, baseUrl);
