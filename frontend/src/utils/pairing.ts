@@ -9,6 +9,13 @@ export type PairingAddressMode = 'mdns' | 'ip';
 export const DEFAULT_JOIN_TICKET_TTL_MS = 5 * 60 * 1000;
 export const TICKET_AUTO_REFRESH_LEAD_MS = 30 * 1000;
 export const TICKET_EXPIRING_THRESHOLD_SECONDS = 30;
+export const PAIRING_CREDENTIAL_CONSUMED_EVENT = 'airbridge_pairing_credential_consumed';
+
+export interface PairingCredentialConsumedDetail {
+  kind: 'code' | 'ticket';
+  deviceName?: string;
+  consumedAt?: number;
+}
 
 export type PairingTicketStatus = 'idle' | 'loading' | 'ready' | 'expiring' | 'expired' | 'error';
 

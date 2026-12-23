@@ -528,6 +528,9 @@ function createShareLinksManagementRouter({
       body.autoAccept === undefined ? true : Boolean(body.autoAccept);
 
     const handleShareCreateError = (err, label) => {
+      if (err && err.code === 'INVALID_MAX_DOWNLOADS') {
+        return res.status(400).json({ error: err.message, code: err.code });
+      }
       if (err && err.code === 'SHARE_LINK_QUOTA_EXCEEDED') {
         recordSecurityEvent('share_link_quota_exceeded', {
           ip: getNormalizedRemoteAddress(req),
@@ -574,6 +577,7 @@ function createShareLinksManagementRouter({
           requirePin,
           pin: customPin,
           singleUse: Boolean(body.singleUse),
+          maxDownloads: body.maxDownloads,
           autoAccept: effectiveAutoAccept,
           createdBy: {
             isHost,
@@ -778,6 +782,7 @@ function createShareLinksManagementRouter({
         requirePin,
         pin: customPin,
         singleUse: Boolean(body.singleUse),
+        maxDownloads: body.maxDownloads,
         autoAccept,
         createdBy: {
           isHost,
@@ -845,10 +850,17 @@ function createShareLinksManagementRouter({
         error: 'Only the host or link creator can inspect this share link',
       });
     }
+    const limit =
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null;
     const isExhausted =
-      link.mode === 'receive'
-        ? link.singleUse && link.uploadCount >= 1
-        : link.singleUse && link.downloadCount >= 1;
+      limit !== null &&
+      (link.mode === 'receive'
+        ? (link.uploadCount || 0) >= limit
+        : (link.downloadCount || 0) >= limit);
     if (link.revoked || Date.now() > link.expiresAt || isExhausted) {
       return res
         .status(410)
@@ -894,6 +906,7 @@ function createShareLinksManagementRouter({
         pin: body.pin,
         regeneratePin: Boolean(body.regeneratePin),
         singleUse: body.singleUse,
+        maxDownloads: body.maxDownloads,
         autoAccept: body.autoAccept,
       },
       { isHost, deviceId },
@@ -908,6 +921,7 @@ function createShareLinksManagementRouter({
       pinChanged,
       expiryChanged,
       singleUseChanged,
+      maxDownloadsChanged,
       autoAcceptChanged,
     } = result;
 
@@ -930,18 +944,27 @@ function createShareLinksManagementRouter({
           status: 'pin_updated',
           requirePin: Boolean(link.requirePin),
           expiresAt: link.expiresAt,
+          maxDownloads:
+            typeof link.maxDownloads === 'number' ? link.maxDownloads : null,
           singleUse: Boolean(link.singleUse),
           autoAccept: Boolean(link.autoAccept),
         },
         { nextExpiresAt: expiryChanged ? link.expiresAt : null },
       );
-    } else if (expiryChanged || singleUseChanged || autoAcceptChanged) {
+    } else if (
+      expiryChanged ||
+      singleUseChanged ||
+      maxDownloadsChanged ||
+      autoAcceptChanged
+    ) {
       notifyShareLinkSubscribers(
         link.id,
         {
           status: 'updated',
           requirePin: Boolean(link.requirePin),
           expiresAt: link.expiresAt,
+          maxDownloads:
+            typeof link.maxDownloads === 'number' ? link.maxDownloads : null,
           singleUse: Boolean(link.singleUse),
           autoAccept: Boolean(link.autoAccept),
         },
@@ -1507,6 +1530,12 @@ function createShareLinksPublicRouter({
         items: [],
         expiresAt: link.expiresAt,
         requirePin: link.requirePin,
+        maxDownloads:
+          typeof link.maxDownloads === 'number'
+            ? link.maxDownloads
+            : link.singleUse
+              ? 1
+              : null,
         singleUse: link.singleUse,
         autoAccept: Boolean(link.autoAccept) && !requireReceiveReview,
         downloadCount: 0,
@@ -1579,6 +1608,12 @@ function createShareLinksPublicRouter({
       items: publicItems,
       expiresAt: link.expiresAt,
       requirePin: link.requirePin,
+      maxDownloads:
+        typeof link.maxDownloads === 'number'
+          ? link.maxDownloads
+          : link.singleUse
+            ? 1
+            : null,
       singleUse: link.singleUse,
       autoAccept: Boolean(link.autoAccept),
       downloadCount: link.downloadCount,
@@ -1917,7 +1952,10 @@ function createShareLinksPublicRouter({
           sendDownloadError(request, res, {
             httpStatus: 410,
             status: 'exhausted',
-            error: 'This single-use share link has already been downloaded',
+            error:
+              link.maxDownloads === 1
+                ? 'This single-use share link has already been downloaded'
+                : 'This share link has reached its download limit',
           });
         }
         return false;
@@ -1930,12 +1968,28 @@ function createShareLinksPublicRouter({
           path: link.relPath,
           downloadCount: link.downloadCount,
         });
-        if (link.singleUse && link.downloadCount >= 1) {
+        const downloadLimit =
+          typeof link.maxDownloads === 'number'
+            ? link.maxDownloads
+            : link.singleUse
+              ? 1
+              : null;
+        if (downloadLimit !== null && link.downloadCount >= downloadLimit) {
           notifyShareLinkSubscribers(
             link.id,
-            { status: 'exhausted' },
+            {
+              status: 'exhausted',
+              downloadCount: link.downloadCount,
+              maxDownloads: downloadLimit,
+            },
             { close: true },
           );
+        } else if (downloadLimit !== null) {
+          notifyShareLinkSubscribers(link.id, {
+            status: 'updated',
+            downloadCount: link.downloadCount,
+            maxDownloads: downloadLimit,
+          });
         }
       }
       return true;
@@ -2538,12 +2592,28 @@ function createShareLinksPublicRouter({
         path: link.relPath,
         uploadCount: link.uploadCount,
       });
-      if (link.singleUse && link.uploadCount >= 1) {
+      const uploadLimit =
+        typeof link.maxDownloads === 'number'
+          ? link.maxDownloads
+          : link.singleUse
+            ? 1
+            : null;
+      if (uploadLimit !== null && link.uploadCount >= uploadLimit) {
         notifyShareLinkSubscribers(
           link.id,
-          { status: 'exhausted' },
+          {
+            status: 'exhausted',
+            uploadCount: link.uploadCount,
+            maxDownloads: uploadLimit,
+          },
           { close: true },
         );
+      } else if (uploadLimit !== null) {
+        notifyShareLinkSubscribers(link.id, {
+          status: 'updated',
+          uploadCount: link.uploadCount,
+          maxDownloads: uploadLimit,
+        });
       }
 
       return res.status(201).json({

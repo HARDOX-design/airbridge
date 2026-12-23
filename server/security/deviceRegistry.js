@@ -128,34 +128,62 @@ function loadPersistedLockouts() {
   } catch {}
 }
 
+let lockoutPersistPromise = null;
+let lockoutPersistDirty = false;
+
+function snapshotPersistedLockouts() {
+  const now = Date.now();
+  const out = Object.create(null);
+  for (const [key, rec] of pinLockouts.entries()) {
+    if (rec && rec.lockedUntil > now) {
+      out[key] = {
+        failedAttempts: rec.failedAttempts,
+        lockedUntil: rec.lockedUntil,
+        lastAttemptAt: rec.lastAttemptAt || now,
+      };
+    }
+  }
+  return JSON.stringify(out);
+}
+
+async function writeLockoutsSnapshotOnce() {
+  const dir = path.dirname(LOCKOUTS_FILE);
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    try {
+      await fs.promises.chmod(dir, 0o700);
+    } catch {}
+  }
+  const payload = snapshotPersistedLockouts();
+  const tmp = `${LOCKOUTS_FILE}.${process.pid}.tmp`;
+  await fs.promises.writeFile(tmp, payload, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  await fs.promises.rename(tmp, LOCKOUTS_FILE);
+}
+
 function persistLockouts() {
   if (!LOCKOUTS_FILE) return;
-  try {
-    const dir = path.dirname(LOCKOUTS_FILE);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32') {
-      try {
-        fs.chmodSync(dir, 0o700);
-      } catch {}
-    }
-    const now = Date.now();
-    const out = Object.create(null);
-    for (const [key, rec] of pinLockouts.entries()) {
-      if (rec && rec.lockedUntil > now) {
-        out[key] = {
-          failedAttempts: rec.failedAttempts,
-          lockedUntil: rec.lockedUntil,
-          lastAttemptAt: rec.lastAttemptAt || now,
-        };
+  lockoutPersistDirty = true;
+  if (lockoutPersistPromise) return;
+
+  lockoutPersistPromise = (async () => {
+    try {
+      while (lockoutPersistDirty) {
+        lockoutPersistDirty = false;
+        try {
+          await writeLockoutsSnapshotOnce();
+        } catch {}
       }
+    } finally {
+      lockoutPersistPromise = null;
     }
-    const tmp = `${LOCKOUTS_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(out), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    fs.renameSync(tmp, LOCKOUTS_FILE);
-  } catch {}
+  })();
+}
+
+function flushLockouts() {
+  return lockoutPersistPromise || Promise.resolve();
 }
 
 loadPersistedLockouts();
@@ -468,8 +496,10 @@ function recordFailedPinAttempt(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
 
 function resetPinAttempts(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
   const key = getPinLockoutKey(ip, scope);
-  const existed = pinLockouts.delete(key);
-  if (existed) persistLockouts();
+  const existing = pinLockouts.get(key);
+  if (!existing) return;
+  pinLockouts.delete(key);
+  if (existing.lockedUntil > 0) persistLockouts();
 }
 
 function getPinLockoutInfo(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
@@ -595,5 +625,6 @@ module.exports = {
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
+  flushLockouts,
   getClientDeviceId,
 };
