@@ -252,6 +252,11 @@ export function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
         ? candidate.fromId.trim()
         : undefined;
     const isImage = candidate.kind === 'image' && typeof candidate.imageUrl === 'string' && candidate.imageUrl.length > 0;
+    const pinned = candidate.pinned === true;
+    const pinnedAt =
+      pinned && typeof candidate.pinnedAt === 'number' && Number.isFinite(candidate.pinnedAt)
+        ? candidate.pinnedAt
+        : undefined;
     map.set(candidate.id, {
       id: candidate.id,
       kind: isImage ? 'image' : 'text',
@@ -271,10 +276,18 @@ export function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
       timestamp,
       isUrl: Boolean(candidate.isUrl),
       isPhone: Boolean(candidate.isPhone),
+      ...(pinned ? { pinned: true, ...(pinnedAt !== undefined ? { pinnedAt } : {}) } : {}),
     });
   }
-  const sorted = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
-  return sorted.slice(0, CLIPBOARD_HISTORY_LIMIT);
+  const all = Array.from(map.values());
+  const pinnedItems = all
+    .filter((item) => item.pinned === true)
+    .sort((a, b) => (b.pinnedAt ?? b.timestamp) - (a.pinnedAt ?? a.timestamp));
+  const unpinnedItems = all
+    .filter((item) => item.pinned !== true)
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, CLIPBOARD_HISTORY_LIMIT);
+  return [...pinnedItems, ...unpinnedItems];
 }
 
 function sanitizeDevices(items: unknown[]): ConnectedDevice[] {
@@ -549,6 +562,27 @@ export async function putChatMessages(messages: ChatMessage[]): Promise<void> {
   });
 }
 
+function pruneUnpinnedClipboardStore(store: IDBObjectStore, limit: number): void {
+  try {
+    const allReq = store.getAll();
+    allReq.onsuccess = () => {
+      const records = (allReq.result || []) as ClipboardItem[];
+      const unpinned = records
+        .filter((item) => item && item.pinned !== true)
+        .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      const excess = unpinned.length - limit;
+      if (excess <= 0) return;
+      for (let i = 0; i < excess; i += 1) {
+        if (unpinned[i]?.id) {
+          store.delete(unpinned[i].id);
+        }
+      }
+    };
+  } catch {
+    // ignore pruning errors
+  }
+}
+
 export async function putClipboardItem(item: ClipboardItem): Promise<void> {
   const gen = storeGenerations.clipboard;
   const db = await openHistoryDB();
@@ -559,7 +593,7 @@ export async function putClipboardItem(item: ClipboardItem): Promise<void> {
       const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
       const store = tx.objectStore(STORE_CLIPBOARD);
       store.put(item);
-      pruneStoreByIndex(store, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+      pruneUnpinnedClipboardStore(store, CLIPBOARD_HISTORY_LIMIT);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
@@ -575,10 +609,7 @@ export async function putClipboardItems(items: ClipboardItem[]): Promise<void> {
   const db = await openHistoryDB();
   if (!db || storeGenerations.clipboard !== gen) return;
 
-  const trimmed =
-    items.length > CLIPBOARD_HISTORY_LIMIT
-      ? [...items].sort((a, b) => b.timestamp - a.timestamp).slice(0, CLIPBOARD_HISTORY_LIMIT)
-      : items;
+  const trimmed = sanitizeClipboardItems(items);
 
   await new Promise<void>((resolve) => {
     try {
@@ -589,7 +620,7 @@ export async function putClipboardItems(items: ClipboardItem[]): Promise<void> {
           store.put(item);
         }
       }
-      pruneStoreByIndex(store, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+      pruneUnpinnedClipboardStore(store, CLIPBOARD_HISTORY_LIMIT);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

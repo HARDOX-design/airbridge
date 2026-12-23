@@ -220,6 +220,26 @@ export interface ClipboardItem {
   timestamp: number;
   isUrl: boolean;
   isPhone: boolean;
+  pinned?: boolean;
+  pinnedAt?: number;
+}
+
+function capClipboardItems(items: ClipboardItem[]): ClipboardItem[] {
+  const map = new Map<string, ClipboardItem>();
+  for (const item of items) {
+    if (item && typeof item.id === 'string') {
+      map.set(item.id, item);
+    }
+  }
+  const all = Array.from(map.values());
+  const pinned = all
+    .filter((item) => item.pinned === true)
+    .sort((a, b) => (b.pinnedAt ?? b.timestamp) - (a.pinnedAt ?? a.timestamp));
+  const unpinned = all
+    .filter((item) => item.pinned !== true)
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, CLIPBOARD_HISTORY_LIMIT);
+  return [...pinned, ...unpinned];
 }
 
 export interface UploadedFileItem {
@@ -729,8 +749,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             const map = new Map<string, ClipboardItem>();
             persistedClipboard.forEach((c) => map.set(c.id, c));
             prev.forEach((c) => map.set(c.id, c));
-            const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
-            const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
+            const merged = Array.from(map.values());
+            const capped = capClipboardItems(merged);
             clipboardItemsRef.current = capped;
             return capped;
           });
@@ -1239,9 +1259,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               // Replace local clipboard cache with authoritative server clipboard history
               if (data.clipboardHistory && Array.isArray(data.clipboardHistory)) {
                 hasLiveClipboardRef.current = true;
-                const serverClipboard: ClipboardItem[] = [...(data.clipboardHistory as ClipboardItem[])]
-                  .sort((a, b) => b.timestamp - a.timestamp)
-                  .slice(0, CLIPBOARD_HISTORY_LIMIT);
+                const serverClipboard: ClipboardItem[] = capClipboardItems(
+                  data.clipboardHistory as ClipboardItem[]
+                );
                 clipboardItemsRef.current = serverClipboard;
                 setClipboardItems(serverClipboard);
                 void replaceCachedClipboard(serverClipboard);
@@ -1321,12 +1341,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   ? `Synced image from ${incoming.from}`
                   : `Synced clipboard from ${incoming.from}`
               );
-              clipboardItemsRef.current = [incoming, ...clipboardItemsRef.current].slice(0, CLIPBOARD_HISTORY_LIMIT);
+              clipboardItemsRef.current = capClipboardItems([incoming, ...clipboardItemsRef.current]);
               setClipboardItems((prev) => {
                 if (prev.some((c) => isClipDup(c, incoming))) {
                   return prev;
                 }
-                const next = [incoming, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+                const next = capClipboardItems([incoming, ...prev]);
                 clipboardItemsRef.current = next;
                 return next;
               });
@@ -1715,6 +1735,51 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'clipboard_pin': {
+              const targetId =
+                typeof data.id === 'string'
+                  ? data.id
+                  : data.item && typeof data.item.id === 'string'
+                    ? data.item.id
+                    : '';
+              if (targetId) {
+                const nextPinned = Boolean(data.pinned ?? data.item?.pinned);
+                const nextPinnedAt =
+                  nextPinned && typeof (data.pinnedAt ?? data.item?.pinnedAt) === 'number'
+                    ? Number(data.pinnedAt ?? data.item?.pinnedAt)
+                    : undefined;
+                const existing = clipboardItemsRef.current.find((item) => item.id === targetId);
+                let updatedItem: ClipboardItem | null = null;
+                let next: ClipboardItem[];
+                if (existing) {
+                  updatedItem = {
+                    ...existing,
+                    pinned: nextPinned,
+                    ...(nextPinned && nextPinnedAt !== undefined ? { pinnedAt: nextPinnedAt } : {}),
+                  };
+                  if (!nextPinned) {
+                    delete updatedItem.pinnedAt;
+                  }
+                  next = capClipboardItems(
+                    clipboardItemsRef.current.map((item) =>
+                      item.id === targetId ? updatedItem! : item
+                    )
+                  );
+                } else if (data.item && typeof data.item === 'object') {
+                  updatedItem = data.item as ClipboardItem;
+                  next = capClipboardItems([updatedItem, ...clipboardItemsRef.current]);
+                } else {
+                  next = clipboardItemsRef.current;
+                }
+                clipboardItemsRef.current = next;
+                setClipboardItems(next);
+                if (updatedItem) {
+                  void putClipboardItem(updatedItem);
+                }
+              }
+              break;
+            }
+
             case 'clipboard_delete': {
               const deletedId =
                 typeof data.id === 'string'
@@ -1733,10 +1798,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'clipboard_cleared': {
               clipboardClearEpochRef.current += 1;
-              clipboardItemsRef.current = [];
-              setClipboardItems([]);
-              void clearClipboardHistory();
-              showToast('Clipboard cleared');
+              const preservedPinned = data.preservedPinned !== false;
+              if (preservedPinned) {
+                const remaining = clipboardItemsRef.current.filter((item) => item.pinned === true);
+                clipboardItemsRef.current = remaining;
+                setClipboardItems(remaining);
+                void replaceCachedClipboard(remaining);
+              } else {
+                clipboardItemsRef.current = [];
+                setClipboardItems([]);
+                void clearClipboardHistory();
+              }
+              showToast(
+                translate(
+                  resolveLocale(getSavedLanguagePreference(), getBrowserLanguages()),
+                  'clipboard.cleared'
+                )
+              );
               break;
             }
 
@@ -2220,7 +2298,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       hasLiveClipboardRef.current = true;
       setClipboardItems((prev) => {
         if (prev.some((c) => c.id === synced.id)) return prev;
-        const next = [synced, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+        const next = capClipboardItems([synced, ...prev]);
         clipboardItemsRef.current = next;
         return next;
       });
@@ -2231,6 +2309,39 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       return null;
     }
   }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
+
+  const toggleClipboardPin = useCallback(async (id: string, pinned?: boolean): Promise<boolean> => {
+    if (!id) return false;
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const body = typeof pinned === 'boolean' ? JSON.stringify({ pinned }) : JSON.stringify({});
+      const res = await fetch(serverUrl(`/api/clipboard/${encodeURIComponent(id)}/pin`), {
+        method: 'PATCH',
+        headers,
+        body,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.item) {
+        const updated = data.item as ClipboardItem;
+        const exists = clipboardItemsRef.current.some((item) => item.id === updated.id);
+        const next = capClipboardItems(
+          exists
+            ? clipboardItemsRef.current.map((item) => (item.id === updated.id ? updated : item))
+            : [updated, ...clipboardItemsRef.current]
+        );
+        clipboardItemsRef.current = next;
+        setClipboardItems(next);
+        void putClipboardItem(updated);
+        return true;
+      }
+      showToast(data.error || 'Failed to update pin state', 'error');
+      return false;
+    } catch {
+      showToast('Failed to update pin state', 'error');
+      return false;
+    }
+  }, [showToast]);
 
   const deleteClipboardItem = useCallback(async (id: string): Promise<boolean> => {
     if (!id) return false;
@@ -2267,9 +2378,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         clipboardClearEpochRef.current += 1;
-        clipboardItemsRef.current = [];
-        setClipboardItems([]);
-        void clearClipboardHistory();
+        const preservedPinned = data.preservedPinned !== false;
+        if (preservedPinned) {
+          const remaining = clipboardItemsRef.current.filter((item) => item.pinned === true);
+          clipboardItemsRef.current = remaining;
+          setClipboardItems(remaining);
+          void replaceCachedClipboard(remaining);
+        } else {
+          clipboardItemsRef.current = [];
+          setClipboardItems([]);
+          void clearClipboardHistory();
+        }
         return true;
       }
       showToast(data.error || 'Failed to clear clipboard history', 'error');
@@ -2927,6 +3046,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     activeToast,
     sendClipboard,
     sendClipboardImage,
+    toggleClipboardPin,
     deleteClipboardItem,
     clearClipboard,
     ringDevice,

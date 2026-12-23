@@ -1643,7 +1643,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(
           -200,
         ),
-        clipboardHistory: s.clipboardHistory.slice(-50),
+        clipboardHistory: [
+          ...s.clipboardHistory.filter((c) => c && c.pinned === true),
+          ...s.clipboardHistory
+            .filter((c) => c && c.pinned !== true)
+            .slice(0, 50),
+        ],
         serverInfo: serverInfoPayload,
         isHost: ws.isHost,
         hostToken: resolvedHostToken,
@@ -2240,8 +2245,10 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             break;
           }
           await stateStore.recordClipboardClear();
-          await clipboardImageStore.clearAll();
-          broadcast({ type: 'clipboard_cleared' });
+          await clipboardImageStore.pruneToItems(
+            stateStore.getState().clipboardHistory,
+          );
+          broadcast({ type: 'clipboard_cleared', preservedPinned: true });
           break;
         }
 
