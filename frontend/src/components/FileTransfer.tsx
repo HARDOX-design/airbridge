@@ -4,12 +4,6 @@ import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
   Trash2,
-  Image as ImageIcon,
-  Film,
-  Music,
-  Package,
-  FileText,
-  FolderArchive,
   Loader2,
   Search,
   LayoutGrid,
@@ -24,6 +18,7 @@ import {
   Folder,
   Check,
   ChevronDown,
+  FilePlus2,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
@@ -40,8 +35,13 @@ import { ProgressBar } from './ProgressBar';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
 import { PassphraseInput } from './PassphraseInput';
+import { TextSnippetModal } from './TextSnippetModal';
 import { isPreviewableFile } from '../utils/filePreview';
-import { classifyVaultFile } from '../utils/fileClassification';
+import {
+  indexVaultFiles,
+  filterIndexedVaultFiles,
+  type VaultFilterCategory,
+} from '../utils/fileClassification';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { countPendingShareRequests } from '../hooks/useShareLinks';
 import { ShareLinksContext, useShareLinksContext } from '../hooks/useShareLinksContext';
@@ -121,7 +121,7 @@ interface FileTransferProps {
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
 }
 
-type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
+type FilterCategory = VaultFilterCategory;
 
 const MAX_BULK_DELETE_FILES = 500;
 
@@ -202,6 +202,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
   const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
+  const [showSnippetModal, setShowSnippetModal] = useState(false);
+  const canCreateSnippet = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
 
   const openSingleShareModal = (item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
@@ -622,42 +624,28 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     });
   };
 
-  const getFileBadge = (name: string, isDirectory?: boolean) => {
-    const classification = classifyVaultFile(name, isDirectory);
-    switch (classification.kind) {
-      case 'folder':
-        return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: classification.label, type: classification.type };
-      case 'image':
-        return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: classification.label, type: classification.type };
-      case 'video':
-        return { icon: <Film className="w-4 h-4 text-blue-500" />, label: classification.label, type: classification.type };
-      case 'audio':
-        return { icon: <Music className="w-4 h-4 text-amber-500" />, label: classification.label, type: classification.type };
-      case 'package':
-        return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: classification.label, type: classification.type };
-      default:
-        return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: classification.label, type: classification.type };
-    }
-  };
+  const vaultFileIndex = useMemo(() => indexVaultFiles(allFiles), [allFiles]);
+  const { folderCount, mediaCount, docCount } = vaultFileIndex;
 
-  const filteredFiles = useMemo(() => {
-    return allFiles.filter((f) => {
-      if (activeCategory === 'folders' && !f.isDirectory) return false;
-      if (activeCategory === 'media' && getFileBadge(f.name, f.isDirectory).type !== 'media') return false;
-      if (activeCategory === 'docs' && getFileBadge(f.name, f.isDirectory).type !== 'docs') return false;
-      if (searchQuery.trim() && !f.name.toLowerCase().includes(searchQuery.toLowerCase())) return false;
-      return true;
-    });
-  }, [allFiles, activeCategory, searchQuery]);
+  const { filteredEntries, filteredFiles } = useMemo(() => {
+    const entries = filterIndexedVaultFiles(
+      vaultFileIndex.entries,
+      activeCategory,
+      searchQuery
+    );
+    return {
+      filteredEntries: entries,
+      filteredFiles:
+        entries === vaultFileIndex.entries
+          ? allFiles
+          : entries.map((entry) => entry.file),
+    };
+  }, [vaultFileIndex.entries, activeCategory, searchQuery, allFiles]);
 
   const totalVaultSize = useMemo(
     () => allFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0),
     [allFiles]
   );
-
-  const folderCount = allFiles.filter((f) => f.isDirectory).length;
-  const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
-  const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
 
   const filterTabs: { id: FilterCategory; label: string }[] = [
     { id: 'all', label: `All (${allFiles.length})` },
@@ -875,6 +863,32 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span>{t('fileTransfer.receiveLink')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSnippetModal(true)}
+            disabled={!canCreateSnippet}
+            {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+            data-testid="new-text-snippet-btn"
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+            style={
+              canCreateSnippet
+                ? {
+                    background: 'var(--accent-soft)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--accent)',
+                  }
+                : undefined
+            }
+            title={
+              canCreateSnippet
+                ? t('textSnippet.toolbarTitle')
+                : t('textSnippet.uploadsDisabledTitle')
+            }
+          >
+            <FilePlus2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{t('fileTransfer.newTextSnippet')}</span>
           </button>
 
           <button
@@ -1164,11 +1178,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           className="rounded-2xl divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
-          {filteredFiles.map((file) => {
+          {filteredEntries.map(({ file, classification }) => {
             const isDirectory = !!file.isDirectory;
             const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
             const canPreview = isPreviewableFile(file.name, isDirectory);
-            const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
@@ -1229,7 +1242,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           onCancel={() => setRenamingItem(null)}
                         />
                         <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                          <span>{isEncrypted ? 'Encrypted' : badge.label}</span>
+                          <span>{isEncrypted ? 'Encrypted' : classification.label}</span>
                           <span>·</span>
                           {isDirectory ? (
                             <span className="truncate">
@@ -1265,7 +1278,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                             </>
                           ) : (
                             <>
-                              <span>{badge.label}</span>
+                              <span>{classification.label}</span>
                               <span>·</span>
                               {isDirectory ? (
                                 <span className="truncate">
@@ -1355,7 +1368,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
           className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
         >
-          {filteredFiles.map((file) => {
+          {filteredEntries.map(({ file, classification }) => {
             const isDirectory = !!file.isDirectory;
             const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
             const canPreview = isPreviewableFile(file.name, isDirectory);
@@ -1367,7 +1380,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               : appendAuthQueryParams(
                   serverUrl(buildGridThumbnailPath(file.name, file.modifiedAt, file.size, GRID_THUMBNAIL_WIDTH))
                 );
-            const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
@@ -1482,7 +1494,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       </p>
                     )}
                     <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
-                      {badge.label} ·{' '}
+                      {classification.label} ·{' '}
                       {isDirectory
                         ? `${file.fileCount || 0} items · ${formatByteCount(file.size)}`
                         : formatByteCount(file.size)}
@@ -1856,6 +1868,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           )}
         </div>
       </AccessibleModal>
+
+      <TextSnippetModal
+        isOpen={showSnippetModal}
+        onClose={() => setShowSnippetModal(false)}
+        onSaved={(savedTarget) => {
+          setShowSnippetModal(false);
+          onRefreshFiles();
+          openSingleShareModal(savedTarget);
+        }}
+        showToast={showToast}
+      />
 
       <AccessibleModal
         isOpen={showFolderModal}

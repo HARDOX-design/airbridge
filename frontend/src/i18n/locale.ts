@@ -198,7 +198,7 @@ export function formatDurationLocalized(
   totalSeconds: number
 ): string {
   const safeSeconds = Math.max(0, Math.round(totalSeconds));
-  const formatUnit = (val: number, unit: 'second' | 'minute' | 'hour') => {
+  const formatUnit = (val: number, unit: 'second' | 'minute' | 'hour' | 'day') => {
     try {
       return new Intl.NumberFormat(locale, {
         style: 'unit',
@@ -206,7 +206,8 @@ export function formatDurationLocalized(
         unitDisplay: 'narrow',
       }).format(val);
     } catch {
-      const suffix = unit === 'hour' ? 'h' : unit === 'minute' ? 'm' : 's';
+      const suffix =
+        unit === 'day' ? 'd' : unit === 'hour' ? 'h' : unit === 'minute' ? 'm' : 's';
       return `${val}${suffix}`;
     }
   };
@@ -221,11 +222,18 @@ export function formatDurationLocalized(
       ? `${formatUnit(totalMinutes, 'minute')} ${formatUnit(remSecs, 'second')}`
       : formatUnit(totalMinutes, 'minute');
   }
-  const hours = Math.floor(totalMinutes / 60);
+  const totalHours = Math.floor(totalMinutes / 60);
+  if (totalHours >= 24) {
+    const days = Math.floor(totalHours / 24);
+    const remHours = totalHours % 24;
+    return remHours > 0
+      ? `${formatUnit(days, 'day')} ${formatUnit(remHours, 'hour')}`
+      : formatUnit(days, 'day');
+  }
   const remMins = totalMinutes % 60;
   return remMins > 0
-    ? `${formatUnit(hours, 'hour')} ${formatUnit(remMins, 'minute')}`
-    : formatUnit(hours, 'hour');
+    ? `${formatUnit(totalHours, 'hour')} ${formatUnit(remMins, 'minute')}`
+    : formatUnit(totalHours, 'hour');
 }
 
 const PREFLIGHT_ERROR_KEY_MAP: Readonly<Record<string, TranslationKey>> = {

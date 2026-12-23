@@ -27,6 +27,8 @@ import {
   Info,
   RefreshCw,
   XCircle,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
@@ -38,6 +40,7 @@ import { PassphraseInput } from './PassphraseInput';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { serverUrl } from '../utils/serverUrl';
+import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { classifyVaultFile } from '../utils/fileClassification';
 import { getPreviewKind } from '../utils/filePreview';
@@ -86,6 +89,7 @@ interface ShareMeta {
   items: ShareMetaItem[];
   expiresAt: number;
   requirePin: boolean;
+  maxDownloads?: number | null;
   singleUse: boolean;
   autoAccept: boolean;
   downloadCount: number;
@@ -229,6 +233,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [previewCodeError, setPreviewCodeError] = useState<string | null>(null);
   const [previewCodeRetryNonce, setPreviewCodeRetryNonce] = useState(0);
   const [previewCodeLoading, setPreviewCodeLoading] = useState(false);
+  const [inlineTextContent, setInlineTextContent] = useState<string | null>(null);
+  const [inlineTextLoading, setInlineTextLoading] = useState(false);
+  const [inlineTextError, setInlineTextError] = useState<string | null>(null);
+  const [inlineTextCopied, setInlineTextCopied] = useState(false);
+  const inlineCopyTimerRef = useRef<number | null>(null);
   const [inlineImageError, setInlineImageError] = useState(false);
 
   // Receive-via-Link upload state
@@ -431,8 +440,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           status?: string;
           requirePin?: boolean;
           expiresAt?: number;
+          maxDownloads?: number | null;
           singleUse?: boolean;
           autoAccept?: boolean;
+          downloadCount?: number;
+          uploadCount?: number;
         };
         const status = payload.status;
         if (status === 'revoked') {
@@ -455,12 +467,29 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setPreviewTarget(null);
           if (downloadStartedRef.current) {
             setDownloadStarted((prev) => prev || 'completed');
-            setMeta((prev) => (prev ? { ...prev, singleUse: true, downloadCount: Math.max(1, prev.downloadCount) } : prev));
+            setMeta((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    maxDownloads:
+                      payload.maxDownloads !== undefined ? payload.maxDownloads : prev.maxDownloads,
+                    downloadCount:
+                      typeof payload.downloadCount === 'number'
+                        ? payload.downloadCount
+                        : Math.max(prev.maxDownloads ?? 1, prev.downloadCount),
+                    uploadCount:
+                      typeof payload.uploadCount === 'number' ? payload.uploadCount : prev.uploadCount,
+                  }
+                : prev
+            );
           } else {
             setMeta(null);
             setErrorState({
               status: 'exhausted',
-              message: 'This single-use share link has already been downloaded',
+              message:
+                payload.maxDownloads === 1
+                  ? 'This single-use share link has already been downloaded'
+                  : 'This share link has reached its download limit',
             });
           }
         } else if (status === 'pin_updated') {
@@ -471,6 +500,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   ...prev,
                   requirePin: nextRequirePin,
                   expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : prev.expiresAt,
+                  maxDownloads:
+                    payload.maxDownloads !== undefined ? payload.maxDownloads : prev.maxDownloads,
                   singleUse: typeof payload.singleUse === 'boolean' ? payload.singleUse : prev.singleUse,
                   autoAccept: typeof payload.autoAccept === 'boolean' ? payload.autoAccept : prev.autoAccept,
                 }
@@ -492,9 +523,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               ? {
                   ...prev,
                   expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : prev.expiresAt,
+                  maxDownloads:
+                    payload.maxDownloads !== undefined ? payload.maxDownloads : prev.maxDownloads,
                   singleUse: typeof payload.singleUse === 'boolean' ? payload.singleUse : prev.singleUse,
                   requirePin: typeof payload.requirePin === 'boolean' ? payload.requirePin : prev.requirePin,
                   autoAccept: typeof payload.autoAccept === 'boolean' ? payload.autoAccept : prev.autoAccept,
+                  downloadCount:
+                    typeof payload.downloadCount === 'number' ? payload.downloadCount : prev.downloadCount,
+                  uploadCount:
+                    typeof payload.uploadCount === 'number' ? payload.uploadCount : prev.uploadCount,
                 }
               : prev
           );
@@ -1168,9 +1205,21 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     }
   };
 
-  const isSingleUseCompleted = Boolean(meta?.singleUse && downloadStarted);
   const isReceiveMode = meta?.mode === 'receive';
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
+  const effectiveMaxDownloads = meta
+    ? typeof meta.maxDownloads === 'number'
+      ? meta.maxDownloads
+      : meta.singleUse
+        ? 1
+        : null
+    : null;
+  const usedQuota = meta ? (isReceiveMode ? meta.uploadCount : meta.downloadCount) : 0;
+  const remainingQuota =
+    effectiveMaxDownloads !== null ? Math.max(0, effectiveMaxDownloads - usedQuota) : null;
+  const isSingleUseCompleted =
+    Boolean(meta?.singleUse && downloadStarted) ||
+    (effectiveMaxDownloads !== null && remainingQuota === 0);
   const canPreviewSingleFile = Boolean(
     meta &&
       !isReceiveMode &&
@@ -1185,12 +1234,89 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       })
   );
   const singlePreviewKind = canPreviewSingleFile && meta ? getPreviewKind(meta.name) : 'unknown';
+  const isInlineTxtFile = Boolean(
+    meta &&
+      canPreviewSingleFile &&
+      singlePreviewKind === 'code' &&
+      /\.txt$/i.test(meta.name)
+  );
   const singlePreviewUrl = canPreviewSingleFile ? buildPreviewUrl(null) : '';
   const [prevInlinePreviewUrl, setPrevInlinePreviewUrl] = useState(singlePreviewUrl);
   if (prevInlinePreviewUrl !== singlePreviewUrl) {
     setPrevInlinePreviewUrl(singlePreviewUrl);
     setInlineImageError(false);
+    setInlineTextContent(null);
+    setInlineTextError(null);
+    setInlineTextCopied(false);
+    setInlineTextLoading(isInlineTxtFile && Boolean(singlePreviewUrl));
   }
+
+  useEffect(() => {
+    return () => {
+      if (inlineCopyTimerRef.current !== null) {
+        window.clearTimeout(inlineCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isInlineTxtFile || !singlePreviewUrl || !meta) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const expectedSize = meta.size;
+
+    fetch(singlePreviewUrl, {
+      credentials: 'same-origin',
+      signal: controller.signal,
+      headers: {
+        Range: `bytes=0-${PREVIEW_MAX_BYTES - 1}`,
+      },
+    })
+      .then(async (res) => {
+        const contentRange = res.headers.get('content-range');
+        if (isEmptyFileRangeResponse(res.status, contentRange)) {
+          if (!cancelled) {
+            setInlineTextContent('');
+            setInlineTextError(null);
+          }
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buffer = await res.arrayBuffer();
+        if (!cancelled) {
+          setInlineTextContent(
+            decodeBoundedTextPreview(buffer, res.status, contentRange, expectedSize)
+          );
+          setInlineTextError(null);
+        }
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === 'AbortError') return;
+        setInlineTextError(err?.message || 'Unable to load preview');
+      })
+      .finally(() => {
+        if (!cancelled) setInlineTextLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [isInlineTxtFile, singlePreviewUrl, meta]);
+
+  const handleCopyInlineText = async () => {
+    if (inlineTextContent === null) return;
+    const ok = await copyToClipboard(inlineTextContent);
+    if (ok) {
+      setInlineTextCopied(true);
+      if (inlineCopyTimerRef.current !== null) {
+        window.clearTimeout(inlineCopyTimerRef.current);
+      }
+      inlineCopyTimerRef.current = window.setTimeout(() => {
+        setInlineTextCopied(false);
+      }, 2000);
+    }
+  };
   const selectionSummary = summarizeGuestUploadSelection(selectedFiles);
   const totalSelectedUploadSize = selectionSummary.totalBytes;
   const badgeLabel = isReceiveMode
@@ -1211,7 +1337,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       {/* Minimal non-interactive brand header (intentionally never links to room dashboard) */}
       <div className="mb-6 flex items-center gap-2.5 select-none">
         <div className="w-8 h-8 rounded-full bg-[#111827] dark:bg-white text-white dark:text-[#111113] flex items-center justify-center shadow-sm">
-          <AirBridgeEmblem className="w-4 h-4" />
+          <AirBridgeEmblem className="w-[18px] h-[18px]" />
         </div>
         <span className="font-display text-sm font-semibold tracking-tight">AirBridge</span>
         <span
@@ -1353,6 +1479,33 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     <span>{t('shareDownload.singleUse')}</span>
                   </span>
                 )}
+
+                {effectiveMaxDownloads !== null &&
+                  effectiveMaxDownloads > 1 &&
+                  remainingQuota !== null && (
+                    <span
+                      data-testid="share-remaining-downloads"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium font-mono tabular-nums"
+                      style={{
+                        background: 'var(--surface-alt)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <Download className="w-3 h-3" aria-hidden="true" />
+                      <span>
+                        {t(
+                          isReceiveMode
+                            ? 'shareDownload.uploadsRemaining'
+                            : 'shareDownload.downloadsRemaining',
+                          {
+                            remaining: remainingQuota,
+                            total: effectiveMaxDownloads,
+                          }
+                        )}
+                      </span>
+                    </span>
+                  )}
 
                 {!meta.autoAccept && (
                   <span
@@ -2155,8 +2308,110 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         </div>
                       )}
 
+                      {isInlineTxtFile && (
+                        <div className="flex flex-col">
+                          <div
+                            className="px-3 py-2 flex items-center justify-between gap-2"
+                            style={{
+                              background: 'var(--surface-alt)',
+                              borderBottom: '1px solid var(--border)',
+                            }}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <FileText
+                                className="w-3.5 h-3.5 shrink-0"
+                                style={{ color: 'var(--accent)' }}
+                                aria-hidden="true"
+                              />
+                              <span
+                                className="text-[11px] font-semibold truncate"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                {t('shareDownload.textPreview')}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={inlineTextLoading || inlineTextContent === null}
+                                onClick={() => void handleCopyInlineText()}
+                                data-testid="share-inline-copy-text"
+                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] disabled:opacity-50"
+                                style={{ background: 'var(--surface)' }}
+                              >
+                                {inlineTextCopied ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-500" aria-hidden="true" />
+                                    <span>{t('common.copied')}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" aria-hidden="true" />
+                                    <span>{t('shareDownload.copyText')}</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewTarget({
+                                    name: meta.name,
+                                    size: meta.size,
+                                    itemIndex: null,
+                                  })
+                                }
+                                aria-label={t('fileTransfer.previewItemAria', { name: meta.name })}
+                                className="ab-btn ab-btn-ghost h-7 w-7 p-0 justify-center"
+                                style={{ background: 'var(--surface)' }}
+                                title={t('common.preview')}
+                              >
+                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                          {inlineTextLoading ? (
+                            <div
+                              className="px-3 py-6 flex items-center justify-center gap-2 text-xs"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                              <span>{t('common.loading')}</span>
+                            </div>
+                          ) : inlineTextError ? (
+                            <div className="px-3 py-4 flex items-center justify-between gap-2 text-xs">
+                              <span style={{ color: 'var(--text-secondary)' }}>{inlineTextError}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewTarget({
+                                    name: meta.name,
+                                    size: meta.size,
+                                    itemIndex: null,
+                                  })
+                                }
+                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                              >
+                                <Eye className="w-3 h-3" aria-hidden="true" />
+                                <span>{t('common.preview')}</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <pre
+                              tabIndex={0}
+                              role="region"
+                              aria-label={t('shareDownload.textPreviewRegionAria', { name: meta.name })}
+                              data-testid="share-inline-text-content"
+                              className="p-3 text-xs font-mono leading-relaxed whitespace-pre-wrap break-words max-h-56 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {inlineTextContent}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+
                       {(singlePreviewKind === 'pdf' ||
-                        singlePreviewKind === 'code' ||
+                        (singlePreviewKind === 'code' && !isInlineTxtFile) ||
                         (singlePreviewKind === 'image' && inlineImageError)) && (
                         <button
                           type="button"

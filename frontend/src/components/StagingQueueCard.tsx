@@ -13,6 +13,8 @@ import {
   ChevronRight,
   ChevronDown,
   AlertTriangle,
+  ClipboardPaste,
+  Pencil,
 } from 'lucide-react';
 import { formatByteCount } from '../utils/formatDuration';
 import { isWebCryptoAvailable } from '../utils/e2ee';
@@ -47,6 +49,9 @@ export interface StagingQueueCardProps {
   onPickFiles: () => void;
   onPickFolder: () => void;
   onPickPhotos: () => void;
+  onPickText?: () => void;
+  onPickClipboard?: () => void;
+  onEditTextItem?: (item: StagedItem) => void;
   onRemoveItem: (id: string) => void;
   onRemoveItems: (ids: Set<string>) => void;
   onClearAll: () => void;
@@ -140,6 +145,9 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   onPickFiles,
   onPickFolder,
   onPickPhotos,
+  onPickText,
+  onPickClipboard,
+  onEditTextItem,
   onRemoveItem,
   onRemoveItems,
   onClearAll,
@@ -264,6 +272,30 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
             <span>{t('stagingQueue.photos')}</span>
           </button>
+          {onPickText && (
+            <button
+              type="button"
+              onClick={onPickText}
+              disabled={uploadsDisabled}
+              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+              data-testid="staging-pick-text-btn"
+            >
+              <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              <span>{t('fileTransfer.pickText')}</span>
+            </button>
+          )}
+          {onPickClipboard && (
+            <button
+              type="button"
+              onClick={onPickClipboard}
+              disabled={uploadsDisabled}
+              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+              data-testid="staging-pick-clipboard-btn"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('fileTransfer.pickClipboard')}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onClearAll}
@@ -477,15 +509,30 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onRemoveItem(item.id)}
-                aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
-                className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
-                style={{ color: 'var(--text-tertiary)' }}
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                {item.textSnippet !== undefined && onEditTextItem && (
+                  <button
+                    type="button"
+                    onClick={() => onEditTextItem(item)}
+                    aria-label={t('stagingQueue.editTextItemAria', { name: item.relativePath })}
+                    title={t('common.edit')}
+                    className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                    style={{ color: 'var(--text-secondary)' }}
+                    data-testid="staging-edit-text-btn"
+                  >
+                    <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onRemoveItem(item.id)}
+                  aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
+                  className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
             </li>
           ))}
         </ul>

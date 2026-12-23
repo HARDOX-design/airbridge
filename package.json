@@ -16,16 +16,13 @@
   "scripts": {
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
-    "build:extension": "npm --prefix frontend run build:extension",
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:server": "npm --prefix server run check",
-    "check:extension": "node scripts/check-syntax.mjs bin extension native-host scripts",
     "check:versions": "node scripts/check-version-parity.mjs",
-    "lint:non-frontend": "oxlint --deny-warnings bin server extension native-host scripts",
-    "format:check": "prettier --check \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"extension/**/*.{js,cjs,mjs}\" \"native-host/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",
-    "format": "prettier --write \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"extension/**/*.{js,cjs,mjs}\" \"native-host/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",
+    "lint:non-frontend": "oxlint --deny-warnings bin server scripts",
+    "format:check": "prettier --check \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",
+    "format": "prettier --write \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",
     "hooks:install": "git config core.hooksPath .githooks",
-    "package:extension": "node scripts/package-extension.mjs",
     "test:cli": "cd bin && node --test",
     "start": "node server/index.js",
     "dev": "node server/index.js"
@@ -56,7 +53,6 @@
     "folder-transfer",
     "qr-code",
     "pwa",
-    "chrome-extension",
     "cli"
   ],
   "author": "Ishant Sharma",

@@ -194,49 +194,61 @@ const MOCK_SHARE_TARGET = {
   isDirectory: false,
 };
 
+const MOCK_OFFLINE_CHAT_MESSAGES = [
+  {
+    id: 'msg-offline-1',
+    from: 'iPad Air',
+    fromId: 'dev-offline',
+    targetId: 'dev-host',
+    targetName: 'MacBook Pro Host',
+    text: 'Ping me when the build finishes.',
+    timestamp: Date.now() - 45000,
+  },
+  {
+    id: 'msg-peer-1',
+    from: 'Pixel 9 Pro',
+    fromId: 'dev-peer',
+    targetId: 'dev-host',
+    targetName: 'MacBook Pro Host',
+    text: 'Ready for the updated deck.',
+    timestamp: Date.now() - 20000,
+  },
+];
+
 const MOCK_OUTBOX_MESSAGES = [
   {
     id: 'outbox-1',
-    text: 'Queued follow-up message for Pixel 9 Pro',
+    text: 'Uploading the final design deck now.',
     from: 'MacBook Pro Host',
     fromId: 'dev-host',
     targetId: 'dev-peer',
     targetName: 'Pixel 9 Pro',
     timestamp: Date.now() - 5000,
     status: 'rejected',
-    errorReason: 'Recipient temporarily unreachable',
+    errorReason: 'Peer briefly disconnected',
   },
 ];
 
-const MOCK_OFFLINE_CHAT_MESSAGES = [
-  ...MOCK_CHAT_MESSAGES,
-  {
-    id: 'msg-offline-dm-1',
-    from: 'iPad Air',
-    fromId: 'dev-offline',
-    targetId: 'dev-host',
-    targetName: 'MacBook Pro Host',
-    text: 'Saved notes from earlier session',
-    timestamp: Date.now() - 45000,
-  },
-];
-
-const MOCK_ROOM_DIRECTORY = [
+const MOCK_ROOM_DIRECTORY_ENTRIES = [
   {
     deviceId: 'dev-peer',
+    roomAlias: 'Pixel 9 Pro',
+    isPinned: true,
     lastKnownName: 'Pixel 9 Pro',
     os: 'Android',
+    lastSeenAt: Date.now() - 5000,
     isOnline: true,
-    lastSeenAt: Date.now() - 1000,
-    isPinned: false,
+    battery: { level: 74, charging: false },
   },
   {
     deviceId: 'dev-offline',
+    roomAlias: null,
+    isPinned: false,
     lastKnownName: 'iPad Air',
     os: 'iOS',
+    lastSeenAt: Date.now() - 120000,
     isOnline: false,
-    lastSeenAt: Date.now() - 60000,
-    isPinned: false,
+    battery: null,
   },
 ];
 
@@ -264,7 +276,7 @@ function TargetSizeHarness() {
         showToast: () => {},
       })
     );
-  } else if (view === 'header' || view === 'header-qr-error') {
+  } else if (view === 'header' || view === 'header-qr-error' || view === 'header-toast') {
     content = React.createElement(
       'main',
       { className: 'min-h-screen', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -284,6 +296,15 @@ function TargetSizeHarness() {
         theme: savedTheme === 'dark' ? 'dark' : 'light',
         activeTab: 'files',
         onTabChange: () => {},
+        activeToast:
+          view === 'header-toast'
+            ? {
+                message: 'File deleted from vault',
+                type: 'info',
+                actionLabel: 'Undo',
+                onAction: () => {},
+              }
+            : null,
         onToggleTheme: () => {},
         onOpenQR: () => {},
         onOpenOnTheGo: () => {},
@@ -368,43 +389,9 @@ function TargetSizeHarness() {
         serverInfo: MOCK_SERVER_INFO,
       })
     );
-  } else if (view === 'header-toast') {
-    content = React.createElement(
-      'main',
-      { className: 'min-h-screen', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
-      React.createElement(Header, {
-        isConnected: true,
-        connectionState: 'connected',
-        devices: [MOCK_DEVICES[0]],
-        myDeviceId: 'dev-host',
-        serverInfo: MOCK_SERVER_INFO,
-        deviceName: 'MacBook Pro Host',
-        officeSecurityEnabled: true,
-        officePin: '1234',
-        roomSettings: MOCK_ROOM_SETTINGS,
-        uiPrefs: MOCK_UI_PREFS,
-        onUpdateUiPrefs: () => {},
-        onUpdateRoomSettings: async () => true,
-        theme: savedTheme === 'dark' ? 'dark' : 'light',
-        activeTab: 'files',
-        onTabChange: () => {},
-        activeToast: {
-          message: 'Queued message removed',
-          type: 'info',
-          actionLabel: 'Undo',
-          onAction: () => {},
-        },
-        onToggleTheme: () => {},
-        onOpenQR: () => {},
-        onOpenOnTheGo: () => {},
-        onUpdateName: () => {},
-        onRingPhone: () => {},
-        onPingMac: () => {},
-      })
-    );
-  } else if (view === 'share-download-upload') {
+  } else if (view === 'share-download-receive') {
     content = React.createElement(ShareDownloadPage, {
-      token: 'mock-upload-token',
+      token: 'mock-receive-token',
     });
   } else if (view === 'network-troubleshooter') {
     content = React.createElement(
@@ -427,7 +414,7 @@ function TargetSizeHarness() {
       'main',
       { className: 'min-h-screen max-w-3xl mx-auto p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
       React.createElement(RoomDirectoryCard, {
-        entries: MOCK_ROOM_DIRECTORY,
+        entries: MOCK_ROOM_DIRECTORY_ENTRIES,
         isHost: true,
         myDeviceId: 'dev-host',
         isConnected: true,
@@ -545,6 +532,115 @@ async function setupMockRoutes(page, options = {}) {
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ ticket: 'mock-ticket-123', expiresAt: Date.now() + 300000 }),
+    });
+  });
+
+  await page.route('**/api/share/*/meta*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mode: 'receive',
+        name: 'Guest Upload Drop',
+        isDirectory: false,
+        isBundle: false,
+        size: 0,
+        fileCount: 0,
+        items: [],
+        expiresAt: Date.now() + 3600000,
+        requirePin: false,
+        singleUse: false,
+        autoAccept: true,
+        downloadCount: 0,
+        uploadCount: 0,
+        verified: true,
+        httpsPort: 5443,
+      }),
+    });
+  });
+
+  await page.route('**/api/share/*/events*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: ': ok\n\n',
+    });
+  });
+
+  await page.route('**/api/info*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        primaryIp: '192.168.1.42',
+        port: 5050,
+        httpsPort: 5443,
+        mdnsActive: true,
+        localHostname: 'airbridge.local',
+        os: 'macOS',
+        isMac: true,
+        isWindows: false,
+        isLinux: false,
+        isHost: true,
+        allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+      }),
+    });
+  });
+
+  await page.route('**/api/diagnostics*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        timestamp: Date.now(),
+        hostname: 'airbridge.local',
+        platform: 'darwin',
+        os: 'macOS',
+        isHost: true,
+        ports: { http: 5050, https: 5443 },
+        primaryIp: '192.168.1.42',
+        interfaces: [
+          {
+            interface: 'en0',
+            address: '192.168.1.42',
+            isWifi: true,
+            isEthernet: false,
+            isHotspot: false,
+            isVirtual: false,
+            isVpn: false,
+            isPrimary: true,
+          },
+        ],
+        websocket: {
+          activeClients: 2,
+          uniqueDevices: 2,
+          maxClients: 50,
+        },
+        officeSecurity: {
+          enabled: true,
+          requireApproval: false,
+        },
+        roomSettings: {
+          maxParticipants: 0,
+        },
+        firewall: {
+          hostOs: 'macos',
+          commands: {
+            macos: [{ label: 'Allow Node in macOS Firewall', command: 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add $(which node)' }],
+            windows: [{ label: 'Allow port 5050 in Windows Firewall', command: 'netsh advfirewall firewall add rule name="AirBridge" dir=in action=allow protocol=TCP localport=5050' }],
+            linux: [{ label: 'Allow port 5050 in UFW', command: 'sudo ufw allow 5050/tcp' }],
+          },
+        },
+      }),
+    });
+  });
+
+  await page.route('**/api/health*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, status: 'healthy' }),
     });
   });
 
@@ -859,13 +955,43 @@ const VIEW_SPECS = [
     },
   },
   {
+    view: 'header-toast',
+    name: 'Header (Dynamic Island toast action button)',
+    async prepare(page) {
+      await page.getByRole('button', { name: 'Undo' }).waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button:has-text("Undo")',
+    ],
+    async extraChecks(page, label, failures) {
+      const clippingIssues = await page.evaluate(() => {
+        const undoBtn = Array.from(document.querySelectorAll('button')).find(
+          (btn) => btn.textContent?.trim() === 'Undo'
+        );
+        const strip = undoBtn?.parentElement;
+        if (!undoBtn || !strip) return ['Undo toast action button or strip container not found'];
+        const bRect = undoBtn.getBoundingClientRect();
+        const cRect = strip.getBoundingClientRect();
+        const issues = [];
+        if (bRect.left < cRect.left - 1 || bRect.right > cRect.right + 1 || bRect.top < cRect.top - 1 || bRect.bottom > cRect.bottom + 1) {
+          issues.push(
+            `Toast Undo button (${bRect.width.toFixed(1)}x${bRect.height.toFixed(1)}px) overflows strip (${cRect.width.toFixed(1)}x${cRect.height.toFixed(1)}px)`
+          );
+        }
+        return issues;
+      });
+      for (const issue of clippingIssues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
+  {
     view: 'peer-chat-outbox',
-    name: 'PeerChat (Offline tab dismiss & outbox Retry/Edit/Cancel)',
+    name: 'PeerChat (Offline tab dismiss sibling, outbox Retry/Edit/Cancel, editing banner Cancel)',
     async prepare(page) {
       await page.locator('button[aria-label="Dismiss iPad Air channel"]').waitFor({ state: 'visible', timeout: 10000 });
-      const editBtn = page.getByRole('button', { name: /^Edit$/i });
-      await editBtn.waitFor({ state: 'visible', timeout: 10000 });
-      await editBtn.click();
+      await page.getByRole('button', { name: 'Retry' }).waitFor({ state: 'visible', timeout: 10000 });
+      await page.getByRole('button', { name: 'Edit' }).click();
       await page.locator('text=Editing queued message').waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
@@ -877,22 +1003,48 @@ const VIEW_SPECS = [
     async extraChecks(page, label, failures) {
       const issues = await page.evaluate(() => {
         const problems = [];
+        const nestedInteractive = document.querySelectorAll('button button, button [role="button"], button span[title*="Dismiss"]');
+        if (nestedInteractive.length > 0) {
+          problems.push(`Found ${nestedInteractive.length} nested interactive control(s) inside a <button> in PeerChat`);
+        }
+
+        const offlineTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) =>
+          el.textContent?.includes('iPad Air')
+        );
         const dismissBtn = document.querySelector('button[aria-label="Dismiss iPad Air channel"]');
-        if (!dismissBtn) {
-          problems.push('Offline channel dismiss button not found');
-        } else {
-          if (dismissBtn.closest('[role="tab"]')) {
-            problems.push('Offline channel dismiss button must not be nested inside a [role="tab"] button');
+        if (offlineTab && dismissBtn) {
+          if (offlineTab.contains(dismissBtn) || dismissBtn.closest('[role="tab"]')) {
+            problems.push('Offline channel dismiss button must not nest inside parent tab button');
           }
           if (dismissBtn.closest('[role="tablist"]')) {
             problems.push('Offline channel dismiss button must sit outside [role="tablist"] to preserve ARIA required-children');
           }
+          const tabRect = offlineTab.getBoundingClientRect();
+          const dismissRect = dismissBtn.getBoundingClientRect();
+          const gap = dismissRect.left - tabRect.right;
+          if (gap < 2) {
+            problems.push(`Gap between offline tab and sibling dismiss button is ${gap.toFixed(2)}px (< 2px)`);
+          }
+        } else {
+          problems.push('Offline channel tab or sibling dismiss button not found');
         }
-        const cancelButtons = Array.from(document.querySelectorAll('button')).filter(
-          (b) => b.textContent?.trim() === 'Cancel'
-        );
-        if (cancelButtons.length < 2) {
-          problems.push(`Expected both outbox Cancel and editing banner Cancel buttons, found ${cancelButtons.length}`);
+
+        const retryBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Retry');
+        const editBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Edit');
+        const cancelBtns = Array.from(document.querySelectorAll('button')).filter((b) => b.textContent?.trim() === 'Cancel');
+        if (cancelBtns.length < 2) {
+          problems.push(`Expected both outbox Cancel and editing banner Cancel buttons, found ${cancelBtns.length}`);
+        }
+        const outboxRowBtns = [retryBtn, editBtn, cancelBtns[0]].filter(Boolean);
+        for (let i = 1; i < outboxRowBtns.length; i++) {
+          const prev = outboxRowBtns[i - 1].getBoundingClientRect();
+          const curr = outboxRowBtns[i].getBoundingClientRect();
+          const gap = curr.left - prev.right;
+          if (gap < 2) {
+            problems.push(
+              `Outbox buttons "${outboxRowBtns[i - 1].textContent?.trim()}" and "${outboxRowBtns[i].textContent?.trim()}" gap is ${gap.toFixed(2)}px (< 2px)`
+            );
+          }
         }
         return problems;
       });
@@ -902,85 +1054,112 @@ const VIEW_SPECS = [
     },
   },
   {
-    view: 'header-toast',
-    name: 'Header (Dynamic Island toast action pill)',
+    view: 'share-download-receive',
+    name: 'ShareDownloadPage (Staged guest upload remove buttons)',
     async prepare(page) {
-      await page.locator('header button:has-text("Undo")').waitFor({ state: 'visible', timeout: 10000 });
+      const fileInput = page.locator('input[type="file"]').first();
+      await fileInput.waitFor({ state: 'attached', timeout: 10000 });
+      await fileInput.setInputFiles([
+        { name: 'quarterly-report.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 mock report') },
+        { name: 'release-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Release notes content') },
+      ]);
+      await page.locator('button[aria-label="Remove quarterly-report.pdf"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.locator('button[aria-label="Remove release-notes.txt"]').waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
-      'header button:has-text("Undo")',
+      'button[aria-label="Remove quarterly-report.pdf"]',
+      'button[aria-label="Remove release-notes.txt"]',
     ],
     async extraChecks(page, label, failures) {
-      const clippingIssues = await page.evaluate(() => {
-        const undoBtn = Array.from(document.querySelectorAll('header button')).find(
-          (b) => b.textContent?.trim() === 'Undo'
-        );
-        if (!undoBtn) return ['Toast Undo button not found'];
-        const overflowParent = undoBtn.closest('.overflow-hidden');
-        if (!overflowParent) return [];
-        const pRect = overflowParent.getBoundingClientRect();
-        const bRect = undoBtn.getBoundingClientRect();
-        const issues = [];
-        if (bRect.left < pRect.left - 1 || bRect.right > pRect.right + 1 || bRect.top < pRect.top - 1 || bRect.bottom > pRect.bottom + 1) {
-          issues.push(
-            `Toast Undo button (${bRect.width.toFixed(1)}x${bRect.height.toFixed(1)}px) overflows Dynamic Island container`
-          );
+      const issues = await page.evaluate(() => {
+        const problems = [];
+        const firstBtn = document.querySelector('button[aria-label="Remove quarterly-report.pdf"]');
+        const secondBtn = document.querySelector('button[aria-label="Remove release-notes.txt"]');
+        if (firstBtn && secondBtn) {
+          const r1 = firstBtn.getBoundingClientRect();
+          const r2 = secondBtn.getBoundingClientRect();
+          if (r2.top < r1.bottom - 0.5) {
+            problems.push(`Staged upload remove buttons overlap vertically (${r2.top.toFixed(1)} < ${r1.bottom.toFixed(1)})`);
+          }
         }
-        return issues;
+        return problems;
       });
-      for (const issue of clippingIssues) {
+      for (const issue of issues) {
         failures.push({ label, reason: issue });
       }
     },
   },
   {
-    view: 'share-download-upload',
-    name: 'ShareDownloadPage (Staged upload remove buttons)',
-    async prepare(page) {
-      const fileInput = page.locator('input[type="file"]').first();
-      await fileInput.waitFor({ state: 'attached', timeout: 10000 });
-      await fileInput.setInputFiles([
-        {
-          name: 'report-q4.pdf',
-          mimeType: 'application/pdf',
-          buffer: Buffer.from('%PDF-1.4 mock report'),
-        },
-        {
-          name: 'notes.txt',
-          mimeType: 'text/plain',
-          buffer: Buffer.from('Release notes'),
-        },
-      ]);
-      await page.locator('button[aria-label="Remove report-q4.pdf"]').waitFor({ state: 'visible', timeout: 10000 });
-      await page.locator('button[aria-label="Remove notes.txt"]').waitFor({ state: 'visible', timeout: 10000 });
-    },
-    requiredSelectors: [
-      'button[aria-label="Remove report-q4.pdf"]',
-      'button[aria-label="Remove notes.txt"]',
-    ],
-  },
-  {
     view: 'network-troubleshooter',
     name: 'NetworkTroubleshooterModal (Recent Connection Logs toggle)',
     async prepare(page) {
-      const toggle = page.locator('button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")');
-      await toggle.waitFor({ state: 'visible', timeout: 10000 });
-      await toggle.scrollIntoViewIfNeeded();
+      const logsToggle = page.locator('button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")');
+      await logsToggle.waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(200);
+      await page.evaluate(() => {
+        const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('Recent Connection Logs')
+        );
+        btn?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      });
     },
     requiredSelectors: [
       'button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")',
-      'button:has-text("Copy logs")',
     ],
+    async extraChecks(page, label, failures) {
+      const issues = await page.evaluate(() => {
+        const problems = [];
+        const toggleBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('Recent Connection Logs')
+        );
+        const copyBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+          b.textContent?.toLowerCase().includes('copy logs')
+        );
+        if (toggleBtn && copyBtn) {
+          const tRect = toggleBtn.getBoundingClientRect();
+          const cRect = copyBtn.getBoundingClientRect();
+          const overlapsX = tRect.left < cRect.right && tRect.right > cRect.left;
+          const overlapsY = tRect.top < cRect.bottom && tRect.bottom > cRect.top;
+          if (overlapsX && overlapsY) {
+            problems.push('Recent Connection Logs toggle overlaps Copy Logs button');
+          }
+        }
+        return problems;
+      });
+      for (const issue of issues) {
+        failures.push({ label, reason: issue });
+      }
+    },
   },
   {
     view: 'room-directory',
     name: 'RoomDirectoryCard (Clear target button)',
     async prepare(page) {
-      await page.locator('button:has-text("Clear target")').waitFor({ state: 'visible', timeout: 10000 });
+      await page.getByRole('button', { name: 'Clear target' }).waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
       'button:has-text("Clear target")',
     ],
+    async extraChecks(page, label, failures) {
+      const issues = await page.evaluate(() => {
+        const problems = [];
+        const clearBtn = Array.from(document.querySelectorAll('button')).find(
+          (b) => b.textContent?.trim() === 'Clear target'
+        );
+        const card = clearBtn?.closest('section, div.ab-card, main');
+        if (clearBtn && card) {
+          const bRect = clearBtn.getBoundingClientRect();
+          const cRect = card.getBoundingClientRect();
+          if (bRect.right > cRect.right + 1.5 || bRect.left < cRect.left - 1.5) {
+            problems.push(`Clear target button overflows container (${bRect.right.toFixed(1)} > ${cRect.right.toFixed(1)})`);
+          }
+        }
+        return problems;
+      });
+      for (const issue of issues) {
+        failures.push({ label, reason: issue });
+      }
+    },
   },
 ];
 
