@@ -4,28 +4,333 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
 const DEFAULT_CONCURRENCY = 6;
 const MAX_CONCURRENCY = 64;
+const DEFAULT_DISCOVER_TIMEOUT_MS = 2000;
+const MIN_DISCOVER_TIMEOUT_MS = 50;
+const MAX_DISCOVER_TIMEOUT_MS = 60000;
 const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
+const SUPPORTED_COMPLETION_SHELLS = Object.freeze(['bash', 'zsh', 'fish']);
+const VALID_COMPLETION_SHELLS = new Set(SUPPORTED_COMPLETION_SHELLS);
+const REMEMBER_IMPLICIT_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
-const COMMAND_ALIASES = new Map([
-  ['send', 'send'],
-  ['ls', 'ls'],
-  ['get', 'get'],
-  ['pull', 'get'],
-  ['watch', 'watch'],
-  ['receive', 'watch'],
-  ['peers', 'peers'],
-  ['devices', 'peers'],
-  ['clipboard', 'clipboard'],
-  ['paste', 'paste'],
-  ['start', 'start'],
-  ['stop', 'stop'],
-  ['restart', 'restart'],
-  ['status', 'status'],
-  ['autostart', 'autostart'],
-  ['context-menu', 'context-menu'],
-  ['install-context-menu', 'install-context-menu'],
-  ['uninstall-context-menu', 'uninstall-context-menu'],
-]);
+const CLI_SPEC = Object.freeze({
+  program: 'airbridge',
+  shells: SUPPORTED_COMPLETION_SHELLS,
+  commands: Object.freeze([
+    Object.freeze({
+      name: 'send',
+      aliases: Object.freeze([]),
+      description: 'Send files, folders, or stdin to AirBridge',
+      positionalType: 'files',
+    }),
+    Object.freeze({
+      name: 'ls',
+      aliases: Object.freeze([]),
+      description: 'List shared files and folders',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'get',
+      aliases: Object.freeze(['pull']),
+      description: 'Download shared files or folders',
+      positionalType: 'remote',
+    }),
+    Object.freeze({
+      name: 'watch',
+      aliases: Object.freeze(['receive']),
+      description: 'Watch for incoming shared files and download them',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'peers',
+      aliases: Object.freeze(['devices']),
+      description: 'List connected peer devices',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'clipboard',
+      aliases: Object.freeze([]),
+      description: 'Push or read synced clipboard text',
+      positionalType: 'string',
+    }),
+    Object.freeze({
+      name: 'paste',
+      aliases: Object.freeze([]),
+      description: 'Read latest synced clipboard text',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'start',
+      aliases: Object.freeze([]),
+      description: 'Start the local AirBridge server',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'stop',
+      aliases: Object.freeze([]),
+      description: 'Stop the local AirBridge server',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'restart',
+      aliases: Object.freeze([]),
+      description: 'Restart the local AirBridge server',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'status',
+      aliases: Object.freeze([]),
+      description: 'Show local AirBridge server status',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'autostart',
+      aliases: Object.freeze([]),
+      description: 'Manage launch at startup',
+      positionalType: 'enum',
+      values: Object.freeze(['on', 'off', 'status']),
+    }),
+    Object.freeze({
+      name: 'context-menu',
+      aliases: Object.freeze([]),
+      description: 'Manage OS file manager context menu integration',
+      positionalType: 'enum',
+      values: Object.freeze(['on', 'off', 'status']),
+    }),
+    Object.freeze({
+      name: 'install-context-menu',
+      aliases: Object.freeze([]),
+      description: 'Install OS file manager context menu integration',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'uninstall-context-menu',
+      aliases: Object.freeze([]),
+      description: 'Remove OS file manager context menu integration',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'completions',
+      aliases: Object.freeze([]),
+      description: 'Generate shell completion script (bash, zsh, fish)',
+      positionalType: 'enum',
+      values: SUPPORTED_COMPLETION_SHELLS,
+    }),
+  ]),
+  options: Object.freeze([
+    Object.freeze({
+      flags: Object.freeze(['-t', '--text']),
+      valueType: 'string',
+      valueHint: '<text|->',
+      repeatable: false,
+      description: 'Push text (or "-" for stdin) to the live clipboard',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--get']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Read latest synced clipboard text (with "clipboard")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-o', '--out']),
+      valueType: 'dir',
+      valueHint: '<dir|->',
+      repeatable: false,
+      description:
+        'Output directory for "get"/"watch" (use "-" with "get" for stdout)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--stdout']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Write downloaded bytes directly to stdout (same as -o -)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--zip']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Download folder or --all as a ZIP archive',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--all']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Download all shared files/folders (with "get")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--overwrite']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Overwrite existing local files when downloading',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--rename']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Save colliding downloads as "name (1).ext" instead of failing',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--resume']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Resume partially downloaded files when possible',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--concurrency']),
+      valueType: 'number',
+      valueHint: '<n>',
+      repeatable: false,
+      description: `Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-archive-stream']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Disable streaming ZIP extraction for folder/--all pulls',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--to', '--target', '--device']),
+      valueType: 'string',
+      valueHint: '<ids>',
+      repeatable: true,
+      description:
+        'Restrict upload to comma-separated device ID(s) (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--name']),
+      valueType: 'string',
+      valueHint: '<filename>',
+      repeatable: false,
+      description: 'Filename for piped stdin uploads (use "-" or pipe stdin)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--exclude']),
+      valueType: 'string',
+      valueHint: '<pattern>',
+      repeatable: true,
+      description: 'Exclude files/folders matching glob pattern (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--exclude-file']),
+      valueType: 'file',
+      valueHint: '<path>',
+      repeatable: true,
+      description: 'Read exclude glob patterns from file (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Create a share link and print a LAN QR code after sending',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr-pin']),
+      valueType: 'string',
+      valueHint: '<4-digit-pin>',
+      repeatable: false,
+      description: 'Protect the --qr share link with a 4-digit PIN',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr-expire']),
+      valueType: 'enum',
+      valueHint: '<15m|1h|24h>',
+      values: Object.freeze(['15m', '1h', '24h']),
+      repeatable: false,
+      description: 'Expiry preset for --qr share link (default: 1h)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-progress']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Disable live progress bars on stderr',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--host']),
+      valueType: 'string',
+      valueHint: '<host>',
+      repeatable: false,
+      description: 'AirBridge server host (default: 127.0.0.1)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-p', '--port']),
+      valueType: 'number',
+      valueHint: '<port>',
+      repeatable: false,
+      description: 'AirBridge server port (default: PORT env or 5050)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--url']),
+      valueType: 'string',
+      valueHint: '<url>',
+      repeatable: false,
+      description: 'Full AirBridge server base URL (overrides --host/--port)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--pin']),
+      valueType: 'string',
+      valueHint: '<pin>',
+      repeatable: false,
+      description: 'Office Security Room PIN for remote hosts',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--sender']),
+      valueType: 'string',
+      valueHint: '<name>',
+      repeatable: false,
+      description: 'Sender display name (default: machine hostname)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--notify']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Show a native desktop notification when done',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-autostart']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Do not auto-start the local AirBridge server',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--json']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Print JSON output',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--platform']),
+      valueType: 'enum',
+      valueHint: '<os>',
+      values: Object.freeze(['darwin', 'win32', 'linux']),
+      repeatable: false,
+      description:
+        'Override platform for context-menu commands (darwin|win32|linux)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-h', '--help']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Show this help message',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-v', '--version']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Show CLI version',
+    }),
+  ]),
+});
+
+const COMMAND_ALIASES = new Map();
+for (const cmd of CLI_SPEC.commands) {
+  COMMAND_ALIASES.set(cmd.name, cmd.name);
+  for (const alias of cmd.aliases) {
+    COMMAND_ALIASES.set(alias, cmd.name);
+  }
+}
+COMMAND_ALIASES.set('discover', 'discover');
+COMMAND_ALIASES.set('scan', 'discover');
+COMMAND_ALIASES.set('hosts', 'hosts');
 
 const COMMANDS = new Set(COMMAND_ALIASES.keys());
 
@@ -85,15 +390,44 @@ function parseQrExpire(value, flagName) {
   return trimmed;
 }
 
+function parseTimeoutMs(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid timeout for ${flagName}: ${value} (expected integer ${MIN_DISCOVER_TIMEOUT_MS}-${MAX_DISCOVER_TIMEOUT_MS} ms)`,
+    );
+  }
+  const num = Number(trimmed);
+  if (
+    !Number.isInteger(num) ||
+    num < MIN_DISCOVER_TIMEOUT_MS ||
+    num > MAX_DISCOVER_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `Invalid timeout for ${flagName}: ${value} (expected integer ${MIN_DISCOVER_TIMEOUT_MS}-${MAX_DISCOVER_TIMEOUT_MS} ms)`,
+    );
+  }
+  return num;
+}
+
+function readEnvString(env, key) {
+  if (!env || env[key] === undefined || env[key] === null) return null;
+  const trimmed = String(env[key]).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function getHelpText() {
   return [
     'Usage:',
     '  airbridge [send] [options] <file-or-folder...>',
+    '  airbridge send [options] -',
     '  airbridge ls [options]',
     '  airbridge get|pull [options] <remote-path...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
     '  airbridge watch|receive [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
+    '  airbridge discover|scan [--timeout <ms>] [--json]',
+    '  airbridge hosts <list|add|remove|default> [options]',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
     '  airbridge clipboard [--get] [options]',
@@ -106,6 +440,7 @@ function getHelpText() {
     '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
     '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
+    '  airbridge completions <bash|zsh|fish>',
     '',
     'Options:',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
@@ -121,17 +456,23 @@ function getHelpText() {
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
-    '  --name <filename>           Filename for piped stdin uploads (use "-" or pipe stdin)',
+    '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
     '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
     '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
     '  --qr                        Create a share link and print a LAN QR code after sending',
     '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
     '  --qr-expire <15m|1h|24h>    Expiry preset for --qr share link (default: 1h)',
     '  --no-progress               Disable live progress bars on stderr',
-    '  --host <host>               AirBridge server host (default: 127.0.0.1)',
-    '  -p, --port <port>           AirBridge server port (default: PORT env or 5050)',
+    `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
+    '  --host-alias <name>         Target a saved host profile from hosts.json',
+    '  --remember [alias]          Save the remote host profile after a successful command',
+    '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
+    '  --default                   Mark a saved host as the default target (with "hosts add")',
+    '  --clear                     Clear the default saved host (with "hosts default")',
+    '  --host <host>               AirBridge server host (default: AIRBRIDGE_HOST or 127.0.0.1)',
+    '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
-    '  --pin <pin>                 Office Security Room PIN for remote hosts',
+    '  --pin <pin>                 Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
     '  --sender <name>             Sender display name (default: machine hostname)',
     '  --notify                    Show a native desktop notification when done',
     '  --no-autostart              Do not auto-start the local AirBridge server',
@@ -140,24 +481,61 @@ function getHelpText() {
     '  -h, --help                  Show this help message',
     '  -v, --version               Show CLI version',
     '',
+    'Environment:',
+    '  AIRBRIDGE_URL               Full remote AirBridge server base URL',
+    '  AIRBRIDGE_HOST              AirBridge server hostname or IP address',
+    '  AIRBRIDGE_PORT              AirBridge server HTTP port (falls back to PORT)',
+    '  AIRBRIDGE_PIN               Office Security Room PIN (avoids exposing PIN in process lists)',
+    '  AIRBRIDGE_HOST_ALIAS        Saved host profile alias from hosts.json',
+    '',
     'Notes:',
+    '  Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
     '  "airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
     '  This briefly appears as a room join and requires Node.js 22+ or installed server/node_modules/ws.',
   ].join('\n');
 }
 
 function parseArgs(argv, env = process.env) {
-  const hasEnvPort = Boolean(
+  const envUrl = readEnvString(env, 'AIRBRIDGE_URL');
+  const envHost = readEnvString(env, 'AIRBRIDGE_HOST');
+  const rawAirbridgePort = readEnvString(env, 'AIRBRIDGE_PORT');
+  const envPort = rawAirbridgePort
+    ? parsePort(rawAirbridgePort, 'AIRBRIDGE_PORT')
+    : null;
+  const hasLegacyPort = Boolean(
     env && env.PORT && /^\d+$/.test(String(env.PORT).trim()),
   );
-  const defaultPort = hasEnvPort
+  const legacyPort = hasLegacyPort
     ? parsePort(String(env.PORT).trim(), 'PORT')
-    : DEFAULT_PORT;
+    : null;
+  const envPin = readEnvString(env, 'AIRBRIDGE_PIN');
+  const envHostAlias = readEnvString(env, 'AIRBRIDGE_HOST_ALIAS');
+
+  const envConfig = {
+    url: envUrl,
+    host: envHost,
+    port: envPort,
+    legacyPort,
+    pin: envPin,
+    hostAlias: envHostAlias,
+  };
+
+  const cliFlags = {
+    url: null,
+    host: null,
+    port: null,
+    pin: null,
+    hostAlias: null,
+  };
+
+  const defaultPort = envPort ?? legacyPort ?? DEFAULT_PORT;
 
   const parsed = {
     command: null,
     contextMenuAction: null,
     autostartAction: null,
+    completionShell: null,
+    hostsAction: null,
     paths: [],
     text: null,
     readStdin: false,
@@ -179,11 +557,18 @@ function parseArgs(argv, env = process.env) {
     qrPin: null,
     qrExpire: '1h',
     recipients: [],
-    host: DEFAULT_HOST,
+    host: envHost || DEFAULT_HOST,
     port: defaultPort,
-    portExplicit: hasEnvPort,
-    url: null,
-    pin: null,
+    portExplicit: envPort !== null || hasLegacyPort,
+    url: envUrl,
+    pin: envPin,
+    hostAlias: envHostAlias,
+    hostAliasExplicit: false,
+    remember: null,
+    timeout: DEFAULT_DISCOVER_TIMEOUT_MS,
+    hostname: null,
+    setDefault: false,
+    clearDefault: false,
     sender: null,
     notify: false,
     autoStart: true,
@@ -191,6 +576,8 @@ function parseArgs(argv, env = process.env) {
     platform: null,
     help: false,
     version: false,
+    cliFlags,
+    envConfig,
   };
 
   let positionalOnly = false;
@@ -465,12 +852,14 @@ function parseArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) {
         throw new Error('Missing value for --host');
       }
-      parsed.host = argv[++i];
+      cliFlags.host = argv[++i];
+      parsed.host = cliFlags.host;
       continue;
     }
 
     if (arg.startsWith('--host=')) {
-      parsed.host = arg.slice('--host='.length);
+      cliFlags.host = arg.slice('--host='.length);
+      parsed.host = cliFlags.host;
       continue;
     }
 
@@ -478,13 +867,15 @@ function parseArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) {
         throw new Error(`Missing value for ${arg}`);
       }
-      parsed.port = parsePort(argv[++i], arg);
+      cliFlags.port = parsePort(argv[++i], arg);
+      parsed.port = cliFlags.port;
       parsed.portExplicit = true;
       continue;
     }
 
     if (arg.startsWith('--port=')) {
-      parsed.port = parsePort(arg.slice('--port='.length), '--port');
+      cliFlags.port = parsePort(arg.slice('--port='.length), '--port');
+      parsed.port = cliFlags.port;
       parsed.portExplicit = true;
       continue;
     }
@@ -493,13 +884,15 @@ function parseArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) {
         throw new Error('Missing value for --url');
       }
-      parsed.url = argv[++i];
+      cliFlags.url = argv[++i];
+      parsed.url = cliFlags.url;
       parsed.portExplicit = true;
       continue;
     }
 
     if (arg.startsWith('--url=')) {
-      parsed.url = arg.slice('--url='.length);
+      cliFlags.url = arg.slice('--url='.length);
+      parsed.url = cliFlags.url;
       parsed.portExplicit = true;
       continue;
     }
@@ -508,12 +901,106 @@ function parseArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) {
         throw new Error('Missing value for --pin');
       }
-      parsed.pin = argv[++i];
+      cliFlags.pin = argv[++i];
+      parsed.pin = cliFlags.pin;
       continue;
     }
 
     if (arg.startsWith('--pin=')) {
-      parsed.pin = arg.slice('--pin='.length);
+      cliFlags.pin = arg.slice('--pin='.length);
+      parsed.pin = cliFlags.pin;
+      continue;
+    }
+
+    if (arg === '--host-alias') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --host-alias');
+      }
+      const aliasVal = String(argv[++i]).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --host-alias');
+      }
+      cliFlags.hostAlias = aliasVal;
+      parsed.hostAlias = aliasVal;
+      parsed.hostAliasExplicit = true;
+      continue;
+    }
+
+    if (arg.startsWith('--host-alias=')) {
+      const aliasVal = arg.slice('--host-alias='.length).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --host-alias');
+      }
+      cliFlags.hostAlias = aliasVal;
+      parsed.hostAlias = aliasVal;
+      parsed.hostAliasExplicit = true;
+      continue;
+    }
+
+    if (arg === '--remember') {
+      const next = argv[i + 1];
+      if (
+        next !== undefined &&
+        !next.startsWith('-') &&
+        REMEMBER_IMPLICIT_ALIAS_RE.test(next)
+      ) {
+        parsed.remember = argv[++i];
+      } else {
+        parsed.remember = true;
+      }
+      continue;
+    }
+
+    if (arg.startsWith('--remember=')) {
+      const aliasVal = arg.slice('--remember='.length).trim();
+      parsed.remember = aliasVal || true;
+      continue;
+    }
+
+    if (arg === '--timeout') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --timeout');
+      }
+      parsed.timeout = parseTimeoutMs(argv[++i], '--timeout');
+      continue;
+    }
+
+    if (arg.startsWith('--timeout=')) {
+      parsed.timeout = parseTimeoutMs(
+        arg.slice('--timeout='.length),
+        '--timeout',
+      );
+      continue;
+    }
+
+    if (arg === '--hostname') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --hostname');
+      }
+      const hostnameVal = String(argv[++i]).trim();
+      if (!hostnameVal) {
+        throw new Error('Missing value for --hostname');
+      }
+      parsed.hostname = hostnameVal;
+      continue;
+    }
+
+    if (arg.startsWith('--hostname=')) {
+      const hostnameVal = arg.slice('--hostname='.length).trim();
+      if (!hostnameVal) {
+        throw new Error('Missing value for --hostname');
+      }
+      parsed.hostname = hostnameVal;
+      continue;
+    }
+
+    if (arg === '--default') {
+      parsed.setDefault = true;
+      continue;
+    }
+
+    if (arg === '--clear') {
+      parsed.clearDefault = true;
       continue;
     }
 
@@ -603,6 +1090,37 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (parsed.command === 'completions' && parsed.completionShell === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      if (!VALID_COMPLETION_SHELLS.has(normalized)) {
+        throw new Error(
+          `Unsupported shell "${arg}" for completions. Expected one of: ${SUPPORTED_COMPLETION_SHELLS.join(', ')}.`,
+        );
+      }
+      parsed.completionShell = normalized;
+      continue;
+    }
+
+    if (parsed.command === 'hosts' && parsed.hostsAction === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      const actionMap = {
+        list: 'list',
+        ls: 'list',
+        add: 'add',
+        remove: 'remove',
+        rm: 'remove',
+        delete: 'remove',
+        default: 'default',
+      };
+      if (!Object.prototype.hasOwnProperty.call(actionMap, normalized)) {
+        throw new Error(
+          `Invalid hosts action "${arg}". Expected one of: list, add, remove, default.`,
+        );
+      }
+      parsed.hostsAction = actionMap[normalized];
+      continue;
+    }
+
     if (
       parsed.command === 'clipboard' &&
       !parsed.get &&
@@ -630,6 +1148,19 @@ function parseArgs(argv, env = process.env) {
     }
   }
 
+  if (parsed.command === 'completions' && !parsed.help && !parsed.version) {
+    if (!parsed.completionShell) {
+      throw new Error(
+        `Missing shell name for completions. Expected one of: ${SUPPORTED_COMPLETION_SHELLS.join(', ')}.`,
+      );
+    }
+    if (parsed.paths.length > 0) {
+      throw new Error(
+        `Unexpected argument "${parsed.paths[0]}" for completions.`,
+      );
+    }
+  }
+
   if (parsed.command === 'clipboard') {
     if (
       !parsed.get &&
@@ -647,6 +1178,16 @@ function parseArgs(argv, env = process.env) {
         'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
       );
     }
+  }
+
+  if (
+    parsed.command === 'send' &&
+    parsed.name !== null &&
+    parsed.paths.some((targetPath) => targetPath !== '-')
+  ) {
+    throw new Error(
+      '--name is only valid for stdin uploads (use "airbridge send --name <filename> -" or pipe stdin without file paths).',
+    );
   }
 
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {
@@ -671,23 +1212,32 @@ function parseArgs(argv, env = process.env) {
     );
   }
 
+  // Explicit CLI --host or --port overrides AIRBRIDGE_URL from env unless --url was also passed on CLI.
+  if (!cliFlags.url && (cliFlags.host !== null || cliFlags.port !== null)) {
+    parsed.url = null;
+  }
+
   if (parsed.url) {
     let urlObj;
+    const sourceLabel = cliFlags.url ? '--url' : 'AIRBRIDGE_URL';
     try {
       urlObj = new URL(parsed.url);
     } catch {
-      throw new Error(`Invalid URL for --url: ${parsed.url}`);
+      throw new Error(`Invalid URL for ${sourceLabel}: ${parsed.url}`);
     }
     if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
-      throw new Error(`Unsupported protocol for --url: ${urlObj.protocol}`);
+      throw new Error(
+        `Unsupported protocol for ${sourceLabel}: ${urlObj.protocol}`,
+      );
     }
     parsed.host = urlObj.hostname;
     parsed.port = urlObj.port
-      ? parsePort(urlObj.port, '--url')
+      ? parsePort(urlObj.port, sourceLabel)
       : urlObj.protocol === 'https:'
         ? 443
         : 80;
     parsed.baseUrl = urlObj.origin;
+    parsed.portExplicit = true;
   } else {
     const formattedHost =
       parsed.host.includes(':') && !parsed.host.startsWith('[')
@@ -700,6 +1250,8 @@ function parseArgs(argv, env = process.env) {
 }
 
 module.exports = {
+  CLI_SPEC,
+  SUPPORTED_COMPLETION_SHELLS,
   parseArgs,
   getHelpText,
 };

@@ -408,6 +408,247 @@ describe('Peer chat 1:1 direct messages and room broadcast channels', () => {
       await Promise.all(sockets.map(closeSocket));
       state.officeSecurity.enabled = prevEnabled;
       state.chatHistory = prevChat;
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('persists multiline and attachment-only chat messages, sanitizes unsafe paths, and scopes DM attachment downloads to sender and recipient', async () => {
+    const { sanitizeChatAttachments } = require('../routes/chat');
+
+    // Unit-check attachment sanitization
+    const sanitized = sanitizeChatAttachments([
+      {
+        name: 'Q4-Design-Specs.pdf',
+        relativePath: 'Q4-Design-Specs.pdf',
+        path: 'javascript:alert(1)',
+        size: 2048,
+        mimetype: 'application/pdf',
+      },
+      { name: 'evil.txt', relativePath: '../etc/passwd', size: 10 },
+      { name: '.env', relativePath: '.env', size: 50 },
+    ]);
+    assert.equal(sanitized.length, 1);
+    assert.equal(sanitized[0].path, '/api/files/Q4-Design-Specs.pdf');
+    assert.equal(sanitized[0].size, 2048);
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const wsBase = `ws://127.0.0.1:${port}`;
+
+    const state = stateStore.getState();
+    const prevEnabled = state.officeSecurity.enabled;
+    const prevChat = [...state.chatHistory];
+    state.officeSecurity.enabled = false;
+    state.chatHistory = [];
+
+    const sockets = [];
+    try {
+      const peerAId = 'peer-attach-alice';
+      const peerBId = 'peer-attach-bob';
+      const peerCId = 'peer-attach-carol';
+
+      const peerAToken = issueDeviceToken(peerAId, '127.0.0.1');
+      const peerBToken = issueDeviceToken(peerBId, '127.0.0.1');
+      const peerCToken = issueDeviceToken(peerCId, '127.0.0.1');
+
+      const peerA = await connectClient(
+        `${wsBase}/?deviceId=${peerAId}&name=AlicePhone`,
+        {
+          headers: {
+            origin: baseUrl,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerAToken,
+          },
+        },
+      );
+      sockets.push(peerA.ws);
+
+      const peerB = await connectClient(
+        `${wsBase}/?deviceId=${peerBId}&name=BobLaptop`,
+        {
+          headers: {
+            origin: baseUrl,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerBToken,
+          },
+        },
+      );
+      sockets.push(peerB.ws);
+
+      const peerC = await connectClient(
+        `${wsBase}/?deviceId=${peerCId}&name=CarolTablet`,
+        {
+          headers: {
+            origin: baseUrl,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerCToken,
+          },
+        },
+      );
+      sockets.push(peerC.ws);
+
+      // 1. Peer A uploads a DM attachment targeted strictly to Peer B
+      const form = new FormData();
+      form.append('sender', 'AlicePhone');
+      form.append('recipients', JSON.stringify([peerBId]));
+      form.append(
+        'files',
+        new Blob(['%PDF-1.4 dm spec sheet'], { type: 'application/pdf' }),
+        'dm-spec-sheet.pdf',
+      );
+      const uploadRes = await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-token': peerAToken,
+        },
+        body: form,
+      });
+      assert.equal(uploadRes.status, 200);
+      const uploadData = await uploadRes.json();
+      assert.equal(uploadData.files.length, 1);
+      const uploadedFile = uploadData.files[0];
+
+      // Verify targeted metadata locks recipientIds strictly to [peerBId]
+      const targetMeta = stateStore.getTargetedFile(uploadedFile.relativePath);
+      assert.deepEqual(targetMeta.recipientIds, [peerBId]);
+      assert.equal(targetMeta.senderId, peerAId);
+
+      // Verify Peer A (sender) and Peer B (recipient) can download, while Peer C gets 403
+      const dlA = await fetch(`${baseUrl}${uploadedFile.path}`, {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-token': peerAToken,
+        },
+      });
+      assert.equal(dlA.status, 200);
+
+      const dlB = await fetch(`${baseUrl}${uploadedFile.path}`, {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-token': peerBToken,
+        },
+      });
+      assert.equal(dlB.status, 200);
+
+      const dlC = await fetch(`${baseUrl}${uploadedFile.path}`, {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-token': peerCToken,
+        },
+      });
+      assert.equal(dlC.status, 403);
+
+      // 2. Peer A sends multiline DM with attachment to Peer B
+      const dmAttachId = 'msg-dm-attach-1';
+      peerA.ws.send(
+        JSON.stringify({
+          type: 'send_message',
+          payload: {
+            id: dmAttachId,
+            text: 'Line 1: Spec sheet attached.\nLine 2: Let me know what you think.',
+            targetId: peerBId,
+            targetName: 'BobLaptop',
+            attachments: [
+              {
+                name: uploadedFile.name,
+                relativePath: uploadedFile.relativePath,
+                path: uploadedFile.path,
+                size: uploadedFile.size,
+                mimetype: uploadedFile.mimetype,
+                uploadedAt: uploadedFile.uploadedAt,
+              },
+            ],
+          },
+        }),
+      );
+
+      const [aliceEcho, bobReceived] = await Promise.all([
+        waitForMessage(
+          peerA.messages,
+          peerA.ws,
+          (m) => m.type === 'chat_message' && m.payload?.id === dmAttachId,
+        ),
+        waitForMessage(
+          peerB.messages,
+          peerB.ws,
+          (m) => m.type === 'chat_message' && m.payload?.id === dmAttachId,
+        ),
+      ]);
+      assert.equal(
+        aliceEcho.payload.text,
+        'Line 1: Spec sheet attached.\nLine 2: Let me know what you think.',
+      );
+      assert.equal(bobReceived.payload.attachments.length, 1);
+      assert.equal(bobReceived.payload.attachments[0].name, uploadedFile.name);
+
+      // 3. Peer A sends attachment-only message in Room Broadcast
+      const broadcastAttachId = 'msg-broadcast-attach-only-1';
+      peerA.ws.send(
+        JSON.stringify({
+          type: 'send_message',
+          payload: {
+            id: broadcastAttachId,
+            text: '',
+            attachments: [
+              {
+                name: 'notes.txt',
+                relativePath: 'notes.txt',
+                path: '/api/files/notes.txt',
+                size: 42,
+                mimetype: 'text/plain',
+              },
+            ],
+          },
+        }),
+      );
+
+      const carolBroadcast = await waitForMessage(
+        peerC.messages,
+        peerC.ws,
+        (m) => m.type === 'chat_message' && m.payload?.id === broadcastAttachId,
+      );
+      assert.equal(carolBroadcast.payload.text, '');
+      assert.equal(carolBroadcast.payload.attachments.length, 1);
+      assert.equal(carolBroadcast.payload.attachments[0].name, 'notes.txt');
+
+      // 4. GET /api/chat returns DM attachment to Bob and Alice, but NOT Carol
+      const bobHistory = await (
+        await fetch(`${baseUrl}/api/chat`, {
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerBToken,
+          },
+        })
+      ).json();
+      const bobDmMsg = bobHistory.messages.find((m) => m.id === dmAttachId);
+      assert.ok(bobDmMsg);
+      assert.equal(bobDmMsg.attachments.length, 1);
+
+      const carolHistory = await (
+        await fetch(`${baseUrl}/api/chat`, {
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-device-token': peerCToken,
+          },
+        })
+      ).json();
+      assert.equal(
+        carolHistory.messages.some((m) => m.id === dmAttachId),
+        false,
+        'Carol must never see Alice/Bob DM attachment metadata',
+      );
+      assert.equal(
+        carolHistory.messages.some((m) => m.id === broadcastAttachId),
+        true,
+      );
+    } finally {
+      await Promise.all(sockets.map(closeSocket));
+      state.officeSecurity.enabled = prevEnabled;
+      state.chatHistory = prevChat;
+      server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
     }
   });

@@ -253,24 +253,9 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
       await initialUpdate;
 
       // Send null payload - must not crash and must preserve existing name, os, ip, battery
-      const nullUpdate = waitForMessage(
-        ws,
-        (msg) => msg.type === 'devices_update',
-      );
       ws.send(JSON.stringify({ type: 'identify', payload: null }));
-      const afterNull = (await nullUpdate).devices.find(
-        (d) => d.id === 'peer_edge_1',
-      );
-      assert.equal(afterNull.name, 'Alice Laptop');
-      assert.equal(afterNull.os, 'macOS');
-      assert.equal(afterNull.ip, '127.0.0.1');
-      assert.deepEqual(afterNull.battery, { level: 55, charging: false });
 
-      // Send empty strings, invalid battery, and oversized name/os
-      const emptyUpdate = waitForMessage(
-        ws,
-        (msg) => msg.type === 'devices_update',
-      );
+      // Send empty strings and invalid battery - must not crash or overwrite valid fields
       ws.send(
         JSON.stringify({
           type: 'identify',
@@ -281,12 +266,18 @@ describe('WebSocket identify allowlist and immutable socket IP', () => {
           },
         }),
       );
-      const afterEmpty = (await emptyUpdate).devices.find(
-        (d) => d.id === 'peer_edge_1',
+
+      // Broadcast gating suppresses identical no-op updates, so inspect state via a fresh observer init
+      const { ws: observerWs, initMsg } = await connectSocket(
+        port,
+        'peer_observer_edge',
       );
-      assert.equal(afterEmpty.name, 'Alice Laptop');
-      assert.equal(afterEmpty.os, 'macOS');
-      assert.deepEqual(afterEmpty.battery, { level: 55, charging: false });
+      sockets.push(observerWs);
+      const afterNoOps = initMsg.devices.find((d) => d.id === 'peer_edge_1');
+      assert.equal(afterNoOps.name, 'Alice Laptop');
+      assert.equal(afterNoOps.os, 'macOS');
+      assert.equal(afterNoOps.ip, '127.0.0.1');
+      assert.deepEqual(afterNoOps.battery, { level: 55, charging: false });
 
       // Send oversized name and os - must be bounded
       const longName = 'A'.repeat(200);
