@@ -827,5 +827,8 @@
   "shareDownload.copyText": "Copy Text",
   "shareDownload.textPreviewRegionAria": "Text preview of {name}",
   "shareDownload.downloadsRemaining": "{remaining} of {total} downloads left",
-  "shareDownload.uploadsRemaining": "{remaining} of {total} uploads left"
+  "shareDownload.uploadsRemaining": "{remaining} of {total} uploads left",
+  "pairing.troubleTlsHttpNotice": "HTTPS is not enabled on this host. Running in local HTTP mode.",
+  "pairing.codeRotatedAfterUse": "Previous code used — fresh code ready",
+  "pairing.ticketRotatedAfterUse": "Previous QR used — fresh QR ready"
 }

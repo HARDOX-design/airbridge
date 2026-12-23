@@ -827,5 +827,8 @@
   "shareDownload.copyText": "Copiar texto",
   "shareDownload.textPreviewRegionAria": "Vista previa de texto de {name}",
   "shareDownload.downloadsRemaining": "Quedan {remaining} de {total} descargas",
-  "shareDownload.uploadsRemaining": "Quedan {remaining} de {total} subidas"
+  "shareDownload.uploadsRemaining": "Quedan {remaining} de {total} subidas",
+  "pairing.troubleTlsHttpNotice": "HTTPS no está habilitado en este equipo. Ejecutándose en modo HTTP local.",
+  "pairing.codeRotatedAfterUse": "Código anterior usado — nuevo código listo",
+  "pairing.ticketRotatedAfterUse": "QR anterior usado — nuevo QR listo"
 }

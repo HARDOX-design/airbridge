@@ -827,5 +827,8 @@
   "shareDownload.copyText": "टेक्स्ट कॉपी करें",
   "shareDownload.textPreviewRegionAria": "{name} का टेक्स्ट पूर्वावलोकन",
   "shareDownload.downloadsRemaining": "{total} में से {remaining} डाउनलोड शेष",
-  "shareDownload.uploadsRemaining": "{total} में से {remaining} अपलोड शेष"
+  "shareDownload.uploadsRemaining": "{total} में से {remaining} अपलोड शेष",
+  "pairing.troubleTlsHttpNotice": "इस होस्ट पर HTTPS सक्षम नहीं है। स्थानीय HTTP मोड में चल रहा है।",
+  "pairing.codeRotatedAfterUse": "पिछला कोड उपयोग हो गया — नया कोड तैयार है",
+  "pairing.ticketRotatedAfterUse": "पिछला QR उपयोग हो गया — नया QR तैयार है"
 }

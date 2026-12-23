@@ -827,5 +827,8 @@
   "shareDownload.copyText": "نسخ النص",
   "shareDownload.textPreviewRegionAria": "معاينة نصية لـ {name}",
   "shareDownload.downloadsRemaining": "متبقي {remaining} من {total} تنزيلات",
-  "shareDownload.uploadsRemaining": "متبقي {remaining} من {total} عمليات رفع"
+  "shareDownload.uploadsRemaining": "متبقي {remaining} من {total} عمليات رفع",
+  "pairing.troubleTlsHttpNotice": "بروتوكول HTTPS غير مفعّل على هذا المضيف. يعمل حالياً بوضع HTTP المحلي.",
+  "pairing.codeRotatedAfterUse": "تم استخدام الرمز السابق — الرمز الجديد جاهز",
+  "pairing.ticketRotatedAfterUse": "تم استخدام رمز QR السابق — الرمز الجديد جاهز"
 }

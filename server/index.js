@@ -811,7 +811,8 @@ function broadcast(message, excludeWs = null) {
   if (
     message.type === 'device_approval_requested' ||
     message.type === 'incoming_transfer_review' ||
-    message.type === 'incoming_transfer_review_resolved'
+    message.type === 'incoming_transfer_review_resolved' ||
+    message.type === 'pairing_credential_consumed'
   ) {
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
@@ -2629,22 +2630,30 @@ const JOIN_PAGE_HTML = `<!doctype html>
       --accent: #ffffff;
       --accent-text: #0b0b0c;
       --danger: #f87171;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+      --danger-border: rgba(248, 113, 113, 0.35);
+      --danger-text: #fca5a5;
+      --danger-icon: #f87171;
       --success: #34d399;
     }
     @media (prefers-color-scheme: light) {
       :root {
-        --bg: #f8fafc;
+        --bg: #f6f7f9;
         --card: #ffffff;
-        --surface-alt: #f1f5f9;
+        --surface-alt: #f1f3f6;
         --border: #e2e8f0;
         --input-border: #64748b;
         --focus-ring: #2563eb;
         --text: #0f172a;
-        --muted: #475569;
+        --muted: #64748b;
         --accent: #111827;
         --accent-text: #ffffff;
         --danger: #dc2626;
         --success: #047857;
+        --danger-bg: #fef2f2;
+        --danger-border: #fecaca;
+        --danger-text: #991b1b;
+        --danger-icon: #b91c1c;
       }
     }
     * { box-sizing: border-box; }
@@ -2770,13 +2779,55 @@ const JOIN_PAGE_HTML = `<!doctype html>
     }
     .status {
       min-height: 20px;
-      margin-top: 14px;
+      margin-top: 16px;
       font-size: 13px;
       line-height: 1.4;
       color: var(--muted);
     }
-    .status[data-tone="error"] { color: var(--danger); }
+    .status:empty {
+      display: none;
+    }
+    .status[data-tone="error"] {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      text-align: left;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: var(--danger-text);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.4;
+    }
+    .status-icon {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      margin-top: 1px;
+      color: var(--danger-icon);
+    }
     .status[data-tone="success"] { color: var(--success); }
+    .cancel-btn {
+      width: 100%;
+      height: 40px;
+      margin-top: 10px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 120ms ease, border-color 120ms ease;
+    }
+    .cancel-btn:hover {
+      border-color: var(--muted);
+    }
+    .cancel-btn[hidden] {
+      display: none;
+    }
     .back-link {
       display: inline-flex;
       align-items: center;
@@ -2838,6 +2889,7 @@ const JOIN_PAGE_HTML = `<!doctype html>
       </div>
       <button id="join-submit" class="submit-btn" type="submit" disabled>Join Room</button>
       <div id="join-status" class="status" role="status" aria-live="assertive" aria-atomic="true"></div>
+      <button id="join-cancel" class="cancel-btn" type="button" hidden>Cancel</button>
     </form>
     <a class="back-link" href="/">Open AirBridge directly</a>
   </main>
@@ -2850,15 +2902,43 @@ const JOIN_PAGE_SCRIPT = `(function () {
   var inputs = Array.prototype.slice.call(document.querySelectorAll('.digit-input'));
   var submitBtn = document.getElementById('join-submit');
   var statusEl = document.getElementById('join-status');
+  var cancelBtn = document.getElementById('join-cancel');
   var submitting = false;
   var pollTimer = null;
+  var pollGeneration = 0;
 
   function setStatus(message, tone) {
-    statusEl.textContent = message || '';
+    var text = message || '';
+    statusEl.textContent = '';
     if (tone) {
       statusEl.setAttribute('data-tone', tone);
     } else {
       statusEl.removeAttribute('data-tone');
+    }
+    if (!text) {
+      statusEl.setAttribute('role', 'status');
+      return;
+    }
+    if (tone === 'error') {
+      statusEl.setAttribute('role', 'alert');
+      var svgNS = 'http://www.w3.org/2000/svg';
+      var icon = document.createElementNS(svgNS, 'svg');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.setAttribute('class', 'status-icon');
+      icon.setAttribute('fill', 'currentColor');
+      icon.setAttribute('viewBox', '0 0 20 20');
+      var path = document.createElementNS(svgNS, 'path');
+      path.setAttribute('fill-rule', 'evenodd');
+      path.setAttribute('clip-rule', 'evenodd');
+      path.setAttribute('d', 'M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z');
+      icon.appendChild(path);
+      var msgSpan = document.createElement('span');
+      msgSpan.textContent = text;
+      statusEl.appendChild(icon);
+      statusEl.appendChild(msgSpan);
+    } else {
+      statusEl.setAttribute('role', 'status');
+      statusEl.textContent = text;
     }
   }
 
@@ -2896,24 +2976,78 @@ const JOIN_PAGE_SCRIPT = `(function () {
     inputs.forEach(function (el) { el.disabled = disabled; });
   }
 
+  function stopApprovalPoll() {
+    pollGeneration++;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (cancelBtn) {
+      cancelBtn.hidden = true;
+    }
+  }
+
+  function resetForNewCode(message, tone) {
+    stopApprovalPoll();
+    submitting = false;
+    setInputsDisabled(false);
+    inputs.forEach(function (el) { el.value = ''; });
+    updateButton();
+    setStatus(message, tone);
+    if (inputs[0]) inputs[0].focus();
+  }
+
   function startApprovalPoll() {
-    if (pollTimer) clearInterval(pollTimer);
+    stopApprovalPoll();
+    var activeGeneration = pollGeneration;
+    if (cancelBtn) {
+      cancelBtn.hidden = false;
+    }
     pollTimer = setInterval(function () {
-      fetch('/api/office/approval-status', { credentials: 'same-origin' })
+      var deviceId = getStoredDeviceId();
+      var pollHeaders = {};
+      if (deviceId) {
+        pollHeaders['x-airbridge-device-id'] = deviceId;
+      }
+      fetch('/api/office/approval-status', {
+        credentials: 'same-origin',
+        headers: pollHeaders
+      })
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (data) {
-          if (data && data.approved) {
-            clearInterval(pollTimer);
-            pollTimer = null;
+          if (activeGeneration !== pollGeneration || !data) return;
+          if (data.approved || data.status === 'approved') {
+            stopApprovalPoll();
             window.location.replace('/');
+            return;
+          }
+          if (data.status === 'denied') {
+            resetForNewCode(
+              'Host denied this device. Ask the host for a fresh 6-digit code and enter it above.',
+              'error'
+            );
+            return;
+          }
+          if (data.status === 'expired') {
+            resetForNewCode(
+              'Approval request expired. Ask the host for a fresh 6-digit code and enter it above.',
+              'error'
+            );
           }
         })
         .catch(function () {});
     }, 2000);
   }
 
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', function () {
+      resetForNewCode('Approval cancelled. Enter a new 6-digit code to try again.', '');
+    });
+  }
+
   function redeemCode(code) {
     if (submitting || code.length !== 6) return;
+    stopApprovalPoll();
     submitting = true;
     setInputsDisabled(true);
     updateButton();

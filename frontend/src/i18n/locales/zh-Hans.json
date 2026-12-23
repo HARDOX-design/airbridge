@@ -827,5 +827,8 @@
   "shareDownload.copyText": "复制文本",
   "shareDownload.textPreviewRegionAria": "{name} 的文本预览",
   "shareDownload.downloadsRemaining": "剩余 {remaining} / {total} 次下载",
-  "shareDownload.uploadsRemaining": "剩余 {remaining} / {total} 次上传"
+  "shareDownload.uploadsRemaining": "剩余 {remaining} / {total} 次上传",
+  "pairing.troubleTlsHttpNotice": "此主机未启用 HTTPS，当前以本地 HTTP 模式运行。",
+  "pairing.codeRotatedAfterUse": "上一个配对码已使用 — 已生成新配对码",
+  "pairing.ticketRotatedAfterUse": "上一个二维码已使用 — 已生成新二维码"
 }
