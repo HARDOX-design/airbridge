@@ -19,7 +19,7 @@
 
 <br />
 
-[Overview](#overview) • [Capabilities](#core-capabilities) • [Getting Started](#getting-started) • [Chrome Extension](#chrome-extension-on-one-host-mac) • [CLI](#command-line-interface-cli) • [Comparison](#comparison-airbridge-vs-airdrop-localsend-pairdrop--cloud-storage) • [FAQ](#frequently-asked-questions-faq) • [Security](#security-model)
+[Downloads](downloads/README.md) • [Overview](#overview) • [Capabilities](#core-capabilities) • [Getting Started](#getting-started) • [Chrome Extension](#chrome-extension-on-one-host-mac) • [CLI](#command-line-interface-cli) • [Comparison](#comparison-airbridge-vs-airdrop-localsend-pairdrop--cloud-storage) • [FAQ](#frequently-asked-questions-faq) • [Security](#security-model)
 
 <br />
 
