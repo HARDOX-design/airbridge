@@ -46,9 +46,20 @@
     "continuity",
     "self-hosted",
     "local-network",
-    "peer-to-peer"
+    "peer-to-peer",
+    "localsend-alternative",
+    "snapdrop-alternative",
+    "pairdrop-alternative",
+    "offline-file-transfer",
+    "e2ee",
+    "encrypted-file-transfer",
+    "folder-transfer",
+    "qr-code",
+    "pwa",
+    "chrome-extension",
+    "cli"
   ],
-  "author": "",
+  "author": "Ishant Sharma",
   "license": "Apache-2.0",
   "devDependencies": {
     "oxlint": "^1.98.0",

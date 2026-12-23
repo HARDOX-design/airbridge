@@ -678,9 +678,18 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
                   </div>
                 ) : toast ? (
-                  <div className="px-4 py-2 flex items-center justify-center gap-2 text-xs">
+                  <div className="px-4 py-2 flex items-center justify-center gap-2.5 text-xs">
                     {toastIcon[toast.type]}
                     <span className="font-medium truncate">{toast.message}</span>
+                    {toast.actionLabel && toast.onAction && (
+                      <button
+                        type="button"
+                        onClick={toast.onAction}
+                        className={`apple-press ab-focus-inset shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
+                      >
+                        {toast.actionLabel}
+                      </button>
+                    )}
                   </div>
                 ) : null}
               </m.div>
@@ -1001,9 +1010,9 @@ export const Header: React.FC<HeaderProps> = ({
                                               className="inline-flex items-center shrink-0"
                                               style={{ color: 'var(--status-warning-text)' }}
                                               title={t('roomDirectory.pinnedBadge')}
-                                              aria-label={t('roomDirectory.pinnedBadge')}
                                             >
                                               <Pin className="w-3 h-3" fill="currentColor" aria-hidden="true" />
+                                              <span className="sr-only">{t('roomDirectory.pinnedBadge')}</span>
                                             </span>
                                           )}
                                         </div>
@@ -1117,7 +1126,11 @@ export const Header: React.FC<HeaderProps> = ({
                                     data-testid="quick-qr-lazy-status"
                                     visualFallback={
                                       <div
-                                        className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
+                                        className="w-[110px] h-[110px] rounded-xl shrink-0 ab-skeleton-pulse"
+                                        style={{
+                                          background: 'var(--surface-alt)',
+                                          border: '1px solid var(--border)',
+                                        }}
                                         aria-hidden="true"
                                       />
                                     }

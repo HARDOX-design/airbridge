@@ -35,6 +35,7 @@ import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 import { useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
+  isConnected?: boolean;
   devices: ConnectedDevice[];
   roomDirectory?: RoomDirectoryEntry[];
   myDeviceId: string;
@@ -59,6 +60,7 @@ interface AirDropRadarProps {
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   onOpenQR: () => void;
+  onOpenDiagnostics?: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
   showToast: (message: string) => void;
@@ -78,6 +80,7 @@ interface AirDropRadarProps {
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
+  isConnected: _isConnected = true,
   devices,
   roomDirectory: _roomDirectory = [],
   myDeviceId,
@@ -93,6 +96,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onToggleFavoritePeer,
   onSetPeerNickname,
   onOpenQR,
+  onOpenDiagnostics: _onOpenDiagnostics,
   onRingDevice: _onRingDevice,
   onDropFiles,
   showToast,

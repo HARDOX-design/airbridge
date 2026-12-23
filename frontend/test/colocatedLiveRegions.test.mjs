@@ -706,6 +706,14 @@ async function testNetworkTroubleshooterModal(browser, baseUrl) {
       });
     });
 
+    await page.route('**/api/office/security-audit**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ events: [] }),
+      });
+    });
+
     await page.goto(`${baseUrl}/colocated-live-regions.html?flow=diagnostics`, { waitUntil: 'domcontentloaded' });
 
     // Verify LiveAnnouncerProvider is NOT mounted
@@ -1416,11 +1424,22 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
   try {
     const page = await context.newPage();
 
+    const auditDetail = 'Blocked cross-site request from https://untrusted.example on corporate Wi-Fi';
     await page.route('**/api/office/security-audit**', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ events: [] }),
+        body: JSON.stringify({
+          events: [
+            {
+              id: 'audit-evt-1',
+              type: 'sec_fetch_blocked',
+              ip: '192.168.1.99',
+              timestamp: '2026-12-22T10:00:00.000Z',
+              detail: auditDetail,
+            },
+          ],
+        }),
       });
     });
 
@@ -1454,6 +1473,18 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
 
     // Verify LiveAnnouncerProvider is NOT mounted
     assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    // Audit event detail toggle button derives its accessible name from visible detail text (WCAG 2.2 SC 2.5.3)
+    const auditDetailBtn = page.getByRole('button', { name: auditDetail, exact: true });
+    await auditDetailBtn.waitFor({ state: 'visible' });
+    assert.equal(await auditDetailBtn.getAttribute('aria-label'), null);
+    assert.equal(await auditDetailBtn.getAttribute('aria-expanded'), 'false');
+    await auditDetailBtn.click();
+    assert.equal(await auditDetailBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(await auditDetailBtn.getAttribute('aria-label'), null);
+    await runAxeAudit(page, 'OfficeSecuritySettingsModal (audit detail expanded)');
+    await auditDetailBtn.click();
+    assert.equal(await auditDetailBtn.getAttribute('aria-expanded'), 'false');
 
     // Security tab: defaultFolderError container is pre-mounted and empty before validation fails
     const folderErrSelector = '[data-testid="default-folder-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
@@ -1863,6 +1894,19 @@ async function testPairingQrLiveRegions(browser, baseUrl) {
       releaseFirst = resolve;
     });
 
+    await page.route('**/api/office/pairing-code**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: '482913',
+          expiresInMs: 300000,
+          expiresAt: Date.now() + 300000,
+          joinUrl: 'http://192.168.1.42:5050/join',
+        }),
+      });
+    });
+
     await page.route('**/api/office/join-ticket', async (route) => {
       callCount += 1;
       if (callCount === 1) {
@@ -1928,6 +1972,7 @@ async function testPairingQrLiveRegions(browser, baseUrl) {
     const firstRunError = '[data-testid="first-run-qr-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
     const firstRunLoading = '[data-testid="first-run-qr-loading"][role="status"][aria-live="polite"][aria-atomic="true"]';
     const firstRunAutoRefresh = '[data-testid="first-run-qr-autorefresh-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    await page.locator(firstRunError).waitFor({ state: 'attached' });
     assert.equal(await page.locator(firstRunError).count(), 1);
     assert.equal(await page.locator(firstRunLoading).count(), 1);
     assert.equal(await page.locator(firstRunAutoRefresh).count(), 1);

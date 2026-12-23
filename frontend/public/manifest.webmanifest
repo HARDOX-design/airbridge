@@ -1,7 +1,10 @@
 {
-  "name": "AirBridge • Mac & Android",
+  "id": "/",
+  "name": "AirBridge: Local Wi-Fi File Transfer & Clipboard Sync",
   "short_name": "AirBridge",
-  "description": "Seamless file beam, continuity camera & live clipboard between macOS and Android on the go",
+  "description": "Open-source, offline AirDrop alternative for Windows, macOS, Android, iOS, and Linux. Beam files and nested folders, sync text and image clipboards, and chat over local Wi-Fi.",
+  "lang": "en",
+  "categories": ["utilities", "productivity"],
   "start_url": "/",
   "display": "standalone",
   "background_color": "#020617",
@@ -38,4 +41,3 @@
     }
   }
 }
-

@@ -267,7 +267,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="bento-btn-primary mt-6 w-full py-3 px-4 text-xs sm:text-sm"
+              className="ab-btn ab-btn-primary mt-6 w-full py-3 px-4 text-xs sm:text-sm"
             >
               {t('common.done')}
             </button>

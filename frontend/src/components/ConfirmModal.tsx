@@ -118,7 +118,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 ref={cancelButtonRef}
                 type="button"
                 onClick={onClose}
-                className="bento-btn-secondary px-4 py-2.5 text-xs"
+                className="ab-btn ab-btn-ghost px-4 py-2.5 text-xs"
               >
                 {resolvedCancelLabel}
               </button>
@@ -132,7 +132,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 className={`px-5 py-2.5 rounded-2xl text-xs font-bold transition-all shadow-sm ${
                   isDestructive
                     ? 'apple-press bg-rose-700 hover:bg-rose-800 active:bg-rose-900 text-white shadow-rose-700/20'
-                    : 'bento-btn-primary'
+                    : 'ab-btn ab-btn-primary'
                 }`}
               >
                 {resolvedConfirmLabel}

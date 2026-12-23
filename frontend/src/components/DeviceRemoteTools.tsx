@@ -167,8 +167,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           entries={effectiveDirectory}
           isHost={isHost}
           myDeviceId={myDeviceId}
+          isConnected={isConnected}
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
+          onOpenDiagnostics={onOpenDiagnostics}
           peerPreferences={peerPreferences}
           onToggleFavoritePeer={onToggleFavoritePeer}
           onSetPeerNickname={onSetPeerNickname}
@@ -184,10 +186,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </div>
             <div className="min-w-0">
               <p className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                No devices reachable while offline
+                {t('roomDirectory.emptyOfflineTitle')}
               </p>
               <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                Reconnect to the AirBridge host to view online peers.
+                {t('roomDirectory.emptyOfflineDesc')}
               </p>
             </div>
           </div>
