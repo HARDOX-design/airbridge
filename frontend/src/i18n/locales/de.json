@@ -658,5 +658,19 @@
   "shareDownload.queueSummaryOneFolder": "{files} Dateien · 1 Ordner · {size}",
   "shareDownload.singleUseFileLimit": "Einmal-Links akzeptieren bis zu {max} Dateien pro Übertragung ({count} ausgewählt). Entferne einige Dateien, um fortzufahren.",
   "shareDownload.uploadCanceled": "Upload abgebrochen. Passe deine Dateien an oder sende erneut.",
-  "shareDownload.batchProgress": "Stapel {current} von {total}"
+  "shareDownload.batchProgress": "Stapel {current} von {total}",
+  "troubleshooter.copyReport": "Diagnosebericht kopieren",
+  "troubleshooter.reportLabel": "Diagnosebericht",
+  "troubleshooter.openFirewallSettings": "Firewall-Einstellungen öffnen",
+  "troubleshooter.openingFirewall": "Wird geöffnet...",
+  "troubleshooter.firewallOpened": "Host-Firewall-Einstellungen geöffnet",
+  "troubleshooter.firewallUnsupported": "Automatisches Öffnen der Firewall wird auf diesem Betriebssystem nicht unterstützt. Verwende die Befehle unten.",
+  "troubleshooter.firewallOpenFailed": "Firewall-Einstellungen konnten nicht geöffnet werden",
+  "troubleshooter.recentLogs": "Letzte Verbindungsprotokolle",
+  "troubleshooter.recentLogsAria": "Letzte Verbindungsprotokolle",
+  "troubleshooter.copyLogs": "Protokolle kopieren",
+  "troubleshooter.logsLabel": "Verbindungsprotokolle",
+  "troubleshooter.noLogs": "Noch keine Verbindungsprotokolle aufgezeichnet.",
+  "troubleshooter.loadingHostLogs": "Host-Sicherheitsereignisse werden geladen...",
+  "troubleshooter.hostLogsUnavailable": "Host-Sicherheitsereignisse nicht verfügbar"
 }

@@ -658,5 +658,19 @@
   "shareDownload.queueSummaryOneFolder": "{files} 个文件 · 1 个文件夹 · {size}",
   "shareDownload.singleUseFileLimit": "单次链接每次传输最多支持 {max} 个文件（已选 {count} 个）。请移除部分文件后继续。",
   "shareDownload.uploadCanceled": "上传已取消。可调整文件后重新发送。",
-  "shareDownload.batchProgress": "第 {current} / {total} 批"
+  "shareDownload.batchProgress": "第 {current} / {total} 批",
+  "troubleshooter.copyReport": "复制诊断报告",
+  "troubleshooter.reportLabel": "诊断报告",
+  "troubleshooter.openFirewallSettings": "打开防火墙设置",
+  "troubleshooter.openingFirewall": "正在打开...",
+  "troubleshooter.firewallOpened": "已打开主机防火墙设置",
+  "troubleshooter.firewallUnsupported": "当前操作系统不支持自动打开防火墙设置，请使用下方命令。",
+  "troubleshooter.firewallOpenFailed": "无法打开防火墙设置",
+  "troubleshooter.recentLogs": "最近连接日志",
+  "troubleshooter.recentLogsAria": "最近连接日志",
+  "troubleshooter.copyLogs": "复制日志",
+  "troubleshooter.logsLabel": "连接日志",
+  "troubleshooter.noLogs": "尚未记录连接日志。",
+  "troubleshooter.loadingHostLogs": "正在加载主机安全审计事件...",
+  "troubleshooter.hostLogsUnavailable": "无法获取主机安全审计事件"
 }

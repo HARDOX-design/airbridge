@@ -658,5 +658,19 @@
   "shareDownload.queueSummaryOneFolder": "{files} files · 1 folder · {size}",
   "shareDownload.singleUseFileLimit": "Single-use links accept up to {max} files per transfer ({count} selected). Remove some files to continue.",
   "shareDownload.uploadCanceled": "Upload canceled. Adjust your files or send again.",
-  "shareDownload.batchProgress": "Batch {current} of {total}"
+  "shareDownload.batchProgress": "Batch {current} of {total}",
+  "troubleshooter.copyReport": "Copy Diagnostic Report",
+  "troubleshooter.reportLabel": "diagnostic report",
+  "troubleshooter.openFirewallSettings": "Open Firewall Settings",
+  "troubleshooter.openingFirewall": "Opening...",
+  "troubleshooter.firewallOpened": "Opened host firewall settings",
+  "troubleshooter.firewallUnsupported": "Automatic firewall launch is not available on this OS. Use the commands below.",
+  "troubleshooter.firewallOpenFailed": "Could not open firewall settings",
+  "troubleshooter.recentLogs": "Recent Connection Logs",
+  "troubleshooter.recentLogsAria": "Recent connection logs",
+  "troubleshooter.copyLogs": "Copy Logs",
+  "troubleshooter.logsLabel": "connection logs",
+  "troubleshooter.noLogs": "No connection logs recorded yet.",
+  "troubleshooter.loadingHostLogs": "Loading host audit events...",
+  "troubleshooter.hostLogsUnavailable": "Host security audit events unavailable"
 }

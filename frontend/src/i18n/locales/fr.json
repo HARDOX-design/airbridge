@@ -658,5 +658,19 @@
   "shareDownload.queueSummaryOneFolder": "{files} fichiers · 1 dossier · {size}",
   "shareDownload.singleUseFileLimit": "Les liens à usage unique acceptent jusqu’à {max} fichiers par transfert ({count} sélectionnés). Retirez quelques fichiers pour continuer.",
   "shareDownload.uploadCanceled": "Envoi annulé. Modifiez vos fichiers ou réessayez.",
-  "shareDownload.batchProgress": "Lot {current} sur {total}"
+  "shareDownload.batchProgress": "Lot {current} sur {total}",
+  "troubleshooter.copyReport": "Copier le rapport de diagnostic",
+  "troubleshooter.reportLabel": "rapport de diagnostic",
+  "troubleshooter.openFirewallSettings": "Ouvrir les paramètres du pare-feu",
+  "troubleshooter.openingFirewall": "Ouverture...",
+  "troubleshooter.firewallOpened": "Paramètres du pare-feu de l’hôte ouverts",
+  "troubleshooter.firewallUnsupported": "L’ouverture automatique du pare-feu n’est pas disponible sur ce système. Utilisez les commandes ci-dessous.",
+  "troubleshooter.firewallOpenFailed": "Impossible d’ouvrir les paramètres du pare-feu",
+  "troubleshooter.recentLogs": "Journaux de connexion récents",
+  "troubleshooter.recentLogsAria": "Journaux de connexion récents",
+  "troubleshooter.copyLogs": "Copier les journaux",
+  "troubleshooter.logsLabel": "journaux de connexion",
+  "troubleshooter.noLogs": "Aucun journal de connexion enregistré pour le moment.",
+  "troubleshooter.loadingHostLogs": "Chargement des événements d’audit de l’hôte...",
+  "troubleshooter.hostLogsUnavailable": "Événements d’audit de sécurité de l’hôte indisponibles"
 }

@@ -658,5 +658,19 @@
   "shareDownload.queueSummaryOneFolder": "{files} ملفات · مجلد واحد · {size}",
   "shareDownload.singleUseFileLimit": "تقبل روابط الاستخدام الواحد حتى {max} ملف لكل نقل (تم تحديد {count}). أزل بعض الملفات للمتابعة.",
   "shareDownload.uploadCanceled": "تم إلغاء الرفع. عدّل ملفاتك أو أرسل مرة أخرى.",
-  "shareDownload.batchProgress": "الدفعة {current} من {total}"
+  "shareDownload.batchProgress": "الدفعة {current} من {total}",
+  "troubleshooter.copyReport": "نسخ تقرير التشخيص",
+  "troubleshooter.reportLabel": "تقرير التشخيص",
+  "troubleshooter.openFirewallSettings": "فتح إعدادات جدار الحماية",
+  "troubleshooter.openingFirewall": "جارٍ الفتح...",
+  "troubleshooter.firewallOpened": "تم فتح إعدادات جدار الحماية للمضيف",
+  "troubleshooter.firewallUnsupported": "الفتح التلقائي لجدار الحماية غير متوفر على هذا النظام. استخدم الأوامر أدناه.",
+  "troubleshooter.firewallOpenFailed": "تعذر فتح إعدادات جدار الحماية",
+  "troubleshooter.recentLogs": "سجلات الاتصال الأخيرة",
+  "troubleshooter.recentLogsAria": "سجلات الاتصال الأخيرة",
+  "troubleshooter.copyLogs": "نسخ السجلات",
+  "troubleshooter.logsLabel": "سجلات الاتصال",
+  "troubleshooter.noLogs": "لا توجد سجلات اتصال مسجلة بعد.",
+  "troubleshooter.loadingHostLogs": "جارٍ تحميل أحداث تدقيق المضيف...",
+  "troubleshooter.hostLogsUnavailable": "أحداث التدقيق الأمني للمضيف غير متوفرة"
 }

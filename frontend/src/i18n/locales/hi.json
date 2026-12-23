@@ -658,5 +658,19 @@
   "shareDownload.queueSummaryOneFolder": "{files} फ़ाइलें · 1 फ़ोल्डर · {size}",
   "shareDownload.singleUseFileLimit": "सिंगल-यूज़ लिंक प्रति ट्रांसफ़र अधिकतम {max} फ़ाइलें स्वीकार करते हैं ({count} चुनी गईं)। जारी रखने के लिए कुछ फ़ाइलें हटाएँ।",
   "shareDownload.uploadCanceled": "अपलोड रद्द कर दिया गया। अपनी फ़ाइलें समायोजित करें या फिर से भेजें।",
-  "shareDownload.batchProgress": "बैच {current} / {total}"
+  "shareDownload.batchProgress": "बैच {current} / {total}",
+  "troubleshooter.copyReport": "डायग्नोस्टिक रिपोर्ट कॉपी करें",
+  "troubleshooter.reportLabel": "डायग्नोस्टिक रिपोर्ट",
+  "troubleshooter.openFirewallSettings": "फ़ायरवॉल सेटिंग्स खोलें",
+  "troubleshooter.openingFirewall": "खुल रहा है...",
+  "troubleshooter.firewallOpened": "होस्ट फ़ायरवॉल सेटिंग्स खुल गईं",
+  "troubleshooter.firewallUnsupported": "इस OS पर फ़ायरवॉल स्वतः खोलने की सुविधा उपलब्ध नहीं है। नीचे दिए गए कमांड का उपयोग करें।",
+  "troubleshooter.firewallOpenFailed": "फ़ायरवॉल सेटिंग्स नहीं खोली जा सकीं",
+  "troubleshooter.recentLogs": "हाल के कनेक्शन लॉग",
+  "troubleshooter.recentLogsAria": "हाल के कनेक्शन लॉग",
+  "troubleshooter.copyLogs": "लॉग कॉपी करें",
+  "troubleshooter.logsLabel": "कनेक्शन लॉग",
+  "troubleshooter.noLogs": "अभी तक कोई कनेक्शन लॉग दर्ज नहीं हुआ है।",
+  "troubleshooter.loadingHostLogs": "होस्ट ऑडिट इवेंट लोड हो रहे हैं...",
+  "troubleshooter.hostLogsUnavailable": "होस्ट सुरक्षा ऑडिट इवेंट उपलब्ध नहीं हैं"
 }

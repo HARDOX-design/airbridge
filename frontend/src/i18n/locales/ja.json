@@ -658,5 +658,19 @@
   "shareDownload.queueSummaryOneFolder": "{files} 件のファイル · 1 件のフォルダ · {size}",
   "shareDownload.singleUseFileLimit": "1回限りのリンクでは1回の転送につき最大 {max} 件のファイルまで送信できます（{count} 件選択中）。ファイルを減らしてください。",
   "shareDownload.uploadCanceled": "アップロードをキャンセルしました。ファイルを調整して再送信できます。",
-  "shareDownload.batchProgress": "バッチ {current} / {total}"
+  "shareDownload.batchProgress": "バッチ {current} / {total}",
+  "troubleshooter.copyReport": "診断レポートをコピー",
+  "troubleshooter.reportLabel": "診断レポート",
+  "troubleshooter.openFirewallSettings": "ファイアウォール設定を開く",
+  "troubleshooter.openingFirewall": "開いています...",
+  "troubleshooter.firewallOpened": "ホストのファイアウォール設定を開きました",
+  "troubleshooter.firewallUnsupported": "この OS ではファイアウォール設定を自動で開けません。下のコマンドを使用してください。",
+  "troubleshooter.firewallOpenFailed": "ファイアウォール設定を開けませんでした",
+  "troubleshooter.recentLogs": "最近の接続ログ",
+  "troubleshooter.recentLogsAria": "最近の接続ログ",
+  "troubleshooter.copyLogs": "ログをコピー",
+  "troubleshooter.logsLabel": "接続ログ",
+  "troubleshooter.noLogs": "接続ログはまだ記録されていません。",
+  "troubleshooter.loadingHostLogs": "ホストの監査イベントを読み込み中...",
+  "troubleshooter.hostLogsUnavailable": "ホストのセキュリティ監査イベントを利用できません"
 }
