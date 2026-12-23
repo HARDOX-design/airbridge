@@ -125,10 +125,6 @@ function main() {
       read: () => readJsonVersion(options.root, 'frontend/package.json'),
     },
     {
-      path: 'extension/manifest.json',
-      read: () => readJsonVersion(options.root, 'extension/manifest.json'),
-    },
-    {
       path: 'AirBridge.app/Contents/Info.plist',
       read: () =>
         readPlistVersion(options.root, 'AirBridge.app/Contents/Info.plist'),

@@ -14,7 +14,6 @@ Latest release page: https://github.com/ursishant/airbridge/releases/latest
 | macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | ~21 MB |
 | Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | ~26 MB |
 | Linux (64-bit) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | ~23 MB |
-| Chrome Extension | [AirBridge-Extension-v1.1.0.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-Extension-v1.1.0.zip) | < 1 MB |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
 
 ## How Automatic Updates Work
