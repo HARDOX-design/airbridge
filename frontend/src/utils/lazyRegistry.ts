@@ -20,10 +20,6 @@ export {
 };
 
 // ── Route-level chunks ──
-export const LazyExtensionHostGate = createLazyComponent(() =>
-  import('../components/ExtensionHostGate.tsx').then((m) => ({ default: m.ExtensionHostGate }))
-);
-
 export const LazyRoomDashboardApp = createLazyComponent(() =>
   import('../RoomDashboardApp.tsx').then((m) => ({ default: m.RoomDashboardApp }))
 );
