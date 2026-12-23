@@ -399,12 +399,47 @@ async function runCli(argv, io = {}) {
         if (result.files.length === 0) {
           stdout.write(`No shared files to download from ${parsed.baseUrl}.\n`);
         } else {
-          stdout.write(
-            `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
-          );
+          let downloadedCount = 0;
+          let resumedCount = 0;
+          let skippedCount = 0;
           for (const file of result.files) {
+            if (file.alreadyComplete) {
+              skippedCount += 1;
+            } else if (file.resumed) {
+              resumedCount += 1;
+            } else {
+              downloadedCount += 1;
+            }
+          }
+
+          if (resumedCount > 0 || skippedCount > 0) {
+            const summaryParts = [];
+            if (downloadedCount > 0) {
+              summaryParts.push(`${downloadedCount} downloaded`);
+            }
+            if (resumedCount > 0) {
+              summaryParts.push(`${resumedCount} resumed`);
+            }
+            if (skippedCount > 0) {
+              summaryParts.push(`${skippedCount} already complete (skipped)`);
+            }
             stdout.write(
-              `  - ${file.remotePath} (${formatBytes(file.size)})\n`,
+              `Processed ${result.files.length} file(s) (${summaryParts.join(', ')}; ${formatBytes(result.totalBytes)}) in ${result.outDir}:\n`,
+            );
+          } else {
+            stdout.write(
+              `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
+            );
+          }
+
+          for (const file of result.files) {
+            const statusSuffix = file.alreadyComplete
+              ? ', already complete'
+              : file.resumed
+                ? ', resumed'
+                : '';
+            stdout.write(
+              `  - ${file.remotePath} (${formatBytes(file.size)}${statusSuffix})\n`,
             );
           }
         }

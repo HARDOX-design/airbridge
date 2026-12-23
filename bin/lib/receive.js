@@ -14,6 +14,62 @@ const {
 
 const DEFAULT_CONCURRENCY = 6;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const RESUME_SIDECAR_SUFFIX = '.airbridge-resume.json';
+
+function getResumeSidecarPath(destPath) {
+  const dir = path.dirname(destPath);
+  const base = path.basename(destPath);
+  return path.join(dir, `.${base}${RESUME_SIDECAR_SUFFIX}`);
+}
+
+async function readResumeSidecar(sidecarPath, expectedUrl) {
+  try {
+    const raw = await fs.promises.readFile(sidecarPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.resumeToken !== 'string' || !parsed.resumeToken.trim()) {
+      return null;
+    }
+    if (typeof parsed.url === 'string' && parsed.url !== expectedUrl) {
+      return null;
+    }
+    return {
+      url: typeof parsed.url === 'string' ? parsed.url : null,
+      resumeToken: parsed.resumeToken.trim(),
+      sha256: normalizeSha256Header(parsed.sha256),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeResumeSidecar(sidecarPath, { url, resumeToken, sha256 }) {
+  if (typeof resumeToken !== 'string' || !resumeToken.trim()) return;
+  const payload = {
+    version: 1,
+    url: String(url || ''),
+    resumeToken: resumeToken.trim(),
+    sha256: normalizeSha256Header(sha256),
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.promises.writeFile(sidecarPath, JSON.stringify(payload), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  try {
+    await fs.promises.chmod(sidecarPath, 0o600);
+  } catch {
+    // Ignore chmod failures on filesystems without POSIX permissions
+  }
+}
+
+async function removeResumeSidecar(sidecarPath) {
+  try {
+    await fs.promises.unlink(sidecarPath);
+  } catch {
+    // Ignore ENOENT or cleanup failures
+  }
+}
 
 function normalizeSha256Header(value) {
   if (typeof value !== 'string') return null;
@@ -383,12 +439,17 @@ async function downloadUrlToFile(options) {
     addTotalFromHeader = false,
   } = options;
 
+  const sidecarPath = getResumeSidecarPath(destPath);
   let existingSize = 0;
+  let existingFileExists = false;
   if (resume) {
     try {
       const st = await fs.promises.stat(destPath);
-      if (st.isFile() && st.size > 0) {
-        existingSize = st.size;
+      if (st.isFile()) {
+        existingFileExists = true;
+        if (st.size > 0) {
+          existingSize = st.size;
+        }
       }
     } catch (err) {
       if (!err || err.code !== 'ENOENT') {
@@ -397,14 +458,23 @@ async function downloadUrlToFile(options) {
     }
   }
 
+  let effectiveResumeToken =
+    typeof resumeToken === 'string' && resumeToken.trim()
+      ? resumeToken.trim()
+      : null;
+  if (resume && !effectiveResumeToken && existingSize > 0) {
+    const sidecar = await readResumeSidecar(sidecarPath, url);
+    if (sidecar && sidecar.resumeToken) {
+      effectiveResumeToken = sidecar.resumeToken;
+    }
+  }
+
   const extraHeaders = {};
   if (resume) {
     extraHeaders['X-Request-Content-SHA256'] = '1';
-    if (existingSize > 0) {
-      extraHeaders.Range = `bytes=${existingSize}-`;
-    }
-    if (typeof resumeToken === 'string' && resumeToken.trim()) {
-      extraHeaders['X-AirBridge-Resume-Token'] = resumeToken.trim();
+    extraHeaders.Range = `bytes=${existingSize}-`;
+    if (effectiveResumeToken) {
+      extraHeaders['X-AirBridge-Resume-Token'] = effectiveResumeToken;
     }
   }
 
@@ -419,11 +489,38 @@ async function downloadUrlToFile(options) {
       : null;
 
   const serverSha256 = normalizeSha256Header(getHeader('x-content-sha256'));
+  const rawResponseResumeToken = getHeader('x-airbridge-resume-token');
+  const responseResumeToken =
+    typeof rawResponseResumeToken === 'string' && rawResponseResumeToken.trim()
+      ? rawResponseResumeToken.trim()
+      : null;
 
-  if (resume && existingSize > 0 && response.status === 416) {
+  if (resume && response.status === 416) {
     const contentRange = getHeader('content-range') || '';
     const match = /^bytes \*\/(\d+)$/i.exec(contentRange.trim());
     if (match && Number(match[1]) === existingSize) {
+      if (existingSize === 0 && !existingFileExists) {
+        await ensureDirCached(
+          path.dirname(destPath),
+          createdDirs,
+          inFlightDirs,
+        );
+        const { fileStream } = await openOutputFileStream(destPath, overwrite, {
+          flags: overwrite ? 'w' : 'wx',
+          isAppend: false,
+        });
+        await closeOutputFileStream(fileStream);
+        await removeResumeSidecar(sidecarPath);
+        if (progress) {
+          progress.incrementFiles(label);
+        }
+        return {
+          path: destPath,
+          bytesWritten: 0,
+          contentLength: 0,
+        };
+      }
+
       if (serverSha256) {
         const localSha256 = await computeLocalFileSha256(destPath);
         if (localSha256 !== serverSha256) {
@@ -432,6 +529,7 @@ async function downloadUrlToFile(options) {
           } catch {
             // Ignore cleanup failures
           }
+          await removeResumeSidecar(sidecarPath);
           const checksumErr = new Error(
             'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
           );
@@ -439,7 +537,17 @@ async function downloadUrlToFile(options) {
           throw checksumErr;
         }
       }
+      await removeResumeSidecar(sidecarPath);
       if (progress) {
+        if (addTotalFromHeader && existingSize > 0) {
+          progress.addTotalBytes(existingSize);
+        }
+        if (
+          existingSize > 0 &&
+          typeof progress.addPreexistingBytes === 'function'
+        ) {
+          progress.addPreexistingBytes(existingSize, label);
+        }
         progress.incrementFiles(label);
       }
       return {
@@ -462,7 +570,13 @@ async function downloadUrlToFile(options) {
   }
 
   const isPartialAppend = resume && existingSize > 0 && response.status === 206;
+  const isZeroByteResume206 =
+    resume &&
+    existingSize === 0 &&
+    existingFileExists &&
+    response.status === 206;
 
+  let rangeTotalBytes = null;
   if (isPartialAppend) {
     const contentRange = getHeader('content-range') || '';
     const rangeMatch = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(
@@ -473,22 +587,69 @@ async function downloadUrlToFile(options) {
         `Server returned unexpected Content-Range "${contentRange}" for resume offset ${existingSize}.`,
       );
     }
+    if (rangeMatch[3] !== '*') {
+      const parsedTotal = Number(rangeMatch[3]);
+      if (Number.isFinite(parsedTotal) && parsedTotal >= 0) {
+        rangeTotalBytes = parsedTotal;
+      }
+    }
+  } else if (resume && existingSize === 0 && response.status === 206) {
+    const contentRange = getHeader('content-range') || '';
+    if (contentRange.trim()) {
+      const rangeMatch = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(
+        contentRange.trim(),
+      );
+      if (!rangeMatch || Number(rangeMatch[1]) !== 0) {
+        throw new Error(
+          `Server returned unexpected Content-Range "${contentRange}" for resume offset 0.`,
+        );
+      }
+    }
   }
 
   const contentLength = parseContentLength(response.headers);
-  if (progress && addTotalFromHeader && contentLength !== null) {
-    progress.addTotalBytes(contentLength);
-  }
 
   await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
 
-  const flags = isPartialAppend ? 'a' : resume || overwrite ? 'w' : 'wx';
+  const flags =
+    isPartialAppend || isZeroByteResume206 ? 'a' : overwrite ? 'w' : 'wx';
   const { fileStream, createdFile } = await openOutputFileStream(
     destPath,
     overwrite,
-    { flags, isAppend: isPartialAppend },
+    { flags, isAppend: isPartialAppend || isZeroByteResume206 },
   );
   try {
+    if (resume && responseResumeToken) {
+      await writeResumeSidecar(sidecarPath, {
+        url,
+        resumeToken: responseResumeToken,
+        sha256: serverSha256,
+      });
+    }
+
+    if (progress) {
+      if (addTotalFromHeader) {
+        if (isPartialAppend) {
+          const fullTotal =
+            contentLength !== null
+              ? existingSize + contentLength
+              : rangeTotalBytes;
+          if (fullTotal !== null && fullTotal > 0) {
+            progress.addTotalBytes(fullTotal);
+          }
+        } else if (contentLength !== null) {
+          progress.addTotalBytes(contentLength);
+        }
+      }
+      if (
+        isPartialAppend &&
+        existingSize > 0 &&
+        typeof progress.addPreexistingBytes === 'function'
+      ) {
+        progress.addPreexistingBytes(existingSize, label);
+      }
+    }
+
     const bytesWritten = await pipeResponseBodyToStream(
       response,
       fileStream,
@@ -504,12 +665,17 @@ async function downloadUrlToFile(options) {
         } catch {
           // Ignore cleanup failures
         }
+        await removeResumeSidecar(sidecarPath);
         const checksumErr = new Error(
           'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
         );
         checksumErr.code = 'ECHECKSUM';
         throw checksumErr;
       }
+    }
+
+    if (resume) {
+      await removeResumeSidecar(sidecarPath);
     }
 
     if (progress) {
@@ -691,6 +857,8 @@ async function downloadFolderViaManifest(options) {
         remotePath: combinedRel,
         localPath: res.path,
         size: res.bytesWritten,
+        ...(res.resumed ? { resumed: true } : {}),
+        ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
       };
     },
   );
@@ -783,6 +951,12 @@ async function downloadTargets(options) {
 
   if (toStdout && all && !zip) {
     throw new Error('Cannot stream --all to stdout without --zip.');
+  }
+
+  if (resume && zip) {
+    throw new Error(
+      'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
   }
 
   const activeProgress = toStdout ? null : progress;
@@ -925,6 +1099,8 @@ async function downloadTargets(options) {
               remotePath: safeName,
               localPath: res.path,
               size: res.bytesWritten,
+              ...(res.resumed ? { resumed: true } : {}),
+              ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
             },
           ];
         },
@@ -1077,6 +1253,8 @@ async function downloadTargets(options) {
               remotePath: safeTarget,
               localPath: res.path,
               size: res.bytesWritten,
+              ...(res.resumed ? { resumed: true } : {}),
+              ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
             },
           ];
         } catch (err) {
@@ -1115,6 +1293,7 @@ async function downloadTargets(options) {
 
 module.exports = {
   DEFAULT_CONCURRENCY,
+  getResumeSidecarPath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
