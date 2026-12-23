@@ -115,6 +115,28 @@ const {
   createShareLinksPublicRouter,
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
+const { createAutoUpdater, isStandaloneSea } = require('./lib/autoUpdater');
+
+function readAppVersion() {
+  if (process.env.AIRBRIDGE_BUILD_VERSION) {
+    return process.env.AIRBRIDGE_BUILD_VERSION;
+  }
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'),
+    );
+    if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+      return pkg.version.trim();
+    }
+  } catch {}
+  return '1.0.0';
+}
+
+const APP_VERSION = readAppVersion();
+const autoUpdater = createAutoUpdater({
+  currentVersion: APP_VERSION,
+  isStandalone: isStandaloneSea(),
+});
 
 // Host OS detection
 const isWindows = process.platform === 'win32';
@@ -125,7 +147,9 @@ const isLinux = process.platform === 'linux';
 const DEFAULT_DOWNLOADS_DIR = process.env.AIRBRIDGE_UPLOADS_DIR
   ? path.resolve(process.env.AIRBRIDGE_UPLOADS_DIR)
   : path.join(os.homedir(), 'Downloads', 'AirBridge');
-const FALLBACK_UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
+const FALLBACK_UPLOADS_DIR =
+  process.env.AIRBRIDGE_FALLBACK_UPLOADS_DIR ||
+  path.join(__dirname, '..', 'uploads');
 
 // Initialize persistent state store with auto-migration from legacy uploads directory
 const stateStore = new StateStore({
@@ -2273,6 +2297,7 @@ app.use(
     stateStore,
     getHostBattery,
     getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
+    getUpdateStatus: () => autoUpdater.getStatus(),
   }),
 );
 
@@ -2863,7 +2888,8 @@ app.get('/join.js', (_req, res) => {
 });
 
 // Serve frontend in production (static build)
-const publicDir = path.join(__dirname, 'public');
+const publicDir =
+  process.env.AIRBRIDGE_PUBLIC_DIR || path.join(__dirname, 'public');
 if (fs.existsSync(publicDir)) {
   app.use((req, res, next) => {
     if (
@@ -2989,6 +3015,10 @@ function failToStart(err) {
           const info = JSON.parse(raw);
           const localUrl = `http://localhost:${PORT}`;
           const mobileUrl = info.url || `http://${info.primaryIp}:${PORT}`;
+          const defaultUrl =
+            info.primaryIp && info.primaryIp !== '127.0.0.1'
+              ? mobileUrl
+              : localUrl;
           console.log(
             '\n============================================================',
           );
@@ -2998,10 +3028,10 @@ function failToStart(err) {
           console.log(
             '============================================================',
           );
+          console.log(`\n  Default (LAN IP):        ${defaultUrl}`);
           console.log(
-            `\n  Host (${isMac ? 'macOS' : isWindows ? 'Windows' : 'Linux'}):     ${localUrl}`,
+            `  Localhost (${isMac ? 'macOS' : isWindows ? 'Windows' : 'Linux'}): ${localUrl}`,
           );
-          console.log(`  Office / Mobile Devices: ${mobileUrl}`);
           console.log(
             `  Save Directory:          ${info.downloadsDir || '~/Downloads/AirBridge'}\n`,
           );
@@ -3011,15 +3041,15 @@ function failToStart(err) {
           );
 
           if (isMac) {
-            execFile('open', ['--', localUrl], () => {});
+            execFile('open', ['--', defaultUrl], () => {});
           } else if (isWindows) {
             execFile(
               'rundll32.exe',
-              ['url.dll,FileProtocolHandler', localUrl],
+              ['url.dll,FileProtocolHandler', defaultUrl],
               () => {},
             );
           } else if (isLinux) {
-            execFile('xdg-open', [localUrl], () => {});
+            execFile('xdg-open', [defaultUrl], () => {});
           }
           process.exit(0);
         } catch {
@@ -3085,8 +3115,8 @@ server.on('close', () => {
 
 server.on('error', failToStart);
 
-// Start Server if invoked directly
-if (require.main === module) {
+// Start Server if invoked directly or from standalone SEA entry
+if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
   let shuttingDown = false;
   const handleShutdownSignal = () => {
     if (shuttingDown) return;
@@ -3176,6 +3206,8 @@ if (require.main === module) {
       const primaryUrl = `http://${net.primaryIp}:${PORT}`;
       const mdnsUrl = localHostname ? `http://${localHostname}:${PORT}` : null;
       const localUrl = `http://localhost:${PORT}`;
+      const defaultUrl =
+        net.primaryIp && net.primaryIp !== '127.0.0.1' ? primaryUrl : localUrl;
       const hostPlatform = isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux';
 
       console.log(
@@ -3187,15 +3219,15 @@ if (require.main === module) {
       console.log(
         '============================================================',
       );
-      console.log(`\n  Host (${hostPlatform}):     ${localUrl}`);
-      console.log(`  Office / Mobile Devices: ${primaryUrl}`);
+      console.log(`\n  Default (LAN IP):        ${defaultUrl}`);
+      console.log(`  Localhost (${hostPlatform}): ${localUrl}`);
       if (mdnsUrl) {
         console.log(`  Stable .local URL:       ${mdnsUrl}`);
       }
       console.log(`  Save Directory:          ${getUploadsDir()}\n`);
       console.log('  Scan this QR Code with your phone camera to connect:\n');
 
-      qrcodeTerminal.generate(primaryUrl, { small: true });
+      qrcodeTerminal.generate(defaultUrl, { small: true });
 
       console.log(
         '\n============================================================\n',
@@ -3205,14 +3237,21 @@ if (require.main === module) {
         if (isWindows) {
           execFile(
             'rundll32.exe',
-            ['url.dll,FileProtocolHandler', localUrl],
+            ['url.dll,FileProtocolHandler', defaultUrl],
             () => {},
           );
         } else if (isMac) {
-          execFile('open', ['--', localUrl], () => {});
+          execFile('open', ['--', defaultUrl], () => {});
         } else if (isLinux) {
-          execFile('xdg-open', [localUrl], () => {});
+          execFile('xdg-open', [defaultUrl], () => {});
         }
+      }
+
+      if (isStandaloneSea()) {
+        const updateTimer = setTimeout(() => {
+          void autoUpdater.checkAndUpdate();
+        }, 3000);
+        updateTimer.unref?.();
       }
     });
   } catch (err) {
