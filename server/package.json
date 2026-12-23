@@ -1,6 +1,6 @@
 {
   "name": "server",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local Wi-Fi HTTP and WebSocket host server for AirBridge: offline file and folder transfer, live text and image clipboard sync, share links, and room security.",
   "homepage": "https://github.com/ursishant/airbridge#readme",
   "repository": {
