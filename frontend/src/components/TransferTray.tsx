@@ -23,6 +23,11 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  getDisclosurePanelProps,
+  getDisclosureTriggerProps,
+  useDisclosure,
+} from '../hooks/useDisclosure';
 import { useTransferManager } from '../hooks/useTransferManager';
 import type {
   TransferEncryptedSource,
@@ -157,6 +162,14 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
   } = useTransferManager();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const {
+    getTriggerProps: getTrayTriggerProps,
+    getPanelProps: getTrayPanelProps,
+  } = useDisclosure({
+    isOpen: !isCollapsed,
+    onOpenChange: (nextOpen) => setIsCollapsed(!nextOpen),
+    panelId: 'transfer-tray-list',
+  });
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const [prevPauseSnapshot, setPrevPauseSnapshot] = useState<PauseSnapshot>(() => buildPauseSnapshot(jobs));
   const [pauseAnnouncement, setPauseAnnouncement] = useState('');
@@ -278,10 +291,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
           }}
         >
           <button
-            type="button"
-            onClick={() => setIsCollapsed((prev) => !prev)}
-            aria-expanded={!isCollapsed}
-            aria-controls="transfer-tray-list"
+            {...getTrayTriggerProps()}
             className="flex items-center justify-between gap-2 min-w-0 flex-1 text-start rounded-lg"
           >
             <span className="flex items-center gap-2 min-w-0 flex-1">
@@ -334,7 +344,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
         <AnimatePresence initial={false}>
           {!isCollapsed && (
             <m.div
-              id="transfer-tray-list"
+              {...getTrayPanelProps()}
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
@@ -441,20 +451,20 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               </span>
                               {hasPerFileDrawer && (
                                 <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedOverrides((prev) => ({
-                                      ...prev,
-                                      [job.id]: !isJobExpanded,
-                                    }))
+                                  {...getDisclosureTriggerProps({
+                                    isOpen: isJobExpanded,
+                                    panelId: drawerId,
+                                    onToggle: () =>
+                                      setExpandedOverrides((prev) => ({
+                                        ...prev,
+                                        [job.id]: !isJobExpanded,
+                                      })),
+                                  })}
+                                  aria-label={
+                                    isJobExpanded
+                                      ? t('transferTray.collapseFiles', { label: job.label })
+                                      : t('transferTray.expandFiles', { label: job.label })
                                   }
-                                  aria-expanded={isJobExpanded}
-                                  aria-controls={drawerId}
-                                    aria-label={
-                                      isJobExpanded
-                                        ? t('transferTray.collapseFiles', { label: job.label })
-                                        : t('transferTray.expandFiles', { label: job.label })
-                                    }
                                   data-testid="transfer-job-toggle"
                                   className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
                                   style={{ color: 'var(--text-secondary)' }}
@@ -760,7 +770,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                             className="overflow-hidden"
                           >
                             <div
-                              id={drawerId}
+                              {...getDisclosurePanelProps(drawerId)}
                               role="region"
                               aria-label={t('transferTray.filesInJob', { label: job.label })}
                               tabIndex={0}
