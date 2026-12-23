@@ -57,13 +57,32 @@ import {
   shouldRingCurrentDevice,
   type RingTarget,
 } from '../utils/ringDevice';
+import {
+  WS_CLOSE_SERVER_RESTARTING,
+  WS_CLOSE_SERVER_STOPPING,
+  probeTargetOriginReachable,
+  resolveRestartTarget,
+  type ResolvedRestartTarget,
+} from '../utils/serverLifecycleTransition';
 
 export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
 
-export type ConnectionState = 'connected' | 'reconnecting' | 'offline' | 'kicked' | 'room_full';
+export type ConnectionState =
+  | 'connected'
+  | 'reconnecting'
+  | 'restarting'
+  | 'offline'
+  | 'kicked'
+  | 'room_full'
+  | 'server_stopped';
+
+export interface ServerRestartInfo extends ResolvedRestartTarget {
+  manualFallback: boolean;
+  timestamp: number;
+}
 
 export interface ToastInfo {
   message: string;
@@ -387,11 +406,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [recentUploadedFiles, setRecentUploadedFiles] = useState<UploadedFileItem[]>([]);
   const [pendingTransferReviews, setPendingTransferReviews] = useState<IncomingTransferReview[]>([]);
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
+  const [serverRestartInfo, setServerRestartInfo] = useState<ServerRestartInfo | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
-  const lockoutStateRef = useRef<'kicked' | 'room_full' | null>(null);
+  const lockoutStateRef = useRef<'kicked' | 'room_full' | 'server_stopped' | null>(null);
+  const pendingRestartRef = useRef<ServerRestartInfo | null>(null);
+  const restartMigrationInFlightRef = useRef(false);
   const isManualDisconnectRef = useRef(false);
   const hasLoadedInfoRef = useRef(false);
   const infoInFlightRef = useRef<Promise<void> | null>(null);
@@ -792,6 +814,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         reconnectAttemptRef.current = 0;
         setReconnectAttempt(0);
         lockoutStateRef.current = null;
+        pendingRestartRef.current = null;
+        restartMigrationInFlightRef.current = false;
+        setServerRestartInfo(null);
         isManualDisconnectRef.current = false;
         setIsConnected(true);
         setConnectionState('connected');
@@ -939,21 +964,82 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'server_restarting': {
-              const nextPort = Number(data.httpPort) || 5050;
+              if (reconnectTimeoutRef.current) {
+                clearTimeout(reconnectTimeoutRef.current);
+                reconnectTimeoutRef.current = null;
+              }
               const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+              const resolved = resolveRestartTarget(window.location, {
+                httpPort: data.httpPort,
+                httpsPort: data.httpsPort,
+                httpsEnabled: Boolean(data.httpsEnabled),
+              });
+              const info: ServerRestartInfo = {
+                ...resolved,
+                manualFallback: false,
+                timestamp: Date.now(),
+              };
+              pendingRestartRef.current = info;
+              setServerRestartInfo(info);
+              setConnectionState('restarting');
               showToast(
-                translate(activeLocale, 'networkSettings.wsServerRestarting', { httpPort: nextPort }),
+                resolved.isHttpsTarget && resolved.httpsPort
+                  ? translate(activeLocale, 'networkSettings.wsServerRestartingHttps', {
+                      httpPort: resolved.httpPort,
+                      httpsPort: resolved.httpsPort,
+                    })
+                  : translate(activeLocale, 'networkSettings.wsServerRestarting', {
+                      httpPort: resolved.httpPort,
+                    }),
                 'warning'
               );
+              if (!resolved.isSameOrigin && !restartMigrationInFlightRef.current) {
+                restartMigrationInFlightRef.current = true;
+                if (resolved.isHttpsTarget) {
+                  void probeTargetOriginReachable(resolved.targetOrigin, {
+                    timeoutMs: 1800,
+                    intervalMs: 250,
+                  }).then((reachable) => {
+                    if (reachable) {
+                      window.location.assign(resolved.targetUrl);
+                    } else {
+                      const fallbackInfo: ServerRestartInfo = {
+                        ...info,
+                        manualFallback: true,
+                      };
+                      pendingRestartRef.current = fallbackInfo;
+                      setServerRestartInfo(fallbackInfo);
+                      restartMigrationInFlightRef.current = false;
+                    }
+                  });
+                } else {
+                  window.location.assign(resolved.targetUrl);
+                }
+              }
               break;
             }
 
             case 'server_stopping': {
+              if (reconnectTimeoutRef.current) {
+                clearTimeout(reconnectTimeoutRef.current);
+                reconnectTimeoutRef.current = null;
+              }
               const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
-              showToast(
-                translate(activeLocale, 'networkSettings.wsServerStopping'),
-                'warning'
-              );
+              const reason =
+                typeof data.reason === 'string' && data.reason && data.reason !== 'host_request'
+                  ? data.reason
+                  : translate(activeLocale, 'networkSettings.wsServerStopping');
+              lockoutStateRef.current = 'server_stopped';
+              pendingRestartRef.current = null;
+              restartMigrationInFlightRef.current = false;
+              setServerRestartInfo(null);
+              setConnectionState('server_stopped');
+              setLastCloseEvent({
+                code: WS_CLOSE_SERVER_STOPPING,
+                reason,
+                timestamp: Date.now(),
+              });
+              showToast(translate(activeLocale, 'networkSettings.wsServerStopping'), 'warning');
               break;
             }
 
@@ -1600,6 +1686,72 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           isManualDisconnectRef.current = false;
           return;
         }
+        if (ev?.code === WS_CLOSE_SERVER_STOPPING || lockoutStateRef.current === 'server_stopped') {
+          if (reconnectTimeoutRef.current) {
+            clearTimeout(reconnectTimeoutRef.current);
+            reconnectTimeoutRef.current = null;
+          }
+          const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+          const reason =
+            ev?.reason || translate(activeLocale, 'networkSettings.wsServerStopping');
+          lockoutStateRef.current = 'server_stopped';
+          pendingRestartRef.current = null;
+          restartMigrationInFlightRef.current = false;
+          setServerRestartInfo(null);
+          setConnectionState('server_stopped');
+          setLastCloseEvent({
+            code: WS_CLOSE_SERVER_STOPPING,
+            reason,
+            timestamp: Date.now(),
+          });
+          return;
+        }
+        if (ev?.code === WS_CLOSE_SERVER_RESTARTING || pendingRestartRef.current) {
+          const pending = pendingRestartRef.current;
+          setLastCloseEvent({
+            code: WS_CLOSE_SERVER_RESTARTING,
+            reason: ev?.reason || 'Server restarting',
+            timestamp: Date.now(),
+          });
+          setConnectionState('restarting');
+          if (pending && !pending.isSameOrigin) {
+            if (!restartMigrationInFlightRef.current && !pending.manualFallback) {
+              restartMigrationInFlightRef.current = true;
+              if (pending.isHttpsTarget) {
+                void probeTargetOriginReachable(pending.targetOrigin, {
+                  timeoutMs: 1800,
+                  intervalMs: 250,
+                }).then((reachable) => {
+                  if (reachable) {
+                    window.location.assign(pending.targetUrl);
+                  } else {
+                    const fallbackInfo: ServerRestartInfo = {
+                      ...pending,
+                      manualFallback: true,
+                    };
+                    pendingRestartRef.current = fallbackInfo;
+                    setServerRestartInfo(fallbackInfo);
+                    restartMigrationInFlightRef.current = false;
+                  }
+                });
+              } else {
+                window.location.assign(pending.targetUrl);
+              }
+            }
+            return;
+          }
+          const attempt = reconnectAttemptRef.current;
+          const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
+          reconnectAttemptRef.current = attempt + 1;
+          setReconnectAttempt(attempt + 1);
+          if (!reconnectTimeoutRef.current) {
+            reconnectTimeoutRef.current = setTimeout(() => {
+              reconnectTimeoutRef.current = null;
+              connectRef.current();
+            }, delayMs);
+          }
+          return;
+        }
         if (ev?.code === 4003 || lockoutStateRef.current === 'room_full') {
           const reason = ev?.reason || 'Room is full';
           lockoutStateRef.current = 'room_full';
@@ -1797,7 +1949,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
     const infoPoll = setInterval(() => {
-      if (document.visibilityState === 'visible' && !isWsOpen() && navigator.onLine !== false) {
+      if (
+        document.visibilityState === 'visible' &&
+        !isWsOpen() &&
+        !lockoutStateRef.current &&
+        !pendingRestartRef.current &&
+        navigator.onLine !== false
+      ) {
         void refreshInfo();
       }
     }, 10000);
@@ -2677,16 +2835,46 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     [commitRoomDirectoryRemoval, getDeferredRemovalQueue, showToast]
   );
 
+  const markServerStopped = useCallback((reason?: string) => {
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+    lockoutStateRef.current = 'server_stopped';
+    pendingRestartRef.current = null;
+    restartMigrationInFlightRef.current = false;
+    setServerRestartInfo(null);
+    setIsConnected(false);
+    markDirectoryOffline();
+    setConnectionState('server_stopped');
+    setLastCloseEvent({
+      code: WS_CLOSE_SERVER_STOPPING,
+      reason: reason || translate(activeLocale, 'networkSettings.wsServerStopping'),
+      timestamp: Date.now(),
+    });
+    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+      isManualDisconnectRef.current = true;
+      try {
+        wsRef.current.close(1000, 'Server stopped');
+      } catch {}
+      wsRef.current = null;
+    }
+  }, [markDirectoryOffline]);
+
   const retryConnection = useCallback(() => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
     }
     lockoutStateRef.current = null;
+    pendingRestartRef.current = null;
+    restartMigrationInFlightRef.current = false;
     reconnectAttemptRef.current = 0;
     setReconnectAttempt(0);
     setRoomFullInfo(null);
     setKickedInfo(null);
+    setServerRestartInfo(null);
     setLastCloseEvent(null);
 
     if (wsRef.current && wsRef.current.readyState === WebSocket.CONNECTING) {
@@ -2718,6 +2906,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     connectionState,
     lastCloseEvent,
     kickedInfo,
+    serverRestartInfo,
+    markServerStopped,
     reconnectAttempt,
     devices,
     roomDirectory,

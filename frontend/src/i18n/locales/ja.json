@@ -768,5 +768,15 @@
   "networkSettings.serverStopped": "AirBridge サーバーを停止しました",
   "networkSettings.stopFailed": "サーバーの停止に失敗しました",
   "networkSettings.wsServerRestarting": "ホストサーバーが HTTP {httpPort} で再起動しています...",
-  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています"
+  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています",
+  "common.stopped": "停止済み",
+  "app.serverStoppedTitle": "AirBridge サーバーが停止しました",
+  "app.serverStoppedDesc": "ホストが AirBridge サーバーを停止しました。ホスト端末で AirBridge を再起動してから再接続してください。",
+  "app.serverRestartingTitle": "新しいポートでサーバーを再起動中",
+  "app.serverRestartingDesc": "ホストサーバーは新しいアドレス（{url}）へ移動しました。続行するには新しいアドレスを開いてください。",
+  "app.serverRestartingHttpsFallback": "新しいポートの自己署名 HTTPS 証明書がブラウザでブロックされる場合は、リンクを直接開いて信頼するか HTTP に切り替えてください。",
+  "app.openNewAddress": "新しいアドレスを開く",
+  "app.openHttpFallback": "HTTP を開く ({port})",
+  "networkSettings.restartUnreachable": "{url} でサーバーから応答がありませんでした。このページに留まりサーバーログを確認してください。",
+  "networkSettings.wsServerRestartingHttps": "ホストサーバーを HTTPS {httpsPort}（HTTP {httpPort}）で再起動しています..."
 }

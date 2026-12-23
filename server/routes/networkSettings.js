@@ -137,6 +137,73 @@ function createNetworkSettingsRouter(options) {
     const net = getNetworkIps();
     const remoteIp = getNormalizedRemoteAddress(req);
 
+    const canStage =
+      typeof serverLifecycle.canStageRebind === 'function' &&
+      serverLifecycle.canStageRebind(settings);
+
+    if (canStage) {
+      const result = await serverLifecycle.rebind(settings, {
+        deferTeardown: true,
+      });
+
+      if (!result || !result.ok) {
+        const statusCode =
+          result?.statusCode || (result?.code === 'EADDRINUSE' ? 409 : 500);
+        recordSecurityEvent('server_restart_failed', {
+          ip: remoteIp,
+          detail: `${result?.code || 'BIND_FAILED'}: ${result?.error || 'Failed to bind updated ports'}`,
+        });
+        return res.status(statusCode).json({
+          error: result?.error || 'Failed to restart server on updated ports',
+          code: result?.code || 'BIND_FAILED',
+          rolledBack: Boolean(result?.rolledBack),
+          activeRuntime: result?.activeRuntime || activeRuntime,
+        });
+      }
+
+      const confirmedRuntime = result.activeRuntime || {
+        httpPort: settings.httpPort,
+        httpsPort: settings.httpsEnabled ? settings.httpsPort : null,
+        httpsEnabled: settings.httpsEnabled,
+      };
+      const redirectUrl = `http://localhost:${confirmedRuntime.httpPort}`;
+      const primaryUrl = `http://${net.primaryIp}:${confirmedRuntime.httpPort}`;
+      const httpsRedirectUrl = confirmedRuntime.httpsEnabled
+        ? `https://localhost:${confirmedRuntime.httpsPort}`
+        : null;
+
+      recordSecurityEvent('server_restarted', {
+        ip: remoteIp,
+        detail: `Rebound from HTTP ${activeRuntime.httpPort} to HTTP ${confirmedRuntime.httpPort}${confirmedRuntime.httpsEnabled ? ` / HTTPS ${confirmedRuntime.httpsPort}` : ' (HTTPS off)'}`,
+      });
+
+      if (typeof result.teardown === 'function') {
+        let teardownScheduled = false;
+        const scheduleTeardown = () => {
+          if (teardownScheduled) return;
+          teardownScheduled = true;
+          const timer = setTimeout(() => {
+            Promise.resolve(result.teardown()).catch(() => {});
+          }, 25);
+          timer.unref?.();
+        };
+        res.once('finish', scheduleTeardown);
+        res.once('close', scheduleTeardown);
+      }
+
+      return res.json({
+        success: true,
+        restarting: true,
+        staged: true,
+        bound: true,
+        activeRuntime: confirmedRuntime,
+        targetRuntime: confirmedRuntime,
+        redirectUrl,
+        primaryUrl,
+        httpsRedirectUrl,
+      });
+    }
+
     if (typeof serverLifecycle.checkPortsAvailable === 'function') {
       const check = await serverLifecycle.checkPortsAvailable(settings);
       if (!check.ok) {
@@ -179,6 +246,8 @@ function createNetworkSettingsRouter(options) {
     return res.json({
       success: true,
       restarting: true,
+      staged: false,
+      bound: false,
       activeRuntime,
       targetRuntime,
       redirectUrl,
@@ -198,6 +267,18 @@ function createNetworkSettingsRouter(options) {
       return res
         .status(503)
         .json({ error: 'Server lifecycle manager is unavailable' });
+    }
+
+    if (
+      (typeof serverLifecycle.isRebinding === 'function' &&
+        serverLifecycle.isRebinding()) ||
+      (typeof serverLifecycle.isStopping === 'function' &&
+        serverLifecycle.isStopping())
+    ) {
+      return res.status(409).json({
+        error: 'Server is already restarting or stopping',
+        activeRuntime: getActiveRuntime(req),
+      });
     }
 
     const activeRuntime = getActiveRuntime(req);

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
@@ -172,6 +172,8 @@ const RoomDashboardContent: React.FC = () => {
     connectionState,
     lastCloseEvent,
     kickedInfo,
+    serverRestartInfo,
+    markServerStopped,
     reconnectAttempt,
     devices,
     roomDirectory,
@@ -1173,8 +1175,120 @@ const RoomDashboardContent: React.FC = () => {
           </div>
         )}
 
+        {/* Terminal Server Stopped (4006) Banner */}
+        {!isConnected && connectionState === 'server_stopped' && (
+          <div
+            role="alert"
+            aria-label={t('app.serverStoppedTitle')}
+            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: 'rgba(225, 29, 72, 0.1)', color: 'var(--status-danger-text)' }}
+              >
+                <Power className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {t('app.serverStoppedTitle')}
+                </h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {t('app.serverStoppedDesc')}{' '}
+                  <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4006)</span>
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+              <button
+                type="button"
+                onClick={retryConnection}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('troubleshooter.reconnect')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDiagnosticsOpen(true)}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+              >
+                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('header.diagnostics')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Server Restarting / Port Migration Banner (4005) */}
+        {((!isConnected && connectionState === 'restarting') || serverRestartInfo?.manualFallback) && (
+          <div
+            role="status"
+            aria-label={t('app.serverRestartingTitle')}
+            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--status-warning-text)' }}
+              >
+                <RefreshCw className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {t('app.serverRestartingTitle')}
+                </h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {serverRestartInfo
+                    ? t('app.serverRestartingDesc', { url: serverRestartInfo.targetOrigin })
+                    : lastCloseEvent?.reason || t('networkSettings.restarting')}{' '}
+                  <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4005)</span>
+                </p>
+                {serverRestartInfo?.manualFallback && serverRestartInfo.isHttpsTarget && (
+                  <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                    {t('app.serverRestartingHttpsFallback')}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto flex-wrap">
+              {serverRestartInfo && !serverRestartInfo.isSameOrigin && (
+                <a
+                  href={serverRestartInfo.targetUrl}
+                  className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('app.openNewAddress')}</span>
+                </a>
+              )}
+              {serverRestartInfo?.isHttpsTarget && (
+                <a
+                  href={serverRestartInfo.fallbackHttpUrl}
+                  className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('app.openHttpFallback', { port: serverRestartInfo.httpPort })}</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={retryConnection}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('troubleshooter.reconnect')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Persistent Offline / Reconnecting Recovery Banner */}
-        {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
+        {!isConnected &&
+          connectionState !== 'kicked' &&
+          connectionState !== 'room_full' &&
+          connectionState !== 'server_stopped' &&
+          connectionState !== 'restarting' &&
+          !roomFullInfo && (
           <div
             role="status"
             aria-label={t('common.disconnected')}
@@ -1879,6 +1993,7 @@ const RoomDashboardContent: React.FC = () => {
             onUpdateVaultDestination={updateVaultDestination}
             onConfigureSecurity={configureOfficeSecurity}
             onApproveDevice={handleApproveDevice}
+            onServerStopped={() => markServerStopped()}
             showToast={showToast}
           />
         </Suspense>

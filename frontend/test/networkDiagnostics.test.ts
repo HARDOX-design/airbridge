@@ -5,6 +5,7 @@ import {
   buildFallbackFirewallCommands,
   buildProbeLogEntries,
   formatDiagnosticLogs,
+  runNetworkDiagnostics,
   sanitizeDiagnosticText,
   type DiagnosticProbeResult,
   type ServerDiagnosticsPayload,
@@ -214,5 +215,44 @@ describe('buildDiagnosticReport & sanitization', () => {
     assert.ok(report.includes('lsof -nP -iUDP:5353'));
     assert.ok(!report.includes('4821'));
     assert.ok(!report.includes('host_secret_abc123'));
+  });
+
+  it('reports explicit server_stopped (4006) and restarting (4005) diagnostics states', async () => {
+    const controller = new AbortController();
+    const stoppedRun = await runNetworkDiagnostics({
+      isConnected: false,
+      connectionState: 'server_stopped',
+      lastCloseEvent: { code: 4006, reason: 'Server stopping', timestamp: Date.now() },
+      signal: controller.signal,
+      isBrowserOnline: () => true,
+      fetchImpl: (async () => {
+        throw new Error('ECONNREFUSED');
+      }) as typeof fetch,
+      resolveUrl: (p) => `http://127.0.0.1:5050${p}`,
+      getHeaders: () => ({}),
+    });
+
+    const stoppedWsProbe = stoppedRun.probes.find((p) => p.id === 'websocket');
+    assert.ok(stoppedWsProbe);
+    assert.equal(stoppedWsProbe.status, 'fail');
+    assert.match(stoppedWsProbe.summary, /4006/);
+
+    const restartingRun = await runNetworkDiagnostics({
+      isConnected: false,
+      connectionState: 'restarting',
+      lastCloseEvent: { code: 4005, reason: 'Server restarting', timestamp: Date.now() },
+      signal: controller.signal,
+      isBrowserOnline: () => true,
+      fetchImpl: (async () => {
+        throw new Error('ECONNREFUSED');
+      }) as typeof fetch,
+      resolveUrl: (p) => `http://127.0.0.1:5050${p}`,
+      getHeaders: () => ({}),
+    });
+
+    const restartingWsProbe = restartingRun.probes.find((p) => p.id === 'websocket');
+    assert.ok(restartingWsProbe);
+    assert.equal(restartingWsProbe.status, 'warn');
+    assert.match(restartingWsProbe.summary, /4005/);
   });
 });

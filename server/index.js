@@ -631,7 +631,7 @@ const upload = multer({
 });
 
 // Create HTTP server with high-throughput socket buffers and disabled timeouts for LAN transfers
-const server = http.createServer(
+let server = http.createServer(
   {
     highWaterMark: 2 * 1024 * 1024,
     noDelay: true,
@@ -2333,6 +2333,10 @@ let writtenRuntimeTokenPort = null;
 const serverLifecycle = createServerLifecycleManager({
   app,
   server,
+  getHttpServer: () => server,
+  setHttpServer: (next) => {
+    server = next;
+  },
   getHttpsServer: () => httpsServer,
   setHttpsServer: (next) => {
     httpsServer = next;
@@ -3288,7 +3292,9 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
 
 module.exports = {
   app,
-  server,
+  get server() {
+    return server;
+  },
   broadcast,
   broadcastFilesUploaded,
   stateStore,

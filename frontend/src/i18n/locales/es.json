@@ -768,5 +768,15 @@
   "networkSettings.serverStopped": "Servidor AirBridge detenido",
   "networkSettings.stopFailed": "No se pudo detener el servidor",
   "networkSettings.wsServerRestarting": "El servidor host se está reiniciando en HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "El servidor host se está apagando"
+  "networkSettings.wsServerStopping": "El servidor host se está apagando",
+  "common.stopped": "Detenido",
+  "app.serverStoppedTitle": "Servidor de AirBridge detenido",
+  "app.serverStoppedDesc": "El anfitrión detuvo el servidor de AirBridge. Reinicia AirBridge en el equipo anfitrión y vuelve a conectarte.",
+  "app.serverRestartingTitle": "Servidor reiniciándose en el nuevo puerto",
+  "app.serverRestartingDesc": "El servidor anfitrión se movió a una nueva dirección ({url}). Abre la nueva dirección para continuar.",
+  "app.serverRestartingHttpsFallback": "Si tu navegador bloquea el certificado HTTPS autofirmado en el nuevo puerto, abre el enlace directamente para confiar en él o cambia a HTTP.",
+  "app.openNewAddress": "Abrir nueva dirección",
+  "app.openHttpFallback": "Abrir HTTP ({port})",
+  "networkSettings.restartUnreachable": "El servidor no respondió en {url}. Permanece en esta página y revisa los registros del servidor.",
+  "networkSettings.wsServerRestartingHttps": "El servidor anfitrión se está reiniciando en HTTPS {httpsPort} (HTTP {httpPort})..."
 }

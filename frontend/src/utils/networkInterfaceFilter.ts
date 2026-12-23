@@ -154,6 +154,25 @@ export function evaluateAdapterPreview(
   };
 }
 
+export function flushPendingInterfacePattern(
+  patterns: readonly string[],
+  pendingInput: string,
+  t: NetworkSettingsTranslator = defaultTranslator
+): { ok: true; patterns: string[]; flushed: boolean } | { ok: false; error: string } {
+  const trimmed = pendingInput.trim();
+  if (!trimmed) {
+    return { ok: true, patterns: [...patterns], flushed: false };
+  }
+  if (!isValidInterfacePattern(trimmed)) {
+    return { ok: false, error: t('networkSettings.invalidPatternHint') };
+  }
+  const lower = trimmed.toLowerCase();
+  if (patterns.some((p) => p.toLowerCase() === lower)) {
+    return { ok: true, patterns: [...patterns], flushed: true };
+  }
+  return { ok: true, patterns: [...patterns, trimmed], flushed: true };
+}
+
 export function validateNetworkSettingsDraft(
   draft: {
     httpPort: string | number;

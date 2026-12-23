@@ -768,5 +768,15 @@
   "networkSettings.serverStopped": "AirBridge 服务器已停止",
   "networkSettings.stopFailed": "停止服务器失败",
   "networkSettings.wsServerRestarting": "主机服务器正在 HTTP {httpPort} 上重启...",
-  "networkSettings.wsServerStopping": "主机服务器正在关闭"
+  "networkSettings.wsServerStopping": "主机服务器正在关闭",
+  "common.stopped": "已停止",
+  "app.serverStoppedTitle": "AirBridge 服务器已停止",
+  "app.serverStoppedDesc": "主机已停止 AirBridge 服务器。请在主机上重新启动 AirBridge，然后重新连接。",
+  "app.serverRestartingTitle": "服务器正在新端口上重启",
+  "app.serverRestartingDesc": "主机服务器已切换至新地址（{url}）。打开新地址以继续。",
+  "app.serverRestartingHttpsFallback": "如果浏览器阻止了新端口上的自签名 HTTPS 证书，请直接打开链接以信任证书，或切换至 HTTP。",
+  "app.openNewAddress": "打开新地址",
+  "app.openHttpFallback": "打开 HTTP ({port})",
+  "networkSettings.restartUnreachable": "服务器未在 {url} 响应。请留在此页面并检查服务器日志。",
+  "networkSettings.wsServerRestartingHttps": "主机服务器正在 HTTPS {httpsPort}（HTTP {httpPort}）上重启..."
 }

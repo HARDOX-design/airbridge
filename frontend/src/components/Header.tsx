@@ -374,6 +374,10 @@ export const Header: React.FC<HeaderProps> = ({
   const statusText = !isConnected
     ? effectiveConnectionState === 'reconnecting'
       ? t('common.reconnecting')
+      : effectiveConnectionState === 'restarting'
+      ? t('networkSettings.restarting')
+      : effectiveConnectionState === 'server_stopped'
+      ? t('common.stopped')
       : effectiveConnectionState === 'kicked'
       ? t('common.disconnected')
       : effectiveConnectionState === 'room_full'
@@ -468,7 +472,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
                     !isConnected
-                      ? effectiveConnectionState === 'reconnecting'
+                      ? effectiveConnectionState === 'reconnecting' || effectiveConnectionState === 'restarting'
                         ? 'bg-amber-400 animate-pulse'
                         : 'bg-rose-500'
                       : maxLimit > 0 && totalOnline >= maxLimit
@@ -481,7 +485,7 @@ export const Header: React.FC<HeaderProps> = ({
                   style={{
                     color: isConnected
                       ? 'var(--status-success-text)'
-                      : effectiveConnectionState === 'reconnecting'
+                      : effectiveConnectionState === 'reconnecting' || effectiveConnectionState === 'restarting'
                       ? 'var(--status-warning-text)'
                       : 'var(--status-danger-text)',
                   }}

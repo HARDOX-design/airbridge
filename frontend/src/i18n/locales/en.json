@@ -768,5 +768,15 @@
   "networkSettings.serverStopped": "AirBridge server stopped",
   "networkSettings.stopFailed": "Failed to stop server",
   "networkSettings.wsServerRestarting": "Host server is restarting on HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Host server is shutting down"
+  "networkSettings.wsServerStopping": "Host server is shutting down",
+  "common.stopped": "Stopped",
+  "app.serverStoppedTitle": "AirBridge Server Stopped",
+  "app.serverStoppedDesc": "The host stopped the AirBridge server. Restart AirBridge on the host machine, then reconnect.",
+  "app.serverRestartingTitle": "Server Restarting on Updated Port",
+  "app.serverRestartingDesc": "The host server moved to a new address ({url}). Open the new address to continue.",
+  "app.serverRestartingHttpsFallback": "If your browser blocks the self-signed HTTPS certificate on the new port, open the link directly to trust it or switch to HTTP.",
+  "app.openNewAddress": "Open New Address",
+  "app.openHttpFallback": "Open HTTP ({port})",
+  "networkSettings.restartUnreachable": "Server did not respond on {url}. Stay on this page and check the server logs.",
+  "networkSettings.wsServerRestartingHttps": "Host server is restarting on HTTPS {httpsPort} (HTTP {httpPort})..."
 }

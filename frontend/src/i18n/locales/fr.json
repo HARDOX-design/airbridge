@@ -768,5 +768,15 @@
   "networkSettings.serverStopped": "Serveur AirBridge arrêté",
   "networkSettings.stopFailed": "Échec de l’arrêt du serveur",
   "networkSettings.wsServerRestarting": "Le serveur hôte redémarre sur HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt"
+  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt",
+  "common.stopped": "Arrêté",
+  "app.serverStoppedTitle": "Serveur AirBridge arrêté",
+  "app.serverStoppedDesc": "L’hôte a arrêté le serveur AirBridge. Redémarrez AirBridge sur la machine hôte, puis reconnectez-vous.",
+  "app.serverRestartingTitle": "Redémarrage du serveur sur le nouveau port",
+  "app.serverRestartingDesc": "Le serveur hôte a été déplacé vers une nouvelle adresse ({url}). Ouvrez la nouvelle adresse pour continuer.",
+  "app.serverRestartingHttpsFallback": "Si votre navigateur bloque le certificat HTTPS auto-signé sur le nouveau port, ouvrez le lien directement pour lui faire confiance ou passez en HTTP.",
+  "app.openNewAddress": "Ouvrir la nouvelle adresse",
+  "app.openHttpFallback": "Ouvrir HTTP ({port})",
+  "networkSettings.restartUnreachable": "Le serveur n’a pas répondu sur {url}. Restez sur cette page et vérifiez les journaux du serveur.",
+  "networkSettings.wsServerRestartingHttps": "Le serveur hôte redémarre sur HTTPS {httpsPort} (HTTP {httpPort})..."
 }

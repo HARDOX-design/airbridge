@@ -768,5 +768,15 @@
   "networkSettings.serverStopped": "تم إيقاف خادم AirBridge",
   "networkSettings.stopFailed": "فشل إيقاف الخادم",
   "networkSettings.wsServerRestarting": "يعيد خادم المضيف التشغيل على HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف"
+  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف",
+  "common.stopped": "متوقف",
+  "app.serverStoppedTitle": "تم إيقاف خادم AirBridge",
+  "app.serverStoppedDesc": "أوقف المضيف خادم AirBridge. أعد تشغيل AirBridge على جهاز المضيف ثم أعد الاتصال.",
+  "app.serverRestartingTitle": "إعادة تشغيل الخادم على المنفذ الجديد",
+  "app.serverRestartingDesc": "انتقل خادم المضيف إلى عنوان جديد ({url}). افتح العنوان الجديد للمتابعة.",
+  "app.serverRestartingHttpsFallback": "إذا حظر المتصفح شهادة HTTPS الموقّعة ذاتيًا على المنفذ الجديد، فافتح الرابط مباشرة للوثوق بها أو انتقل إلى HTTP.",
+  "app.openNewAddress": "فتح العنوان الجديد",
+  "app.openHttpFallback": "فتح HTTP ({port})",
+  "networkSettings.restartUnreachable": "لم يستجب الخادم على {url}. ابقَ في هذه الصفحة وتحقق من سجلات الخادم.",
+  "networkSettings.wsServerRestartingHttps": "تتم إعادة تشغيل خادم المضيف على HTTPS {httpsPort} (HTTP {httpPort})..."
 }
