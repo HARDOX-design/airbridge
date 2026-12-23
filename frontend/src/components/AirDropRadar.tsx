@@ -52,6 +52,9 @@ interface AirDropRadarProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
+  pendingRoomDirectoryRemovals?: RoomDirectoryEntry[];
+  onUndoRoomDirectoryRemoval?: (deviceId: string) => boolean | void;
+  onUndoAllRoomDirectoryRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
@@ -89,6 +92,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   offlineDmDeviceIds,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
+  pendingRoomDirectoryRemovals = [],
+  onUndoRoomDirectoryRemoval,
+  onUndoAllRoomDirectoryRemovals,
   peerPreferences = {},
   onToggleFavoritePeer,
   onSetPeerNickname,
@@ -146,7 +152,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           battery: dev.battery ?? null,
           ip: dev.ip,
         }));
-  const hasDirectoryPeers = effectiveDirectory.some((entry) => entry.deviceId !== myDeviceId);
+  const hasDirectoryPeers =
+    effectiveDirectory.some((entry) => entry.deviceId !== myDeviceId) ||
+    pendingRoomDirectoryRemovals.length > 0;
 
   const handlePeerDrop = async (e: React.DragEvent, targetDeviceId: string) => {
     e.preventDefault();
@@ -426,6 +434,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           onPeerDrop={handlePeerDrop}
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
+          pendingRemovals={pendingRoomDirectoryRemovals}
+          onUndoRemoveEntry={onUndoRoomDirectoryRemoval}
+          onUndoAllRemovals={onUndoAllRoomDirectoryRemovals}
           peerPreferences={peerPreferences}
           onToggleFavoritePeer={onToggleFavoritePeer}
           onSetPeerNickname={onSetPeerNickname}

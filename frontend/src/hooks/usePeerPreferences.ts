@@ -176,9 +176,41 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
     []
   );
 
+  const clearFavoritePeer = useCallback(async (rawDeviceId: string): Promise<void> => {
+    const deviceId = rawDeviceId.trim();
+    if (!deviceId) return;
+
+    const existing = prefsRef.current[deviceId];
+    if (!existing || !existing.isFavorite) return;
+
+    if (!existing.nickname) {
+      setPeerPreferences((prev) => {
+        if (!prev[deviceId]) return prev;
+        const next = { ...prev };
+        delete next[deviceId];
+        return next;
+      });
+      await deletePeerPreference(deviceId);
+      return;
+    }
+
+    const updated: PeerPreference = {
+      ...existing,
+      isFavorite: false,
+      pinnedAt: null,
+    };
+
+    setPeerPreferences((prev) => ({
+      ...prev,
+      [deviceId]: updated,
+    }));
+    await putPeerPreference(updated);
+  }, []);
+
   return {
     peerPreferences,
     toggleFavoritePeer,
     setPeerNickname,
+    clearFavoritePeer,
   };
 }

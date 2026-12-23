@@ -166,6 +166,7 @@ const RoomDashboardContent: React.FC = () => {
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
   const myDeviceIdRef = useRef<string>('');
+  const clearFavoritePeerRef = useRef<((deviceId: string) => Promise<void>) | null>(null);
 
   const {
     isConnected,
@@ -175,6 +176,7 @@ const RoomDashboardContent: React.FC = () => {
     reconnectAttempt,
     devices,
     roomDirectory,
+    pendingRoomDirectoryRemovals,
     myDeviceId,
     deviceName,
     updateDeviceName,
@@ -187,6 +189,8 @@ const RoomDashboardContent: React.FC = () => {
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
+    undoRoomDirectoryRemoval,
+    undoAllRoomDirectoryRemovals,
     retryConnection,
     isAndroid,
     isMac,
@@ -238,6 +242,9 @@ const RoomDashboardContent: React.FC = () => {
         ...prev,
         [channelId]: (prev[channelId] || 0) + 1,
       }));
+    },
+    onRoomDirectoryEntryRemoved: (deviceId) => {
+      void clearFavoritePeerRef.current?.(deviceId);
     },
     desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
   });
@@ -859,10 +866,17 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
-  const { peerPreferences, toggleFavoritePeer, setPeerNickname } = usePeerPreferences(cleanDevices);
+  const { peerPreferences, toggleFavoritePeer, setPeerNickname, clearFavoritePeer } =
+    usePeerPreferences(cleanDevices);
+  useEffect(() => {
+    clearFavoritePeerRef.current = clearFavoritePeer;
+  }, [clearFavoritePeer]);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
-    new Set(remoteDevices.map((d) => d.id)),
+    new Set([
+      ...remoteDevices.map((d) => d.id),
+      ...pendingRoomDirectoryRemovals.map((entry) => entry.deviceId),
+    ]),
     peerPreferences,
     myDeviceId
   );
@@ -872,6 +886,7 @@ const RoomDashboardContent: React.FC = () => {
   const showFirstRunPairingStage =
     remoteDevices.length === 0 &&
     offlineFavorites.length === 0 &&
+    pendingRoomDirectoryRemovals.length === 0 &&
     !pairingStageDismissed &&
     !isUploading &&
     stagedItems.length === 0;
@@ -1427,6 +1442,9 @@ const RoomDashboardContent: React.FC = () => {
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
+                onUndoRoomDirectoryRemoval={undoRoomDirectoryRemoval}
+                onUndoAllRoomDirectoryRemovals={undoAllRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
                 onSetPeerNickname={setPeerNickname}
@@ -1736,6 +1754,9 @@ const RoomDashboardContent: React.FC = () => {
                 onPingMac={pingMac}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
+                onUndoRoomDirectoryRemoval={undoRoomDirectoryRemoval}
+                onUndoAllRoomDirectoryRemovals={undoAllRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
                 onSetPeerNickname={setPeerNickname}
