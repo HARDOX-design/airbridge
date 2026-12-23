@@ -133,10 +133,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors"
+        className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
         aria-label={t('common.close')}
       >
-        <X className="w-4 h-4" />
+        <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
       </button>
 
       {/* Title with AirDrop Radar Icon */}

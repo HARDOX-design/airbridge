@@ -1,6 +1,6 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
-import { m, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
@@ -11,6 +11,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
+import { SlidingIndicator } from './SlidingIndicator';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
 import {
@@ -65,6 +66,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 }) => {
   const { t, locale } = useTranslation();
   const titleId = useId();
+  const shouldReduceMotion = Boolean(useReducedMotion());
   const [copiedPin, setCopiedPin] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedFingerprint, setCopiedFingerprint] = useState(false);
@@ -678,10 +680,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       <button
         type="button"
         onClick={onClose}
-        className="apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
+        className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
         aria-label={t('common.close')}
       >
-        <X className="w-4 h-4" />
+        <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
       </button>
 
       {/* Header */}
@@ -703,8 +705,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       {isHost && (
         <div
           {...getHostTabListProps()}
-          className="w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-2 gap-1 mb-4"
+          className="relative w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-2 gap-1 mb-4"
         >
+          <SlidingIndicator
+            activeKey={effectiveHostTab}
+            className="rounded-full bg-[#111827] dark:bg-white shadow-sm"
+            stiffness={500}
+            damping={36}
+          />
           {(
             [
               { id: 'security' as const, label: t('hostSettings.tabSecurity') },
@@ -716,9 +724,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               <button
                 key={tab.id}
                 {...getHostTabProps(tab.id)}
-                className={`py-1.5 px-3 rounded-full text-xs text-center transition-colors cursor-pointer ${
+                data-sliding-active={selected ? 'true' : undefined}
+                className={`apple-press relative z-10 py-1.5 px-3 rounded-full text-xs text-center transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
                   selected
-                    ? 'bg-[#111827] text-white dark:bg-white dark:text-zinc-950 font-semibold shadow-sm'
+                    ? 'text-white dark:text-zinc-950 font-semibold'
                     : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
                 }`}
               >
@@ -730,7 +739,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       )}
 
       {effectiveHostTab === 'network' && isHost ? (
-        <div {...getHostTabPanelProps('network')} className="space-y-3">
+        <m.div
+          key="host-tab-network"
+          {...getHostTabPanelProps('network')}
+          initial={shouldReduceMotion ? false : { opacity: 0, x: 14 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-3"
+        >
           {/* Server Ports & HTTPS Card */}
           <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
@@ -1035,9 +1051,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               {isSavingNetwork ? t('officeSecurity.saving') : t('networkSettings.saveButton')}
             </button>
           </div>
-        </div>
+        </m.div>
       ) : (
-        <div {...(isHost ? getHostTabPanelProps('security') : {})}>
+        <m.div
+          key="host-tab-security"
+          {...(isHost ? getHostTabPanelProps('security') : {})}
+          initial={shouldReduceMotion ? false : { opacity: 0, x: -14 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        >
 
             {/* Main Toggle Card */}
             <ToggleCard
@@ -1531,7 +1553,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
               </p>
             </div>
-        </div>
+        </m.div>
       )}
     </AccessibleModal>
   );

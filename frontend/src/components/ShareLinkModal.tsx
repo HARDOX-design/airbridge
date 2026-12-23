@@ -626,10 +626,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           type="button"
           onClick={onClose}
           aria-label={t('common.close')}
-          className="apple-press w-7 h-7 rounded-lg bg-black/[0.05] dark:bg-white/[0.05] hover:bg-black/[0.1] dark:hover:bg-white/[0.1] flex items-center justify-center shrink-0 transition-colors"
+          className="group apple-press w-7 h-7 rounded-lg bg-black/[0.05] dark:bg-white/[0.05] hover:bg-black/[0.1] dark:hover:bg-white/[0.1] flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
           style={{ color: 'var(--text-secondary)' }}
         >
-          <X className="w-4 h-4" />
+          <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
         </button>
       </div>
 
