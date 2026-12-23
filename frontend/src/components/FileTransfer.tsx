@@ -4,12 +4,6 @@ import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
   Trash2,
-  Image as ImageIcon,
-  Film,
-  Music,
-  Package,
-  FileText,
-  FolderArchive,
   Loader2,
   Search,
   LayoutGrid,
@@ -41,7 +35,11 @@ import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
 import { PassphraseInput } from './PassphraseInput';
 import { isPreviewableFile } from '../utils/filePreview';
-import { classifyVaultFile } from '../utils/fileClassification';
+import {
+  indexVaultFiles,
+  filterIndexedVaultFiles,
+  type VaultFilterCategory,
+} from '../utils/fileClassification';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { countPendingShareRequests } from '../hooks/useShareLinks';
 import { ShareLinksContext, useShareLinksContext } from '../hooks/useShareLinksContext';
@@ -121,7 +119,7 @@ interface FileTransferProps {
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
 }
 
-type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
+type FilterCategory = VaultFilterCategory;
 
 const MAX_BULK_DELETE_FILES = 500;
 
@@ -622,42 +620,28 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     });
   };
 
-  const getFileBadge = (name: string, isDirectory?: boolean) => {
-    const classification = classifyVaultFile(name, isDirectory);
-    switch (classification.kind) {
-      case 'folder':
-        return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: classification.label, type: classification.type };
-      case 'image':
-        return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: classification.label, type: classification.type };
-      case 'video':
-        return { icon: <Film className="w-4 h-4 text-blue-500" />, label: classification.label, type: classification.type };
-      case 'audio':
-        return { icon: <Music className="w-4 h-4 text-amber-500" />, label: classification.label, type: classification.type };
-      case 'package':
-        return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: classification.label, type: classification.type };
-      default:
-        return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: classification.label, type: classification.type };
-    }
-  };
+  const vaultFileIndex = useMemo(() => indexVaultFiles(allFiles), [allFiles]);
+  const { folderCount, mediaCount, docCount } = vaultFileIndex;
 
-  const filteredFiles = useMemo(() => {
-    return allFiles.filter((f) => {
-      if (activeCategory === 'folders' && !f.isDirectory) return false;
-      if (activeCategory === 'media' && getFileBadge(f.name, f.isDirectory).type !== 'media') return false;
-      if (activeCategory === 'docs' && getFileBadge(f.name, f.isDirectory).type !== 'docs') return false;
-      if (searchQuery.trim() && !f.name.toLowerCase().includes(searchQuery.toLowerCase())) return false;
-      return true;
-    });
-  }, [allFiles, activeCategory, searchQuery]);
+  const { filteredEntries, filteredFiles } = useMemo(() => {
+    const entries = filterIndexedVaultFiles(
+      vaultFileIndex.entries,
+      activeCategory,
+      searchQuery
+    );
+    return {
+      filteredEntries: entries,
+      filteredFiles:
+        entries === vaultFileIndex.entries
+          ? allFiles
+          : entries.map((entry) => entry.file),
+    };
+  }, [vaultFileIndex.entries, activeCategory, searchQuery, allFiles]);
 
   const totalVaultSize = useMemo(
     () => allFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0),
     [allFiles]
   );
-
-  const folderCount = allFiles.filter((f) => f.isDirectory).length;
-  const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
-  const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
 
   const filterTabs: { id: FilterCategory; label: string }[] = [
     { id: 'all', label: `All (${allFiles.length})` },
@@ -1164,11 +1148,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           className="rounded-2xl divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
-          {filteredFiles.map((file) => {
+          {filteredEntries.map(({ file, classification }) => {
             const isDirectory = !!file.isDirectory;
             const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
             const canPreview = isPreviewableFile(file.name, isDirectory);
-            const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
@@ -1229,7 +1212,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           onCancel={() => setRenamingItem(null)}
                         />
                         <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                          <span>{isEncrypted ? 'Encrypted' : badge.label}</span>
+                          <span>{isEncrypted ? 'Encrypted' : classification.label}</span>
                           <span>·</span>
                           {isDirectory ? (
                             <span className="truncate">
@@ -1265,7 +1248,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                             </>
                           ) : (
                             <>
-                              <span>{badge.label}</span>
+                              <span>{classification.label}</span>
                               <span>·</span>
                               {isDirectory ? (
                                 <span className="truncate">
@@ -1355,7 +1338,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
           className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
         >
-          {filteredFiles.map((file) => {
+          {filteredEntries.map(({ file, classification }) => {
             const isDirectory = !!file.isDirectory;
             const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
             const canPreview = isPreviewableFile(file.name, isDirectory);
@@ -1367,7 +1350,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               : appendAuthQueryParams(
                   serverUrl(buildGridThumbnailPath(file.name, file.modifiedAt, file.size, GRID_THUMBNAIL_WIDTH))
                 );
-            const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
@@ -1482,7 +1464,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       </p>
                     )}
                     <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
-                      {badge.label} ·{' '}
+                      {classification.label} ·{' '}
                       {isDirectory
                         ? `${file.fileCount || 0} items · ${formatByteCount(file.size)}`
                         : formatByteCount(file.size)}
