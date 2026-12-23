@@ -1,22 +1,26 @@
+const clipboardClient =
+  typeof module !== 'undefined' &&
+  module.exports &&
+  typeof require === 'function'
+    ? require('./clipboard-client.js')
+    : globalThis.AirBridgeClipboardClient;
+
 const DISABLED_KEY = 'airbridge_server_enabled';
-const API_BASE = 'http://localhost:5050';
-const NATIVE_HOST_NAME = 'com.airbridge.host';
-const MAX_CLIPBOARD_BYTES = 256 * 1024;
+const { API_BASE, MAX_CLIPBOARD_BYTES } = clipboardClient;
 const LAST_CONTEXT_MENU_ERROR_KEY = 'airbridge_last_context_menu_error';
 const DEFAULT_ACTION_TITLE = 'AirBridge controls';
 
-function getUtf8ByteLength(text) {
-  return new TextEncoder().encode(text).length;
+const POPUP_VALIDATION_MESSAGES = {
+  emptyMessage: 'Enter a link or note to send.',
+  tooLongMessage: 'Text exceeds the 256 KiB limit.',
+};
+
+function formatPopupFallbackError(status) {
+  return `Could not send (${status}).`;
 }
 
 function validateClipboardText(text) {
-  if (typeof text !== 'string' || text.trim().length === 0) {
-    return { valid: false, error: 'Enter a link or note to send.' };
-  }
-  if (getUtf8ByteLength(text) > MAX_CLIPBOARD_BYTES) {
-    return { valid: false, error: 'Text exceeds the 256 KiB limit.' };
-  }
-  return { valid: true, error: '' };
+  return clipboardClient.validateClipboardText(text, POPUP_VALIDATION_MESSAGES);
 }
 
 function formatRoomAddress(info) {
@@ -89,58 +93,21 @@ async function fetchServerInfo(options = {}) {
   return response.json();
 }
 
-async function postClipboardPayload(text, options = {}) {
-  const apiBase = options.apiBase || API_BASE;
-  const fetchImpl = options.fetchImpl || fetch;
-  const response = await fetchImpl(`${apiBase}/api/clipboard`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text }),
+function postClipboardPayload(text, options = {}) {
+  return clipboardClient.postClipboardText(text, {
+    ...options,
+    formatFallbackError:
+      options.formatFallbackError || formatPopupFallbackError,
   });
-
-  if (!response.ok) {
-    let errorMessage = `Could not send (${response.status}).`;
-    try {
-      const data = await response.json();
-      if (data && typeof data.error === 'string' && data.error) {
-        errorMessage = data.error;
-      }
-    } catch {
-      // Ignore non-JSON error responses.
-    }
-    const err = new Error(errorMessage);
-    err.status = response.status;
-    throw err;
-  }
-
-  return response.json();
 }
 
-async function postClipboardWithAutoStart(text, options = {}) {
-  const validation = validateClipboardText(text);
-  if (!validation.valid) {
-    throw new Error(validation.error);
-  }
-
-  try {
-    const data = await postClipboardPayload(text, options);
-    return { data, startedServer: false };
-  } catch (error) {
-    if (error && typeof error.status === 'number') {
-      throw error;
-    }
-    if (typeof options.onStartingServer === 'function') {
-      options.onStartingServer();
-    }
-    if (typeof options.ensureServer !== 'function') {
-      throw new Error(
-        'AirBridge server is offline. Turn on Local network sharing and try again.',
-      );
-    }
-    await options.ensureServer();
-    const data = await postClipboardPayload(text, options);
-    return { data, startedServer: true };
-  }
+function postClipboardWithAutoStart(text, options = {}) {
+  return clipboardClient.sendClipboardWithAutoStart(text, {
+    ...options,
+    ...POPUP_VALIDATION_MESSAGES,
+    formatFallbackError:
+      options.formatFallbackError || formatPopupFallbackError,
+  });
 }
 
 async function openOrFocusDashboard(
@@ -233,16 +200,30 @@ function initPopup(options = {}) {
   let activeTabUrl = '';
   let lastConnectedCount = null;
 
+  let feedbackAnnouncementFrame = 0;
+
   function setQuickSendFeedback(kind, text) {
     if (!quickSendStatus || !quickSendStatusText) return;
+    if (feedbackAnnouncementFrame) {
+      cancelAnimationFrame(feedbackAnnouncementFrame);
+      feedbackAnnouncementFrame = 0;
+    }
     if (!text) {
-      quickSendStatus.hidden = true;
-      quickSendStatus.className = 'quick-send-status';
+      quickSendStatus.className = 'quick-send-status is-empty';
       quickSendStatusText.textContent = '';
       return;
     }
-    quickSendStatus.hidden = false;
-    quickSendStatus.className = `quick-send-status is-${kind}`;
+    const nextClassName = `quick-send-status is-${kind}`;
+    if (quickSendStatusText.textContent === text) {
+      quickSendStatus.className = nextClassName;
+      quickSendStatusText.textContent = '';
+      feedbackAnnouncementFrame = requestAnimationFrame(() => {
+        feedbackAnnouncementFrame = 0;
+        quickSendStatusText.textContent = text;
+      });
+      return;
+    }
+    quickSendStatus.className = nextClassName;
     quickSendStatusText.textContent = text;
   }
 
@@ -282,23 +263,17 @@ function initPopup(options = {}) {
     openButton.hidden = !value;
   }
 
-  async function sendNativeMessage(action) {
-    let response;
-    try {
-      response = await chromeApi.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
-        action,
-      });
-    } catch {
-      throw new Error(
-        `Host setup required. Run node native-host/install.cjs ${chromeApi?.runtime?.id || ''} from the AirBridge folder.`,
-      );
-    }
-    if (!response || response.ok !== true) {
-      throw new Error(
-        response?.error || 'AirBridge could not complete that action.',
-      );
-    }
-    return response;
+  function sendNativeMessage(action) {
+    const setupErrorMessage =
+      chromeApi && chromeApi.runtime
+        ? `Host setup required. Run node native-host/install.cjs ${chromeApi.runtime.id || ''} from the AirBridge folder.`
+        : 'Native host unavailable.';
+    return clipboardClient.sendNativeHostMessage(action, {
+      chromeApi,
+      unavailableMessage: setupErrorMessage,
+      transportErrorMessage: setupErrorMessage,
+      fallbackErrorMessage: 'AirBridge could not complete that action.',
+    });
   }
 
   function setExtensionEnabled(value) {
@@ -338,7 +313,10 @@ function initPopup(options = {}) {
       );
       const entry = stored ? stored[LAST_CONTEXT_MENU_ERROR_KEY] : null;
       if (entry && typeof entry.message === 'string' && entry.message.trim()) {
-        if (!sending && quickSendStatus && quickSendStatus.hidden) {
+        const isStatusEmpty =
+          !quickSendStatusText ||
+          quickSendStatusText.textContent.trim().length === 0;
+        if (!sending && quickSendStatus && isStatusEmpty) {
           setQuickSendFeedback('error', entry.message.trim());
         }
         await clearContextMenuError(chromeApi);

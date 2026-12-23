@@ -1,6 +1,6 @@
-import type { ConnectionState, DisconnectInfo } from '../hooks/useWebSocket';
-import { getAuthHeaders, getDeviceId, getDeviceName, getHostToken, getOfficePin, getSessionAuthToken } from './device';
-import { serverUrl } from './serverUrl';
+import type { ConnectionState, DisconnectInfo } from '../hooks/useWebSocket.ts';
+import { getAuthHeaders, getDeviceId, getDeviceName, getHostToken, getOfficePin, getSessionAuthToken } from './device.ts';
+import { serverUrl } from './serverUrl.ts';
 
 export type ProbeId = 'browser' | 'http_info' | 'host_diagnostics' | 'websocket';
 export type ProbeStatus = 'pending' | 'running' | 'pass' | 'warn' | 'fail';
@@ -85,6 +85,30 @@ export interface DiagnosticRunResult {
   durationMs: number;
 }
 
+export interface DiagnosticLogEntry {
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  source: 'probe' | 'audit';
+  message: string;
+  detail?: string;
+}
+
+export interface DiagnosticReportInput {
+  generatedAt?: number;
+  isConnected: boolean;
+  connectionState: ConnectionState;
+  lastCloseEvent: DisconnectInfo | null;
+  isHost?: boolean;
+  httpPort?: number;
+  httpsPort?: number | null;
+  probes: DiagnosticProbeResult[];
+  serverDiagnostics: ServerDiagnosticsPayload | null;
+  interfaces?: DiagnosticsInterface[];
+  selectedOs?: FirewallOsKey;
+  logs?: DiagnosticLogEntry[];
+  secretsToRedact?: string[];
+}
+
 const DEFAULT_PROBE_TIMEOUT_MS = 2000;
 
 export function buildFallbackFirewallCommands(
@@ -106,6 +130,10 @@ export function buildFallbackFirewallCommands(
           ? `lsof -nP -iTCP:${safeHttp},${safeHttps} -sTCP:LISTEN`
           : `lsof -nP -iTCP:${safeHttp} -sTCP:LISTEN`,
       },
+      {
+        label: 'Verify mDNS (.local discovery) on UDP port 5353',
+        command: 'lsof -nP -iUDP:5353',
+      },
     ],
     windows: [
       {
@@ -120,26 +148,217 @@ export function buildFallbackFirewallCommands(
             },
           ]
         : []),
+      {
+        label: 'Allow inbound mDNS (.local discovery) UDP port 5353 (PowerShell Admin)',
+        command: 'New-NetFirewallRule -DisplayName "AirBridge mDNS (5353)" -Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow',
+      },
     ],
     linux: [
       {
         label: safeHttps
-          ? `Allow ports ${safeHttp} and ${safeHttps} with UFW`
-          : `Allow port ${safeHttp} with UFW`,
+          ? `Allow ports ${safeHttp}, ${safeHttps}, and mDNS (5353/udp) with UFW`
+          : `Allow port ${safeHttp} and mDNS (5353/udp) with UFW`,
         command: safeHttps
-          ? `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP" && sudo ufw allow ${safeHttps}/tcp comment "AirBridge HTTPS"`
-          : `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP"`,
+          ? `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP" && sudo ufw allow ${safeHttps}/tcp comment "AirBridge HTTPS" && sudo ufw allow 5353/udp comment "AirBridge mDNS"`
+          : `sudo ufw allow ${safeHttp}/tcp comment "AirBridge HTTP" && sudo ufw allow 5353/udp comment "AirBridge mDNS"`,
       },
       {
         label: safeHttps
-          ? `Allow ports ${safeHttp} and ${safeHttps} with firewalld`
-          : `Allow port ${safeHttp} with firewalld`,
+          ? `Allow ports ${safeHttp}, ${safeHttps}, and mDNS (5353/udp) with firewalld`
+          : `Allow port ${safeHttp} and mDNS (5353/udp) with firewalld`,
         command: safeHttps
-          ? `sudo firewall-cmd --add-port=${safeHttp}/tcp --add-port=${safeHttps}/tcp --permanent && sudo firewall-cmd --reload`
-          : `sudo firewall-cmd --add-port=${safeHttp}/tcp --permanent && sudo firewall-cmd --reload`,
+          ? `sudo firewall-cmd --add-port=${safeHttp}/tcp --add-port=${safeHttps}/tcp --add-port=5353/udp --permanent && sudo firewall-cmd --reload`
+          : `sudo firewall-cmd --add-port=${safeHttp}/tcp --add-port=5353/udp --permanent && sudo firewall-cmd --reload`,
       },
     ],
   };
+}
+
+export function sanitizeDiagnosticText(text: string, secretsToRedact: string[] = []): string {
+  let out = String(text ?? '');
+  if (!out) return '';
+
+  // Redact explicit runtime secrets first (e.g. active PIN or auth tokens)
+  for (const rawSecret of secretsToRedact) {
+    const secret = typeof rawSecret === 'string' ? rawSecret.trim() : '';
+    if (secret.length >= 4) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+
+  // Redact query-string or key=value secret fields (linear-time patterns)
+  out = out.replace(
+    /\b(pin|hostToken|sessionToken|deviceToken|downloadToken|authToken|token|secret|password|passphrase)\s*=\s*([^&\s,;]+)/gi,
+    '$1=[REDACTED]'
+  );
+
+  // Redact sensitive HTTP header or labeled values
+  out = out.replace(
+    /\b(x-airbridge-(?:pin|host-token|session-token|device-token|download-token)|authorization)\s*:\s*([^\r\n]+)/gi,
+    '$1: [REDACTED]'
+  );
+
+  // Redact Bearer tokens
+  out = out.replace(/\b(Bearer)\s+([^\s,;]+)/gi, '$1 [REDACTED]');
+
+  return out;
+}
+
+function formatLogClock(timestamp: string | number): string {
+  const date = typeof timestamp === 'number' ? new Date(timestamp) : new Date(timestamp);
+  if (Number.isNaN(date.getTime())) {
+    return typeof timestamp === 'string' ? timestamp : '';
+  }
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  const ms = String(date.getMilliseconds()).padStart(3, '0');
+  return `${hh}:${mm}:${ss}.${ms}`;
+}
+
+export function buildProbeLogEntries(
+  probes: DiagnosticProbeResult[],
+  recordedAt = Date.now(),
+  secretsToRedact: string[] = []
+): DiagnosticLogEntry[] {
+  const isoTimestamp = new Date(recordedAt).toISOString();
+  return probes
+    .filter((probe) => probe.status !== 'pending' && probe.status !== 'running')
+    .map((probe) => {
+      const level: DiagnosticLogEntry['level'] =
+        probe.status === 'fail' ? 'error' : probe.status === 'warn' ? 'warn' : 'info';
+      const latencyPart =
+        probe.latencyMs !== undefined && !probe.summary.includes(`${probe.latencyMs}ms`)
+          ? ` (${probe.latencyMs}ms)`
+          : '';
+      const message = sanitizeDiagnosticText(
+        `${probe.label}: ${probe.summary}${latencyPart}`,
+        secretsToRedact
+      );
+      const detail = probe.detail ? sanitizeDiagnosticText(probe.detail, secretsToRedact) : undefined;
+      return {
+        timestamp: isoTimestamp,
+        level,
+        source: 'probe',
+        message,
+        detail,
+      };
+    });
+}
+
+export function formatDiagnosticLogs(
+  logs: DiagnosticLogEntry[],
+  secretsToRedact: string[] = []
+): string {
+  return logs
+    .map((entry) => {
+      const timeLabel = formatLogClock(entry.timestamp);
+      const levelLabel = entry.level.toUpperCase();
+      const msg = sanitizeDiagnosticText(entry.message, secretsToRedact);
+      const detail = entry.detail ? ` - ${sanitizeDiagnosticText(entry.detail, secretsToRedact)}` : '';
+      return `[${timeLabel}] ${levelLabel} ${msg}${detail}`;
+    })
+    .join('\n');
+}
+
+export function buildDiagnosticReport(input: DiagnosticReportInput): string {
+  const {
+    generatedAt = Date.now(),
+    isConnected,
+    connectionState,
+    lastCloseEvent,
+    isHost,
+    httpPort,
+    httpsPort,
+    probes,
+    serverDiagnostics,
+    interfaces,
+    selectedOs,
+    logs = [],
+    secretsToRedact = [],
+  } = input;
+
+  const clean = (value: string) => sanitizeDiagnosticText(value, secretsToRedact);
+  const resolvedHttpPort = serverDiagnostics?.ports?.http ?? httpPort ?? 5050;
+  const resolvedHttpsPort = serverDiagnostics?.ports?.https ?? httpsPort ?? null;
+  const resolvedInterfaces = serverDiagnostics?.interfaces ?? interfaces ?? [];
+  const resolvedIsHost = serverDiagnostics ? serverDiagnostics.isHost : Boolean(isHost);
+  const firewallOs: FirewallOsKey = selectedOs ?? serverDiagnostics?.firewall?.hostOs ?? 'macos';
+  const firewallCommands =
+    serverDiagnostics?.firewall?.commands ??
+    buildFallbackFirewallCommands(resolvedHttpPort, resolvedHttpsPort);
+  const osCommands = firewallCommands[firewallOs] || firewallCommands.macos;
+
+  const lines: string[] = [
+    'AirBridge Diagnostic Report',
+    `Generated: ${new Date(generatedAt).toISOString()}`,
+    '',
+    '[Connection]',
+    `Connected: ${isConnected ? 'yes' : 'no'}`,
+    `State: ${connectionState}`,
+    `Role: ${resolvedIsHost ? 'host' : 'peer'}`,
+    `Ports: HTTP ${resolvedHttpPort}${resolvedHttpsPort ? `, HTTPS ${resolvedHttpsPort}` : ''}`,
+  ];
+
+  if (lastCloseEvent) {
+    const closeReason = lastCloseEvent.reason ? ` (${clean(lastCloseEvent.reason)})` : '';
+    lines.push(`Last Close Event: code ${lastCloseEvent.code}${closeReason}`);
+  }
+
+  if (serverDiagnostics) {
+    lines.push(
+      `Host OS: ${clean(serverDiagnostics.os)} (${serverDiagnostics.platform})`,
+      `WebSocket Clients: ${serverDiagnostics.websocket.activeClients}/${serverDiagnostics.websocket.maxClients} (${serverDiagnostics.websocket.uniqueDevices} unique devices)`,
+      `Office Security: ${serverDiagnostics.officeSecurity.enabled ? 'enabled' : 'disabled'}${serverDiagnostics.officeSecurity.requireApproval ? ' (approval required)' : ''}`
+    );
+  } else {
+    lines.push('Host Diagnostics: unavailable (offline or authentication required)');
+  }
+
+  lines.push('', '[Probes]');
+  for (const probe of probes) {
+    const latency =
+      probe.latencyMs !== undefined && !probe.summary.includes(`${probe.latencyMs}ms`)
+        ? ` (${probe.latencyMs}ms)`
+        : '';
+    lines.push(`- ${clean(probe.label)} [${probe.status.toUpperCase()}]${latency}: ${clean(probe.summary)}`);
+    if (probe.detail) {
+      lines.push(`  detail: ${clean(probe.detail)}`);
+    }
+    if (probe.hint) {
+      lines.push(`  hint: ${clean(probe.hint)}`);
+    }
+  }
+
+  if (resolvedInterfaces.length > 0) {
+    lines.push('', '[Interfaces]');
+    for (const iface of resolvedInterfaces) {
+      const flags = [
+        iface.isPrimary ? 'primary' : '',
+        iface.isWifi ? 'wifi' : '',
+        iface.isEthernet ? 'ethernet' : '',
+        iface.isHotspot ? 'hotspot' : '',
+        iface.isVpn ? 'vpn' : '',
+        iface.isVirtual ? 'virtual' : '',
+      ].filter(Boolean);
+      const flagSuffix = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
+      lines.push(`- ${clean(iface.interface)}: ${clean(iface.address)}${flagSuffix}`);
+    }
+  }
+
+  lines.push('', `[Firewall Commands (${firewallOs})]`);
+  for (const entry of osCommands) {
+    lines.push(`- ${clean(entry.label)}: ${clean(entry.command)}`);
+  }
+
+  const effectiveLogs =
+    logs.length > 0 ? logs : buildProbeLogEntries(probes, generatedAt, secretsToRedact);
+  if (effectiveLogs.length > 0) {
+    lines.push('', '[Recent Logs]');
+    lines.push(formatDiagnosticLogs(effectiveLogs, secretsToRedact));
+  }
+
+  return lines.join('\n');
 }
 
 export function createInitialProbes(): DiagnosticProbeResult[] {

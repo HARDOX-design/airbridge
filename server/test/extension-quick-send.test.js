@@ -240,7 +240,7 @@ function createMockPopupDocument() {
     'quick-send-input': createMockElement('quick-send-input', { value: '' }),
     'send-note-btn': createMockElement('send-note-btn', { disabled: true }),
     'quick-send-status': createMockElement('quick-send-status', {
-      hidden: true,
+      className: 'quick-send-status is-empty',
     }),
     'quick-send-status-text': createMockElement('quick-send-status-text'),
   };

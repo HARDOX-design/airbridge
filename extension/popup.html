@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>AirBridge</title>
     <link rel="stylesheet" href="popup.css" />
+    <script defer src="clipboard-client.js"></script>
     <script defer src="popup.js"></script>
   </head>
   <body>
@@ -49,20 +50,28 @@
           <div id="current-tab-url" class="tab-url-preview" title="">Checking active tab...</div>
         </div>
 
-        <div class="composer-box">
-          <textarea
-            id="quick-send-input"
-            class="composer-input"
-            rows="2"
-            placeholder="Type a link or note to share..."
-            aria-label="Link or note to share"
-          ></textarea>
-          <div class="composer-actions">
-            <button id="send-note-btn" class="send-btn" type="button" disabled>Send</button>
+        <div class="composer-group">
+          <label for="quick-send-input" class="composer-label">Link or note to share</label>
+          <div class="composer-box">
+            <textarea
+              id="quick-send-input"
+              class="composer-input"
+              rows="2"
+              placeholder="Type a link or note to share..."
+            ></textarea>
+            <div class="composer-actions">
+              <button id="send-note-btn" class="send-btn" type="button" disabled>Send</button>
+            </div>
           </div>
         </div>
 
-        <div id="quick-send-status" class="quick-send-status" role="status" aria-live="polite" hidden>
+        <div
+          id="quick-send-status"
+          class="quick-send-status is-empty"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
           <svg id="quick-send-status-icon" class="status-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" />
             <path d="M5.2 8.2 7.1 10.1 10.9 6.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />

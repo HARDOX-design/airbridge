@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  filterPendingShareRequests,
   collectPendingShareRequests,
   countPendingShareRequests,
   formatShareRequestActionText,
@@ -180,5 +181,22 @@ describe('Share approval queue helpers', () => {
       }),
     };
     assert.equal(formatShareRequestActionText(uploadGeneric), 'requested to upload to Guest Dropbox');
+  });
+
+  it('filters a single link pendingRequests list by status and expiration', () => {
+    const requests = [
+      makeRequest({ id: 'req-pending', status: 'pending', expiresAt: 15_000 }),
+      makeRequest({ id: 'req-no-status', status: '', expiresAt: 15_000 }),
+      makeRequest({ id: 'req-expired', status: 'pending', expiresAt: 5000 }),
+      makeRequest({ id: 'req-declined', status: 'declined', expiresAt: 15_000 }),
+    ];
+
+    const filtered = filterPendingShareRequests(requests, 5000);
+    assert.deepEqual(
+      filtered.map((item) => item.id),
+      ['req-pending', 'req-no-status']
+    );
+    assert.deepEqual(filterPendingShareRequests(undefined, 5000), []);
+    assert.deepEqual(filterPendingShareRequests(null, 5000), []);
   });
 });

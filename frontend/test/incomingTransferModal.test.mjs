@@ -266,10 +266,14 @@ async function run() {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await page.goto(`${baseUrl}/__incoming_modal_harness?mode=incoming&queueCount=3`, { waitUntil: 'networkidle' });
 
-      // Header aria-label and queue badge
+      // Header close button and queue badge (sr-only accessible text + aria-hidden visual count)
       await page.getByRole('button', { name: 'Close' }).waitFor({ state: 'visible' });
-      const queueBadge = page.getByLabel('3 transfers queued for review');
-      assert.equal((await queueBadge.textContent()).trim(), '1 / 3');
+      const queueBadgeSrOnly = page.locator('[role="dialog"] .sr-only', {
+        hasText: '3 transfers queued for review',
+      });
+      assert.equal(await queueBadgeSrOnly.count(), 1);
+      const queueBadgeVisual = queueBadgeSrOnly.locator('..').locator('span[aria-hidden="true"]');
+      assert.equal((await queueBadgeVisual.textContent()).trim(), '1 / 3');
 
       if (captureScreenshots) {
         await page.screenshot({ path: '/tmp/receive-modal-initial.png' });

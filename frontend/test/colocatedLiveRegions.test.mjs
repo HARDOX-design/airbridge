@@ -1416,11 +1416,22 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
   try {
     const page = await context.newPage();
 
+    const auditDetail = 'Blocked cross-site request from https://untrusted.example on corporate Wi-Fi';
     await page.route('**/api/office/security-audit**', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ events: [] }),
+        body: JSON.stringify({
+          events: [
+            {
+              id: 'audit-evt-1',
+              type: 'sec_fetch_blocked',
+              ip: '192.168.1.99',
+              timestamp: '2026-12-22T10:00:00.000Z',
+              detail: auditDetail,
+            },
+          ],
+        }),
       });
     });
 
@@ -1454,6 +1465,18 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
 
     // Verify LiveAnnouncerProvider is NOT mounted
     assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    // Audit event detail toggle button derives its accessible name from visible detail text (WCAG 2.2 SC 2.5.3)
+    const auditDetailBtn = page.getByRole('button', { name: auditDetail, exact: true });
+    await auditDetailBtn.waitFor({ state: 'visible' });
+    assert.equal(await auditDetailBtn.getAttribute('aria-label'), null);
+    assert.equal(await auditDetailBtn.getAttribute('aria-expanded'), 'false');
+    await auditDetailBtn.click();
+    assert.equal(await auditDetailBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(await auditDetailBtn.getAttribute('aria-label'), null);
+    await runAxeAudit(page, 'OfficeSecuritySettingsModal (audit detail expanded)');
+    await auditDetailBtn.click();
+    assert.equal(await auditDetailBtn.getAttribute('aria-expanded'), 'false');
 
     // Security tab: defaultFolderError container is pre-mounted and empty before validation fails
     const folderErrSelector = '[data-testid="default-folder-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
