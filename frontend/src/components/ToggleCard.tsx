@@ -48,7 +48,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       onClick={() => {
         if (!disabled) onChange();
       }}
-      className={`bento-card w-full text-start rounded-2xl p-4 flex items-center justify-between gap-3 border border-black/[0.06] dark:border-white/[0.08] hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150 ${INTERACTIVE_FOCUS_RING_CLASS} ${
+      className={`ab-card w-full text-start rounded-2xl p-4 flex items-center justify-between gap-3 border border-black/[0.06] dark:border-white/[0.08] hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150 ${INTERACTIVE_FOCUS_RING_CLASS} ${
         disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
       } ${className}`.trim()}
     >
