@@ -13,7 +13,7 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
   [ -z "$file" ] && continue
 
   case "$file" in
-    extension/assets/*|frontend/*|server/public/*|dist/*|*/node_modules/*|node_modules/*)
+    frontend/*|server/public/*|dist/*|*/node_modules/*|node_modules/*)
       continue
       ;;
   esac
@@ -23,7 +23,7 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
       echo "[pre-commit] Checking syntax: $file"
       node --check "$file"
       case "$file" in
-        bin/*|server/*|extension/*|native-host/*|scripts/*)
+        bin/*|server/*|scripts/*)
           if [ -x ./node_modules/.bin/oxlint ]; then
             echo "[pre-commit] Linting: $file"
             ./node_modules/.bin/oxlint --deny-warnings "$file"
@@ -38,10 +38,6 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
           fi
           ;;
       esac
-      ;;
-    extension/manifest.json)
-      echo "[pre-commit] Validating JSON: $file"
-      node -e "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'))" "$file"
       ;;
     *.sh|*.command|.githooks/pre-commit)
       echo "[pre-commit] Checking shell syntax: $file"

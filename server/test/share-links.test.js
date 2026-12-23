@@ -5594,4 +5594,144 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(receivePreview.status, 400);
     });
   });
+
+  it('supports 3d and 7d expiry presets, clamps numeric durations to 7 days, and enforces numeric maxDownloads with live PATCH updates', async () => {
+    await withServer(async (url) => {
+      const snippetDir = path.join(UPLOADS_DIR, 'Shared_Snippets');
+      fs.mkdirSync(snippetDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(snippetDir, 'snippet-test.txt'),
+        'Release checklist: run migrations, verify healthcheck',
+      );
+
+      const hostJsonHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerHeaders = { 'x-airbridge-simulated-peer': 'true' };
+
+      // 1. Create a link with 7d expiry and maxDownloads: 3
+      const before7d = Date.now();
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'Shared_Snippets/snippet-test.txt',
+          expiresIn: '7d',
+          maxDownloads: 3,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const link = await createRes.json();
+      assert.equal(link.expiresIn, '7d');
+      assert.equal(link.maxDownloads, 3);
+      assert.equal(link.singleUse, false);
+      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+      assert.ok(
+        link.expiresAt >= before7d + sevenDaysMs - 5000 &&
+          link.expiresAt <= Date.now() + sevenDaysMs + 5000,
+        'Expected 7d expiry timestamp',
+      );
+
+      // 2. Public meta exposes maxDownloads and allows inline preview for maxDownloads > 1
+      const metaRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/meta`,
+        { headers: peerHeaders },
+      );
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.maxDownloads, 3);
+      assert.equal(meta.singleUse, false);
+      assert.equal(meta.downloadCount, 0);
+
+      const previewRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(previewRes.status, 200);
+      assert.match(await previewRes.text(), /Release checklist/);
+
+      // 3. Enforce maxDownloads = 3, rejecting the 4th download with HTTP 410 exhausted
+      for (let i = 1; i <= 3; i++) {
+        const dlRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(link.token)}/download`,
+          { headers: peerHeaders },
+        );
+        assert.equal(dlRes.status, 200, `Download ${i} should succeed`);
+        await dlRes.text();
+      }
+      const fourthDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/download`,
+        { headers: { ...peerHeaders, Accept: 'application/json' } },
+      );
+      assert.equal(fourthDl.status, 410);
+      const exhaustedBody = await fourthDl.json();
+      assert.equal(exhaustedBody.status, 'exhausted');
+
+      // 4. Reject invalid maxDownloads values with HTTP 400
+      for (const invalidVal of [0, -2, 1001, 2.5, 'abc']) {
+        const badRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: hostJsonHeaders,
+          body: JSON.stringify({
+            path: 'Shared_Snippets/snippet-test.txt',
+            maxDownloads: invalidVal,
+          }),
+        });
+        assert.equal(
+          badRes.status,
+          400,
+          `Expected 400 for maxDownloads=${String(invalidVal)}`,
+        );
+      }
+
+      // 5. Numeric expiresIn > 7d clamps to 7d, and PATCH supports 3d + live maxDownloads edits
+      const clampedRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'Shared_Snippets/snippet-test.txt',
+          expiresIn: 30 * 24 * 60 * 60 * 1000,
+          singleUse: true,
+        }),
+      });
+      assert.equal(clampedRes.status, 201);
+      const clampedLink = await clampedRes.json();
+      assert.equal(clampedLink.expiresIn, '7d');
+      assert.equal(clampedLink.maxDownloads, 1);
+      assert.equal(clampedLink.singleUse, true);
+
+      const patchRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(clampedLink.id)}`,
+        {
+          method: 'PATCH',
+          headers: hostJsonHeaders,
+          body: JSON.stringify({
+            expiresIn: '3d',
+            maxDownloads: 5,
+          }),
+        },
+      );
+      assert.equal(patchRes.status, 200);
+      const patched = await patchRes.json();
+      assert.equal(patched.expiresIn, '3d');
+      assert.equal(patched.maxDownloads, 5);
+      assert.equal(patched.singleUse, false);
+
+      // PATCH back to unlimited (null)
+      const unlimitedRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(clampedLink.id)}`,
+        {
+          method: 'PATCH',
+          headers: hostJsonHeaders,
+          body: JSON.stringify({ maxDownloads: null }),
+        },
+      );
+      assert.equal(unlimitedRes.status, 200);
+      const unlimited = await unlimitedRes.json();
+      assert.equal(unlimited.maxDownloads, null);
+      assert.equal(unlimited.singleUse, false);
+    });
+  });
 });

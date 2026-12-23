@@ -6,6 +6,8 @@ import {
   AUDIO_EXTENSIONS,
   PACKAGE_EXTENSIONS,
   classifyVaultFile,
+  indexVaultFiles,
+  filterIndexedVaultFiles,
 } from '../src/utils/fileClassification.ts';
 import { formatByteCount } from '../src/utils/formatDuration.ts';
 
@@ -117,6 +119,99 @@ describe('classifyVaultFile', () => {
       label: 'FILE',
       type: 'docs',
     });
+  });
+});
+
+describe('indexVaultFiles and filterIndexedVaultFiles', () => {
+  const sampleFiles = [
+    { name: 'Photos', isDirectory: true, size: 1024 },
+    { name: 'vacation.jpg', isDirectory: true, size: 2048 },
+    { name: 'Sunset.JPG', isDirectory: false, size: 4096 },
+    { name: 'DemoClip.MKV', size: 8192 },
+    { name: 'Track01.flac', size: 512 },
+    { name: 'AirBridge.apk', size: 16384 },
+    { name: 'Quarterly-Report.pdf', size: 3072 },
+    { name: 'README', size: 256 },
+    { name: 'trailing.', size: 128 },
+  ];
+
+  it('handles empty arrays cleanly with zero counts', () => {
+    const index = indexVaultFiles([]);
+    assert.deepEqual(index, {
+      entries: [],
+      folderCount: 0,
+      mediaCount: 0,
+      docCount: 0,
+    });
+    assert.deepEqual(filterIndexedVaultFiles(index.entries, 'all', ''), []);
+    assert.deepEqual(filterIndexedVaultFiles(index.entries, 'media', 'sunset'), []);
+  });
+
+  it('computes single-pass counts and cached classifications matching classifyVaultFile', () => {
+    const index = indexVaultFiles(sampleFiles);
+
+    assert.equal(index.entries.length, sampleFiles.length);
+    assert.equal(index.folderCount, 2);
+    assert.equal(index.mediaCount, 3);
+    assert.equal(index.docCount, 4);
+
+    for (let i = 0; i < sampleFiles.length; i += 1) {
+      const entry = index.entries[i];
+      const expected = classifyVaultFile(sampleFiles[i].name, sampleFiles[i].isDirectory);
+      assert.strictEqual(entry.file, sampleFiles[i]);
+      assert.deepEqual(entry.classification, expected);
+      assert.equal(entry.classification.label, expected.label);
+      assert.equal(entry.nameLower, sampleFiles[i].name.toLowerCase());
+    }
+  });
+
+  it('filters by category while treating directories with media-like names as folders', () => {
+    const index = indexVaultFiles(sampleFiles);
+
+    const allEntries = filterIndexedVaultFiles(index.entries, 'all', '');
+    assert.strictEqual(allEntries, index.entries);
+
+    const folderNames = filterIndexedVaultFiles(index.entries, 'folders', '').map(
+      (entry) => entry.file.name
+    );
+    assert.deepEqual(folderNames, ['Photos', 'vacation.jpg']);
+
+    const mediaNames = filterIndexedVaultFiles(index.entries, 'media', '').map(
+      (entry) => entry.file.name
+    );
+    assert.deepEqual(mediaNames, ['Sunset.JPG', 'DemoClip.MKV', 'Track01.flac']);
+
+    const docNames = filterIndexedVaultFiles(index.entries, 'docs', '').map(
+      (entry) => entry.file.name
+    );
+    assert.deepEqual(docNames, ['AirBridge.apk', 'Quarterly-Report.pdf', 'README', 'trailing.']);
+  });
+
+  it('supports case-insensitive search, whitespace-only queries, and combined category filters', () => {
+    const index = indexVaultFiles(sampleFiles);
+
+    const whitespaceQueryResult = filterIndexedVaultFiles(index.entries, 'all', '   \t\n  ');
+    assert.strictEqual(whitespaceQueryResult, index.entries);
+
+    const jpgSearchAll = filterIndexedVaultFiles(index.entries, 'all', 'JPG').map(
+      (entry) => entry.file.name
+    );
+    assert.deepEqual(jpgSearchAll, ['vacation.jpg', 'Sunset.JPG']);
+
+    const jpgSearchMedia = filterIndexedVaultFiles(index.entries, 'media', 'JPG').map(
+      (entry) => entry.file.name
+    );
+    assert.deepEqual(jpgSearchMedia, ['Sunset.JPG']);
+
+    const jpgSearchFolders = filterIndexedVaultFiles(index.entries, 'folders', 'JPG').map(
+      (entry) => entry.file.name
+    );
+    assert.deepEqual(jpgSearchFolders, ['vacation.jpg']);
+
+    const docSearch = filterIndexedVaultFiles(index.entries, 'docs', 'readme').map(
+      (entry) => entry.file.name
+    );
+    assert.deepEqual(docSearch, ['README']);
   });
 });
 

@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import type { TraversedFile } from '../utils/folderUpload';
 import {
+  buildStagedTextItem,
   mergeStagedItems,
   summarizeStagedItems,
   type StagedItem,
@@ -74,6 +75,30 @@ export function useStagingQueue() {
     };
   }, []);
 
+  const stageTextSnippet = useCallback((text: string): StagedItem | null => {
+    if (!text || !text.trim()) return null;
+    const item = buildStagedTextItem(text);
+    const next = [...stagedItemsRef.current, item];
+    stagedItemsRef.current = next;
+    setStagedItems(next);
+    return item;
+  }, []);
+
+  const updateStagedTextSnippet = useCallback((id: string, text: string): StagedItem | null => {
+    if (!id || !text || !text.trim()) return null;
+    const current = stagedItemsRef.current;
+    const target = current.find((item) => item.id === id);
+    if (!target) return null;
+    const updated = buildStagedTextItem(text, {
+      existingId: target.id,
+      existingName: target.name,
+    });
+    const next = current.map((item) => (item.id === id ? updated : item));
+    stagedItemsRef.current = next;
+    setStagedItems(next);
+    return updated;
+  }, []);
+
   const removeStagedItem = useCallback((id: string) => {
     const current = stagedItemsRef.current;
     const target = current.find((item) => item.id === id);
@@ -122,6 +147,8 @@ export function useStagingQueue() {
     stagedCount: summary.fileCount,
     stagedTotalBytes: summary.totalBytes,
     stageFiles,
+    stageTextSnippet,
+    updateStagedTextSnippet,
     removeStagedItem,
     removeStagedItems,
     clearStagedItems,

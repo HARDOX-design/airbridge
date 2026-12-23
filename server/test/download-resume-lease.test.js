@@ -35,6 +35,7 @@ async function withServer(fn) {
   try {
     await fn(baseUrl);
   } finally {
+    testServer.closeAllConnections?.();
     await new Promise((resolve) => testServer.close(resolve));
   }
 }
@@ -166,6 +167,126 @@ describe('Targeted download resume lease token renewal', () => {
         exposed.includes('x-airbridge-resume-token'),
         `Expected x-airbridge-resume-token in ${exposed}`,
       );
+    });
+  });
+
+  it('rejects concurrent overlapping ranges while in-flight, rolls back aborted streams without touching committed ranges, and coalesces completed streams', async () => {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    const filename = 'inflight-rollback-coalesce.bin';
+    const filePath = path.join(UPLOADS_DIR, filename);
+    // 16 MiB file ensures TCP backpressure holds the server read stream open when client pauses
+    const totalSize = 16 * 1024 * 1024;
+    fs.writeFileSync(filePath, Buffer.alloc(totalSize, 0x41));
+
+    stateStore.setTargetedFile(filename, {
+      recipientIds: ['dev_bob'],
+      maxDownloads: 1,
+      downloadCount: 0,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const bobToken = issueDeviceToken('dev_bob');
+
+    await withServer(async (baseUrl) => {
+      // 1. Complete an initial committed range [0, 3]
+      const r1 = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: {
+          'x-airbridge-device-token': bobToken,
+          'x-airbridge-simulated-peer': 'true',
+          'x-request-content-sha256': '1',
+          Range: 'bytes=0-3',
+        },
+      });
+      assert.equal(r1.status, 206);
+      assert.equal((await r1.arrayBuffer()).byteLength, 4);
+      const resumeToken = r1.headers.get('x-airbridge-resume-token');
+      assert.ok(resumeToken);
+      assert.equal(stateStore.getTargetedFile(filename).downloadCount, 1);
+
+      // 2. Start a large adjacent range [4, totalSize - 1] and pause reading so it stays in-flight
+      const { req: inFlightReq, res: inFlightRes } = await new Promise(
+        (resolve, reject) => {
+          const req = http.get(
+            `${baseUrl}/api/files-ranged/${filename}`,
+            {
+              headers: {
+                'x-airbridge-device-token': bobToken,
+                'x-airbridge-simulated-peer': 'true',
+                'x-airbridge-resume-token': resumeToken,
+                Range: `bytes=4-${totalSize - 1}`,
+              },
+            },
+            (res) => {
+              res.pause();
+              resolve({ req, res });
+            },
+          );
+          req.on('error', reject);
+        },
+      );
+      assert.equal(inFlightRes.statusCode, 206);
+
+      // 3. While [4, totalSize - 1] is in-flight, an overlapping request must be rejected with 403
+      const rOverlap = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: {
+          'x-airbridge-device-token': bobToken,
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-resume-token': resumeToken,
+          Range: 'bytes=4-1023',
+        },
+      });
+      assert.equal(rOverlap.status, 403);
+
+      // 4. Abort the in-flight stream mid-transfer
+      const closedPromise = new Promise((resolve) => {
+        inFlightRes.once('close', resolve);
+        inFlightReq.once('close', resolve);
+      });
+      inFlightReq.destroy();
+      await closedPromise;
+      // Allow server-side res 'close' handler to release the in-flight reservation
+      await sleep(50);
+
+      // 5. Previously committed range [0, 3] must remain committed (403 on retry)
+      const rCommittedDup = await fetch(
+        `${baseUrl}/api/files-ranged/${filename}`,
+        {
+          headers: {
+            'x-airbridge-device-token': bobToken,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-resume-token': resumeToken,
+            Range: 'bytes=0-3',
+          },
+        },
+      );
+      assert.equal(rCommittedDup.status, 403);
+
+      // 6. Retrying a subrange of the aborted stream [4, 7] succeeds with 206 using the same 1 credit
+      const rRetry = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: {
+          'x-airbridge-device-token': bobToken,
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-resume-token': resumeToken,
+          Range: 'bytes=4-7',
+        },
+      });
+      assert.equal(rRetry.status, 206);
+      assert.equal((await rRetry.arrayBuffer()).byteLength, 4);
+      assert.equal(stateStore.getTargetedFile(filename).downloadCount, 1);
+
+      // 7. [0, 3] and [4, 7] have committed and coalesced -> cross-boundary overlap [2, 5] returns 403
+      const rCrossBoundary = await fetch(
+        `${baseUrl}/api/files-ranged/${filename}`,
+        {
+          headers: {
+            'x-airbridge-device-token': bobToken,
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-resume-token': resumeToken,
+            Range: 'bytes=2-5',
+          },
+        },
+      );
+      assert.equal(rCrossBoundary.status, 403);
     });
   });
 });

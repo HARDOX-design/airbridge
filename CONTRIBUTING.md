@@ -28,7 +28,7 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    ```bash
    npm run hooks:install
    ```
-   This configures `git config core.hooksPath .githooks` so staged non-frontend JS/CJS/MJS syntax, `oxlint --deny-warnings`, and Prettier format checks (when root dependencies are installed), `extension/manifest.json` validation, and `frontend/` typecheck/lint checks run automatically before each commit (supported on macOS, Linux, and Windows via Git Bash).
+   This configures `git config core.hooksPath .githooks` so staged non-frontend JS/CJS/MJS syntax, `oxlint --deny-warnings`, and Prettier format checks (when root dependencies are installed), and `frontend/` typecheck/lint checks run automatically before each commit (supported on macOS, Linux, and Windows via Git Bash).
 
 4. Start the development server and frontend:
    ```bash
@@ -49,7 +49,7 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    npm run lint --prefix frontend
    npm run build --prefix frontend
    ```
-4. Verify syntax, lint, and formatting across `bin/`, `server/`, `extension/`, `native-host/`, and `scripts/`, and run server tests:
+4. Verify syntax, lint, and formatting across `bin/`, `server/`, and `scripts/`, and run server tests:
    ```bash
    npm run check:syntax
    npm run lint:non-frontend
@@ -65,34 +65,26 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
 6. Commit messages must be clear, conventional, and free of emojis.
 7. Submit a pull request targeting `main` with a clear explanation of changes.
 
-## Release & Extension Packaging
+## Release Packaging
 
-Before creating a `v*` release tag, ensure all five project manifests share the exact same version number:
+Before creating a `v*` release tag, ensure all four project manifests share the exact same version number:
 
 - `package.json` (`version`)
 - `server/package.json` (`version`)
 - `frontend/package.json` (`version`)
-- `extension/manifest.json` (`version`)
 - `AirBridge.app/Contents/Info.plist` (`CFBundleShortVersionString`)
 
 Verify manifest parity locally before tagging:
 
 ```bash
-# Check that all five manifests match each other
+# Check that all four manifests match each other
 npm run check:versions
 
-# Check that all five manifests match a planned release tag
+# Check that all four manifests match a planned release tag
 npm run check:versions -- --tag v1.1.0
 ```
 
-Build the extension bundle and package a local release archive with `SHA256SUMS.txt`:
-
-```bash
-npm run build:extension
-npm run package:extension
-```
-
-The packaged `AirBridge-Extension-v<version>.zip` and `SHA256SUMS.txt` are written to `dist/`. Pushing a `v*` tag triggers `.github/workflows/release.yml`, which enforces version parity, runs server and frontend checks, builds and packages the extension, generates a SLSA build provenance attestation, and publishes the GitHub Release.
+Pushing a `v*` tag triggers `.github/workflows/release.yml`, which enforces version parity, runs server and frontend checks, builds standalone binaries for macOS, Linux, and Windows, generates SLSA build provenance attestations, and publishes the GitHub Release with `SHA256SUMS.txt`.
 
 ## Security Disclosures
 

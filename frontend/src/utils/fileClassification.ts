@@ -28,11 +28,30 @@ export const PACKAGE_EXTENSIONS = new Set(['apk']);
 
 export type VaultFileKind = 'folder' | 'image' | 'video' | 'audio' | 'package' | 'file';
 export type VaultFileCategory = 'folder' | 'media' | 'docs';
+export type VaultFilterCategory = 'all' | 'folders' | 'media' | 'docs';
 
 export interface VaultFileClassification {
   kind: VaultFileKind;
   label: string;
   type: VaultFileCategory;
+}
+
+export interface VaultFileEntry {
+  name: string;
+  isDirectory?: boolean;
+}
+
+export interface IndexedVaultFile<T extends VaultFileEntry = VaultFileEntry> {
+  file: T;
+  classification: VaultFileClassification;
+  nameLower: string;
+}
+
+export interface VaultFileIndex<T extends VaultFileEntry = VaultFileEntry> {
+  entries: IndexedVaultFile<T>[];
+  folderCount: number;
+  mediaCount: number;
+  docCount: number;
 }
 
 /**
@@ -60,4 +79,79 @@ export function classifyVaultFile(
     return { kind: 'package', label: 'APK', type: 'docs' };
   }
   return { kind: 'file', label: ext.toUpperCase() || 'FILE', type: 'docs' };
+}
+
+/**
+ * Classifies all vault files in a single pass, returning cached classifications,
+ * pre-lowercased names for search, and category totals.
+ */
+export function indexVaultFiles<T extends VaultFileEntry>(
+  files: readonly T[]
+): VaultFileIndex<T> {
+  const entries: IndexedVaultFile<T>[] = new Array(files.length);
+  let folderCount = 0;
+  let mediaCount = 0;
+  let docCount = 0;
+
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+    const classification = classifyVaultFile(file.name, file.isDirectory);
+    if (classification.type === 'folder') {
+      folderCount += 1;
+    } else if (classification.type === 'media') {
+      mediaCount += 1;
+    } else {
+      docCount += 1;
+    }
+    entries[i] = {
+      file,
+      classification,
+      nameLower: file.name.toLowerCase(),
+    };
+  }
+
+  return {
+    entries,
+    folderCount,
+    mediaCount,
+    docCount,
+  };
+}
+
+/**
+ * Filters pre-indexed vault entries by category and case-insensitive search query
+ * without re-running file classification or lowercasing filenames.
+ */
+export function filterIndexedVaultFiles<T extends VaultFileEntry>(
+  entries: readonly IndexedVaultFile<T>[],
+  activeCategory: VaultFilterCategory,
+  searchQuery: string
+): readonly IndexedVaultFile<T>[] {
+  const expectedType: VaultFileCategory | null =
+    activeCategory === 'folders'
+      ? 'folder'
+      : activeCategory === 'media'
+        ? 'media'
+        : activeCategory === 'docs'
+          ? 'docs'
+          : null;
+  const hasSearch = searchQuery.trim().length > 0;
+  const normalizedQuery = hasSearch ? searchQuery.toLowerCase() : '';
+
+  if (expectedType === null && !hasSearch) {
+    return entries;
+  }
+
+  const filtered: IndexedVaultFile<T>[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (expectedType !== null && entry.classification.type !== expectedType) {
+      continue;
+    }
+    if (hasSearch && !entry.nameLower.includes(normalizedQuery)) {
+      continue;
+    }
+    filtered.push(entry);
+  }
+  return filtered;
 }
