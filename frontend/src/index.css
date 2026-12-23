@@ -163,9 +163,7 @@ button, [role="button"], a {
 
   .ab-btn:focus-visible,
   .ab-btn-primary:focus-visible,
-  .ab-btn-ghost:focus-visible,
-  .bento-btn-primary:focus-visible,
-  .bento-btn-secondary:focus-visible {
+  .ab-btn-ghost:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
     box-shadow: 0 0 0 2px var(--focus-ring-offset);
@@ -246,15 +244,13 @@ button, [role="button"], a {
   .ab-input::placeholder {
     color: var(--text-tertiary);
   }
-  .ab-input:focus,
-  .bento-input:focus {
+  .ab-input:focus {
     outline: 2px solid transparent;
     outline-offset: 2px;
     border-color: var(--focus-ring);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  .ab-input:focus-visible,
-  .bento-input:focus-visible {
+  .ab-input:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
     border-color: var(--focus-ring);
@@ -312,17 +308,12 @@ button, [role="button"], a {
   }
 
   /* Legacy compat aliases used by modal components */
-  .bento-card { @apply ab-card; }
   .bento-card-interactive { @apply ab-card-flush; border-color: var(--border); }
   .bento-card-interactive:hover { border-color: var(--border-hover); background: var(--surface-hover); }
   .bento-header { background: var(--surface); border-bottom: 1px solid var(--border); }
   .bento-nav-track { @apply flex items-center p-1 rounded-xl; background: var(--surface-alt); border: 1px solid var(--border); }
-  .bento-btn-primary { @apply ab-btn ab-btn-primary; }
-  .bento-btn-secondary { @apply ab-btn ab-btn-ghost; }
-  .bento-input { @apply ab-input; }
   .bento-modal-backdrop { @apply ab-modal-backdrop; }
   .bento-modal { @apply ab-modal; }
-  .bento-kicker { @apply ab-kicker; }
 }
 
 /* ── Minimal Scrollbar ── */
@@ -368,8 +359,7 @@ button, [role="button"], a {
     line-height: 1.25;
   }
 
-  .ab-input.h-9,
-  .bento-input.h-9 {
+  .ab-input.h-9 {
     padding-top: 0.375rem;
     padding-bottom: 0.375rem;
   }

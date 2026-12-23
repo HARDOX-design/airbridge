@@ -732,7 +732,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       {effectiveHostTab === 'network' && isHost ? (
         <div {...getHostTabPanelProps('network')} className="space-y-3">
           {/* Server Ports & HTTPS Card */}
-          <section className="bento-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
+          <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
               {t('networkSettings.serverPortsTitle')}
             </h4>
@@ -753,7 +753,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   if (netError) setNetError('');
                 }}
                 disabled={networkInputsDisabled}
-                className="bento-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
+                className="ab-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
               />
             </div>
 
@@ -800,14 +800,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     if (netError) setNetError('');
                   }}
                   disabled={!netHttpsEnabled || networkInputsDisabled}
-                  className="bento-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
+                  className="ab-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
                 />
               </div>
             </div>
           </section>
 
           {/* Adapter Filtering Card */}
-          <section className="bento-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
+          <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
               {t('networkSettings.adapterFilteringTitle')}
             </h4>
@@ -866,13 +866,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 }}
                 disabled={networkInputsDisabled}
                 placeholder={t('networkSettings.patternPlaceholder')}
-                className="bento-input flex-1 px-3 py-1.5 text-xs disabled:opacity-50"
+                className="ab-input flex-1 px-3 py-1.5 text-xs disabled:opacity-50"
               />
               <button
                 type="button"
                 onClick={handleAddPattern}
                 disabled={networkInputsDisabled || !netPatternInput.trim()}
-                className="bento-btn-secondary px-3 py-2 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+                className="ab-btn ab-btn-ghost px-3 py-2 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
               >
                 {t('networkSettings.addPattern')}
               </button>
@@ -1056,7 +1056,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 {onUpdateVaultDestination && (
                   <form
                     onSubmit={handleSaveDefaultFolder}
-                    className="bento-card rounded-2xl p-4 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5"
+                    className="ab-card rounded-2xl p-4 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5"
                   >
                     <div className="flex items-center gap-2">
                       <FolderOpen className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8] shrink-0" />
@@ -1080,12 +1080,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                           if (defaultFolderError) setDefaultFolderError('');
                         }}
                         placeholder="~/Downloads/AirBridge"
-                        className="bento-input flex-1 py-1.5 px-2.5 text-xs font-mono text-start"
+                        className="ab-input flex-1 py-1.5 px-2.5 text-xs font-mono text-start"
                       />
                       <button
                         type="submit"
                         disabled={isSavingDefaultFolder}
-                        className="bento-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
+                        className="ab-btn ab-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
                       >
                         {isSavingDefaultFolder ? t('officeSecurity.saving') : t('common.save')}
                       </button>
@@ -1120,7 +1120,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
             {/* Room Member Limit Selector */}
             {onUpdateRoomSettings && (
-              <div className="bento-card rounded-2xl p-4 mb-3 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5">
+              <div className="ab-card rounded-2xl p-4 mb-3 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
@@ -1142,7 +1142,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         onUpdateRoomSettings({ maxParticipants: n });
                       }
                     }}
-                    className="bento-input w-16 text-center py-1 px-2 text-xs font-mono"
+                    className="ab-input w-16 text-center py-1 px-2 text-xs font-mono"
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1339,7 +1339,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       </span>
                       <button
                         onClick={handleCopyPin}
-                        className="bento-btn-primary px-3.5 py-1.5 rounded-xl text-xs"
+                        className="ab-btn ab-btn-primary px-3.5 py-1.5 rounded-xl text-xs"
                       >
                         {copiedPin ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                         <span>{copiedPin ? t('common.copied') : t('common.copy')}</span>
@@ -1354,7 +1354,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   {/* Single-Use Join Link Button */}
                   <button
                     onClick={handleCopyLink}
-                    className="bento-btn-secondary w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
+                    className="ab-btn ab-btn-ghost w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
                   >
                     {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
                     <span>{copiedLink ? 'Single-Use Link Copied' : 'Copy Single-Use Join Link (5m)'}</span>

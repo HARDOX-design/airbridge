@@ -213,7 +213,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             {/* Direct Link & Copy */}
             <div className="mt-4 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2">
               <div className="overflow-hidden min-w-0">
-                <span className="bento-kicker block tabular-nums">
+                <span className="ab-kicker block tabular-nums">
                   {linkKickerText}
                 </span>
                 {shouldFetchTicket && !hasValidTicket ? (
@@ -242,7 +242,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 type="button"
                 onClick={handleCopy}
                 disabled={!currentUrl}
-                className="bento-btn-secondary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-40 disabled:pointer-events-none"
+                className="ab-btn ab-btn-ghost px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-40 disabled:pointer-events-none"
               >
                 {copied ? (
                   <>
@@ -271,7 +271,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <a
                   href={serverUrl('/api/office/tls-cert')}
                   download="airbridge-local-cert.pem"
-                  className="bento-btn-secondary px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
+                  className="ab-btn ab-btn-ghost px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
                 >
                   <Download className="w-3 h-3" />
                   <span>{t('pairing.certDownload')}</span>
@@ -347,7 +347,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="bento-btn-primary mt-5 w-full py-3 px-4 text-xs sm:text-sm"
+              className="ab-btn ab-btn-primary mt-5 w-full py-3 px-4 text-xs sm:text-sm"
             >
               {t('common.done')}
             </button>
