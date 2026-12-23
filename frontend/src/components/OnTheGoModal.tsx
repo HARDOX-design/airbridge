@@ -1,144 +1,50 @@
-import React, { useState, useId, useCallback } from 'react';
+import React, { useId } from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   X,
-  Smartphone,
+  MonitorSmartphone,
   Laptop,
+  Smartphone,
   Cable,
   Download,
-  Plane,
   Radio,
   Check,
+  CheckCircle2,
+  Info,
   ExternalLink,
+  ArrowRight,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
-import { SlidingIndicator } from './SlidingIndicator';
-import { useTabList } from '../hooks/useTabList';
 import { useTranslation } from '../i18n';
+import {
+  useOnTheGoSetup,
+  DESKTOP_OS_OPTIONS,
+  MOBILE_OS_OPTIONS,
+  MODE_OPTIONS,
+  type OnTheGoTab,
+} from '../hooks/useOnTheGoSetup';
 
-export type OnTheGoTab = 'install' | 'hotspot' | 'usb';
-const ON_THE_GO_TABS: readonly OnTheGoTab[] = ['install', 'hotspot', 'usb'];
-const RELEASES_LATEST_URL = 'https://github.com/ursishant/airbridge/releases/latest';
+export type { OnTheGoTab };
+
 const EASE_OUT_EXPO: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 interface OnTheGoModalProps {
   isOpen: boolean;
   onClose: () => void;
-  deferredPrompt: any;
+  deferredPrompt: unknown;
   onInstallPwa: () => void;
   initialTab?: OnTheGoTab;
 }
 
-interface CheckableStepProps {
-  stepKey: string;
-  number: number;
-  checked: boolean;
-  onToggle: (key: string) => void;
-  accentClass: string;
-  shouldReduceMotion: boolean;
-  children: React.ReactNode;
-}
-
-const CheckableStep: React.FC<CheckableStepProps> = ({
-  stepKey,
-  number,
-  checked,
-  onToggle,
-  accentClass,
-  shouldReduceMotion,
-  children,
-}) => (
-  <button
-    type="button"
-    onClick={() => onToggle(stepKey)}
-    aria-pressed={checked}
-    className="group w-full min-h-[28px] text-start flex items-start gap-2.5 px-2 py-1.5 -mx-2 rounded-lg transition-colors duration-150 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-1 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#181A22]"
-  >
-    <span
-      className={`mt-[1px] w-4 h-4 rounded-full shrink-0 flex items-center justify-center text-[10px] font-bold transition-colors duration-200 ${
-        checked
-          ? accentClass
-          : 'bg-black/[0.06] dark:bg-white/[0.1] text-[#0F1115] dark:text-[#F3F4F6] group-hover:bg-black/[0.12] dark:group-hover:bg-white/[0.16]'
-      }`}
-    >
-      <AnimatePresence mode="wait" initial={false}>
-        {checked ? (
-          <m.span
-            key="check"
-            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.4, rotate: -20 }}
-            animate={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, scale: 1, rotate: 0 }}
-            exit={{ opacity: 0, scale: 0.6 }}
-            transition={{ type: 'spring', stiffness: 520, damping: 28 }}
-            className="inline-flex"
-          >
-            <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
-          </m.span>
-        ) : (
-          <m.span
-            key="num"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.12 }}
-          >
-            {number}
-          </m.span>
-        )}
-      </AnimatePresence>
-    </span>
-    <span
-      className={`flex-1 leading-relaxed transition-opacity duration-200 ${
-        checked ? 'opacity-65 line-through' : 'opacity-100'
-      }`}
-    >
-      {children}
-    </span>
-  </button>
-);
-
-const TAB_ICON_META: Record<
-  OnTheGoTab,
-  {
-    bgClass: string;
-    iconClass: string;
-    haloClass: string;
-    enter: { x?: number; y?: number; rotate?: number; scale?: number };
-  }
-> = {
-  install: {
-    bgClass: 'bg-[#0071E3]/15',
-    iconClass: 'text-[#0071E3] dark:text-[#38BDF8]',
-    haloClass: 'bg-[#0071E3]/20 dark:bg-[#38BDF8]/20',
-    enter: { x: -6, y: 6, rotate: -10, scale: 0.84 },
-  },
-  hotspot: {
-    bgClass: 'bg-[#10B981]/15',
-    iconClass: 'text-ab-statusSuccess',
-    haloClass: 'bg-[#10B981]/25',
-    enter: { scale: 0.78 },
-  },
-  usb: {
-    bgClass: 'bg-[#7C3AED]/15 dark:bg-[#8B5CF6]/20',
-    iconClass: 'text-ab-accentPurple',
-    haloClass: 'bg-[#8B5CF6]/20',
-    enter: { y: 6, scale: 0.84 },
-  },
-};
-
-const panelVariants = {
+const stepPanelVariants = {
   initial: ({ dir, reduced }: { dir: number; reduced: boolean }) =>
-    reduced
-      ? { opacity: 0 }
-      : { opacity: 0, x: dir * 18, scale: 0.99 },
+    reduced ? { opacity: 0 } : { opacity: 0, x: dir * 18 },
   animate: {
     opacity: 1,
     x: 0,
-    scale: 1,
   },
   exit: ({ dir, reduced }: { dir: number; reduced: boolean }) =>
-    reduced
-      ? { opacity: 0 }
-      : { opacity: 0, x: dir * -14, scale: 0.99 },
+    reduced ? { opacity: 0 } : { opacity: 0, x: dir * -14 },
 };
 
 export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
@@ -146,55 +52,43 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   onClose,
   deferredPrompt,
   onInstallPwa,
-  initialTab = 'install',
+  initialTab,
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
+  const progressLabelId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
 
-  const [tabState, setTabState] = useState<{ tab: OnTheGoTab; dir: number }>({
-    tab: initialTab,
-    dir: 1,
-  });
-  const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
-
-  const activeSubTab = tabState.tab;
-  const direction = tabState.dir;
-
-  const handleTabChange = useCallback((nextTab: OnTheGoTab) => {
-    setTabState((prev) => {
-      if (prev.tab === nextTab) return prev;
-      const prevIdx = ON_THE_GO_TABS.indexOf(prev.tab);
-      const nextIdx = ON_THE_GO_TABS.indexOf(nextTab);
-      return {
-        tab: nextTab,
-        dir: nextIdx >= prevIdx ? 1 : -1,
-      };
-    });
-  }, []);
-
-  const toggleStep = useCallback((key: string) => {
-    setCheckedSteps((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
-  }, []);
-
   const {
-    getTabListProps: getSubTabListProps,
-    getTabProps: getSubTabProps,
-    getTabPanelProps: getSubTabPanelProps,
-  } = useTabList<OnTheGoTab>({
-    tabs: ON_THE_GO_TABS,
-    activeTab: activeSubTab,
-    onChange: handleTabChange,
-    label: 'On The Go connection modes',
-    panelMode: 'per-tab',
+    state,
+    detectedDefaults,
+    checklist,
+    completedCount,
+    totalCount,
+    progressPercent,
+    pwaStatus,
+    setDesktopOs,
+    setMobileOs,
+    setMode,
+    confirmDevicesAndContinue,
+    goToDeviceSelection,
+    toggleStep,
+    resetCurrentProgress,
+  } = useOnTheGoSetup({
+    initialMode: initialTab,
+    deferredPrompt,
   });
 
-  const headerMeta = TAB_ICON_META[activeSubTab];
-  const cardHover = shouldReduceMotion ? undefined : { y: -2 };
-  const cardTransition = { duration: 0.22, ease: EASE_OUT_EXPO };
+  const firstUncheckedStepId = checklist.steps.find(
+    (item) => !state.checkedSteps[item.id]
+  )?.id;
+
+  const desktopShortLabel =
+    DESKTOP_OS_OPTIONS.find((opt) => opt.id === state.desktopOs)?.shortLabel ?? 'Computer';
+  const mobileShortLabel =
+    MOBILE_OS_OPTIONS.find((opt) => opt.id === state.mobileOs)?.shortLabel ?? 'Phone';
+
+  const stepDirection = state.step === 2 ? 1 : -1;
 
   return (
     <AccessibleModal
@@ -203,454 +97,426 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
       role="dialog"
       ariaLabelledBy={titleId}
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
-      className="max-w-xl p-6 sm:p-7 max-h-[90vh] overflow-y-auto transition-colors"
+      className="max-w-[620px] p-6 sm:p-7 max-h-[90vh] overflow-y-auto transition-colors"
       panelInitial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
       panelAnimate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
       panelExit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
     >
-      {/* Close Button */}
+      {/* Top-Right Circular Close Button */}
       <button
         type="button"
         onClick={onClose}
-        className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+        className="group apple-press absolute top-5 end-5 w-8 h-8 rounded-full bg-[#F3F4F6] dark:bg-white/[0.08] hover:bg-[#E5E7EB] dark:hover:bg-white/[0.14] text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
         aria-label={t('common.close')}
       >
         <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
       </button>
 
       {/* Modal Header */}
-      <div className="text-center mb-6">
-        <div className="relative inline-flex items-center justify-center mb-2">
-          {!shouldReduceMotion && activeSubTab === 'hotspot' && (
-            <m.span
-              aria-hidden="true"
-              className={`absolute inset-0 rounded-2xl ${headerMeta.haloClass}`}
-              initial={{ scale: 0.9, opacity: 0.55 }}
-              animate={{ scale: 1.38, opacity: 0 }}
-              transition={{ duration: 1.4, repeat: Infinity, ease: 'easeOut' }}
-            />
-          )}
-          <div
-            className={`relative inline-flex p-3 rounded-2xl ${headerMeta.bgClass} ${headerMeta.iconClass} shadow-sm transition-colors duration-300`}
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              <m.span
-                key={activeSubTab}
-                initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, ...headerMeta.enter }}
-                animate={{ opacity: 1, x: 0, y: 0, rotate: 0, scale: 1 }}
-                exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.85 }}
-                transition={
-                  shouldReduceMotion
-                    ? { duration: 0.12 }
-                    : { type: 'spring', stiffness: 460, damping: 28 }
-                }
-                className="inline-flex"
-              >
-                {activeSubTab === 'install' && <Plane className="w-6 h-6" aria-hidden="true" />}
-                {activeSubTab === 'hotspot' && <Radio className="w-6 h-6" aria-hidden="true" />}
-                {activeSubTab === 'usb' && <Cable className="w-6 h-6" aria-hidden="true" />}
-              </m.span>
-            </AnimatePresence>
-          </div>
+      <div className="text-center mb-5">
+        <div className="mx-auto w-11 h-11 rounded-xl bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 text-ab-accent flex items-center justify-center mb-3 shadow-sm">
+          <MonitorSmartphone className="w-5 h-5" aria-hidden="true" />
         </div>
         <h2
           id={titleId}
-          className="font-display text-xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]"
+          className="font-display text-xl font-bold tracking-tight text-[#111827] dark:text-[#FAFAFA]"
         >
           {t('onTheGo.title')}
         </h2>
-        <p className="text-xs text-ab-textSecondary mt-1">{t('onTheGo.subtitle')}</p>
-      </div>
+        {state.step === 1 && (
+          <p className="text-xs sm:text-sm text-ab-textSecondary mt-1">{t('onTheGo.subtitle')}</p>
+        )}
 
-      {/* Segmented Control with Spring Sliding Pill */}
-      <div
-        {...getSubTabListProps()}
-        className="relative grid grid-cols-3 gap-1 bg-[#EEF1F5] dark:bg-[#141821] p-1 rounded-xl mb-6 text-xs font-medium border border-[#E2E8F0] dark:border-white/[0.08]"
-      >
-        <SlidingIndicator
-          activeKey={activeSubTab}
-          className="rounded-lg bg-[#111827] dark:bg-[#F8FAFC] shadow-sm"
-          stiffness={500}
-          damping={36}
-        />
-
-        {ON_THE_GO_TABS.map((tabId) => {
-          const isActive = activeSubTab === tabId;
-          return (
+        {/* 2-Step Horizontal Wizard Progress Header */}
+        <div className="mt-4 flex items-center justify-center gap-3">
+          {state.step === 2 ? (
             <button
-              key={tabId}
-              {...getSubTabProps(tabId)}
-              data-sliding-active={isActive ? 'true' : undefined}
-              className={`apple-press relative z-10 py-2 px-3 rounded-lg transition-colors duration-200 flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-1 focus-visible:ring-offset-[#EEF1F5] dark:focus-visible:ring-offset-[#141821] ${
-                isActive
-                  ? 'text-white dark:text-[#0B0D11] font-semibold'
-                  : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
-              }`}
+              type="button"
+              onClick={goToDeviceSelection}
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
             >
-              {tabId === 'install' && (
-                <Download
-                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                    isActive ? 'translate-y-[0.5px]' : ''
-                  }`}
-                  aria-hidden="true"
-                />
-              )}
-              {tabId === 'hotspot' && (
-                <Radio
-                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                    isActive ? 'scale-110' : ''
-                  }`}
-                  aria-hidden="true"
-                />
-              )}
-              {tabId === 'usb' && (
-                <Cable
-                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                    isActive ? 'scale-110' : ''
-                  }`}
-                  aria-hidden="true"
-                />
-              )}
-              <span className="font-display">
-                {tabId === 'install'
-                  ? t('onTheGo.installTab')
-                  : tabId === 'hotspot'
-                    ? 'Hotspot Mode'
-                    : 'USB Cable'}
+              <span className="w-5 h-5 rounded-full bg-[#10B981]/15 text-ab-statusSuccess flex items-center justify-center">
+                <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
               </span>
+              <span>Devices</span>
             </button>
-          );
-        })}
+          ) : (
+            <div className="inline-flex items-center gap-1.5 px-2 py-1">
+              <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
+                1
+              </span>
+              <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
+                Devices
+              </span>
+            </div>
+          )}
+
+          <div className="w-12 h-[1.5px] bg-[#D1D5DB] dark:bg-white/[0.16]" aria-hidden="true" />
+
+          {state.step === 2 ? (
+            <div className="inline-flex items-center gap-1.5 px-2 py-1">
+              <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
+                2
+              </span>
+              <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
+                Setup
+              </span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={confirmDevicesAndContinue}
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
+            >
+              <span className="w-5 h-5 rounded-full border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary text-[11px] font-semibold flex items-center justify-center">
+                2
+              </span>
+              <span>Setup</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Sub Tab Views */}
+      {/* Wizard Step Content */}
       <div className="relative overflow-hidden">
-        <AnimatePresence mode="wait" custom={{ dir: direction, reduced: shouldReduceMotion }}>
-          {activeSubTab === 'install' && (
+        <AnimatePresence mode="wait" initial={false} custom={{ dir: stepDirection, reduced: shouldReduceMotion }}>
+          {state.step === 1 ? (
             <m.div
-              {...getSubTabPanelProps('install')}
-              key="install-view"
-              custom={{ dir: direction, reduced: shouldReduceMotion }}
-              variants={panelVariants}
+              key="wizard-step-1"
+              custom={{ dir: stepDirection, reduced: shouldReduceMotion }}
+              variants={stepPanelVariants}
               initial="initial"
               animate="animate"
               exit="exit"
-              transition={{ duration: shouldReduceMotion ? 0.1 : 0.22, ease: EASE_OUT_EXPO }}
+              transition={{ duration: shouldReduceMotion ? 0.1 : 0.2, ease: EASE_OUT_EXPO }}
+              className="space-y-5"
+            >
+              {/* Computer (Host) Selection */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary flex items-center gap-1.5">
+                    <Laptop className="w-3.5 h-3.5" aria-hidden="true" />
+                    Computer (Host)
+                  </span>
+                  {detectedDefaults.detectedPlatform === 'desktop' && (
+                    <span className="text-xs text-ab-textSecondary">
+                      Auto-detected
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {DESKTOP_OS_OPTIONS.map((option) => {
+                    const isSelected = state.desktopOs === option.id;
+                    const isDetected =
+                      detectedDefaults.detectedPlatform === 'desktop' &&
+                      detectedDefaults.desktopOs === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => setDesktopOs(option.id)}
+                        aria-pressed={isSelected}
+                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                          isSelected
+                            ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
+                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <span className="block text-sm">{option.label}</span>
+                        {isDetected && (
+                          <span className="block text-[11px] text-ab-accent font-medium mt-0.5">
+                            Detected
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Phone (Receiver) Selection */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary flex items-center gap-1.5">
+                    <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+                    Phone (Receiver)
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {MOBILE_OS_OPTIONS.map((option) => {
+                    const isSelected = state.mobileOs === option.id;
+                    const isDetected =
+                      detectedDefaults.detectedPlatform === 'mobile' &&
+                      detectedDefaults.mobileOs === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => setMobileOs(option.id)}
+                        aria-pressed={isSelected}
+                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                          isSelected
+                            ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
+                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <span className="block text-sm">{option.label}</span>
+                        {isDetected && (
+                          <span className="block text-[11px] text-ab-accent font-medium mt-0.5">
+                            Detected
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Connection Mode Selection */}
+              <div className="space-y-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary block">
+                  Offline Mode
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {MODE_OPTIONS.map((option) => {
+                    const isSelected = state.mode === option.id;
+                    const modeTitle =
+                      option.id === 'install' ? t('onTheGo.installTab') : option.label;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => setMode(option.id)}
+                        aria-pressed={isSelected}
+                        className={`apple-press min-h-[56px] px-3 py-2.5 rounded-xl border text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                          isSelected
+                            ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA]'
+                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-sm font-semibold">
+                          {option.id === 'install' && (
+                            <Download className="w-3.5 h-3.5 text-ab-accent shrink-0" aria-hidden="true" />
+                          )}
+                          {option.id === 'hotspot' && (
+                            <Radio className="w-3.5 h-3.5 text-ab-statusSuccess shrink-0" aria-hidden="true" />
+                          )}
+                          {option.id === 'usb' && (
+                            <Cable className="w-3.5 h-3.5 text-ab-accentPurple shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{modeTitle}</span>
+                        </div>
+                        <p className="text-xs text-ab-textSecondary mt-1 leading-snug">
+                          {option.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Step 1 Footer */}
+              <div className="pt-2 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="ab-btn ab-btn-ghost !h-10 px-4 text-xs sm:text-sm"
+                >
+                  {t('common.done')}
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDevicesAndContinue}
+                  className="ab-btn ab-btn-primary !h-10 px-5 text-xs sm:text-sm"
+                >
+                  <span>Continue to Setup</span>
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </m.div>
+          ) : (
+            <m.div
+              key="wizard-step-2"
+              custom={{ dir: stepDirection, reduced: shouldReduceMotion }}
+              variants={stepPanelVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={{ duration: shouldReduceMotion ? 0.1 : 0.2, ease: EASE_OUT_EXPO }}
               className="space-y-4"
             >
-              {/* Android Card */}
-              <m.div
-                initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                whileHover={cardHover}
-                transition={{ ...cardTransition, delay: shouldReduceMotion ? 0 : 0.02 }}
-                className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#10B981]/30 dark:hover:border-[#10B981]/35 transition-colors space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-[#10B981]/15 text-ab-statusSuccess">
-                      <Smartphone className="w-5 h-5" aria-hidden="true" />
-                    </div>
-                    <div>
-                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
-                        Android App (PWA)
-                      </h4>
-                      <p className="text-xs text-ab-textSecondary">
-                        Add to home screen &amp; Share Sheet
-                      </p>
-                    </div>
+              {/* Paired-Device Summary Bar */}
+              <div className="bg-[#F3F4F6] dark:bg-[#1E2028] rounded-full px-4 py-2 flex items-center justify-between gap-3 border border-black/[0.05] dark:border-white/[0.07]">
+                <span className="text-xs sm:text-sm font-medium text-[#111827] dark:text-[#FAFAFA] truncate">
+                  {desktopShortLabel} &harr; {mobileShortLabel} &middot;{' '}
+                  <span className="text-ab-textSecondary font-normal">{checklist.modeLabel}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={goToDeviceSelection}
+                  className="text-xs sm:text-sm font-medium text-ab-accent hover:underline whitespace-nowrap py-1 px-2 -me-1 rounded-md min-h-[28px] transition-colors"
+                >
+                  Change devices
+                </button>
+              </div>
+
+              {/* Single Focused Checklist Card */}
+              <div className="bg-white dark:bg-[#16181F] border border-[#E5E7EB] dark:border-white/[0.1] rounded-xl p-5 space-y-4">
+                {/* 1. Linear Progress Row */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      id={progressLabelId}
+                      className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]"
+                    >
+                      Setup progress
+                    </span>
+                    <span className="text-xs text-ab-textSecondary tabular-nums">
+                      {completedCount} of {totalCount} steps complete &middot; Saved automatically
+                    </span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-labelledby={progressLabelId}
+                    aria-valuenow={completedCount}
+                    aria-valuemin={0}
+                    aria-valuemax={totalCount}
+                    className="w-full h-1.5 bg-[#E5E7EB] dark:bg-white/[0.12] rounded-full overflow-hidden"
+                  >
+                    <div
+                      className="h-full bg-[#1D4ED8] dark:bg-[#60A5FA] rounded-full transition-all duration-300"
+                      style={{ width: `${progressPercent}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* 2. Verified Runtime PWA Status Strip (Static, no pulsing dot) */}
+                <div className="bg-[#F3F4F6] dark:bg-[#1E2028] rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 text-xs sm:text-[13px] text-ab-textSecondary">
+                    {pwaStatus === 'installed' ? (
+                      <CheckCircle2
+                        className="w-4 h-4 text-ab-statusSuccess shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Info
+                        className="w-4 h-4 text-ab-textSecondary shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>
+                      Mobile web app status:{' '}
+                      <span className="font-semibold text-[#111827] dark:text-[#FAFAFA]">
+                        {pwaStatus === 'installed' && 'Installed'}
+                        {pwaStatus === 'installable' && 'Available for one-tap install'}
+                        {pwaStatus === 'manual-ios' && 'Manual Safari install needed'}
+                        {pwaStatus === 'manual-android' && 'Manual browser steps'}
+                      </span>
+                    </span>
                   </div>
 
-                  {deferredPrompt ? (
+                  {pwaStatus === 'installable' && (
                     <button
                       type="button"
                       onClick={onInstallPwa}
-                      className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold ab-btn-success shadow-sm transition-colors"
+                      className="ab-btn ab-btn-success !h-8 !px-3 text-xs shrink-0"
                     >
                       <Download className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>{t('onTheGo.installButton')}</span>
                     </button>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full ab-badge-success">
-                      <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
-                        {!shouldReduceMotion && (
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10B981] opacity-70" />
-                        )}
-                        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#10B981]" />
-                      </span>
-                      Ready
-                    </span>
                   )}
                 </div>
 
-                <div className="text-xs text-[#0F1115] dark:text-[#F3F4F6] space-y-0.5 bg-white dark:bg-[#181A22] p-3.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
-                  <p className="font-semibold text-ab-statusSuccess mb-1">
-                    How to install on Android:
-                  </p>
-                  <CheckableStep
-                    stepKey="android-1"
-                    number={1}
-                    checked={Boolean(checkedSteps['android-1'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    Open Chrome or Samsung Internet on Android.
-                  </CheckableStep>
-                  <CheckableStep
-                    stepKey="android-2"
-                    number={2}
-                    checked={Boolean(checkedSteps['android-2'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    Tap the <strong>⋮ (three dots menu)</strong>.
-                  </CheckableStep>
-                  <CheckableStep
-                    stepKey="android-3"
-                    number={3}
-                    checked={Boolean(checkedSteps['android-3'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    Tap <strong>&quot;Install app&quot;</strong> or{' '}
-                    <strong>&quot;Add to Home screen&quot;</strong>.
-                  </CheckableStep>
-                  <p className="text-ab-textSecondary text-[11px] pt-1.5">
-                    Automatically appears in your Android <strong>Share Sheet</strong>! Beam photos
-                    directly from Gallery.
-                  </p>
-                </div>
-              </m.div>
-
-              {/* Desktop App Card */}
-              <m.div
-                initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                whileHover={cardHover}
-                transition={{ ...cardTransition, delay: shouldReduceMotion ? 0 : 0.08 }}
-                className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#0071E3]/30 dark:hover:border-[#38BDF8]/35 transition-colors space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-[#0071E3]/15 dark:bg-[#38BDF8]/15 text-ab-accent">
-                      <Laptop className="w-5 h-5" aria-hidden="true" />
-                    </div>
-                    <div>
-                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
-                        macOS Desktop App
-                      </h4>
-                      <p className="text-xs text-ab-textSecondary">
-                        Standalone binary (no Node.js) or AirBridge.app
-                      </p>
-                    </div>
-                  </div>
-
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[#0071E3]/10 dark:bg-[#38BDF8]/10 text-ab-accent">
-                    <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
-                      {!shouldReduceMotion && (
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#0071E3] dark:bg-[#38BDF8] opacity-70" />
-                      )}
-                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#0071E3] dark:bg-[#38BDF8]" />
-                    </span>
-                    Ready
-                  </span>
+                {/* 3. Interactive Checkable Steps */}
+                <div className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+                  {checklist.steps.map((step, index) => {
+                    const isChecked = Boolean(state.checkedSteps[step.id]);
+                    const isNextActive = !isChecked && step.id === firstUncheckedStepId;
+                    return (
+                      <button
+                        key={step.id}
+                        type="button"
+                        onClick={() => toggleStep(step.id)}
+                        aria-pressed={isChecked}
+                        className="group w-full min-h-[42px] py-3 flex items-start gap-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-lg"
+                      >
+                        <span
+                          className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold transition-colors ${
+                            isChecked
+                              ? 'text-ab-statusSuccess'
+                              : isNextActive
+                                ? 'border-2 border-[#1D4ED8] dark:border-[#60A5FA] text-ab-accent'
+                                : 'border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary'
+                          }`}
+                          aria-hidden="true"
+                        >
+                          {isChecked ? (
+                            <CheckCircle2 className="w-5 h-5" />
+                          ) : (
+                            index + 1
+                          )}
+                        </span>
+                        <span
+                          className={`text-sm leading-relaxed transition-colors ${
+                            isChecked
+                              ? 'text-ab-textSecondary line-through'
+                              : isNextActive
+                                ? 'font-medium text-[#111827] dark:text-[#FAFAFA] group-hover:text-ab-accent'
+                                : 'text-[#111827] dark:text-[#FAFAFA] group-hover:text-ab-accent'
+                          }`}
+                        >
+                          {step.text}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <div className="text-xs text-[#0F1115] dark:text-[#F3F4F6] space-y-0.5 bg-white dark:bg-[#181A22] p-3.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
-                  <p className="font-semibold text-ab-accent mb-1">
-                    How to run on Desktop (macOS, Windows, Linux):
-                  </p>
-                  <CheckableStep
-                    stepKey="desktop-1"
-                    number={1}
-                    checked={Boolean(checkedSteps['desktop-1'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#0071E3] dark:bg-[#38BDF8] text-white dark:text-[#0B0D11]"
-                    shouldReduceMotion={shouldReduceMotion}
+                {/* 4. Inline Download Action & Reset Progress */}
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
+                  <a
+                    href={checklist.binary.releaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="ab-btn ab-btn-accent !h-9 !px-4 text-xs sm:text-sm"
                   >
-                    Download the standalone binary for your OS (under 30 MB, auto-updates enabled).
-                  </CheckableStep>
-                  <CheckableStep
-                    stepKey="desktop-2"
-                    number={2}
-                    checked={Boolean(checkedSteps['desktop-2'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#0071E3] dark:bg-[#38BDF8] text-white dark:text-[#0B0D11]"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    Or double-click <strong>AirBridge.app</strong> in your project directory.
-                  </CheckableStep>
-                  <div className="pt-2">
-                    <a
-                      href={RELEASES_LATEST_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="group apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-[#0071E3]/10 dark:bg-[#38BDF8]/15 text-ab-accent hover:bg-[#0071E3]/20 dark:hover:bg-[#38BDF8]/25 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
-                    >
-                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Download Latest Standalone Release</span>
-                      <ExternalLink
-                        className="w-3 h-3 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-                        aria-hidden="true"
-                      />
-                    </a>
-                  </div>
-                </div>
-              </m.div>
-            </m.div>
-          )}
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                    <span>{checklist.binary.buttonLabel}</span>
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
 
-          {activeSubTab === 'hotspot' && (
-            <m.div
-              {...getSubTabPanelProps('hotspot')}
-              key="hotspot-view"
-              custom={{ dir: direction, reduced: shouldReduceMotion }}
-              variants={panelVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={{ duration: shouldReduceMotion ? 0.1 : 0.22, ease: EASE_OUT_EXPO }}
-              className="space-y-4"
-            >
-              <m.div
-                initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                whileHover={cardHover}
-                transition={cardTransition}
-                className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#10B981]/30 dark:hover:border-[#10B981]/35 transition-colors space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]"
-              >
-                <div className="flex items-center gap-2 font-bold text-sm text-[#0F1115] dark:text-[#F3F4F6]">
-                  <Radio
-                    className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]"
-                    aria-hidden="true"
-                  />
-                  <span>Connect Anywhere (Trains, Flights, Parks, Cafes)</span>
+                  <button
+                    type="button"
+                    onClick={resetCurrentProgress}
+                    disabled={completedCount === 0}
+                    className="text-xs sm:text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] disabled:opacity-45 disabled:pointer-events-none px-2 py-1.5 rounded-lg transition-colors min-h-[32px]"
+                  >
+                    Reset progress
+                  </button>
                 </div>
-                <p className="text-ab-textSecondary">
-                  You don&apos;t need a Wi-Fi router or home internet to connect Mac &amp; Android.
-                </p>
+              </div>
 
-                <div className="space-y-0.5 mt-2 p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
-                  <p className="font-semibold text-ab-statusSuccess mb-1">
-                    Android Personal Hotspot (Recommended)
-                  </p>
-                  <CheckableStep
-                    stepKey="hotspot-1"
-                    number={1}
-                    checked={Boolean(checkedSteps['hotspot-1'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    On your Android phone, turn on <strong>Personal Hotspot</strong>.
-                  </CheckableStep>
-                  <CheckableStep
-                    stepKey="hotspot-2"
-                    number={2}
-                    checked={Boolean(checkedSteps['hotspot-2'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    Connect your Mac to your phone&apos;s Wi-Fi network.
-                  </CheckableStep>
-                  <CheckableStep
-                    stepKey="hotspot-3"
-                    number={3}
-                    checked={Boolean(checkedSteps['hotspot-3'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    Open AirBridge: everything works at full speed, even with zero cellular data!
-                  </CheckableStep>
-                </div>
-              </m.div>
-            </m.div>
-          )}
-
-          {activeSubTab === 'usb' && (
-            <m.div
-              {...getSubTabPanelProps('usb')}
-              key="usb-view"
-              custom={{ dir: direction, reduced: shouldReduceMotion }}
-              variants={panelVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={{ duration: shouldReduceMotion ? 0.1 : 0.22, ease: EASE_OUT_EXPO }}
-              className="space-y-4"
-            >
-              <m.div
-                initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                whileHover={cardHover}
-                transition={cardTransition}
-                className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#8B5CF6]/30 dark:hover:border-[#8B5CF6]/40 transition-colors space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]"
-              >
-                <div className="flex items-center gap-2 font-bold text-sm text-ab-accentPurple">
-                  <Cable className="w-4 h-4 text-ab-accentPurple" aria-hidden="true" />
-                  <span>Zero Wi-Fi USB-C Cable Mode</span>
-                </div>
-                <p className="text-ab-textSecondary">
-                  When Wi-Fi is disabled (e.g., inside an airplane cabin):
-                </p>
-
-                <div className="space-y-0.5 p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
-                  <p className="font-semibold text-ab-accentPurple mb-1">
-                    1-Toggle USB Tethering:
-                  </p>
-                  <CheckableStep
-                    stepKey="usb-1"
-                    number={1}
-                    checked={Boolean(checkedSteps['usb-1'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    Connect your Android phone to your Mac with a USB-C cable.
-                  </CheckableStep>
-                  <CheckableStep
-                    stepKey="usb-2"
-                    number={2}
-                    checked={Boolean(checkedSteps['usb-2'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    On Android, go to{' '}
-                    <strong>Settings &rarr; Network &rarr; Hotspot &amp; tethering &rarr; USB tethering</strong>{' '}
-                    (toggle ON).
-                  </CheckableStep>
-                  <CheckableStep
-                    stepKey="usb-3"
-                    number={3}
-                    checked={Boolean(checkedSteps['usb-3'])}
-                    onToggle={toggleStep}
-                    accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
-                    shouldReduceMotion={shouldReduceMotion}
-                  >
-                    macOS instantly establishes a direct hardware network link at up to 10 Gbps
-                    speeds!
-                  </CheckableStep>
-                </div>
-              </m.div>
+              {/* Step 2 Footer Split Action Row */}
+              <div className="pt-1 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={goToDeviceSelection}
+                  className="ab-btn ab-btn-ghost !h-10 px-4 text-xs sm:text-sm"
+                >
+                  Back to Devices
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="ab-btn ab-btn-primary !h-10 px-6 text-xs sm:text-sm"
+                >
+                  {t('common.done')}
+                </button>
+              </div>
             </m.div>
           )}
         </AnimatePresence>
       </div>
-
-      {/* Done Button */}
-      <button
-        type="button"
-        onClick={onClose}
-        className="ab-btn ab-btn-primary mt-6 w-full py-3 px-4 text-xs sm:text-sm"
-      >
-        {t('common.done')}
-      </button>
     </AccessibleModal>
   );
 };

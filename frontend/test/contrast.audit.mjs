@@ -793,7 +793,7 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await lockContext.close();
   }
 
-  // Pass 4: OnTheGoModal (all 3 sub-tabs + Install CTA + Ready badge) & DeviceOsIcon pills
+  // Pass 4: OnTheGoModal (2-step device-pair wizard: Step 1 Devices + Step 2 Setup across modes) & DeviceOsIcon pills
   const harnessContext = await createThemedContext();
   try {
     const page = await harnessContext.newPage();
@@ -801,24 +801,44 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('text=Linux', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: DeviceOsIcon pills (Linux & Android)`, failures);
 
+    // Step 1: Devices selector
+    await page.evaluate(() => localStorage.removeItem('airbridge_on_the_go_wizard'));
     await page.goto(`${baseUrl}/contrast-harness.html?mode=install`, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Install CTA)`, failures);
+    await page.waitForSelector('text=Continue to Setup', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 1 - Devices)`, failures);
+
+    // Step 2: Setup checklist with Install Web App CTA (deferredPrompt present)
+    await page.getByRole('button', { name: 'Continue to Setup' }).click();
+    await page.waitForSelector('text=Setup progress', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Install CTA)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-${theme}.png`) });
     }
 
+    // Step 2: Manual browser status (no deferredPrompt) + Windows & iPhone pair
     await page.goto(`${baseUrl}/contrast-harness.html?mode=ready`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Ready badge)`, failures);
+    await page.waitForSelector('text=Setup progress', { timeout: 5000 });
+    await page.getByRole('button', { name: 'Change devices' }).click();
+    await page.getByRole('button', { name: /Windows/i }).click();
+    await page.getByRole('button', { name: /iPhone/i }).click();
+    await page.getByRole('button', { name: 'Continue to Setup' }).click();
+    await page.waitForSelector('text=Manual Safari install needed', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Windows & iPhone Manual)`, failures);
 
-    await page.getByRole('tab', { name: 'Hotspot Mode' }).click();
-    await page.waitForSelector('text=Android Personal Hotspot', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Hotspot Mode)`, failures);
+    // Step 2: Hotspot Mode
+    await page.getByRole('button', { name: 'Change devices' }).click();
+    await page.getByRole('button', { name: /Hotspot Mode/i }).click();
+    await page.getByRole('button', { name: 'Continue to Setup' }).click();
+    await page.waitForSelector('text=Personal Hotspot', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Hotspot Mode)`, failures);
 
-    await page.getByRole('tab', { name: 'USB Cable' }).click();
-    await page.waitForSelector('text=Zero Wi-Fi USB-C Cable Mode', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (USB Cable)`, failures);
+    // Step 2: USB Cable Mode
+    await page.getByRole('button', { name: 'Change devices' }).click();
+    await page.getByRole('button', { name: /USB Cable/i }).click();
+    await page.getByRole('button', { name: 'Continue to Setup' }).click();
+    await page.waitForSelector('text=USB', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - USB Cable)`, failures);
 
     // IncomingTransferModal with collision and non-collision files
     await page.goto(`${baseUrl}/contrast-harness.html?mode=incoming-transfer`, { waitUntil: 'networkidle' });
