@@ -131,11 +131,78 @@ export async function readTextFromClipboard(): Promise<ClipboardReadResult> {
   }
 }
 
+export const MAX_QR_CLIP_BYTES = 2048;
+
 export interface ClipboardItemLike {
   text: string;
   from: string;
   fromId?: string;
   filename?: string;
+  kind?: 'text' | 'image';
+  pinned?: boolean;
+  pinnedAt?: number;
+  timestamp?: number;
+}
+
+export interface ClipboardQrEvaluation {
+  canRenderQr: boolean;
+  byteLength: number;
+  maxBytes: number;
+  reason: 'ok' | 'image' | 'empty' | 'too-long';
+}
+
+/**
+ * Computes the exact UTF-8 byte length of a string.
+ */
+export function getUtf8ByteLength(text: string): number {
+  if (!text) return 0;
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * Evaluates whether a clipboard item can be reliably rendered as a QR code
+ * within the 2048-byte UTF-8 capacity guardrail.
+ */
+export function evaluateClipboardQrPayload(
+  item: Pick<ClipboardItemLike, 'kind' | 'text'> | null | undefined,
+  maxBytes = MAX_QR_CLIP_BYTES
+): ClipboardQrEvaluation {
+  if (!item) {
+    return { canRenderQr: false, byteLength: 0, maxBytes, reason: 'empty' };
+  }
+  if (item.kind === 'image') {
+    return { canRenderQr: false, byteLength: 0, maxBytes, reason: 'image' };
+  }
+  const text = typeof item.text === 'string' ? item.text : '';
+  if (!text.trim()) {
+    return { canRenderQr: false, byteLength: 0, maxBytes, reason: 'empty' };
+  }
+  const byteLength = getUtf8ByteLength(text);
+  if (byteLength > maxBytes) {
+    return { canRenderQr: false, byteLength, maxBytes, reason: 'too-long' };
+  }
+  return { canRenderQr: true, byteLength, maxBytes, reason: 'ok' };
+}
+
+/**
+ * Partitions clipboard items into Pinned (sorted by pinnedAt/timestamp desc)
+ * and Recent History (sorted by timestamp desc).
+ */
+export function partitionClipboardItems<
+  T extends Pick<ClipboardItemLike, 'pinned' | 'pinnedAt' | 'timestamp'>,
+>(items: readonly T[]): { pinned: T[]; recent: T[] } {
+  const pinned: T[] = [];
+  const recent: T[] = [];
+  for (const item of items) {
+    if (item.pinned === true) {
+      pinned.push(item);
+    } else {
+      recent.push(item);
+    }
+  }
+  pinned.sort((a, b) => (b.pinnedAt ?? b.timestamp ?? 0) - (a.pinnedAt ?? a.timestamp ?? 0));
+  recent.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+  return { pinned, recent };
 }
 
 /**

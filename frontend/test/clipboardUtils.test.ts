@@ -209,5 +209,93 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
       assert.equal(sanitized[0].fromId, 'dev-pixel');
       assert.equal('fromId' in sanitized[1], false);
     });
+
+    it('preserves pinned clips outside the rolling history limit', () => {
+      const items = [
+        {
+          id: 'pinned-old',
+          text: 'keep me forever',
+          from: 'MacBook Pro',
+          timestamp: 100,
+          pinned: true,
+          pinnedAt: 5000,
+          isUrl: false,
+          isPhone: false,
+        },
+        ...Array.from({ length: 60 }, (_, idx) => ({
+          id: `recent-${idx}`,
+          text: `clip ${idx}`,
+          from: 'Pixel 9',
+          timestamp: 1000 + idx,
+          isUrl: false,
+          isPhone: false,
+        })),
+      ];
+
+      const sanitized = sanitizeClipboardItems(items);
+      assert.ok(sanitized.some((c) => c.id === 'pinned-old' && c.pinned === true));
+      assert.equal(sanitized.filter((c) => !c.pinned).length, 50);
+    });
+  });
+
+  describe('evaluateClipboardQrPayload & partitionClipboardItems', () => {
+    it('enforces the 2048-byte UTF-8 QR limit and rejects images or empty text', () => {
+      assert.equal(clipboardMod.MAX_QR_CLIP_BYTES, 2048);
+
+      const okRes = clipboardMod.evaluateClipboardQrPayload({
+        kind: 'text',
+        text: 'https://staging.airbridge.local/release-notes',
+      });
+      assert.equal(okRes.canRenderQr, true);
+      assert.equal(okRes.reason, 'ok');
+
+      const exactLimit = clipboardMod.evaluateClipboardQrPayload({
+        kind: 'text',
+        text: 'a'.repeat(2048),
+      });
+      assert.equal(exactLimit.canRenderQr, true);
+      assert.equal(exactLimit.byteLength, 2048);
+
+      const overLimitAscii = clipboardMod.evaluateClipboardQrPayload({
+        kind: 'text',
+        text: 'a'.repeat(2049),
+      });
+      assert.equal(overLimitAscii.canRenderQr, false);
+      assert.equal(overLimitAscii.reason, 'too-long');
+      assert.equal(overLimitAscii.byteLength, 2049);
+
+      // Multi-byte UTF-8 characters (4 bytes each): 513 * 4 = 2052 bytes > 2048
+      const overLimitUtf8 = clipboardMod.evaluateClipboardQrPayload({
+        kind: 'text',
+        text: '🚀'.repeat(513),
+      });
+      assert.equal(overLimitUtf8.canRenderQr, false);
+      assert.equal(overLimitUtf8.reason, 'too-long');
+      assert.equal(overLimitUtf8.byteLength, 2052);
+
+      const imageRes = clipboardMod.evaluateClipboardQrPayload({
+        kind: 'image',
+        text: '',
+      });
+      assert.equal(imageRes.canRenderQr, false);
+      assert.equal(imageRes.reason, 'image');
+    });
+
+    it('partitions pinned items above recent items in descending order', () => {
+      const { pinned, recent } = clipboardMod.partitionClipboardItems([
+        { id: 'r1', text: 'old', from: 'A', timestamp: 100 },
+        { id: 'p1', text: 'pin1', from: 'A', timestamp: 50, pinned: true, pinnedAt: 300 },
+        { id: 'r2', text: 'new', from: 'B', timestamp: 200 },
+        { id: 'p2', text: 'pin2', from: 'B', timestamp: 40, pinned: true, pinnedAt: 400 },
+      ]);
+      assert.deepEqual(
+        pinned.map((i) => i.id),
+        ['p2', 'p1']
+      );
+      assert.deepEqual(
+        recent.map((i) => i.id),
+        ['r2', 'r1']
+      );
+    });
   });
 });

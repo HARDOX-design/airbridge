@@ -11,6 +11,8 @@ const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
 const MAX_ROOM_DIRECTORY_ENTRIES = 100;
 const MAX_ROOM_ALIAS_LENGTH = 40;
+const MAX_PINNED_CLIPS = 20;
+const MAX_UNPINNED_CLIPS = 100;
 const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_COLLISION_POLICIES = new Set(['auto_suffix', 'overwrite', 'skip']);
 const DEFAULT_COLLISION_POLICY = 'auto_suffix';
@@ -646,10 +648,57 @@ class StateStore {
       }
       case 'clipboard_add': {
         if (!payload || typeof payload !== 'object') return;
-        this.state.clipboardHistory = [
-          payload,
-          ...this.state.clipboardHistory.filter((c) => c.id !== payload.id),
-        ].slice(0, 100);
+        const deduped = this.state.clipboardHistory.filter(
+          (c) => c && c.id !== payload.id,
+        );
+        const combined = [payload, ...deduped];
+        const pinned = combined
+          .filter((c) => c && c.pinned === true)
+          .slice(0, MAX_PINNED_CLIPS);
+        const unpinned = combined
+          .filter((c) => c && c.pinned !== true)
+          .slice(0, MAX_UNPINNED_CLIPS);
+        this.state.clipboardHistory = [...pinned, ...unpinned];
+        break;
+      }
+      case 'clipboard_pin': {
+        if (!payload || typeof payload !== 'object') return;
+        const id = typeof payload.id === 'string' ? payload.id.trim() : '';
+        if (!id) return;
+        const nextPinned = Boolean(payload.pinned);
+        const idx = this.state.clipboardHistory.findIndex(
+          (c) => c && c.id === id,
+        );
+        if (idx === -1) return;
+        const existing = this.state.clipboardHistory[idx];
+        if (nextPinned && existing.pinned !== true) {
+          const currentPinnedCount = this.state.clipboardHistory.reduce(
+            (acc, c) => acc + (c && c.pinned === true ? 1 : 0),
+            0,
+          );
+          if (currentPinnedCount >= MAX_PINNED_CLIPS) return;
+        }
+        const updated = { ...existing };
+        if (nextPinned) {
+          updated.pinned = true;
+          updated.pinnedAt =
+            typeof payload.pinnedAt === 'number' &&
+            Number.isFinite(payload.pinnedAt)
+              ? payload.pinnedAt
+              : Date.now();
+        } else {
+          updated.pinned = false;
+          delete updated.pinnedAt;
+        }
+        const nextList = [...this.state.clipboardHistory];
+        nextList[idx] = updated;
+        const pinned = nextList
+          .filter((c) => c && c.pinned === true)
+          .slice(0, MAX_PINNED_CLIPS);
+        const unpinned = nextList
+          .filter((c) => c && c.pinned !== true)
+          .slice(0, MAX_UNPINNED_CLIPS);
+        this.state.clipboardHistory = [...pinned, ...unpinned];
         break;
       }
       case 'clipboard_delete': {
@@ -668,7 +717,16 @@ class StateStore {
         break;
       }
       case 'clipboard_clear': {
-        this.state.clipboardHistory = [];
+        const includePinned = Boolean(
+          payload && typeof payload === 'object' && payload.includePinned,
+        );
+        if (includePinned) {
+          this.state.clipboardHistory = [];
+        } else {
+          this.state.clipboardHistory = this.state.clipboardHistory.filter(
+            (c) => c && c.pinned === true,
+          );
+        }
         break;
       }
       case 'device_upsert': {
@@ -1105,13 +1163,27 @@ class StateStore {
     return this.appendMutation('clipboard_add', clipItem);
   }
 
+  recordClipboardPin(id, pinned, pinnedAt = Date.now()) {
+    if (typeof id !== 'string' || !id.trim()) return Promise.resolve();
+    const nextPinned = Boolean(pinned);
+    return this.appendMutation('clipboard_pin', {
+      id: id.trim(),
+      pinned: nextPinned,
+      ...(nextPinned ? { pinnedAt } : {}),
+    });
+  }
+
   recordClipboardDelete(id) {
     if (typeof id !== 'string' || !id.trim()) return Promise.resolve();
     return this.appendMutation('clipboard_delete', { id: id.trim() });
   }
 
-  recordClipboardClear() {
-    return this.appendMutation('clipboard_clear', null);
+  recordClipboardClear(options = null) {
+    const payload =
+      options && typeof options === 'object' && options.includePinned
+        ? { includePinned: true }
+        : null;
+    return this.appendMutation('clipboard_clear', payload);
   }
 
   recordDeviceUpdate(device) {
@@ -1574,4 +1646,6 @@ module.exports = {
   sanitizeRoomAlias,
   MAX_ROOM_DIRECTORY_ENTRIES,
   MAX_ROOM_ALIAS_LENGTH,
+  MAX_PINNED_CLIPS,
+  MAX_UNPINNED_CLIPS,
 };
