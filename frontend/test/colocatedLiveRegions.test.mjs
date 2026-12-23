@@ -1435,6 +1435,19 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
       });
     });
 
+    await page.route('**/api/network-settings/autostart', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          supported: true,
+          enabled: false,
+          platform: 'darwin',
+          method: 'launchd',
+        }),
+      });
+    });
+
     await page.route('**/api/network-settings', async (route) => {
       await route.fulfill({
         status: 200,
@@ -1552,6 +1565,19 @@ async function testOfficeSecurityNetworkSettingsStates(browser, baseUrl) {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({ events: [] }),
+      });
+    });
+
+    await page.route('**/api/network-settings/autostart', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          supported: true,
+          enabled: false,
+          platform: 'darwin',
+          method: 'launchd',
+        }),
       });
     });
 
@@ -1716,6 +1742,18 @@ async function testOfficeSecurityNetworkSettingsStates(browser, baseUrl) {
     const recoveryPage = await context.newPage();
     await recoveryPage.route('**/api/office/security-audit**', async (route) => {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ events: [] }) });
+    });
+    await recoveryPage.route('**/api/network-settings/autostart', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          supported: true,
+          enabled: false,
+          platform: 'darwin',
+          method: 'launchd',
+        }),
+      });
     });
     let recoveryGets = 0;
     await recoveryPage.route('**/api/network-settings', async (route) => {

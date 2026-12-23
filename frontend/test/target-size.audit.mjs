@@ -326,6 +326,19 @@ function resolveChromiumExecutable() {
 async function setupMockRoutes(page, options = {}) {
   const { ticketError = false } = options;
 
+  await page.route('**/api/network-settings/autostart', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        supported: true,
+        enabled: false,
+        platform: 'darwin',
+        method: 'launchd',
+      }),
+    });
+  });
+
   await page.route('**/api/network-settings', async (route) => {
     await route.fulfill({
       status: 200,
