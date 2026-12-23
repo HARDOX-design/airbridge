@@ -53,6 +53,10 @@ const {
   createOsClipboardWatcher,
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
+const {
+  deleteClipboardItem,
+  clearClipboardHistory,
+} = require('./lib/clipboardMutations');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
 const { createServerLifecycleManager } = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
@@ -1446,6 +1450,54 @@ function handleUpgradeRequest(req, socket, head) {
 
 server.on('upgrade', handleUpgradeRequest);
 
+function rejectDeviceIdConflict(
+  ws,
+  type = 'device_id_conflict',
+  { resetAuth = false } = {},
+) {
+  if (resetAuth) {
+    ws.isAuthenticated = false;
+  }
+  try {
+    ws.send(
+      JSON.stringify({
+        type,
+        error: 'Device ID is bound to another IP address',
+      }),
+    );
+  } catch {}
+  ws.close(4008, 'Device ID conflict');
+}
+
+function buildChatMessage({
+  payload,
+  text,
+  defaultFrom,
+  fromId,
+  attachments,
+  targetId,
+  targetName,
+}) {
+  return {
+    id:
+      (typeof payload.id === 'string' && payload.id.trim().slice(0, 80)) ||
+      'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+    text,
+    from:
+      (typeof payload.from === 'string' && payload.from.trim().slice(0, 80)) ||
+      defaultFrom,
+    fromId,
+    ...(targetId ? { targetId } : {}),
+    ...(targetId && targetName ? { targetName } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
+    timestamp:
+      typeof payload.timestamp === 'number' &&
+      Number.isFinite(payload.timestamp)
+        ? payload.timestamp
+        : Date.now(),
+  };
+}
+
 // WebSocket connection handling
 wss.on('connection', (ws, req, wsAuthContext) => {
   const state = stateStore.getState();
@@ -1516,15 +1568,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   ws.session = wsSession;
 
   if (isDeviceBoundToOtherIp) {
-    try {
-      ws.send(
-        JSON.stringify({
-          type: 'device_id_conflict',
-          error: 'Device ID is bound to another IP address',
-        }),
-      );
-    } catch {}
-    ws.close(4008, 'Device ID conflict');
+    rejectDeviceIdConflict(ws, 'device_id_conflict');
     return;
   }
 
@@ -1575,15 +1619,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       allowHostOverride: isHostClient,
     });
     if (!registered) {
-      try {
-        ws.send(
-          JSON.stringify({
-            type: 'device_id_conflict',
-            error: 'Device ID is bound to another IP address',
-          }),
-        );
-      } catch {}
-      ws.close(4008, 'Device ID conflict');
+      rejectDeviceIdConflict(ws, 'device_id_conflict');
       return;
     }
     ws.deviceIpRegistered = true;
@@ -1794,14 +1830,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             }
           }
           if (!ws.isHost && isDeviceIdBoundToOtherIp(clientId, ip)) {
-            ws.isAuthenticated = false;
-            ws.send(
-              JSON.stringify({
-                type: 'auth_failed',
-                error: 'Device ID is bound to another IP address',
-              }),
-            );
-            ws.close(4008, 'Device ID conflict');
+            rejectDeviceIdConflict(ws, 'auth_failed', { resetAuth: true });
             return;
           }
           if (!ws.deviceIpRegistered) {
@@ -1809,14 +1838,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               allowHostOverride: ws.isHost,
             });
             if (!registered) {
-              ws.isAuthenticated = false;
-              ws.send(
-                JSON.stringify({
-                  type: 'auth_failed',
-                  error: 'Device ID is bound to another IP address',
-                }),
-              );
-              ws.close(4008, 'Device ID conflict');
+              rejectDeviceIdConflict(ws, 'auth_failed', { resetAuth: true });
               return;
             }
             ws.deviceIpRegistered = true;
@@ -2115,29 +2137,15 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               break;
             }
 
-            const chatMsg = {
-              id:
-                (typeof msg.payload.id === 'string' &&
-                  msg.payload.id.trim().slice(0, 80)) ||
-                'msg_' +
-                  Date.now() +
-                  '_' +
-                  Math.random().toString(36).substring(2, 6),
+            const chatMsg = buildChatMessage({
+              payload: msg.payload,
               text: trimmedText,
-              from:
-                (typeof msg.payload.from === 'string' &&
-                  msg.payload.from.trim().slice(0, 80)) ||
-                initialDeviceInfo.name,
+              defaultFrom: initialDeviceInfo.name,
               fromId: clientId,
+              attachments,
               targetId: rawTargetId,
-              ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
-              ...(attachments.length > 0 ? { attachments } : {}),
-              timestamp:
-                typeof msg.payload.timestamp === 'number' &&
-                Number.isFinite(msg.payload.timestamp)
-                  ? msg.payload.timestamp
-                  : Date.now(),
-            };
+              targetName: resolvedTargetName,
+            });
 
             await stateStore.recordChatMessage(chatMsg);
 
@@ -2157,27 +2165,13 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             break;
           }
 
-          const chatMsg = {
-            id:
-              (typeof msg.payload.id === 'string' &&
-                msg.payload.id.trim().slice(0, 80)) ||
-              'msg_' +
-                Date.now() +
-                '_' +
-                Math.random().toString(36).substring(2, 6),
+          const chatMsg = buildChatMessage({
+            payload: msg.payload,
             text: trimmedText,
-            from:
-              (typeof msg.payload.from === 'string' &&
-                msg.payload.from.trim().slice(0, 80)) ||
-              initialDeviceInfo.name,
+            defaultFrom: initialDeviceInfo.name,
             fromId: clientId,
-            ...(attachments.length > 0 ? { attachments } : {}),
-            timestamp:
-              typeof msg.payload.timestamp === 'number' &&
-              Number.isFinite(msg.payload.timestamp)
-                ? msg.payload.timestamp
-                : Date.now(),
-          };
+            attachments,
+          });
 
           await stateStore.recordChatMessage(chatMsg);
 
@@ -2208,48 +2202,41 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             msg.payload && typeof msg.payload === 'object'
               ? msg.payload.id
               : msg.id;
-          const id = typeof rawId === 'string' ? rawId.trim() : '';
-          if (!id) break;
-          const target = s.clipboardHistory.find((c) => c && c.id === id);
-          if (!target) break;
-          const isOriginalSender = Boolean(
-            clientId && target.fromId && clientId === target.fromId,
-          );
-          if (!ws.isHost && !isOriginalSender) {
+          const result = await deleteClipboardItem({
+            stateStore,
+            clipboardImageStore,
+            broadcast,
+            id: rawId,
+            isHost: ws.isHost,
+            requesterId: clientId,
+          });
+          if (!result.ok && result.status === 403) {
             ws.send(
               JSON.stringify({
                 type: 'toast',
-                message:
-                  'Only the host or original sender can delete this clipboard item',
+                message: result.error,
               }),
             );
-            break;
           }
-          await stateStore.recordClipboardDelete(id);
-          if (target.kind === 'image') {
-            await clipboardImageStore.pruneToItems(
-              stateStore.getState().clipboardHistory,
-            );
-          }
-          broadcast({ type: 'clipboard_delete', id });
           break;
         }
 
         case 'clear_clipboard': {
-          if (!ws.isHost) {
+          const result = await clearClipboardHistory({
+            stateStore,
+            clipboardImageStore,
+            broadcast,
+            isHost: ws.isHost,
+            includePinned: false,
+          });
+          if (!result.ok) {
             ws.send(
               JSON.stringify({
                 type: 'toast',
-                message: 'Only the host machine can clear clipboard history',
+                message: result.error,
               }),
             );
-            break;
           }
-          await stateStore.recordClipboardClear();
-          await clipboardImageStore.pruneToItems(
-            stateStore.getState().clipboardHistory,
-          );
-          broadcast({ type: 'clipboard_cleared', preservedPinned: true });
           break;
         }
 
