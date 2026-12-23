@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, FileText } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
@@ -8,6 +8,7 @@ import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
+import { StageTextModal } from './components/StageTextModal';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
   M3AirDropIcon,
@@ -22,6 +23,7 @@ import {
   extractFilesFromClipboardData,
   extractImageFilesFromClipboardData,
   isEditableElement,
+  readTextFromClipboard,
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 
@@ -210,6 +212,7 @@ const RoomDashboardContent: React.FC = () => {
     activeToast,
     sendClipboard,
     sendClipboardImage,
+    toggleClipboardPin,
     deleteClipboardItem,
     clearClipboard,
     ringDevice,
@@ -393,11 +396,78 @@ const RoomDashboardContent: React.FC = () => {
   const {
     stagedItems,
     stageFiles,
+    stageTextSnippet,
+    updateStagedTextSnippet,
     removeStagedItem,
     removeStagedItems,
     clearStagedItems,
   } = useStagingQueue();
   const [isSendingStaged, setIsSendingStaged] = useState(false);
+  const [stageTextModal, setStageTextModal] = useState<{
+    isOpen: boolean;
+    initialText: string;
+    editingItemId: string | null;
+    editingItemName: string | null;
+    fallbackHint: string | null;
+  }>({
+    isOpen: false,
+    initialText: '',
+    editingItemId: null,
+    editingItemName: null,
+    fallbackHint: null,
+  });
+
+  const handleOpenStageTextModal = useCallback((initialText = '', fallbackHint: string | null = null) => {
+    setStageTextModal({
+      isOpen: true,
+      initialText,
+      editingItemId: null,
+      editingItemName: null,
+      fallbackHint,
+    });
+  }, []);
+
+  const handleEditStagedTextItem = useCallback((item: { id: string; name: string; textSnippet?: string }) => {
+    setStageTextModal({
+      isOpen: true,
+      initialText: item.textSnippet ?? '',
+      editingItemId: item.id,
+      editingItemName: item.name,
+      fallbackHint: null,
+    });
+  }, []);
+
+  const handleSubmitStageTextModal = useCallback((text: string) => {
+    const { editingItemId } = stageTextModal;
+    if (editingItemId) {
+      const updated = updateStagedTextSnippet(editingItemId, text);
+      if (updated) {
+        showToast(t('stagingQueue.updatedTextToast'), 'success');
+      }
+    } else {
+      const created = stageTextSnippet(text);
+      if (created) {
+        showToast(t('stagingQueue.stagedTextToast'), 'success');
+      }
+    }
+    setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }));
+  }, [stageTextModal, stageTextSnippet, updateStagedTextSnippet, showToast, t]);
+
+  const handlePickClipboardForStaging = useCallback(async () => {
+    const result = await readTextFromClipboard();
+    if (result.ok) {
+      const staged = stageTextSnippet(result.text);
+      if (staged) {
+        showToast(t('stagingQueue.stagedTextToast'), 'success');
+      }
+      return;
+    }
+    if (result.reason === 'empty') {
+      showToast(t('clipboard.clipboardEmpty'), 'info');
+      return;
+    }
+    handleOpenStageTextModal('', t('stagingQueue.clipboardFallbackHint'));
+  }, [stageTextSnippet, showToast, t, handleOpenStageTextModal]);
 
   const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
     try {
@@ -1443,6 +1513,9 @@ const RoomDashboardContent: React.FC = () => {
                 onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
                 onChangeEncryptPassphrase={setEncryptPassphrase}
                 stagedItems={stagedItems}
+                onPickText={() => handleOpenStageTextModal('')}
+                onPickClipboard={() => void handlePickClipboardForStaging()}
+                onEditStagedTextItem={handleEditStagedTextItem}
                 onRemoveStagedItem={removeStagedItem}
                 onRemoveStagedItems={removeStagedItems}
                 onClearStagedItems={clearStagedItems}
@@ -1562,6 +1635,28 @@ const RoomDashboardContent: React.FC = () => {
                     }
                     className="ab-input h-9 text-xs flex-1 min-w-0"
                   />
+                  {(serverInfo?.isHost || roomSettings.allowUploads !== false) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (quickPasteDraft.trim()) {
+                          const staged = stageTextSnippet(quickPasteDraft);
+                          if (staged) {
+                            setQuickPasteDraft('');
+                            showToast(t('stagingQueue.stagedTextToast'), 'success');
+                          }
+                        } else {
+                          handleOpenStageTextModal('');
+                        }
+                      }}
+                      className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
+                      title={t('app.stageForPeer')}
+                      data-testid="quick-paste-stage-btn"
+                    >
+                      <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                      <span className="hidden md:inline">{t('app.stageForPeer')}</span>
+                    </button>
+                  )}
                   {clipboardItems[0] && (
                     <button
                       type="button"
@@ -1648,6 +1743,7 @@ const RoomDashboardContent: React.FC = () => {
                 onSendClipboard={sendClipboard}
                 onSendClipboardImage={sendClipboardImage}
                 onPasteFiles={handleClipboardFilePaste}
+                onTogglePinClipboardItem={toggleClipboardPin}
                 onDeleteClipboardItem={deleteClipboardItem}
                 onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
                 myDeviceId={myDeviceId}
@@ -2026,6 +2122,15 @@ const RoomDashboardContent: React.FC = () => {
           />
         </Suspense>
       )}
+
+      <StageTextModal
+        isOpen={stageTextModal.isOpen}
+        initialText={stageTextModal.initialText}
+        editingItemName={stageTextModal.editingItemName}
+        fallbackHint={stageTextModal.fallbackHint}
+        onSubmit={handleSubmitStageTextModal}
+        onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
+      />
     </div>
     </LazyMotion>
     </MotionConfig>
