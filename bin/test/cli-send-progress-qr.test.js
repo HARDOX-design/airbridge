@@ -1,0 +1,760 @@
+'use strict';
+
+const { describe, it, after } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Readable, Writable } = require('node:stream');
+
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-cli-send-test-'),
+);
+process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
+process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
+
+const { parseArgs, getHelpText } = require('../lib/args');
+const {
+  createProgressReporter,
+  formatBytes,
+  formatDuration,
+  formatSpeed,
+} = require('../lib/progress');
+const {
+  validateExcludePatterns,
+  compileExcludeMatcher,
+  loadExcludePatternsFromFile,
+} = require('../../server/lib/excludePatterns');
+const {
+  collectUploadItems,
+  uploadItems,
+  sanitizeStdinFilename,
+} = require('../lib/upload');
+const { stageLocalPaths } = require('../lib/stage');
+const {
+  resolveQrCodeTerminal,
+  renderQrString,
+  deriveShareTargets,
+} = require('../lib/qr');
+const { runCli } = require('../airbridge');
+const { server, stateStore } = require('../../server/index');
+const { clearShareLinks } = require('../../server/security/shareLinks');
+
+after(async () => {
+  try {
+    clearShareLinks();
+  } catch {}
+  try {
+    await stateStore?.writeQueue;
+  } catch {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch {}
+});
+
+function createCaptureStream(options = {}) {
+  const chunks = [];
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      chunks.push(Buffer.from(chunk));
+      callback();
+    },
+  });
+  stream.isTTY = Boolean(options.isTTY);
+  stream.columns = options.columns || 100;
+  stream.getBuffer = () => Buffer.concat(chunks);
+  stream.getText = () => Buffer.concat(chunks).toString('utf8');
+  return stream;
+}
+
+describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests', () => {
+  it('parses --no-progress, --name, repeatable --exclude/--exclude-file, --qr, --qr-pin, and --qr-expire', () => {
+    const parsed = parseArgs([
+      'send',
+      '--no-progress',
+      '--exclude',
+      'node_modules',
+      '--exclude=*.tmp',
+      '--exclude-file',
+      '.airbridgeignore',
+      '--exclude-file=extra.ignore',
+      '--qr',
+      '--qr-pin',
+      '4242',
+      '--qr-expire',
+      '15m',
+      './monorepo',
+    ]);
+    assert.equal(parsed.command, 'send');
+    assert.equal(parsed.progress, false);
+    assert.deepEqual(parsed.exclude, ['node_modules', '*.tmp']);
+    assert.deepEqual(parsed.excludeFiles, ['.airbridgeignore', 'extra.ignore']);
+    assert.equal(parsed.qr, true);
+    assert.equal(parsed.qrPin, '4242');
+    assert.equal(parsed.qrExpire, '15m');
+    assert.deepEqual(parsed.paths, ['./monorepo']);
+
+    const stdinParsed = parseArgs(['--name', 'dump.sql', '-']);
+    assert.equal(stdinParsed.command, 'send');
+    assert.equal(stdinParsed.name, 'dump.sql');
+    assert.deepEqual(stdinParsed.paths, ['-']);
+
+    assert.throws(
+      () => parseArgs(['send', '--qr-pin', '12', 'file.txt']),
+      /4 digits/i,
+    );
+    assert.throws(
+      () => parseArgs(['send', '--qr-expire', '99h', 'file.txt']),
+      /15m, 1h, 24h/i,
+    );
+
+    const help = getHelpText();
+    assert.match(help, /--no-progress/);
+    assert.match(help, /--exclude <pattern>/);
+    assert.match(help, /--exclude-file <path>/);
+    assert.match(help, /--name <filename>/);
+    assert.match(help, /--qr-pin/);
+    assert.match(help, /--qr-expire/);
+  });
+
+  it('renders throttled in-place progress bars on TTY stderr and stays silent when disabled or non-TTY', () => {
+    let clock = 1000;
+    const ttyStderr = createCaptureStream({ isTTY: true, columns: 120 });
+    const reporter = createProgressReporter({
+      stderr: ttyStderr,
+      enabled: true,
+      throttleMs: 100,
+      now: () => clock,
+    });
+    assert.equal(reporter.active, true);
+
+    reporter.start({
+      phase: 'Uploading',
+      totalBytes: 1000,
+      totalFiles: 2,
+      label: 'a.bin',
+    });
+    clock = 1050;
+    reporter.addBytes(250, 'a.bin'); // throttled (< 100ms)
+    clock = 1500;
+    reporter.addBytes(250, 'a.bin'); // rendered (>= 100ms)
+    reporter.incrementFiles('a.bin');
+    reporter.finish();
+
+    const ttyText = ttyStderr.getText();
+    assert.match(ttyText, /Uploading/);
+    assert.match(ttyText, /50%/);
+    assert.match(ttyText, /ETA/);
+    assert.ok(ttyText.endsWith('\r\x1b[K'));
+
+    // Non-TTY stays completely silent
+    const nonTtyStderr = createCaptureStream({ isTTY: false });
+    const silentNonTty = createProgressReporter({
+      stderr: nonTtyStderr,
+      enabled: true,
+    });
+    assert.equal(silentNonTty.active, false);
+    silentNonTty.start({ phase: 'Uploading', totalBytes: 500 });
+    silentNonTty.addBytes(500);
+    silentNonTty.finish();
+    assert.equal(nonTtyStderr.getText(), '');
+
+    // Disabled (--no-progress / --json / --stdout) stays completely silent even on TTY
+    const disabledStderr = createCaptureStream({ isTTY: true });
+    const silentDisabled = createProgressReporter({
+      stderr: disabledStderr,
+      enabled: false,
+    });
+    assert.equal(silentDisabled.active, false);
+    silentDisabled.start({ phase: 'Downloading', totalBytes: 500 });
+    silentDisabled.addBytes(500);
+    silentDisabled.finish();
+    assert.equal(disabledStderr.getText(), '');
+
+    assert.equal(formatBytes(1536), '1.5 KB');
+    assert.equal(formatDuration(125), '2m 5s');
+    assert.equal(formatSpeed(2048), '2.0 KB/s');
+  });
+
+  it('validates and matches exclude patterns in linear time without ReDoS', async () => {
+    const matcher = compileExcludeMatcher([
+      'node_modules',
+      '*.tmp',
+      'dist/**',
+      'docs/*.md',
+      'cache/',
+    ]);
+
+    assert.equal(
+      matcher.isExcluded('monorepo/node_modules', 'node_modules', true),
+      true,
+    );
+    assert.equal(
+      matcher.isExcluded('monorepo/sub/file.tmp', 'file.tmp', false),
+      true,
+    );
+    assert.equal(
+      matcher.isExcluded(
+        'monorepo/dist/app.js',
+        'app.js',
+        false,
+        'dist/app.js',
+      ),
+      true,
+    );
+    assert.equal(
+      matcher.isExcluded(
+        'monorepo/docs/guide.md',
+        'guide.md',
+        false,
+        'docs/guide.md',
+      ),
+      true,
+    );
+    assert.equal(matcher.isExcluded('monorepo/cache', 'cache', true), true);
+    assert.equal(matcher.isExcluded('monorepo/cache', 'cache', false), false);
+    assert.equal(
+      matcher.isExcluded(
+        'monorepo/src/index.js',
+        'index.js',
+        false,
+        'src/index.js',
+      ),
+      false,
+    );
+
+    // Pathological wildcard input completes instantaneously
+    const evilMatcher = compileExcludeMatcher(['*a*a*a*a*a*a*a*a*a*a*b']);
+    const t0 = Date.now();
+    assert.equal(
+      evilMatcher.isExcluded('a'.repeat(120), 'a'.repeat(120), false),
+      false,
+    );
+    assert.ok(Date.now() - t0 < 200);
+
+    // Validation checks
+    assert.equal(validateExcludePatterns(['../evil']).ok, false);
+    assert.equal(validateExcludePatterns(['bad\x00pat']).ok, false);
+    assert.equal(validateExcludePatterns(['a'.repeat(300)]).ok, false);
+
+    // --exclude-file parsing
+    const ignoreFile = path.join(TEST_ROOT_DIR, 'test.ignore');
+    fs.writeFileSync(ignoreFile, '# comment line\n\n  node_modules  \n*.log\n');
+    const loaded = await loadExcludePatternsFromFile(ignoreFile);
+    assert.deepEqual(loaded, ['node_modules', '*.log']);
+
+    // Stdin filename validation
+    assert.equal(sanitizeStdinFilename('dump.sql'), 'dump.sql');
+    assert.match(sanitizeStdinFilename(null), /^stdin-\d{8}-\d{6}\.bin$/);
+    assert.throws(() => sanitizeStdinFilename('../escape.txt'), /Invalid/);
+    assert.throws(() => sanitizeStdinFilename('.hidden'), /Hidden/);
+  });
+
+  it('resolves qrcode-terminal optionally and falls back cleanly when unavailable', () => {
+    const resolved = resolveQrCodeTerminal();
+    assert.ok(resolved && typeof resolved.generate === 'function');
+
+    const qrText = renderQrString('http://192.168.1.20:5050/s/testtoken');
+    assert.equal(typeof qrText, 'string');
+    assert.ok(qrText.length > 20);
+
+    const missingQr = renderQrString('http://192.168.1.20:5050/s/testtoken', {
+      qrModule: null,
+    });
+    assert.equal(missingQr, null);
+
+    assert.deepEqual(
+      deriveShareTargets([
+        { folder: 'monorepo', relativePath: 'monorepo/a.js', name: 'a.js' },
+        { folder: 'monorepo', relativePath: 'monorepo/b.js', name: 'b.js' },
+        { folder: null, relativePath: 'notes.txt', name: 'notes.txt' },
+      ]),
+      ['monorepo', 'notes.txt'],
+    );
+  });
+});
+
+describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin piping, download progress, and QR handoff', () => {
+  it('supports parallel chunked upload, SIGINT abort cleanup, older-server fallback, loopback exclude staging, stdin piping, download progress, and --qr', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const workDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'work-'));
+
+    try {
+      // 1. Parallel chunked upload over HTTP (with TTY stderr progress)
+      const largeFilePath = path.join(workDir, 'big-video.bin');
+      const largeBuf = crypto.randomBytes(640 * 1024); // 640 KiB
+      fs.writeFileSync(largeFilePath, largeBuf);
+
+      const parallelCalls = [];
+      const trackingFetch = async (url, init) => {
+        parallelCalls.push(String(url));
+        return fetch(url, init);
+      };
+
+      const stdout1 = createCaptureStream();
+      const stderr1 = createCaptureStream({ isTTY: true, columns: 120 });
+      const code1 = await runCli(
+        ['send', '--url', baseUrl, '--no-autostart', largeFilePath],
+        {
+          stdout: stdout1,
+          stderr: stderr1,
+          cwd: workDir,
+          disableLocalStage: true,
+          parallelThresholdBytes: 256 * 1024,
+          chunkSizeBytes: 128 * 1024,
+          fetchImpl: trackingFetch,
+          progressOptions: { throttleMs: 0 },
+        },
+      );
+      assert.equal(code1, 0, stderr1.getText());
+      const parallelChunkHits = parallelCalls.filter((u) =>
+        u.endsWith('/api/upload-parallel'),
+      );
+      assert.equal(parallelChunkHits.length, 5); // 640 KiB / 128 KiB = 5 chunks
+      assert.match(stderr1.getText(), /Uploading/);
+      assert.match(stderr1.getText(), /100%/);
+      assert.deepEqual(
+        fs.readFileSync(path.join(uploadsDir, 'big-video.bin')),
+        largeBuf,
+      );
+
+      // 2. SIGINT / AbortSignal cancels parallel upload and invokes POST /api/upload-parallel/abort
+      const abortController = new AbortController();
+      let chunkRequestCount = 0;
+      let abortEndpointCalled = false;
+      const abortingFetch = async (url, init) => {
+        const urlStr = String(url);
+        if (urlStr.endsWith('/api/upload-parallel/abort')) {
+          abortEndpointCalled = true;
+          return fetch(url, init);
+        }
+        if (urlStr.endsWith('/api/upload-parallel')) {
+          chunkRequestCount += 1;
+          if (chunkRequestCount === 1) {
+            const res = await fetch(url, init);
+            abortController.abort();
+            return res;
+          }
+        }
+        return fetch(url, init);
+      };
+
+      const stdoutAbort = createCaptureStream();
+      const stderrAbort = createCaptureStream({ isTTY: true });
+      const codeAbort = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--concurrency',
+          '1',
+          largeFilePath,
+        ],
+        {
+          stdout: stdoutAbort,
+          stderr: stderrAbort,
+          cwd: workDir,
+          disableLocalStage: true,
+          parallelThresholdBytes: 256 * 1024,
+          chunkSizeBytes: 128 * 1024,
+          fetchImpl: abortingFetch,
+          signal: abortController.signal,
+        },
+      );
+      assert.equal(codeAbort, 1);
+      assert.equal(abortEndpointCalled, true);
+      assert.match(stderrAbort.getText(), /cancelled/i);
+
+      // 3. Fallback to POST /api/upload when older server returns 404 on /api/upload-parallel
+      const fallbackFile = path.join(workDir, 'fallback.bin');
+      fs.writeFileSync(fallbackFile, Buffer.alloc(300 * 1024, 0x41));
+      let fallbackHitUpload = false;
+      const olderParallelFetch = async (url, init) => {
+        const urlStr = String(url);
+        if (urlStr.endsWith('/api/upload-parallel')) {
+          return new Response(JSON.stringify({ error: 'Not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (urlStr.endsWith('/api/upload')) {
+          fallbackHitUpload = true;
+        }
+        return fetch(url, init);
+      };
+      const collectedFallback = await collectUploadItems(
+        [fallbackFile],
+        workDir,
+      );
+      const fallbackRes = await uploadItems({
+        baseUrl,
+        items: collectedFallback.items,
+        parallelThresholdBytes: 128 * 1024,
+        chunkSizeBytes: 64 * 1024,
+        fetchImpl: olderParallelFetch,
+      });
+      assert.equal(fallbackHitUpload, true);
+      assert.equal(fallbackRes.files.length, 1);
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'fallback.bin')).length,
+        300 * 1024,
+      );
+
+      // 4. Loopback staging with --exclude and --exclude-file (zero HTTP multipart copy)
+      const projectDir = path.join(workDir, 'myproject');
+      fs.mkdirSync(path.join(projectDir, 'node_modules', 'dep'), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectDir, 'node_modules', 'dep', 'lib.js'),
+        'dep',
+      );
+      fs.writeFileSync(path.join(projectDir, 'src', 'main.js'), 'main');
+      fs.writeFileSync(path.join(projectDir, 'src', 'scratch.tmp'), 'tmp');
+      fs.writeFileSync(path.join(projectDir, 'debug.log'), 'log');
+
+      const excludeFilePath = path.join(workDir, 'excludes.txt');
+      fs.writeFileSync(excludeFilePath, '# ignore logs\n*.log\n');
+
+      const stageCalls = [];
+      const stageTrackingFetch = async (url, init) => {
+        stageCalls.push(String(url));
+        return fetch(url, init);
+      };
+      const stdoutStage = createCaptureStream();
+      const stderrStage = createCaptureStream();
+      const codeStage = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--exclude',
+          'node_modules',
+          '--exclude',
+          '*.tmp',
+          '--exclude-file',
+          excludeFilePath,
+          '--json',
+          projectDir,
+        ],
+        {
+          stdout: stdoutStage,
+          stderr: stderrStage,
+          cwd: workDir,
+          fetchImpl: stageTrackingFetch,
+        },
+      );
+      assert.equal(codeStage, 0, stderrStage.getText());
+      assert.ok(stageCalls.some((u) => u.endsWith('/api/host/stage')));
+      assert.equal(
+        stageCalls.some((u) => u.endsWith('/api/upload')),
+        false,
+      );
+      const stageJson = JSON.parse(stdoutStage.getText());
+      assert.equal(stageJson.staged, true);
+      assert.equal(stageJson.excludePatternsApplied, true);
+      assert.deepEqual(
+        stageJson.files.map((f) => f.relativePath),
+        ['myproject/src/main.js'],
+      );
+
+      // 5. Backward-compatible fallback when older server does not recognize excludePatterns on /api/host/stage
+      const olderStageFetch = async (url, init) => {
+        if (String(url).endsWith('/api/host/stage')) {
+          return new Response(
+            JSON.stringify({ error: 'Unknown field: excludePatterns' }),
+            {
+              status: 400,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+        return fetch(url, init);
+      };
+      await assert.rejects(
+        () =>
+          stageLocalPaths({
+            baseUrl,
+            paths: [projectDir],
+            hostToken: 'a'.repeat(64),
+            excludePatterns: ['node_modules'],
+            fetchImpl: olderStageFetch,
+          }),
+        (err) => err && err.excludeUnsupported === true,
+      );
+
+      const stdoutOlderStage = createCaptureStream();
+      const stderrOlderStage = createCaptureStream();
+      const codeOlderStage = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--exclude',
+          'node_modules',
+          '--exclude',
+          '*.tmp',
+          '--exclude',
+          '*.log',
+          '--json',
+          projectDir,
+        ],
+        {
+          stdout: stdoutOlderStage,
+          stderr: stderrOlderStage,
+          cwd: workDir,
+          fetchImpl: olderStageFetch,
+        },
+      );
+      assert.equal(codeOlderStage, 0, stderrOlderStage.getText());
+      const olderStageJson = JSON.parse(stdoutOlderStage.getText());
+      assert.notEqual(olderStageJson.staged, true);
+      assert.equal(olderStageJson.files.length, 1);
+      assert.equal(olderStageJson.files[0].originalName, 'main.js');
+      assert.match(
+        olderStageJson.files[0].relativePath,
+        /^myproject\/src\/main(?: \(2\))?\.js$/,
+      );
+
+      // 6. Stdin piping: small explicit '-' and large (> threshold) implicit non-TTY stdin
+      const smallStdin = Readable.from([Buffer.from('SELECT 1;\n')]);
+      smallStdin.isTTY = false;
+      const stdoutStdin1 = createCaptureStream();
+      const stderrStdin1 = createCaptureStream({ isTTY: true, columns: 120 });
+      const codeStdin1 = await runCli(
+        ['send', '--url', baseUrl, '--no-autostart', '--name', 'dump.sql', '-'],
+        {
+          stdin: smallStdin,
+          stdout: stdoutStdin1,
+          stderr: stderrStdin1,
+          cwd: workDir,
+          progressOptions: { throttleMs: 0 },
+        },
+      );
+      assert.equal(codeStdin1, 0, stderrStdin1.getText());
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'dump.sql'), 'utf8'),
+        'SELECT 1;\n',
+      );
+      assert.match(stderrStdin1.getText(), /dump\.sql/);
+
+      // Large stdin (> parallel threshold) uses parallel chunked upload via temp spool
+      const largeStdinBuf = crypto.randomBytes(320 * 1024);
+      const largeStdin = Readable.from([
+        largeStdinBuf.subarray(0, 160 * 1024),
+        largeStdinBuf.subarray(160 * 1024),
+      ]);
+      largeStdin.isTTY = false;
+      const stdinParallelCalls = [];
+      const stdoutStdin2 = createCaptureStream();
+      const stderrStdin2 = createCaptureStream();
+      const codeStdin2 = await runCli(
+        ['send', '--url', baseUrl, '--no-autostart', '--name', 'piped-big.bin'],
+        {
+          stdin: largeStdin,
+          stdout: stdoutStdin2,
+          stderr: stderrStdin2,
+          cwd: workDir,
+          parallelThresholdBytes: 128 * 1024,
+          chunkSizeBytes: 128 * 1024,
+          fetchImpl: async (url, init) => {
+            stdinParallelCalls.push(String(url));
+            return fetch(url, init);
+          },
+        },
+      );
+      assert.equal(codeStdin2, 0, stderrStdin2.getText());
+      assert.ok(
+        stdinParallelCalls.some((u) => u.endsWith('/api/upload-parallel')),
+      );
+      assert.deepEqual(
+        fs.readFileSync(path.join(uploadsDir, 'piped-big.bin')),
+        largeStdinBuf,
+      );
+
+      // 7. Download progress on TTY stderr (single file, ZIP archive stream, manifest fallback) & silence with --no-progress / --stdout / --json
+      const dlDir = path.join(workDir, 'downloads');
+      const stderrGetFile = createCaptureStream({ isTTY: true, columns: 120 });
+      const stdoutGetFile = createCaptureStream();
+      const codeGetFile = await runCli(
+        [
+          'get',
+          'big-video.bin',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--out',
+          dlDir,
+        ],
+        {
+          stdout: stdoutGetFile,
+          stderr: stderrGetFile,
+          cwd: workDir,
+          progressOptions: { throttleMs: 0 },
+        },
+      );
+      assert.equal(codeGetFile, 0, stderrGetFile.getText());
+      assert.match(stderrGetFile.getText(), /Downloading/);
+      assert.match(stderrGetFile.getText(), /100%/);
+
+      // Folder download via archive stream reports progress
+      const stderrGetFolder = createCaptureStream({
+        isTTY: true,
+        columns: 120,
+      });
+      const stdoutGetFolder = createCaptureStream();
+      const codeGetFolder = await runCli(
+        [
+          'get',
+          'myproject',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--out',
+          path.join(dlDir, 'zip-stream'),
+        ],
+        {
+          stdout: stdoutGetFolder,
+          stderr: stderrGetFolder,
+          cwd: workDir,
+          progressOptions: { throttleMs: 0 },
+        },
+      );
+      assert.equal(codeGetFolder, 0, stderrGetFolder.getText());
+      assert.match(stderrGetFolder.getText(), /Downloading/);
+
+      // --no-progress, --stdout, and --json keep stderr progress completely silent
+      const stderrNoProg = createCaptureStream({ isTTY: true });
+      const stdoutNoProg = createCaptureStream();
+      const codeNoProg = await runCli(
+        [
+          'get',
+          'dump.sql',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--no-progress',
+          '--out',
+          path.join(dlDir, 'noprogress'),
+        ],
+        {
+          stdout: stdoutNoProg,
+          stderr: stderrNoProg,
+          cwd: workDir,
+          progressOptions: { throttleMs: 0 },
+        },
+      );
+      assert.equal(codeNoProg, 0);
+      assert.equal(stderrNoProg.getText(), '');
+
+      const stderrStdoutMode = createCaptureStream({ isTTY: true });
+      const stdoutStreamMode = createCaptureStream();
+      const codeStdoutMode = await runCli(
+        ['get', 'dump.sql', '--url', baseUrl, '--no-autostart', '--stdout'],
+        {
+          stdout: stdoutStreamMode,
+          stderr: stderrStdoutMode,
+          cwd: workDir,
+          progressOptions: { throttleMs: 0 },
+        },
+      );
+      assert.equal(codeStdoutMode, 0);
+      assert.equal(stdoutStreamMode.getText(), 'SELECT 1;\n');
+      assert.equal(stderrStdoutMode.getText(), '');
+
+      // 8. --qr, --qr-pin, --qr-expire end-to-end (human mode, missing qrcode-terminal fallback, and --json hygiene)
+      const qrFile = path.join(workDir, 'handoff.txt');
+      fs.writeFileSync(qrFile, 'scan me');
+
+      const stdoutQr = createCaptureStream();
+      const stderrQr = createCaptureStream({ isTTY: true });
+      const codeQr = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--qr-pin',
+          '7391',
+          '--qr-expire',
+          '15m',
+          qrFile,
+        ],
+        {
+          stdout: stdoutQr,
+          stderr: stderrQr,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeQr, 0, stderrQr.getText());
+      const qrOut = stdoutQr.getText();
+      assert.match(
+        qrOut,
+        /Share link:\s+https?:\/\/[^/\s]+:\d+\/s\/[A-Za-z0-9_-]+/,
+      );
+      assert.match(qrOut, /Share PIN:\s+7391/);
+      assert.ok(qrOut.includes('\u2588') || qrOut.includes('\u2580'));
+
+      // Plain URL fallback when qrcode-terminal is unavailable
+      const stdoutQrFallback = createCaptureStream();
+      const stderrQrFallback = createCaptureStream();
+      const codeQrFallback = await runCli(
+        ['send', '--url', baseUrl, '--no-autostart', '--qr', qrFile],
+        {
+          stdout: stdoutQrFallback,
+          stderr: stderrQrFallback,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeQrFallback, 0, stderrQrFallback.getText());
+      const qrFallbackOut = stdoutQrFallback.getText();
+      assert.match(qrFallbackOut, /Share link:\s+https?:\/\/[^/\s]+:\d+\/s\//);
+      assert.equal(qrFallbackOut.includes('\u2588'), false);
+
+      // --json mode never writes progress bars or QR art to stdout
+      const stdoutQrJson = createCaptureStream();
+      const stderrQrJson = createCaptureStream({ isTTY: true });
+      const codeQrJson = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--qr-pin',
+          '1234',
+          '--json',
+          qrFile,
+        ],
+        {
+          stdout: stdoutQrJson,
+          stderr: stderrQrJson,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeQrJson, 0, stderrQrJson.getText());
+      assert.equal(stderrQrJson.getText(), '');
+      const qrJsonParsed = JSON.parse(stdoutQrJson.getText());
+      assert.ok(qrJsonParsed.shareLink);
+      assert.match(qrJsonParsed.shareLink.url, /^https?:\/\/[^/\s]+:\d+\/s\//);
+      assert.equal(qrJsonParsed.shareLink.requirePin, true);
+      assert.equal(qrJsonParsed.shareLink.pin, '1234');
+      assert.equal(stdoutQrJson.getText().includes('\u2588'), false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});

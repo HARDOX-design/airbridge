@@ -5,8 +5,18 @@ const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
 const { ensureServerRunning, isLoopbackHost } = require('./lib/serverControl');
-const { collectUploadItems, uploadItems } = require('./lib/upload');
+const {
+  collectUploadItems,
+  uploadItems,
+  uploadStdin,
+} = require('./lib/upload');
 const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
+const { createProgressReporter, formatBytes } = require('./lib/progress');
+const { createShareLinkForUpload } = require('./lib/qr');
+const {
+  validateExcludePatterns,
+  loadExcludePatternsFromFile,
+} = require('../server/lib/excludePatterns');
 const {
   readStdinText,
   pushClipboardText,
@@ -20,18 +30,6 @@ const {
   uninstallContextMenu,
   getContextMenuStatus,
 } = require('./lib/contextMenu');
-
-function formatBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes || 0} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx += 1;
-  }
-  return `${value.toFixed(1)} ${units[idx]}`;
-}
 
 async function runCli(argv, io = {}) {
   const stdout = io.stdout || process.stdout;
@@ -189,6 +187,11 @@ async function runCli(argv, io = {}) {
       });
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
+      const progress = createProgressReporter({
+        stderr,
+        enabled: parsed.progress && !parsed.json && !parsed.stdout,
+        ...io.progressOptions,
+      });
       const result = await downloadTargets({
         baseUrl: parsed.baseUrl,
         targets: parsed.paths,
@@ -202,6 +205,7 @@ async function runCli(argv, io = {}) {
         pin: parsed.pin,
         stdout,
         fetchImpl: io.fetchImpl || undefined,
+        progress,
       });
 
       if (parsed.stdout) {
@@ -385,9 +389,41 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'send') {
-      if (!Array.isArray(parsed.paths) || parsed.paths.length === 0) {
+      const hasDashTarget =
+        Array.isArray(parsed.paths) && parsed.paths.includes('-');
+      const isImplicitStdin =
+        (!Array.isArray(parsed.paths) || parsed.paths.length === 0) &&
+        Boolean(stdin && !stdin.isTTY);
+      const isStdinMode = hasDashTarget || isImplicitStdin;
+
+      if (hasDashTarget && parsed.paths.length > 1) {
+        throw new Error(
+          'Cannot combine "-" (stdin) with file or folder paths.',
+        );
+      }
+
+      if (
+        !isStdinMode &&
+        (!Array.isArray(parsed.paths) || parsed.paths.length === 0)
+      ) {
         throw new Error('At least one file or folder path is required.');
       }
+
+      const combinedExcludePatterns = [...(parsed.exclude || [])];
+      for (const excludeFile of parsed.excludeFiles || []) {
+        const resolvedExcludeFile = path.resolve(cwd, excludeFile);
+        const filePatterns =
+          await loadExcludePatternsFromFile(resolvedExcludeFile);
+        combinedExcludePatterns.push(...filePatterns);
+      }
+
+      const excludeValidation = validateExcludePatterns(
+        combinedExcludePatterns,
+      );
+      if (!excludeValidation.ok) {
+        throw new Error(excludeValidation.error);
+      }
+      const excludePatterns = excludeValidation.patterns;
 
       const serverState = await ensureServerRunning({
         baseUrl: parsed.baseUrl,
@@ -398,52 +434,112 @@ async function runCli(argv, io = {}) {
         env,
       });
 
-      const resolvedPaths = parsed.paths.map((rawPath) =>
-        path.resolve(cwd, rawPath),
-      );
-      const hostToken = isLoopbackHost(parsed.host)
-        ? readHostRuntimeToken(parsed.port, env)
-        : null;
+      const progress = createProgressReporter({
+        stderr,
+        enabled: parsed.progress && !parsed.json && !parsed.stdout,
+        ...io.progressOptions,
+      });
+
+      const abortController = new AbortController();
+      const onSigInt = () => {
+        abortController.abort();
+      };
+      const onExternalAbort = () => {
+        abortController.abort();
+      };
+      if (io.signal) {
+        if (io.signal.aborted) {
+          abortController.abort();
+        } else {
+          io.signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      process.on('SIGINT', onSigInt);
 
       let response = null;
       let skippedHidden = [];
 
-      if (hostToken) {
-        try {
-          response = await stageLocalPaths({
+      try {
+        if (isStdinMode) {
+          response = await uploadStdin({
             baseUrl: parsed.baseUrl,
-            paths: resolvedPaths,
-            hostToken,
+            stdin,
+            filename: parsed.name,
             recipients: parsed.recipients,
             sender: parsed.sender || undefined,
+            pin: parsed.pin,
+            fetchImpl: io.fetchImpl || undefined,
+            signal: abortController.signal,
+            progress,
+            parallelThresholdBytes: io.parallelThresholdBytes,
+            chunkSizeBytes: io.chunkSizeBytes,
+            concurrency: parsed.concurrency,
           });
-          skippedHidden = Array.isArray(response && response.skippedHidden)
-            ? response.skippedHidden
-            : [];
-        } catch (stageErr) {
-          // Only fall back to multipart HTTP upload if the token file is stale (from a previous boot)
-          if (
-            stageErr &&
-            stageErr.statusCode === 403 &&
-            /verified host token/i.test(stageErr.message)
-          ) {
-            response = null;
-          } else {
-            throw stageErr;
+        } else {
+          const resolvedPaths = parsed.paths.map((rawPath) =>
+            path.resolve(cwd, rawPath),
+          );
+          const hostToken =
+            !io.disableLocalStage && isLoopbackHost(parsed.host)
+              ? readHostRuntimeToken(parsed.port, env)
+              : null;
+
+          if (hostToken) {
+            try {
+              response = await stageLocalPaths({
+                baseUrl: parsed.baseUrl,
+                paths: resolvedPaths,
+                hostToken,
+                recipients: parsed.recipients,
+                excludePatterns,
+                sender: parsed.sender || undefined,
+                fetchImpl: io.fetchImpl || undefined,
+              });
+              skippedHidden = Array.isArray(response && response.skippedHidden)
+                ? response.skippedHidden
+                : [];
+            } catch (stageErr) {
+              // Fall back to CLI-filtered HTTP upload if the host token is stale
+              // or if an older server does not recognize excludePatterns.
+              if (
+                (stageErr &&
+                  stageErr.statusCode === 403 &&
+                  /verified host token/i.test(stageErr.message)) ||
+                (stageErr && stageErr.excludeUnsupported === true)
+              ) {
+                response = null;
+              } else {
+                throw stageErr;
+              }
+            }
+          }
+
+          if (!response) {
+            const collected = await collectUploadItems(parsed.paths, cwd, {
+              excludePatterns,
+            });
+            skippedHidden = collected.skippedHidden;
+            response = await uploadItems({
+              baseUrl: parsed.baseUrl,
+              items: collected.items,
+              recipients: parsed.recipients,
+              sender: parsed.sender || undefined,
+              pin: parsed.pin,
+              fetchImpl: io.fetchImpl || undefined,
+              signal: abortController.signal,
+              progress,
+              parallelThresholdBytes: io.parallelThresholdBytes,
+              chunkSizeBytes: io.chunkSizeBytes,
+              concurrency: parsed.concurrency,
+            });
           }
         }
-      }
-
-      if (!response) {
-        const collected = await collectUploadItems(parsed.paths, cwd);
-        skippedHidden = collected.skippedHidden;
-        response = await uploadItems({
-          baseUrl: parsed.baseUrl,
-          items: collected.items,
-          recipients: parsed.recipients,
-          sender: parsed.sender || undefined,
-          pin: parsed.pin,
-        });
+      } finally {
+        process.off('SIGINT', onSigInt);
+        if (io.signal) {
+          io.signal.removeEventListener('abort', onExternalAbort);
+        }
+        progress.finish();
       }
 
       const uploaded = Array.isArray(response && response.files)
@@ -454,6 +550,22 @@ async function runCli(argv, io = {}) {
         0,
       );
 
+      let shareLink = null;
+      if (parsed.qr && uploaded.length > 0) {
+        const qrOptions = {
+          baseUrl: parsed.baseUrl,
+          uploadedFiles: uploaded,
+          pin: parsed.pin,
+          qrPin: parsed.qrPin,
+          qrExpire: parsed.qrExpire,
+          fetchImpl: io.fetchImpl || undefined,
+        };
+        if (Object.prototype.hasOwnProperty.call(io, 'qrModule')) {
+          qrOptions.qrModule = io.qrModule;
+        }
+        shareLink = await createShareLinkForUpload(qrOptions);
+      }
+
       if (parsed.json) {
         stdout.write(
           `${JSON.stringify(
@@ -461,6 +573,20 @@ async function runCli(argv, io = {}) {
               ...response,
               skippedHidden,
               serverStarted: serverState.started,
+              ...(shareLink
+                ? {
+                    shareLink: {
+                      id: shareLink.id,
+                      token: shareLink.token,
+                      url: shareLink.shareUrl,
+                      sharePath: shareLink.sharePath,
+                      expiresIn: shareLink.expiresIn,
+                      expiresAt: shareLink.expiresAt,
+                      requirePin: shareLink.requirePin,
+                      pin: shareLink.pin,
+                    },
+                  }
+                : {}),
             },
             null,
             2,
@@ -483,6 +609,15 @@ async function runCli(argv, io = {}) {
           stdout.write(
             `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
           );
+        }
+        if (shareLink) {
+          stdout.write(`\nShare link: ${shareLink.shareUrl}\n`);
+          if (shareLink.requirePin && shareLink.pin) {
+            stdout.write(`Share PIN:  ${shareLink.pin}\n`);
+          }
+          if (shareLink.qrText) {
+            stdout.write(`\n${shareLink.qrText}\n`);
+          }
         }
       }
 

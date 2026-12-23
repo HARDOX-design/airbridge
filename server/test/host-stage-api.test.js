@@ -751,4 +751,132 @@ describe('POST /api/host/stage security & local staging', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('validates excludePatterns bounds/syntax and filters excluded directories and globs during local staging', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const sourceRoot = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'exclude-stage-'),
+    );
+    const repoDir = path.join(sourceRoot, 'monorepo');
+    fs.mkdirSync(path.join(repoDir, 'node_modules', 'pkg'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(repoDir, 'src', 'utils'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'dist', 'assets'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(repoDir, 'node_modules', 'pkg', 'index.js'),
+      'should be pruned',
+    );
+    fs.writeFileSync(path.join(repoDir, 'src', 'app.js'), 'console.log(1);');
+    fs.writeFileSync(path.join(repoDir, 'src', 'cache.tmp'), 'temporary');
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'utils', 'helper.js'),
+      'module.exports = {};',
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'dist', 'assets', 'bundle.js'),
+      'bundled',
+    );
+
+    try {
+      // 1. Rejects non-array excludePatterns
+      const nonArrayRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [repoDir],
+          excludePatterns: 'node_modules',
+        }),
+      });
+      assert.equal(nonArrayRes.status, 400);
+
+      // 2. Rejects excessive pattern count and oversized patterns
+      const tooManyRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [repoDir],
+          excludePatterns: Array.from({ length: 205 }, (_, i) => `pat_${i}`),
+        }),
+      });
+      assert.equal(tooManyRes.status, 400);
+
+      const tooLongRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [repoDir],
+          excludePatterns: ['a'.repeat(300)],
+        }),
+      });
+      assert.equal(tooLongRes.status, 400);
+
+      const traversalPatRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [repoDir],
+          excludePatterns: ['../secret'],
+        }),
+      });
+      assert.equal(traversalPatRes.status, 400);
+
+      // 3. Applies valid excludePatterns and returns excludePatternsApplied: true
+      const stageRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [repoDir],
+          excludePatterns: ['node_modules', '*.tmp', 'dist/**'],
+        }),
+      });
+      assert.equal(stageRes.status, 200);
+      const data = await stageRes.json();
+      assert.equal(data.staged, true);
+      assert.equal(data.excludePatternsApplied, true);
+      assert.ok(data.excludedCount >= 3);
+
+      const relPaths = data.files.map((f) => f.relativePath).sort();
+      assert.deepEqual(relPaths, [
+        'monorepo/src/app.js',
+        'monorepo/src/utils/helper.js',
+      ]);
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, 'monorepo', 'node_modules')),
+        false,
+      );
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, 'monorepo', 'src', 'cache.tmp')),
+        false,
+      );
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, 'monorepo', 'dist')),
+        false,
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });
