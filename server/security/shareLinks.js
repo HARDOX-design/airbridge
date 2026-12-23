@@ -2,6 +2,10 @@ const crypto = require('crypto');
 const { verifyPinTimingSafe } = require('./session');
 const { getNormalizedRemoteAddress } = require('./networkOrigin');
 const { normalizeManifestRelativePath } = require('./vaultPaths');
+const {
+  createRangeGrant,
+  insertCommittedRange,
+} = require('../lib/rangeIntervals');
 
 // Dedicated per-boot secret strictly isolated from SESSION_SECRET so share
 // tokens and PIN access grants can never be verified as office_user sessions.
@@ -11,11 +15,14 @@ const EXPIRY_PRESETS_MS = Object.freeze({
   '15m': 15 * 60 * 1000,
   '1h': 60 * 60 * 1000,
   '24h': 24 * 60 * 60 * 1000,
+  '3d': 3 * 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
 });
 
 const DEFAULT_EXPIRY_KEY = '1h';
 const MIN_EXPIRY_MS = 60 * 1000;
-const MAX_EXPIRY_MS = 24 * 60 * 60 * 1000;
+const MAX_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_DOWNLOAD_LIMIT = 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
@@ -32,7 +39,7 @@ const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
 /** @type {Map<string, object>} */
 const shareLinksById = new Map();
 
-/** @type {Map<string, { expiresAt: number, ranges: Array<[number, number]> }>} */
+/** @type {Map<string, { expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>} */
 const activeShareDownloadGrants = new Map();
 
 /** @type {Map<string, Set<object>>} */
@@ -417,11 +424,54 @@ function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
   return false;
 }
 
+function normalizeMaxDownloads(maxDownloads, singleUse) {
+  if (maxDownloads !== undefined) {
+    if (maxDownloads === null || maxDownloads === '') {
+      return { ok: true, value: null };
+    }
+    const parsed =
+      typeof maxDownloads === 'number'
+        ? maxDownloads
+        : typeof maxDownloads === 'string' && maxDownloads.trim() !== ''
+          ? Number(maxDownloads.trim())
+          : NaN;
+    if (
+      !Number.isInteger(parsed) ||
+      parsed < 1 ||
+      parsed > MAX_DOWNLOAD_LIMIT
+    ) {
+      return {
+        ok: false,
+        error: `Download limit must be a whole number between 1 and ${MAX_DOWNLOAD_LIMIT}`,
+      };
+    }
+    return { ok: true, value: parsed };
+  }
+  if (singleUse !== undefined) {
+    return { ok: true, value: singleUse ? 1 : null };
+  }
+  return { ok: true, value: null };
+}
+
+function isLinkExhausted(rec) {
+  if (!rec) return true;
+  const limit =
+    typeof rec.maxDownloads === 'number'
+      ? rec.maxDownloads
+      : rec.singleUse
+        ? 1
+        : null;
+  if (limit === null) return false;
+  const used =
+    rec.mode === 'receive' ? rec.uploadCount || 0 : rec.downloadCount || 0;
+  return used >= limit;
+}
+
 function isLinkActiveForQuota(rec, now = Date.now()) {
   if (!rec) return false;
   if (rec.revoked) return false;
   if (rec.expiresAt <= now) return false;
-  if (rec.singleUse && rec.downloadCount >= 1) return false;
+  if (isLinkExhausted(rec)) return false;
   return true;
 }
 
@@ -429,11 +479,7 @@ function isLinkStaleForPruning(rec, now = Date.now()) {
   if (!rec) return true;
   if (rec.revoked) return true;
   if (rec.expiresAt <= now) return true;
-  if (
-    rec.singleUse &&
-    rec.downloadCount >= 1 &&
-    !hasAnyActiveDownloadLeaseForLink(rec.id, now)
-  ) {
+  if (isLinkExhausted(rec) && !hasAnyActiveDownloadLeaseForLink(rec.id, now)) {
     return true;
   }
   return false;
@@ -481,6 +527,7 @@ function createShareLink({
   requirePin = false,
   pin = null,
   singleUse = false,
+  maxDownloads = undefined,
   autoAccept = true,
   createdBy = null,
 }) {
@@ -589,6 +636,17 @@ function createShareLink({
 
   const { key: expiresInKey, ms: ttlMs } = resolveExpiryDuration(expiresIn);
 
+  const normalizedLimit = normalizeMaxDownloads(maxDownloads, singleUse);
+  if (!normalizedLimit.ok) {
+    throw createShareLinkError(
+      'INVALID_MAX_DOWNLOADS',
+      400,
+      normalizedLimit.error,
+      MAX_DOWNLOAD_LIMIT,
+    );
+  }
+  const resolvedMaxDownloads = normalizedLimit.value;
+
   let resolvedPin = null;
   if (requirePin) {
     if (typeof pin === 'string' && /^\d{4}$/.test(pin.trim())) {
@@ -652,7 +710,8 @@ function createShareLink({
     requirePin: Boolean(resolvedPin),
     pin: resolvedPin,
     pinVersion: 0,
-    singleUse: Boolean(singleUse),
+    maxDownloads: resolvedMaxDownloads,
+    singleUse: resolvedMaxDownloads === 1,
     autoAccept: autoAccept === undefined ? true : Boolean(autoAccept),
     downloadCount: 0,
     uploadCount: 0,
@@ -675,6 +734,7 @@ function updateShareLink(
     pin,
     regeneratePin = false,
     singleUse,
+    maxDownloads,
     autoAccept,
   } = {},
   { isHost = false, deviceId = null } = {},
@@ -693,10 +753,7 @@ function updateShareLink(
     }
   }
   const now = Date.now();
-  const isExhausted =
-    link.mode === 'receive'
-      ? link.singleUse && link.uploadCount >= 1
-      : link.singleUse && link.downloadCount >= 1;
+  const isExhausted = isLinkExhausted(link);
   if (link.revoked || now > link.expiresAt || isExhausted) {
     return {
       ok: false,
@@ -708,7 +765,21 @@ function updateShareLink(
   let expiryChanged = false;
   let pinChanged = false;
   let singleUseChanged = false;
+  let maxDownloadsChanged = false;
   let autoAcceptChanged = false;
+
+  let resolvedMaxDownloadsUpdate;
+  if (maxDownloads !== undefined || singleUse !== undefined) {
+    const normalizedLimit = normalizeMaxDownloads(maxDownloads, singleUse);
+    if (!normalizedLimit.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: normalizedLimit.error,
+      };
+    }
+    resolvedMaxDownloadsUpdate = normalizedLimit.value;
+  }
 
   if (requirePin !== undefined) {
     const nextRequirePin = Boolean(requirePin);
@@ -766,9 +837,19 @@ function updateShareLink(
     expiryChanged = true;
   }
 
-  if (singleUse !== undefined) {
-    const nextSingleUse = Boolean(singleUse);
-    if (link.singleUse !== nextSingleUse) {
+  if (resolvedMaxDownloadsUpdate !== undefined) {
+    const prevMaxDownloads =
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null;
+    const nextSingleUse = resolvedMaxDownloadsUpdate === 1;
+    if (prevMaxDownloads !== resolvedMaxDownloadsUpdate) {
+      link.maxDownloads = resolvedMaxDownloadsUpdate;
+      maxDownloadsChanged = true;
+    }
+    if (Boolean(link.singleUse) !== nextSingleUse) {
       link.singleUse = nextSingleUse;
       singleUseChanged = true;
     }
@@ -803,6 +884,7 @@ function updateShareLink(
     expiryChanged,
     pinChanged,
     singleUseChanged,
+    maxDownloadsChanged,
     autoAcceptChanged,
   };
 }
@@ -879,15 +961,18 @@ function resolveShareToken(
   }
 
   if (link.mode === 'receive') {
-    if (link.singleUse && link.uploadCount >= 1) {
+    if (isLinkExhausted(link)) {
       return {
         ok: false,
         status: 'exhausted',
         httpStatus: 410,
-        error: 'This single-use receive link has already been used',
+        error:
+          link.maxDownloads === 1
+            ? 'This single-use receive link has already been used'
+            : 'This receive link has reached its upload limit',
       };
     }
-  } else if (link.singleUse && link.downloadCount >= 1) {
+  } else if (isLinkExhausted(link)) {
     if (
       allowExhaustedWithLease &&
       req &&
@@ -899,7 +984,10 @@ function resolveShareToken(
       ok: false,
       status: 'exhausted',
       httpStatus: 410,
-      error: 'This single-use share link has already been downloaded',
+      error:
+        link.maxDownloads === 1
+          ? 'This single-use share link has already been downloaded'
+          : 'This share link has reached its download limit',
     };
   }
 
@@ -1003,50 +1091,56 @@ function hasActiveShareDownloadLease(req, linkId) {
 }
 
 /**
- * Single-use download quota consumer matching consumeTargetedDownload in server/routes/files.js.
+ * Download quota consumer matching consumeTargetedDownload in server/routes/files.js.
  * Groups parallel non-overlapping HTTP Range requests from the same client into 1 logical download lease.
  */
 function consumeShareDownload(req, link, range = null) {
   if (!link) return false;
   if (req && req.method === 'HEAD') return true;
-  if (!link.singleUse) {
+  const limit =
+    typeof link.maxDownloads === 'number'
+      ? link.maxDownloads
+      : link.singleUse
+        ? 1
+        : null;
+  if (limit === null) {
     link.downloadCount = (link.downloadCount || 0) + 1;
     return true;
   }
 
+  const now = Date.now();
   const leaseKey = getShareDownloadLeaseKey(req, link.id);
   const grant = activeShareDownloadGrants.get(leaseKey);
 
-  if (
-    range &&
-    grant &&
-    grant.expiresAt > Date.now() &&
-    !grant.ranges.some(
-      ([start, end]) => range.start <= end && range.end >= start,
-    )
-  ) {
-    grant.ranges.push([range.start, range.end]);
-    grant.expiresAt = Date.now() + SHARE_DOWNLOAD_LEASE_TTL_MS;
-    return true;
+  if (range && grant && grant.expiresAt > now) {
+    const committed = insertCommittedRange(grant, range.start, range.end);
+    if (committed.ok) {
+      grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
+      return true;
+    }
+    if (committed.reason !== 'overlap') {
+      return false;
+    }
   }
 
-  if (link.downloadCount >= 1) {
+  if ((link.downloadCount || 0) >= limit) {
     return false;
   }
 
   link.downloadCount = (link.downloadCount || 0) + 1;
   if (range) {
-    activeShareDownloadGrants.set(leaseKey, {
-      expiresAt: Date.now() + SHARE_DOWNLOAD_LEASE_TTL_MS,
-      ranges: [[range.start, range.end]],
+    const nextGrant = createRangeGrant({
+      expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
     });
+    insertCommittedRange(nextGrant, range.start, range.end);
+    activeShareDownloadGrants.set(leaseKey, nextGrant);
   }
   return true;
 }
 
 function consumeShareUpload(link) {
   if (!link) return false;
-  if (link.singleUse && link.uploadCount >= 1) {
+  if (isLinkExhausted(link)) {
     return false;
   }
   link.uploadCount = (link.uploadCount || 0) + 1;
@@ -1681,11 +1775,7 @@ function listShareLinks({
   for (const link of shareLinksById.values()) {
     if (link.revoked) continue;
     if (link.expiresAt <= now) continue;
-    if (link.mode === 'receive') {
-      if (link.singleUse && link.uploadCount >= 1) continue;
-    } else if (link.singleUse && link.downloadCount >= 1) {
-      continue;
-    }
+    if (isLinkExhausted(link)) continue;
     if (filterMode && link.mode !== filterMode) continue;
     if (
       filterPath &&
@@ -1741,6 +1831,12 @@ function serializeShareLinkForOwner(link) {
     expiresIn: link.expiresIn,
     requirePin: link.requirePin,
     pin: link.pin,
+    maxDownloads:
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null,
     singleUse: link.singleUse,
     autoAccept: Boolean(link.autoAccept),
     downloadCount: link.downloadCount,

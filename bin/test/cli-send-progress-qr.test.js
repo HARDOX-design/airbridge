@@ -110,12 +110,146 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     );
 
     const help = getHelpText();
+    assert.match(help, /airbridge send \[options\] -/);
+    assert.match(help, /Piped stdin uploads require/);
     assert.match(help, /--no-progress/);
     assert.match(help, /--exclude <pattern>/);
     assert.match(help, /--exclude-file <path>/);
     assert.match(help, /--name <filename>/);
     assert.match(help, /--qr-pin/);
     assert.match(help, /--qr-expire/);
+  });
+
+  it('rejects --name combined with file or folder paths and fails fast on ambiguous piped/flag invocations', async () => {
+    // parseArgs rejects --name with local paths
+    assert.throws(
+      () => parseArgs(['send', '--name', 'out.txt', './file.txt']),
+      /--name is only valid for stdin uploads/i,
+    );
+    assert.throws(
+      () => parseArgs(['--name', 'out.txt', './file.txt']),
+      /--name is only valid for stdin uploads/i,
+    );
+
+    // Explicit stdin with --name remains valid
+    const implicitNamed = parseArgs(['--name', 'piped.txt']);
+    assert.equal(implicitNamed.command, 'send');
+    assert.equal(implicitNamed.name, 'piped.txt');
+    assert.deepEqual(implicitNamed.paths, []);
+
+    // runCli rejects send --name out.txt ./file.txt with exit code 1
+    const nameOut = createCaptureStream();
+    const nameErr = createCaptureStream();
+    const nameCode = await runCli(['send', '--name', 'out.txt', './file.txt'], {
+      stdout: nameOut,
+      stderr: nameErr,
+    });
+    assert.equal(nameCode, 1);
+    assert.match(nameErr.getText(), /--name is only valid for stdin uploads/i);
+    assert.equal(nameOut.getText(), '');
+
+    // Ambiguous piped invocations (--qr, --json) fail fast with exit code 1 without reading stdin
+    for (const args of [['--qr'], ['--json']]) {
+      let readCalled = false;
+      const nonTtyStdin = new Readable({
+        read() {
+          readCalled = true;
+        },
+      });
+      nonTtyStdin.isTTY = false;
+
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(args, {
+        stdin: nonTtyStdin,
+        stdout: out,
+        stderr: err,
+      });
+      assert.equal(code, 1, `Expected exit 1 for ${args.join(' ')}`);
+      assert.equal(readCalled, false, 'Must not block reading stdin');
+      assert.match(err.getText(), /airbridge send/i);
+      assert.match(err.getText(), /airbridge -/i);
+      assert.equal(out.getText(), '');
+    }
+
+    // Send-only flags without target fail fast even on TTY stdin
+    for (const args of [['--qr'], ['--to', 'dev1'], ['--exclude', '*.tmp']]) {
+      const ttyStdin = new Readable({ read() {} });
+      ttyStdin.isTTY = true;
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(args, {
+        stdin: ttyStdin,
+        stdout: out,
+        stderr: err,
+      });
+      assert.equal(code, 1, `Expected exit 1 for TTY ${args.join(' ')}`);
+      assert.match(err.getText(), /airbridge send/i);
+      assert.match(err.getText(), /airbridge -/i);
+    }
+
+    // Bare "airbridge" on non-TTY stdin prints help and exits 0 without blocking on stdin
+    let bareReadCalled = false;
+    const bareNonTtyStdin = new Readable({
+      read() {
+        bareReadCalled = true;
+      },
+    });
+    bareNonTtyStdin.isTTY = false;
+    const bareOut = createCaptureStream();
+    const bareErr = createCaptureStream();
+    const bareCode = await runCli([], {
+      stdin: bareNonTtyStdin,
+      stdout: bareOut,
+      stderr: bareErr,
+    });
+    assert.equal(bareCode, 0);
+    assert.equal(bareReadCalled, false);
+    assert.match(bareOut.getText(), /Usage:/);
+    assert.equal(bareErr.getText(), '');
+  });
+
+  it('reports exact excluded and skipped-hidden counts when collectUploadItems finds zero transferable files', async () => {
+    const emptyTestDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'empty-filter-'),
+    );
+
+    const onlyEmpty = path.join(emptyTestDir, 'empty-dir');
+    fs.mkdirSync(onlyEmpty, { recursive: true });
+    await assert.rejects(
+      () => collectUploadItems([onlyEmpty], emptyTestDir),
+      /^Error: No transferable files found in the specified path\(s\)\.$/,
+    );
+
+    const excludedAndHidden = path.join(emptyTestDir, 'filtered-dir');
+    fs.mkdirSync(excludedAndHidden, { recursive: true });
+    fs.writeFileSync(path.join(excludedAndHidden, 'a.log'), '1');
+    fs.writeFileSync(path.join(excludedAndHidden, 'b.log'), '2');
+    fs.writeFileSync(path.join(excludedAndHidden, '.secret'), 'hidden');
+
+    await assert.rejects(
+      () =>
+        collectUploadItems([excludedAndHidden], emptyTestDir, {
+          excludePatterns: ['*.log'],
+        }),
+      (err) => {
+        assert.match(err.message, /2 excluded by pattern/);
+        assert.match(err.message, /1 hidden item\(s\) skipped/);
+        return true;
+      },
+    );
+
+    const onlyHidden = path.join(emptyTestDir, 'hidden-only-dir');
+    fs.mkdirSync(onlyHidden, { recursive: true });
+    fs.writeFileSync(path.join(onlyHidden, '.env'), 'secret');
+    await assert.rejects(
+      () => collectUploadItems([onlyHidden], emptyTestDir),
+      (err) => {
+        assert.match(err.message, /1 hidden item\(s\) skipped/);
+        assert.doesNotMatch(err.message, /excluded by pattern/);
+        return true;
+      },
+    );
   });
 
   it('renders throttled in-place progress bars on TTY stderr and stays silent when disabled or non-TTY', () => {
@@ -582,6 +716,45 @@ describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin
         fs.readFileSync(path.join(uploadsDir, 'piped-big.bin')),
         largeStdinBuf,
       );
+
+      // Explicit '-' with --qr and explicit 'send' with --qr both upload piped stdin and exit 0
+      const dashQrStdin = Readable.from([Buffer.from('hello dash qr')]);
+      dashQrStdin.isTTY = false;
+      const stdoutDashQr = createCaptureStream();
+      const stderrDashQr = createCaptureStream();
+      const codeDashQr = await runCli(
+        ['-', '--url', baseUrl, '--no-autostart', '--qr', '--name', 'dash.txt'],
+        {
+          stdin: dashQrStdin,
+          stdout: stdoutDashQr,
+          stderr: stderrDashQr,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeDashQr, 0, stderrDashQr.getText());
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'dash.txt'), 'utf8'),
+        'hello dash qr',
+      );
+      assert.match(stdoutDashQr.getText(), /Share link:/);
+
+      const sendQrStdin = Readable.from([Buffer.from('hello send qr')]);
+      sendQrStdin.isTTY = false;
+      const stdoutSendQr = createCaptureStream();
+      const stderrSendQr = createCaptureStream();
+      const codeSendQr = await runCli(
+        ['send', '--url', baseUrl, '--no-autostart', '--qr'],
+        {
+          stdin: sendQrStdin,
+          stdout: stdoutSendQr,
+          stderr: stderrSendQr,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeSendQr, 0, stderrSendQr.getText());
+      assert.match(stdoutSendQr.getText(), /Share link:/);
 
       // 7. Download progress on TTY stderr (single file, ZIP archive stream, manifest fallback) & silence with --no-progress / --stdout / --json
       const dlDir = path.join(workDir, 'downloads');

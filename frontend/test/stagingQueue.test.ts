@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildStagedTextItem,
   mergeStagedItems,
   summarizeStagedItems,
   groupStagedItems,
@@ -239,5 +240,27 @@ describe('stagingQueue utilities', () => {
       }).canSend,
       false,
     );
+  });
+
+  it('builds and updates UTF-8 staged text snippet items', async () => {
+    const fixedDate = new Date(2026, 11, 23, 10, 42, 5);
+    const created = buildStagedTextItem('line 1\nline 2 🚀', { now: fixedDate });
+    assert.ok(created.name.startsWith('snippet-20261223-104205'));
+    assert.ok(created.name.endsWith('.txt'));
+    assert.equal(created.relativePath, created.name);
+    assert.equal(created.kind, 'code');
+    assert.equal(created.textSnippet, 'line 1\nline 2 🚀');
+    assert.equal(created.size, new TextEncoder().encode('line 1\nline 2 🚀').length);
+    assert.equal(await created.file.text(), 'line 1\nline 2 🚀');
+
+    const updated = buildStagedTextItem('edited command', {
+      existingId: created.id,
+      existingName: created.name,
+      now: fixedDate,
+    });
+    assert.equal(updated.id, created.id);
+    assert.equal(updated.name, created.name);
+    assert.equal(updated.textSnippet, 'edited command');
+    assert.equal(await updated.file.text(), 'edited command');
   });
 });
