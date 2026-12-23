@@ -281,4 +281,157 @@ describe('guestShareUpload staging, progress, and XHR abort', () => {
       message: 'Host approval required before uploading',
     });
   });
+
+  it('summarizes folder counts and common root folder for staged selections', () => {
+    const singleRoot = guestMod.summarizeGuestUploadSelection([
+      makeItem('Design-Assets/hero-banner.png', 400),
+      makeItem('Design-Assets/specs/brief.pdf', 600),
+      makeItem('Design-Assets/notes.txt', 200),
+    ]);
+    assert.equal(singleRoot.fileCount, 3);
+    assert.equal(singleRoot.folderCount, 2);
+    assert.equal(singleRoot.commonRootFolder, 'Design-Assets');
+    assert.equal(singleRoot.totalBytes, 1200);
+
+    const mixed = guestMod.summarizeGuestUploadSelection([
+      makeItem('Design-Assets/hero-banner.png', 400),
+      makeItem('readme.txt', 100),
+    ]);
+    assert.equal(mixed.fileCount, 2);
+    assert.equal(mixed.folderCount, 1);
+    assert.equal(mixed.commonRootFolder, null);
+    assert.equal(mixed.totalBytes, 500);
+  });
+
+  it('allows staging more than 200 files when maxFiles is Infinity for multi-use links', () => {
+    const items = Array.from({ length: 250 }, (_, i) => makeItem(`Photos/img-${i}.jpg`, 100));
+    const result = guestMod.stageGuestUploadFiles([], items, Number.POSITIVE_INFINITY);
+    assert.equal(result.limitExceeded, false);
+    assert.equal(result.addedCount, 250);
+    assert.equal(result.nextFiles.length, 250);
+  });
+
+  it('chunks 250 files into 200-file batches with unified progress, per-item statuses, and auth headers on every batch', async () => {
+    const requests: Array<{
+      headers: Record<string, string>;
+      paths: string[];
+      fileCount: number;
+    }> = [];
+    let mockNow = 1000;
+
+    class BatchMockXHR {
+      status = 0;
+      responseText = '';
+      headers: Record<string, string> = {};
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader(key: string, value: string) {
+        this.headers[key.toLowerCase()] = value;
+      }
+      send(body: FormData) {
+        const paths = JSON.parse(String(body.get('paths') || '[]')) as string[];
+        const files = body.getAll('files');
+        requests.push({ headers: { ...this.headers }, paths, fileCount: files.length });
+
+        const batchTotal = files.length * 100;
+        mockNow += 500;
+        this.upload.onprogress?.({ lengthComputable: true, loaded: batchTotal / 2, total: batchTotal });
+        mockNow += 500;
+        this.upload.onprogress?.({ lengthComputable: true, loaded: batchTotal, total: batchTotal });
+
+        this.status = 201;
+        this.responseText = JSON.stringify({ uploadedCount: files.length });
+        this.onload?.();
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = BatchMockXHR;
+
+    const items = Array.from({ length: 250 }, (_, i) => makeItem(`Photos/batch-${Math.floor(i / 200)}/img-${i}.jpg`, 100));
+    const progressLog: Array<import('../src/utils/guestShareUpload.ts').GuestUploadProgress> = [];
+    const statusSnapshots: Array<import('../src/utils/guestShareUpload.ts').GuestUploadItemStatus[]> = [];
+
+    const handle = guestMod.uploadGuestFilesBatchedXhr({
+      url: '/api/share/tok-multi/upload',
+      items,
+      accessToken: 'pin-token-1',
+      approvalToken: 'appr-token-1',
+      onProgress: (p) => progressLog.push(p),
+      onItemStatuses: (s) => statusSnapshots.push([...s]),
+      now: () => mockNow,
+    });
+
+    const outcome = await handle.promise;
+    assert.deepEqual(outcome, { status: 'ok', uploadedCount: 250 });
+    assert.equal(requests.length, 2, '250 files should split into 2 batches (200 + 50)');
+    assert.equal(requests[0].fileCount, 200);
+    assert.equal(requests[1].fileCount, 50);
+    assert.equal(requests[0].headers['x-airbridge-share-access'], 'pin-token-1');
+    assert.equal(requests[1].headers['x-airbridge-share-access'], 'pin-token-1');
+    assert.equal(requests[0].headers['x-airbridge-share-approval'], 'appr-token-1');
+    assert.equal(requests[1].headers['x-airbridge-share-approval'], 'appr-token-1');
+    assert.equal(requests[0].paths[0], 'Photos/batch-0/img-0.jpg');
+    assert.equal(requests[1].paths[0], 'Photos/batch-1/img-200.jpg');
+
+    // Unified progress spans all 25,000 bytes continuously
+    assert.ok(progressLog.length >= 4);
+    assert.equal(progressLog[0].total, 25000);
+    assert.equal(progressLog[0].loaded, 10000);
+    assert.equal(progressLog[0].percent, 40);
+    assert.equal(progressLog[progressLog.length - 1].loaded, 25000);
+    assert.equal(progressLog[progressLog.length - 1].percent, 100);
+
+    // Final snapshot marks all 250 items completed
+    const lastStatuses = statusSnapshots[statusSnapshots.length - 1];
+    assert.equal(lastStatuses.length, 250);
+    assert.ok(lastStatuses.every((s) => s === 'completed'));
+  });
+
+  it('aborts the active batch and stops remaining batches when canceled mid-transfer', async () => {
+    let startedRequests = 0;
+    let abortCalled = false;
+
+    class CancelBatchMockXHR {
+      status = 0;
+      responseText = '';
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() {
+        startedRequests += 1;
+        // Stay in-flight on batch 1 until aborted
+      }
+      abort() {
+        abortCalled = true;
+        this.onabort?.();
+      }
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = CancelBatchMockXHR;
+
+    const items = Array.from({ length: 250 }, (_, i) => makeItem(`Archive/file-${i}.bin`, 100));
+    const handle = guestMod.uploadGuestFilesBatchedXhr({
+      url: '/api/share/tok-cancel/upload',
+      items,
+    });
+
+    handle.abort();
+    const outcome = await handle.promise;
+    assert.equal(abortCalled, true);
+    assert.equal(startedRequests, 1, 'remaining batches must not start after cancel');
+    assert.equal(outcome.status, 'aborted');
+  });
 });

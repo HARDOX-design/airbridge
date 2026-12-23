@@ -26,6 +26,7 @@ import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 import { useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
+  isConnected?: boolean;
   devices: ConnectedDevice[];
   roomDirectory?: RoomDirectoryEntry[];
   myDeviceId: string;
@@ -47,6 +48,7 @@ interface AirDropRadarProps {
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   onOpenQR: () => void;
+  onOpenDiagnostics?: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
   showToast: (message: string) => void;
@@ -66,6 +68,7 @@ interface AirDropRadarProps {
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
+  isConnected = true,
   devices,
   roomDirectory = [],
   myDeviceId,
@@ -78,6 +81,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
   onOpenQR,
+  onOpenDiagnostics,
   onRingDevice: _onRingDevice,
   onDropFiles,
   showToast,
@@ -126,7 +130,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           lastKnownName: dev.name,
           os: dev.os,
           lastSeenAt: dev.connectedAt,
-          isOnline: true,
+          isOnline: isConnected,
           battery: dev.battery ?? null,
           ip: dev.ip,
         }));
@@ -388,6 +392,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           className="mt-4"
           entries={effectiveDirectory}
           isHost={isHost}
+          isConnected={isConnected}
           excludeDeviceId={myDeviceId}
           selectedTargetIds={selectedTargetIds}
           hoveredTargetPeerId={hoveredTargetPeerId}
@@ -407,6 +412,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           onPeerDrop={handlePeerDrop}
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
+          onOpenDiagnostics={onOpenDiagnostics}
         />
       )}
     </div>
