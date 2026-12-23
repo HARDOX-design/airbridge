@@ -7,6 +7,7 @@ const { getAppDataDir } = require('../../server/lib/stateStore');
 const {
   getHostTokenFilePath,
 } = require('../../server/security/hostRuntimeToken');
+const { parseJsonResponse } = require('./httpHelpers');
 const { isLoopbackHost } = require('./serverControl');
 
 const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
@@ -104,29 +105,20 @@ async function stageLocalPaths(options) {
     body: JSON.stringify(body),
   });
 
-  let payload = null;
+  let payload;
   try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Local staging failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
+    payload = await parseJsonResponse(response, 'Local staging failed');
+  } catch (err) {
     if (
       hasExcludes &&
-      (response.status === 400 ||
-        response.status === 404 ||
-        response.status === 405 ||
-        response.status === 422 ||
-        response.status === 501) &&
-      !/no transferable files/i.test(reason) &&
-      !/path not found/i.test(reason) &&
-      !/too many paths/i.test(reason)
+      (err.statusCode === 400 ||
+        err.statusCode === 404 ||
+        err.statusCode === 405 ||
+        err.statusCode === 422 ||
+        err.statusCode === 501) &&
+      !/no transferable files/i.test(err.message) &&
+      !/path not found/i.test(err.message) &&
+      !/too many paths/i.test(err.message)
     ) {
       err.excludeUnsupported = true;
     }
