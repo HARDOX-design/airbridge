@@ -5,25 +5,311 @@ const DEFAULT_PORT = 5050;
 const DEFAULT_CONCURRENCY = 6;
 const MAX_CONCURRENCY = 64;
 const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
+const SUPPORTED_COMPLETION_SHELLS = Object.freeze(['bash', 'zsh', 'fish']);
+const VALID_COMPLETION_SHELLS = new Set(SUPPORTED_COMPLETION_SHELLS);
 
-const COMMAND_ALIASES = new Map([
-  ['send', 'send'],
-  ['ls', 'ls'],
-  ['get', 'get'],
-  ['pull', 'get'],
-  ['peers', 'peers'],
-  ['devices', 'peers'],
-  ['clipboard', 'clipboard'],
-  ['paste', 'paste'],
-  ['start', 'start'],
-  ['stop', 'stop'],
-  ['restart', 'restart'],
-  ['status', 'status'],
-  ['autostart', 'autostart'],
-  ['context-menu', 'context-menu'],
-  ['install-context-menu', 'install-context-menu'],
-  ['uninstall-context-menu', 'uninstall-context-menu'],
-]);
+const CLI_SPEC = Object.freeze({
+  program: 'airbridge',
+  shells: SUPPORTED_COMPLETION_SHELLS,
+  commands: Object.freeze([
+    Object.freeze({
+      name: 'send',
+      aliases: Object.freeze([]),
+      description: 'Send files, folders, or stdin to AirBridge',
+      positionalType: 'files',
+    }),
+    Object.freeze({
+      name: 'ls',
+      aliases: Object.freeze([]),
+      description: 'List shared files and folders',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'get',
+      aliases: Object.freeze(['pull']),
+      description: 'Download shared files or folders',
+      positionalType: 'remote',
+    }),
+    Object.freeze({
+      name: 'peers',
+      aliases: Object.freeze(['devices']),
+      description: 'List connected peer devices',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'clipboard',
+      aliases: Object.freeze([]),
+      description: 'Push or read synced clipboard text',
+      positionalType: 'string',
+    }),
+    Object.freeze({
+      name: 'paste',
+      aliases: Object.freeze([]),
+      description: 'Read latest synced clipboard text',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'start',
+      aliases: Object.freeze([]),
+      description: 'Start the local AirBridge server',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'stop',
+      aliases: Object.freeze([]),
+      description: 'Stop the local AirBridge server',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'restart',
+      aliases: Object.freeze([]),
+      description: 'Restart the local AirBridge server',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'status',
+      aliases: Object.freeze([]),
+      description: 'Show local AirBridge server status',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'autostart',
+      aliases: Object.freeze([]),
+      description: 'Manage launch at startup',
+      positionalType: 'enum',
+      values: Object.freeze(['on', 'off', 'status']),
+    }),
+    Object.freeze({
+      name: 'context-menu',
+      aliases: Object.freeze([]),
+      description: 'Manage OS file manager context menu integration',
+      positionalType: 'enum',
+      values: Object.freeze(['on', 'off', 'status']),
+    }),
+    Object.freeze({
+      name: 'install-context-menu',
+      aliases: Object.freeze([]),
+      description: 'Install OS file manager context menu integration',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'uninstall-context-menu',
+      aliases: Object.freeze([]),
+      description: 'Remove OS file manager context menu integration',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'completions',
+      aliases: Object.freeze([]),
+      description: 'Generate shell completion script (bash, zsh, fish)',
+      positionalType: 'enum',
+      values: SUPPORTED_COMPLETION_SHELLS,
+    }),
+  ]),
+  options: Object.freeze([
+    Object.freeze({
+      flags: Object.freeze(['-t', '--text']),
+      valueType: 'string',
+      valueHint: '<text|->',
+      repeatable: false,
+      description: 'Push text (or "-" for stdin) to the live clipboard',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--get']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Read latest synced clipboard text (with "clipboard")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-o', '--out']),
+      valueType: 'dir',
+      valueHint: '<dir|->',
+      repeatable: false,
+      description: 'Output directory for "get" (use "-" to write to stdout)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--stdout']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Write downloaded bytes directly to stdout (same as -o -)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--zip']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Download folder or --all as a ZIP archive',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--all']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Download all shared files/folders (with "get")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--overwrite']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Overwrite existing local files when downloading',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--resume']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Resume partially downloaded files when possible',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--concurrency']),
+      valueType: 'number',
+      valueHint: '<n>',
+      repeatable: false,
+      description: `Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-archive-stream']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Disable streaming ZIP extraction for folder/--all pulls',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--to', '--target', '--device']),
+      valueType: 'string',
+      valueHint: '<ids>',
+      repeatable: true,
+      description:
+        'Restrict upload to comma-separated device ID(s) (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--name']),
+      valueType: 'string',
+      valueHint: '<filename>',
+      repeatable: false,
+      description: 'Filename for piped stdin uploads (use "-" or pipe stdin)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--exclude']),
+      valueType: 'string',
+      valueHint: '<pattern>',
+      repeatable: true,
+      description: 'Exclude files/folders matching glob pattern (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--exclude-file']),
+      valueType: 'file',
+      valueHint: '<path>',
+      repeatable: true,
+      description: 'Read exclude glob patterns from file (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Create a share link and print a LAN QR code after sending',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr-pin']),
+      valueType: 'string',
+      valueHint: '<4-digit-pin>',
+      repeatable: false,
+      description: 'Protect the --qr share link with a 4-digit PIN',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr-expire']),
+      valueType: 'enum',
+      valueHint: '<15m|1h|24h>',
+      values: Object.freeze(['15m', '1h', '24h']),
+      repeatable: false,
+      description: 'Expiry preset for --qr share link (default: 1h)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-progress']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Disable live progress bars on stderr',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--host']),
+      valueType: 'string',
+      valueHint: '<host>',
+      repeatable: false,
+      description: 'AirBridge server host (default: 127.0.0.1)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-p', '--port']),
+      valueType: 'number',
+      valueHint: '<port>',
+      repeatable: false,
+      description: 'AirBridge server port (default: PORT env or 5050)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--url']),
+      valueType: 'string',
+      valueHint: '<url>',
+      repeatable: false,
+      description: 'Full AirBridge server base URL (overrides --host/--port)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--pin']),
+      valueType: 'string',
+      valueHint: '<pin>',
+      repeatable: false,
+      description: 'Office Security Room PIN for remote hosts',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--sender']),
+      valueType: 'string',
+      valueHint: '<name>',
+      repeatable: false,
+      description: 'Sender display name (default: machine hostname)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--notify']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Show a native desktop notification when done',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-autostart']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Do not auto-start the local AirBridge server',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--json']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Print JSON output',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--platform']),
+      valueType: 'enum',
+      valueHint: '<os>',
+      values: Object.freeze(['darwin', 'win32', 'linux']),
+      repeatable: false,
+      description:
+        'Override platform for context-menu commands (darwin|win32|linux)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-h', '--help']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Show this help message',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-v', '--version']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Show CLI version',
+    }),
+  ]),
+});
+
+const COMMAND_ALIASES = new Map();
+for (const cmd of CLI_SPEC.commands) {
+  COMMAND_ALIASES.set(cmd.name, cmd.name);
+  for (const alias of cmd.aliases) {
+    COMMAND_ALIASES.set(alias, cmd.name);
+  }
+}
 
 const COMMANDS = new Set(COMMAND_ALIASES.keys());
 
@@ -103,6 +389,7 @@ function getHelpText() {
     '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
     '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
+    '  airbridge completions <bash|zsh|fish>',
     '',
     'Options:',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
@@ -154,6 +441,7 @@ function parseArgs(argv, env = process.env) {
     command: null,
     contextMenuAction: null,
     autostartAction: null,
+    completionShell: null,
     paths: [],
     text: null,
     readStdin: false,
@@ -593,6 +881,17 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (parsed.command === 'completions' && parsed.completionShell === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      if (!VALID_COMPLETION_SHELLS.has(normalized)) {
+        throw new Error(
+          `Unsupported shell "${arg}" for completions. Expected one of: ${SUPPORTED_COMPLETION_SHELLS.join(', ')}.`,
+        );
+      }
+      parsed.completionShell = normalized;
+      continue;
+    }
+
     if (
       parsed.command === 'clipboard' &&
       !parsed.get &&
@@ -617,6 +916,19 @@ function parseArgs(argv, env = process.env) {
       parsed.command = 'clipboard';
     } else if (parsed.paths.length > 0 || parsed.name !== null) {
       parsed.command = 'send';
+    }
+  }
+
+  if (parsed.command === 'completions' && !parsed.help && !parsed.version) {
+    if (!parsed.completionShell) {
+      throw new Error(
+        `Missing shell name for completions. Expected one of: ${SUPPORTED_COMPLETION_SHELLS.join(', ')}.`,
+      );
+    }
+    if (parsed.paths.length > 0) {
+      throw new Error(
+        `Unexpected argument "${parsed.paths[0]}" for completions.`,
+      );
     }
   }
 
@@ -672,6 +984,8 @@ function parseArgs(argv, env = process.env) {
 }
 
 module.exports = {
+  CLI_SPEC,
+  SUPPORTED_COMPLETION_SHELLS,
   parseArgs,
   getHelpText,
 };

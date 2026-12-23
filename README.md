@@ -232,7 +232,40 @@ airbridge clipboard --get   # or: airbridge paste
 
 # List connected peer IDs for targeted transfers
 airbridge peers --url http://192.168.1.20:5050 --pin 1234
+
+# Generate shell completions (Bash, Zsh, Fish)
+airbridge completions bash > ~/.local/share/bash-completion/completions/airbridge
+airbridge completions zsh > ~/.zsh/completions/_airbridge
+airbridge completions fish > ~/.config/fish/completions/airbridge.fish
 ```
+
+#### Shell Completions
+
+AirBridge can generate static tab-completion scripts offline for Bash, Zsh, and Fish:
+
+- **Bash**:
+  ```bash
+  # Persist for future shells (requires bash-completion)
+  mkdir -p ~/.local/share/bash-completion/completions
+  airbridge completions bash > ~/.local/share/bash-completion/completions/airbridge
+
+  # Or load in your current shell / ~/.bashrc
+  source <(airbridge completions bash)
+  ```
+- **Zsh**:
+  ```zsh
+  # Persist on fpath (ensure ~/.zsh/completions is in fpath before compinit)
+  mkdir -p ~/.zsh/completions
+  airbridge completions zsh > ~/.zsh/completions/_airbridge
+
+  # Or evaluate directly in ~/.zshrc
+  eval "$(airbridge completions zsh)"
+  ```
+- **Fish**:
+  ```fish
+  mkdir -p ~/.config/fish/completions
+  airbridge completions fish > ~/.config/fish/completions/airbridge.fish
+  ```
 
 > **Note on `airbridge peers`:** Peer discovery opens a short-lived WebSocket connection to read the server `init` device list, filters out the CLI's own temporary `clientId`, and closes the socket immediately. Because it uses an ephemeral WebSocket handshake, it briefly appears as a room join and requires Node.js 22+ (global `WebSocket`) or installed `server/node_modules/ws` on Node.js 20.
 >
