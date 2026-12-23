@@ -17,6 +17,8 @@
     "test:target-size": "node test/target-size.audit.mjs",
     "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs && node test/activeLinksDrawer.test.mjs && node test/incomingTransferModalEscape.test.mjs && node test/dynamicIslandKeyboard.test.mjs && node test/clipboardLightboxA11y.test.mjs && node test/peerChatAndBadgesA11y.test.mjs && node test/joinRoom.test.mjs",
     "test:incoming-modal": "node test/incomingTransferModal.test.mjs",
+    "test:command-palette": "node test/commandPaletteFlows.test.mjs",
+    "test:pairing-stage": "node test/pairingStage.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

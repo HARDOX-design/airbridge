@@ -102,28 +102,31 @@ jobs:
       - name: Build production frontend bundle
         run: npm --prefix frontend run build
 
-      - name: Install esbuild and postject
+      - name: Install pinned esbuild and postject
         shell: bash
-        run: |
-          mkdir -p .standalone-tools
-          npm --prefix .standalone-tools init -y >/dev/null
-          npm --prefix .standalone-tools install --no-audit --no-fund esbuild postject
+        run: npm --prefix tools/standalone ci --ignore-scripts --no-audit --no-fund
 
-      - name: Download and verify official Node 20 binary
+      - name: Download and verify pinned Node 20 binary
         shell: bash
         env:
           NODE_PLATFORM: ${{ matrix.node_platform }}
           NODE_EXT: ${{ matrix.node_ext }}
         run: |
           set -euo pipefail
-          curl -fsSL "https://nodejs.org/dist/latest-v20.x/SHASUMS256.txt" -o node-shasums.txt
-          NODE_ARCHIVE="$(awk -v pat="node-v[0-9.]+-${NODE_PLATFORM}[.]${NODE_EXT}$" '$2 ~ pat {print $2; exit}' node-shasums.txt)"
-          if [ -z "$NODE_ARCHIVE" ]; then
-            echo "Could not resolve Node 20 archive for ${NODE_PLATFORM}.${NODE_EXT}"
-            exit 1
-          fi
-          curl -fsSL "https://nodejs.org/dist/latest-v20.x/${NODE_ARCHIVE}" -o "$NODE_ARCHIVE"
-          EXPECTED_SHA="$(awk -v name="$NODE_ARCHIVE" '$2 == name {print $1; exit}' node-shasums.txt)"
+          MANIFEST_KEY="${NODE_PLATFORM}.${NODE_EXT}"
+          MANIFEST_INFO="$(node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("scripts/standalone-node-runtime.json", "utf8"));
+            const key = process.argv[1];
+            const entry = manifest.archives && manifest.archives[key];
+            if (!manifest.version || !entry || !entry.filename || !entry.sha256) {
+              console.error("Missing pinned Node runtime entry for " + key);
+              process.exit(1);
+            }
+            process.stdout.write([manifest.version, entry.filename, entry.sha256].join("\t"));
+          ' "$MANIFEST_KEY" | tr -d '\r')"
+          IFS=$'\t' read -r NODE_VERSION NODE_ARCHIVE EXPECTED_SHA <<< "$MANIFEST_INFO"
+          curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_ARCHIVE}" -o "$NODE_ARCHIVE"
           if command -v sha256sum >/dev/null 2>&1; then
             echo "${EXPECTED_SHA}  ${NODE_ARCHIVE}" | sha256sum -c -
           else
@@ -148,11 +151,11 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            ESBUILD_BIN="$(cygpath -w "${PWD}/.standalone-tools/node_modules/esbuild/bin/esbuild")"
-            POSTJECT_BIN="$(cygpath -w "${PWD}/.standalone-tools/node_modules/postject/dist/cli.js")"
+            ESBUILD_BIN="$(cygpath -w "${PWD}/tools/standalone/node_modules/esbuild/bin/esbuild")"
+            POSTJECT_BIN="$(cygpath -w "${PWD}/tools/standalone/node_modules/postject/dist/cli.js")"
           else
-            ESBUILD_BIN="${PWD}/.standalone-tools/node_modules/esbuild/bin/esbuild"
-            POSTJECT_BIN="${PWD}/.standalone-tools/node_modules/postject/dist/cli.js"
+            ESBUILD_BIN="${PWD}/tools/standalone/node_modules/esbuild/bin/esbuild"
+            POSTJECT_BIN="${PWD}/tools/standalone/node_modules/postject/dist/cli.js"
           fi
           node scripts/build-standalone.mjs \
             --target "$TARGET" \
