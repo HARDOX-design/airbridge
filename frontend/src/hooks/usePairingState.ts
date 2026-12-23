@@ -1,9 +1,10 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ServerInfo } from './useWebSocket';
 import { usePairingTicket } from './usePairingTicket';
 import { usePairingCode } from './usePairingCode';
 import { useTranslation } from '../i18n';
 import {
+  PAIRING_CREDENTIAL_CONSUMED_EVENT,
   buildJoinPathUrl,
   buildPairingBaseUrl,
   formatPairingCode,
@@ -13,6 +14,7 @@ import {
   resolveDefaultAddressMode,
   resolvePairingUrl,
   type PairingAddressMode,
+  type PairingCredentialConsumedDetail,
   type PairingProtocol,
   type PairingTicketStatus,
 } from '../utils/pairing';
@@ -32,6 +34,7 @@ export interface UsePairingStateResult {
   remainingSeconds: number;
   ticketError: string | null;
   autoRefreshCount: number;
+  ticketRotatedNotice: boolean;
   refreshJoinTicket: () => Promise<void>;
   pairingCode: string;
   formattedPairingCode: string;
@@ -43,6 +46,8 @@ export interface UsePairingStateResult {
   codeCountdownText: string;
   codeCountdownLabel: string;
   codeRefreshAriaLabel: string;
+  codeAutoRefreshCount: number;
+  codeRotatedNotice: boolean;
   hasValidCode: boolean;
   refreshPairingCode: () => Promise<void>;
   selectedIp: string;
@@ -77,6 +82,57 @@ export function usePairingState({
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [protocol, setProtocol] = useState<PairingProtocol>('http');
   const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
+  const [ticketConsumedVersion, setTicketConsumedVersion] = useState(0);
+  const [codeConsumedVersion, setCodeConsumedVersion] = useState(0);
+  const [ticketRotatedNotice, setTicketRotatedNotice] = useState(false);
+  const [codeRotatedNotice, setCodeRotatedNotice] = useState(false);
+  const ticketNoticeTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  const codeNoticeTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+
+  useEffect(() => {
+    if ((!enabled && !codeEnabled) || typeof window === 'undefined') {
+      return;
+    }
+
+    const handleCredentialConsumed = (event: Event) => {
+      const detail = (event as CustomEvent<PairingCredentialConsumedDetail>).detail;
+      if (!detail) return;
+      if (detail.kind === 'ticket' && enabled) {
+        setTicketConsumedVersion((v) => v + 1);
+        setTicketRotatedNotice(true);
+        if (ticketNoticeTimerRef.current !== null) {
+          globalThis.clearTimeout(ticketNoticeTimerRef.current);
+        }
+        ticketNoticeTimerRef.current = globalThis.setTimeout(() => {
+          ticketNoticeTimerRef.current = null;
+          setTicketRotatedNotice(false);
+        }, 4000);
+      } else if (detail.kind === 'code' && codeEnabled) {
+        setCodeConsumedVersion((v) => v + 1);
+        setCodeRotatedNotice(true);
+        if (codeNoticeTimerRef.current !== null) {
+          globalThis.clearTimeout(codeNoticeTimerRef.current);
+        }
+        codeNoticeTimerRef.current = globalThis.setTimeout(() => {
+          codeNoticeTimerRef.current = null;
+          setCodeRotatedNotice(false);
+        }, 4000);
+      }
+    };
+
+    window.addEventListener(PAIRING_CREDENTIAL_CONSUMED_EVENT, handleCredentialConsumed);
+    return () => {
+      window.removeEventListener(PAIRING_CREDENTIAL_CONSUMED_EVENT, handleCredentialConsumed);
+      if (ticketNoticeTimerRef.current !== null) {
+        globalThis.clearTimeout(ticketNoticeTimerRef.current);
+        ticketNoticeTimerRef.current = null;
+      }
+      if (codeNoticeTimerRef.current !== null) {
+        globalThis.clearTimeout(codeNoticeTimerRef.current);
+        codeNoticeTimerRef.current = null;
+      }
+    };
+  }, [enabled, codeEnabled]);
 
   const {
     joinTicket,
@@ -90,6 +146,7 @@ export function usePairingState({
   } = usePairingTicket({
     enabled,
     resetKey,
+    consumedVersion: ticketConsumedVersion,
   });
 
   const {
@@ -99,10 +156,12 @@ export function usePairingState({
     expiresAt: codeExpiresAt,
     remainingSeconds: codeRemainingSeconds,
     error: codeError,
+    autoRefreshCount: codeAutoRefreshCount,
     refreshPairingCode,
   } = usePairingCode({
     enabled: codeEnabled,
     resetKey,
+    consumedVersion: codeConsumedVersion,
   });
 
   const setAddressMode = useCallback((mode: PairingAddressMode) => {
@@ -167,6 +226,7 @@ export function usePairingState({
     remainingSeconds,
     ticketError,
     autoRefreshCount,
+    ticketRotatedNotice,
     refreshJoinTicket,
     pairingCode,
     formattedPairingCode,
@@ -178,6 +238,8 @@ export function usePairingState({
     codeCountdownText,
     codeCountdownLabel,
     codeRefreshAriaLabel,
+    codeAutoRefreshCount,
+    codeRotatedNotice,
     hasValidCode,
     refreshPairingCode,
     selectedIp,

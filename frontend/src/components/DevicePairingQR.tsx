@@ -67,12 +67,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     remainingSeconds,
     ticketError,
     autoRefreshCount,
+    ticketRotatedNotice,
     refreshJoinTicket,
     formattedPairingCode,
     loadingCode,
     codeError,
     codeCountdownLabel,
     codeRefreshAriaLabel,
+    codeRotatedNotice,
     hasValidCode,
     refreshPairingCode,
     selectIp,
@@ -223,6 +225,17 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               />
             </PairingQrFrame>
 
+            {ticketRotatedNotice && (
+              <p
+                role="status"
+                aria-live="polite"
+                data-testid="pairing-modal-ticket-rotated-notice"
+                className="mt-2 text-[11px] font-medium text-ab-statusSuccess text-center"
+              >
+                {t('pairing.ticketRotatedAfterUse')}
+              </p>
+            )}
+
             {/* Active 6-Digit Pairing Code (Host-only) */}
             {isHost && (
               <div
@@ -253,6 +266,16 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       <span className="text-[11px] text-ab-textSecondary truncate block mt-0.5">
                         {t('pairing.codeCompactHint', { url: joinUrl || '/join' })}
                       </span>
+                      {codeRotatedNotice && (
+                        <span
+                          role="status"
+                          aria-live="polite"
+                          data-testid="pairing-modal-code-rotated-notice"
+                          className="text-[11px] font-medium text-ab-statusSuccess block mt-0.5"
+                        >
+                          {t('pairing.codeRotatedAfterUse')}
+                        </span>
+                      )}
                     </>
                   )}
                 </div>

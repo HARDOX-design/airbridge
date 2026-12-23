@@ -11,6 +11,7 @@ export interface StagedItem {
   mimeType: string;
   kind: PreviewKind;
   thumbnailUrl?: string;
+  textSnippet?: string;
 }
 
 export interface MergeStagedResult {
@@ -291,6 +292,45 @@ export function groupStagedItems(items: StagedItem[]): StagedFolderGroup[] {
   }
 
   return Array.from(groups.values());
+}
+
+let textSnippetSeq = 0;
+
+function formatTextSnippetStamp(now: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+/**
+ * Builds a staged text snippet item backed by a UTF-8 .txt File so it flows
+ * seamlessly through targeted peer delivery and E2EE staging pipelines.
+ */
+export function buildStagedTextItem(
+  text: string,
+  options?: { existingId?: string; existingName?: string; now?: Date },
+): StagedItem {
+  const now = options?.now ?? new Date();
+  let filename = options?.existingName?.trim() || '';
+  if (!filename) {
+    textSnippetSeq += 1;
+    const suffix = textSnippetSeq > 1 ? `-${textSnippetSeq}` : '';
+    filename = `snippet-${formatTextSnippetStamp(now)}${suffix}.txt`;
+  }
+  const file = new File([text], filename, {
+    type: 'text/plain;charset=utf-8',
+    lastModified: now.getTime(),
+  });
+  return {
+    id: options?.existingId || generateStagedId(),
+    file,
+    relativePath: filename,
+    name: filename,
+    folderPath: '',
+    size: file.size,
+    mimeType: file.type,
+    kind: 'code',
+    textSnippet: text,
+  };
 }
 
 export function formatRecipientSummary(

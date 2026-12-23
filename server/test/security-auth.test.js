@@ -1,15 +1,18 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const http = require('http');
+const os = require('os');
+const path = require('path');
 const express = require('express');
 const {
   getNormalizedRemoteAddress,
   isHostRequest,
-  AIRBRIDGE_EXTENSION_ORIGIN,
   isAllowedBrowserOrigin,
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
+  flushLockouts,
   generateRoomPin,
   issueSession,
   issueJoinTicket,
@@ -199,13 +202,14 @@ describe('Security & Auth Unit Tests', () => {
       assert.equal(allowed('https://evil.example.com'), false);
     });
 
-    it('allows the packaged extension on loopback only', () => {
+    it('rejects chrome-extension origins', () => {
       assert.equal(
-        allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::ffff:127.0.0.1'),
-        true,
+        allowed(
+          'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc',
+          '::ffff:127.0.0.1',
+        ),
+        false,
       );
-      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::1'), true);
-      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.23'), false);
       assert.equal(
         allowed('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
         false,
@@ -349,6 +353,276 @@ describe('Security & Auth Unit Tests', () => {
       resetPinAttempts(ip, 'office');
       resetPinAttempts(ip, scopeA);
       resetPinAttempts(ip, scopeB);
+    });
+
+    function loadPersistentDeviceRegistry(tmpDir) {
+      const envKeys = [
+        'NODE_TEST_CONTEXT',
+        'NODE_ENV',
+        'AIRBRIDGE_DATA_DIR',
+        'XDG_CONFIG_HOME',
+        'HOME',
+        'APPDATA',
+      ];
+      const savedEnv = Object.fromEntries(
+        envKeys.map((key) => [key, process.env[key]]),
+      );
+      const modulePath = require.resolve('../security/deviceRegistry');
+      const savedCache = require.cache[modulePath];
+      const { getAppDataDir } = require('../lib/stateStore');
+
+      try {
+        delete process.env.NODE_TEST_CONTEXT;
+        delete process.env.NODE_ENV;
+        delete process.env.AIRBRIDGE_DATA_DIR;
+        process.env.XDG_CONFIG_HOME = tmpDir;
+        process.env.HOME = tmpDir;
+        process.env.APPDATA = tmpDir;
+
+        const lockoutsFile = path.join(
+          getAppDataDir(),
+          '.airbridge_lockouts.json',
+        );
+        delete require.cache[modulePath];
+        const registry = require(modulePath);
+        return { registry, lockoutsFile };
+      } finally {
+        for (const key of envKeys) {
+          if (savedEnv[key] === undefined) {
+            delete process.env[key];
+          } else {
+            process.env[key] = savedEnv[key];
+          }
+        }
+        if (savedCache) {
+          require.cache[modulePath] = savedCache;
+        } else {
+          delete require.cache[modulePath];
+        }
+      }
+    }
+
+    it('exports flushLockouts across deviceRegistry, security index, and auth middleware', async () => {
+      const securityIndex = require('../security');
+      const deviceRegistry = require('../security/deviceRegistry');
+      assert.equal(typeof flushLockouts, 'function');
+      assert.equal(securityIndex.flushLockouts, deviceRegistry.flushLockouts);
+      assert.equal(flushLockouts, deviceRegistry.flushLockouts);
+      await flushLockouts();
+    });
+
+    it('skips disk writes for unlocked resetPinAttempts and persists locked transitions asynchronously', async () => {
+      const tmpDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'airbridge-lockouts-noop-'),
+      );
+      const origWriteFile = fs.promises.writeFile;
+      const origRename = fs.promises.rename;
+      const origWriteFileSync = fs.writeFileSync;
+      const origRenameSync = fs.renameSync;
+      let asyncWrites = 0;
+      let asyncRenames = 0;
+      let syncWrites = 0;
+      let syncRenames = 0;
+
+      try {
+        const { registry, lockoutsFile } = loadPersistentDeviceRegistry(tmpDir);
+        fs.promises.writeFile = async (...args) => {
+          asyncWrites += 1;
+          return origWriteFile.apply(fs.promises, args);
+        };
+        fs.promises.rename = async (...args) => {
+          asyncRenames += 1;
+          return origRename.apply(fs.promises, args);
+        };
+        fs.writeFileSync = (...args) => {
+          syncWrites += 1;
+          return origWriteFileSync.apply(fs, args);
+        };
+        fs.renameSync = (...args) => {
+          syncRenames += 1;
+          return origRenameSync.apply(fs, args);
+        };
+
+        const ip = '10.10.0.1';
+        for (let i = 0; i < 4; i++) {
+          registry.recordFailedPinAttempt(ip);
+        }
+        registry.resetPinAttempts(ip);
+        await registry.flushLockouts();
+
+        assert.equal(asyncWrites, 0);
+        assert.equal(asyncRenames, 0);
+        assert.equal(syncWrites, 0);
+        assert.equal(syncRenames, 0);
+        assert.equal(fs.existsSync(lockoutsFile), false);
+
+        for (let i = 0; i < 5; i++) {
+          registry.recordFailedPinAttempt(ip);
+        }
+        assert.equal(registry.getPinLockoutInfo(ip).locked, true);
+        await registry.flushLockouts();
+
+        assert.ok(asyncWrites >= 1);
+        assert.ok(asyncRenames >= 1);
+        assert.equal(syncWrites, 0);
+        assert.equal(syncRenames, 0);
+
+        const persistedLocked = JSON.parse(
+          fs.readFileSync(lockoutsFile, 'utf8'),
+        );
+        assert.equal(persistedLocked[`office:${ip}`].failedAttempts, 5);
+        assert.ok(persistedLocked[`office:${ip}`].lockedUntil > Date.now());
+
+        const writesBeforeReset = asyncWrites;
+        registry.resetPinAttempts(ip);
+        await registry.flushLockouts();
+
+        assert.ok(asyncWrites > writesBeforeReset);
+        assert.equal(syncWrites, 0);
+        assert.equal(syncRenames, 0);
+
+        const persistedAfterReset = JSON.parse(
+          fs.readFileSync(lockoutsFile, 'utf8'),
+        );
+        assert.deepEqual(persistedAfterReset, {});
+      } finally {
+        fs.promises.writeFile = origWriteFile;
+        fs.promises.rename = origRename;
+        fs.writeFileSync = origWriteFileSync;
+        fs.renameSync = origRenameSync;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('coalesces burst lockout updates and rapid lockout-then-reset transitions cleanly onto disk', async () => {
+      const tmpDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'airbridge-lockouts-burst-'),
+      );
+      const origWriteFile = fs.promises.writeFile;
+      let asyncWrites = 0;
+
+      try {
+        const { registry, lockoutsFile } = loadPersistentDeviceRegistry(tmpDir);
+        fs.promises.writeFile = async (...args) => {
+          asyncWrites += 1;
+          return origWriteFile.apply(fs.promises, args);
+        };
+
+        for (let idx = 1; idx <= 50; idx++) {
+          const ip = `10.20.0.${idx}`;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            registry.recordFailedPinAttempt(ip);
+          }
+        }
+        await registry.flushLockouts();
+
+        assert.ok(
+          asyncWrites >= 1 && asyncWrites <= 2,
+          `expected burst of 50 lockouts to coalesce into <= 2 writes, got ${asyncWrites}`,
+        );
+        const persisted = JSON.parse(fs.readFileSync(lockoutsFile, 'utf8'));
+        assert.equal(Object.keys(persisted).length, 50);
+
+        const transientIp = '10.20.1.99';
+        for (let attempt = 0; attempt < 5; attempt++) {
+          registry.recordFailedPinAttempt(transientIp);
+        }
+        registry.resetPinAttempts(transientIp);
+        await registry.flushLockouts();
+
+        const afterTransient = JSON.parse(
+          fs.readFileSync(lockoutsFile, 'utf8'),
+        );
+        assert.equal(afterTransient[`office:${transientIp}`], undefined);
+        assert.equal(Object.keys(afterTransient).length, 50);
+      } finally {
+        fs.promises.writeFile = origWriteFile;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('persists expired-lockout pruning asynchronously from getPinLockoutInfo', async () => {
+      const tmpDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'airbridge-lockouts-prune-'),
+      );
+      const origNow = Date.now;
+      const origWriteFileSync = fs.writeFileSync;
+      let syncWrites = 0;
+
+      try {
+        const { registry, lockoutsFile } = loadPersistentDeviceRegistry(tmpDir);
+        fs.writeFileSync = (...args) => {
+          syncWrites += 1;
+          return origWriteFileSync.apply(fs, args);
+        };
+
+        const ip = '10.30.0.1';
+        for (let attempt = 0; attempt < 5; attempt++) {
+          registry.recordFailedPinAttempt(ip);
+        }
+        await registry.flushLockouts();
+
+        const persistedBefore = JSON.parse(
+          fs.readFileSync(lockoutsFile, 'utf8'),
+        );
+        assert.ok(persistedBefore[`office:${ip}`]);
+
+        const futureNow = origNow() + 16 * 60 * 1000;
+        Date.now = () => futureNow;
+
+        const info = registry.getPinLockoutInfo(ip);
+        assert.deepEqual(info, { locked: false, remainingAttempts: 5 });
+        assert.equal(syncWrites, 0);
+
+        await registry.flushLockouts();
+        const persistedAfter = JSON.parse(
+          fs.readFileSync(lockoutsFile, 'utf8'),
+        );
+        assert.deepEqual(persistedAfter, {});
+      } finally {
+        Date.now = origNow;
+        fs.writeFileSync = origWriteFileSync;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('recovers from async filesystem errors without unhandled rejections', async () => {
+      const tmpDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'airbridge-lockouts-err-'),
+      );
+      const origWriteFile = fs.promises.writeFile;
+      let failedOnce = false;
+
+      try {
+        const { registry, lockoutsFile } = loadPersistentDeviceRegistry(tmpDir);
+        fs.promises.writeFile = async (...args) => {
+          if (!failedOnce) {
+            failedOnce = true;
+            const err = new Error('Simulated disk full');
+            err.code = 'ENOSPC';
+            throw err;
+          }
+          return origWriteFile.apply(fs.promises, args);
+        };
+
+        for (let attempt = 0; attempt < 5; attempt++) {
+          registry.recordFailedPinAttempt('10.40.0.1');
+        }
+        await registry.flushLockouts();
+        assert.equal(failedOnce, true);
+
+        for (let attempt = 0; attempt < 5; attempt++) {
+          registry.recordFailedPinAttempt('10.40.0.2');
+        }
+        await registry.flushLockouts();
+
+        const persisted = JSON.parse(fs.readFileSync(lockoutsFile, 'utf8'));
+        assert.ok(persisted['office:10.40.0.1']);
+        assert.ok(persisted['office:10.40.0.2']);
+      } finally {
+        fs.promises.writeFile = origWriteFile;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 
@@ -795,7 +1069,7 @@ describe('Security & Auth Unit Tests', () => {
       assert.equal(consumeJoinTicket(ticketBeforeRotation), null);
     });
 
-    it('blocks Sec-Fetch-Site: cross-site on /api while allowing loopback extension origin and logging audit events', async () => {
+    it('blocks Sec-Fetch-Site: cross-site on /api including chrome-extension origins and logs audit events', async () => {
       clearSecurityEvents();
       const {
         enforceSameSiteFetch,
@@ -841,14 +1115,14 @@ describe('Security & Auth Unit Tests', () => {
         });
         assert.equal(blocked.status, 403);
 
-        // Authorized extension on loopback is exempt from cross-site block
-        const extAllowed = await fetch(`http://127.0.0.1:${port}/api/ping`, {
+        // Chrome extension origins are also blocked as cross-site now
+        const extBlocked = await fetch(`http://127.0.0.1:${port}/api/ping`, {
           headers: {
             'Sec-Fetch-Site': 'cross-site',
-            Origin: AIRBRIDGE_EXTENSION_ORIGIN,
+            Origin: 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc',
           },
         });
-        assert.equal(extAllowed.status, 200);
+        assert.equal(extBlocked.status, 403);
 
         // Non-host peer cannot mint QR join tickets or read audit log
         const peerMint = await fetch(

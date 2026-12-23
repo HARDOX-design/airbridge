@@ -34,6 +34,7 @@ import { DevicePairingQR } from '/src/components/DevicePairingQR.tsx';
 const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
+const tlsEnabled = params.get('tls') !== '0';
 if (theme === 'light') {
   document.documentElement.classList.remove('dark');
 } else {
@@ -43,12 +44,12 @@ if (theme === 'light') {
 const serverInfo = {
   primaryIp: '192.168.1.42',
   port: 5050,
-  httpsPort: 5443,
+  httpsPort: tlsEnabled ? 5443 : null,
   localHostname: 'airbridge.local',
   mdnsUrl: 'http://airbridge.local:5050',
-  mdnsHttpsUrl: 'https://airbridge.local:5443',
+  mdnsHttpsUrl: tlsEnabled ? 'https://airbridge.local:5443' : undefined,
   mdnsActive: true,
-  tlsFingerprint: 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
+  tlsFingerprint: tlsEnabled ? 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99' : undefined,
   isHost: true,
   allIps: [
     { interface: 'en0', address: '192.168.1.42', isWifi: true },
@@ -167,11 +168,14 @@ try {
 
   let currentCode = '482917';
   let pairingCodeHandler = null;
+  let ticketSeq = 0;
+  let codeMintSeq = 0;
   await page.route('**/api/office/join-ticket', async (route) => {
+    ticketSeq += 1;
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ success: true, ticket: 'tkt_test_1', expiresInMs: 300000 }),
+      body: JSON.stringify({ success: true, ticket: `tkt_test_${ticketSeq}`, expiresInMs: 300000 }),
     });
   });
   await page.route('**/api/office/pairing-code', async (route) => {
@@ -181,7 +185,8 @@ try {
     }
     const body = route.request().postDataJSON?.() || {};
     if (body.force) {
-      currentCode = '903154';
+      codeMintSeq += 1;
+      currentCode = codeMintSeq === 1 ? '903154' : `71820${codeMintSeq}`;
     }
     await route.fulfill({
       status: 200,
@@ -246,9 +251,55 @@ try {
   await page.getByTestId('first-run-recovery-toggle').click();
   assert.equal(await page.getByTestId('first-run-recovery-grid').count(), 1);
 
-  // Switch back to Scan QR tab
+  // Dispatch pairing_credential_consumed for 6-digit code -> auto-rotates within 1s and shows confirmation note
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('airbridge_pairing_credential_consumed', {
+        detail: { kind: 'code', deviceName: 'iPhone', consumedAt: Date.now() },
+      })
+    );
+  });
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="first-run-pairing-code"]');
+      return el && el.textContent.trim() === '718 202';
+    },
+    null,
+    { timeout: 1000 }
+  );
+  await page.getByTestId('first-run-code-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
+
+  // Switch back to Scan QR tab and dispatch pairing_credential_consumed for QR ticket -> rotates ticket within 1s
   await page.getByRole('tab', { name: 'Scan QR' }).click();
   await page.locator('svg[aria-label*="QR code"]').waitFor({ state: 'visible' });
+  const ticketSeqBefore = ticketSeq;
+  const ticketRotationResponse = page.waitForResponse(
+    (response) => response.url().includes('/api/office/join-ticket') && response.status() === 200,
+    { timeout: 1000 }
+  );
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('airbridge_pairing_credential_consumed', {
+        detail: { kind: 'ticket', deviceName: 'Android Phone', consumedAt: Date.now() },
+      })
+    );
+  });
+  await ticketRotationResponse;
+  await page.getByTestId('first-run-ticket-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
+  assert.ok(ticketSeq > ticketSeqBefore, 'Expected QR ticket to rotate after pairing_credential_consumed event');
+
+  // 1b. Test FirstRunPairingStage on HTTP-only host (no tlsFingerprint) -> zero /api/office/tls-cert links
+  currentCode = '482917';
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=light&tls=0`, { waitUntil: 'networkidle' });
+  await page.getByTestId('first-run-tls-unavailable').waitFor({ state: 'visible' });
+  assert.equal(
+    await page.locator('a[href*="/api/office/tls-cert"]').count(),
+    0,
+    'HTTP-only host must not render any link to /api/office/tls-cert'
+  );
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-http-only-light.png') });
+  }
 
   // 2. Capture Light Mode screenshot of FirstRunPairingStage
   if (SCREENSHOT_DIR) {
@@ -259,36 +310,22 @@ try {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-light.png') });
   }
 
-  // 3. Test DevicePairingQR modal displays the same live 6-digit code, recovery link,
+  // 3. Test DevicePairingQR modal displays the same live 6-digit code, rotates on event, recovery link,
   // and satisfies WCAG 2.5.3 Label in Name across refreshing, active, expired, and retry states
   currentCode = '482917';
   let releaseInitialModalCode;
   const initialModalCodeGate = new Promise((resolve) => {
     releaseInitialModalCode = resolve;
   });
-  let modalCodeRequests = 0;
   pairingCodeHandler = async (route) => {
-    modalCodeRequests += 1;
-    if (modalCodeRequests === 1) {
-      await initialModalCodeGate;
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          code: currentCode,
-          expiresInMs: 272000,
-          expiresAt: Date.now() + 272000,
-        }),
-      });
-      return;
-    }
+    await initialModalCodeGate;
+    pairingCodeHandler = null;
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
         success: true,
-        code: '903154',
+        code: currentCode,
         expiresInMs: 272000,
         expiresAt: Date.now() + 272000,
       }),
@@ -312,6 +349,22 @@ try {
   assert.equal((await page.getByTestId('pairing-modal-code-value').textContent())?.trim(), '482 917');
   await assertRefreshLabelInName(modalRefreshButton, /^Expires in \d+:\d{2}$/);
 
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('airbridge_pairing_credential_consumed', {
+        detail: { kind: 'code', deviceName: 'Colleague Laptop', consumedAt: Date.now() },
+      })
+    );
+  });
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="pairing-modal-code-value"]');
+      return el && el.textContent.trim() === '718 203';
+    },
+    null,
+    { timeout: 1000 }
+  );
+  await page.getByTestId('pairing-modal-code-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
   await page.getByRole('button', { name: /Connection trouble\? Run diagnostics/i }).click();
   const modalEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(modalEvents, ['modal-diagnostics']);

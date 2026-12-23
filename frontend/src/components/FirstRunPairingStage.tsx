@@ -61,18 +61,21 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
+  const hasTlsCert = Boolean(serverInfo?.tlsFingerprint);
   const shouldFetchTicket = officeSecurityEnabled && isHost;
   const {
     loadingTicket,
     ticketStatus,
     ticketError,
     autoRefreshCount,
+    ticketRotatedNotice,
     refreshJoinTicket,
     formattedPairingCode,
     loadingCode,
     codeError,
     codeCountdownLabel,
     codeRefreshAriaLabel,
+    codeRotatedNotice,
     hasValidCode,
     refreshPairingCode,
     selectIp,
@@ -251,6 +254,18 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     </span>
                   </p>
                 )}
+
+                {ticketRotatedNotice && (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    data-testid="first-run-ticket-rotated-notice"
+                    className="text-[11px] font-medium text-center"
+                    style={{ color: 'var(--status-success-text)' }}
+                  >
+                    {t('pairing.ticketRotatedAfterUse')}
+                  </p>
+                )}
               </div>
             </m.div>
           )}
@@ -321,6 +336,18 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                       aria-hidden="true"
                     />
                   </button>
+
+                  {codeRotatedNotice && (
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      data-testid="first-run-code-rotated-notice"
+                      className="text-[11px] font-medium mb-2"
+                      style={{ color: 'var(--status-success-text)' }}
+                    >
+                      {t('pairing.codeRotatedAfterUse')}
+                    </p>
+                  )}
 
                   <p className="text-xs text-ab-textSecondary leading-relaxed max-w-[270px] break-words">
                     {t('pairing.codeInstruction', { url: joinUrl || '/join' })}
@@ -567,37 +594,70 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </div>
                 </button>
 
-                {/* Tile 4: TLS Certificate */}
-                <a
-                  href={serverUrl('/api/office/tls-cert')}
-                  download="airbridge-local-cert.pem"
-                  className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
-                  style={{
-                    background: 'var(--surface)',
-                    borderColor: 'var(--border)',
-                  }}
-                >
-                  <span
-                    className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                {/* Tile 4: TLS Certificate (gated on local TLS certificate availability) */}
+                {hasTlsCert ? (
+                  <a
+                    href={serverUrl('/api/office/tls-cert')}
+                    download="airbridge-local-cert.pem"
+                    className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
                     style={{
-                      background: 'var(--surface-alt)',
+                      background: 'var(--surface)',
                       borderColor: 'var(--border)',
                     }}
                   >
-                    <Shield className="w-3.5 h-3.5" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0">
-                    <div
-                      className="text-xs font-semibold mb-0.5"
-                      style={{ color: 'var(--text-primary)' }}
+                    <span
+                      className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                      style={{
+                        background: 'var(--surface-alt)',
+                        borderColor: 'var(--border)',
+                      }}
                     >
-                      {t('pairing.troubleTlsTitle')}
+                      <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <div
+                        className="text-xs font-semibold mb-0.5"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {t('pairing.troubleTlsTitle')}
+                      </div>
+                      <p className="text-[11px] text-ab-textSecondary leading-snug">
+                        {t('pairing.troubleTlsDesc')}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-ab-textSecondary leading-snug">
-                      {t('pairing.troubleTlsDesc')}
-                    </p>
+                  </a>
+                ) : (
+                  <div
+                    data-testid="first-run-tls-unavailable"
+                    aria-disabled="true"
+                    className="flex items-start gap-3 p-3 rounded-lg border text-start opacity-65 select-none"
+                    style={{
+                      background: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    <span
+                      className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary"
+                      style={{
+                        background: 'var(--surface-alt)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <div
+                        className="text-xs font-semibold mb-0.5"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {t('pairing.troubleTlsTitle')}
+                      </div>
+                      <p className="text-[11px] text-ab-textSecondary leading-snug">
+                        {t('pairing.troubleTlsHttpNotice')}
+                      </p>
+                    </div>
                   </div>
-                </a>
+                )}
               </div>
             )}
           </div>

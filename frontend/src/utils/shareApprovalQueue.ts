@@ -34,6 +34,7 @@ export interface ShareLinkRecord {
   expiresIn: string;
   requirePin: boolean;
   pin: string | null;
+  maxDownloads?: number | null;
   singleUse: boolean;
   autoAccept: boolean;
   downloadCount: number;

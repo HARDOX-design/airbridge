@@ -1,5 +1,72 @@
 const express = require('express');
 const { isHostRequest, getClientDeviceId } = require('../middleware/auth');
+const { hasHiddenPathSegment } = require('../lib/uploadPaths');
+
+const MAX_CHAT_ATTACHMENTS = 20;
+
+function sanitizeChatAttachments(rawAttachments) {
+  if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) {
+    return [];
+  }
+  const result = [];
+  for (const item of rawAttachments) {
+    if (result.length >= MAX_CHAT_ATTACHMENTS) break;
+    if (!item || typeof item !== 'object') continue;
+
+    const rawRel =
+      typeof item.relativePath === 'string' && item.relativePath.trim()
+        ? item.relativePath.trim()
+        : typeof item.name === 'string' && item.name.trim()
+          ? item.name.trim()
+          : '';
+    if (!rawRel || rawRel.length > 512 || rawRel.includes('\0')) continue;
+
+    const normalizedRel = rawRel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!normalizedRel) continue;
+    const segments = normalizedRel.split('/');
+    if (
+      segments.some(
+        (seg) =>
+          !seg || seg === '.' || seg === '..' || hasHiddenPathSegment(seg),
+      )
+    ) {
+      continue;
+    }
+
+    const fallbackName = segments[segments.length - 1];
+    const name =
+      typeof item.name === 'string' && item.name.trim()
+        ? item.name.trim().slice(0, 255)
+        : fallbackName.slice(0, 255);
+    if (!name || name.includes('\0')) continue;
+
+    const size =
+      typeof item.size === 'number' &&
+      Number.isFinite(item.size) &&
+      item.size >= 0
+        ? Math.floor(item.size)
+        : 0;
+    const mimetype =
+      typeof item.mimetype === 'string' && item.mimetype.trim()
+        ? item.mimetype.trim().slice(0, 128)
+        : undefined;
+    const uploadedAt =
+      typeof item.uploadedAt === 'number' && Number.isFinite(item.uploadedAt)
+        ? item.uploadedAt
+        : undefined;
+
+    const canonicalPath = `/api/files/${segments.map(encodeURIComponent).join('/')}`;
+    result.push({
+      name,
+      relativePath: normalizedRel,
+      path: canonicalPath,
+      size,
+      ...(mimetype ? { mimetype } : {}),
+      ...(uploadedAt !== undefined ? { uploadedAt } : {}),
+    });
+  }
+  return result;
+}
 
 function isPrivateChatMessage(msg) {
   return Boolean(
@@ -64,4 +131,5 @@ module.exports = {
   isPrivateChatMessage,
   isChatMessageVisibleToClient,
   filterChatHistoryForClient,
+  sanitizeChatAttachments,
 };
