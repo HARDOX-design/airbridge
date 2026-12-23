@@ -1645,7 +1645,5 @@ module.exports = {
   normalizeTargetedFileKey,
   sanitizeRoomAlias,
   MAX_ROOM_DIRECTORY_ENTRIES,
-  MAX_ROOM_ALIAS_LENGTH,
   MAX_PINNED_CLIPS,
-  MAX_UNPINNED_CLIPS,
 };

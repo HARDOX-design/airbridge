@@ -532,13 +532,10 @@ function createAutoUpdater(options = {}) {
 }
 
 module.exports = {
-  DEFAULT_REPO,
-  ALLOWED_UPDATE_HOSTS,
   MAX_DOWNLOAD_BYTES,
   isStandaloneSea,
   parseSemver,
   compareSemver,
-  resolvePlatformTarget,
   resolvePlatformAssetName,
   isAllowedDownloadUrl,
   parseSha256Sums,
