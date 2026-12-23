@@ -96,8 +96,11 @@ export interface ConnectedDevice {
   roomAlias?: string | null;
   isPinned?: boolean;
   os: 'Android' | 'macOS' | 'Windows' | 'iOS' | 'Linux' | 'Browser';
+  deviceType?: string;
   ip: string;
   connectedAt: number;
+  lastSeen?: number;
+  lastSeenAt?: number;
   battery?: {
     level: number;
     charging: boolean;
@@ -267,6 +270,138 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
     }
   }
   return Array.from(map.values()).slice(0, 50);
+}
+
+function areDeviceBatteriesEqual(
+  a?: { level: number; charging: boolean } | null,
+  b?: { level: number; charging: boolean } | null
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.level === b.level && a.charging === b.charging;
+}
+
+export function areConnectedDevicesEqual(
+  prev: readonly ConnectedDevice[],
+  next: readonly ConnectedDevice[]
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a === b) continue;
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.os !== b.os ||
+      (a.deviceType ?? null) !== (b.deviceType ?? null) ||
+      a.ip !== b.ip ||
+      (a.roomAlias ?? null) !== (b.roomAlias ?? null) ||
+      Boolean(a.isPinned) !== Boolean(b.isPinned) ||
+      a.connectedAt !== b.connectedAt ||
+      (a.lastSeen ?? null) !== (b.lastSeen ?? null) ||
+      (a.lastSeenAt ?? null) !== (b.lastSeenAt ?? null) ||
+      !areDeviceBatteriesEqual(a.battery, b.battery)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function areRoomDirectoryEntriesEqual(
+  prev: readonly RoomDirectoryEntry[],
+  next: readonly RoomDirectoryEntry[]
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a === b) continue;
+    if (
+      a.deviceId !== b.deviceId ||
+      (a.roomAlias ?? null) !== (b.roomAlias ?? null) ||
+      Boolean(a.isPinned) !== Boolean(b.isPinned) ||
+      a.lastKnownName !== b.lastKnownName ||
+      a.os !== b.os ||
+      a.lastSeenAt !== b.lastSeenAt ||
+      Boolean(a.isOnline) !== Boolean(b.isOnline) ||
+      (a.ip ?? null) !== (b.ip ?? null) ||
+      !areDeviceBatteriesEqual(a.battery, b.battery)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasOnlinePeerIdsChanged(
+  devices: readonly ConnectedDevice[],
+  myDeviceId: string,
+  prevOnlineIds: ReadonlySet<string>
+): boolean {
+  let onlineCount = 0;
+  for (const dev of devices) {
+    if (dev?.id && dev.id !== myDeviceId) {
+      if (!prevOnlineIds.has(dev.id)) return true;
+      onlineCount += 1;
+    }
+  }
+  return onlineCount !== prevOnlineIds.size;
+}
+
+export interface ApplyDeviceSnapshotDeps {
+  devicesRef: { current: ConnectedDevice[] };
+  setDevices: (next: ConnectedDevice[]) => void;
+  replaceCachedDevices: (devices: ConnectedDevice[]) => unknown;
+  flushOutboxForDevices: (devices: ConnectedDevice[]) => void;
+  hasPendingOutbox: () => boolean;
+  myDeviceId: string;
+  prevOnlinePeerIds: ReadonlySet<string>;
+}
+
+export function applyDeviceSnapshotUpdate(
+  rawDevices: ConnectedDevice[],
+  deps: ApplyDeviceSnapshotDeps
+): { changed: boolean; uniqueDevices: ConnectedDevice[] } {
+  const uniqueDevs = deduplicateDevices(rawDevices);
+  const changed = !areConnectedDevicesEqual(deps.devicesRef.current, uniqueDevs);
+  if (changed) {
+    deps.devicesRef.current = uniqueDevs;
+    deps.setDevices(uniqueDevs);
+    if (uniqueDevs.length > 0) {
+      void deps.replaceCachedDevices(uniqueDevs);
+    }
+  }
+  if (
+    changed ||
+    deps.hasPendingOutbox() ||
+    hasOnlinePeerIdsChanged(uniqueDevs, deps.myDeviceId, deps.prevOnlinePeerIds)
+  ) {
+    deps.flushOutboxForDevices(uniqueDevs);
+  }
+  return { changed, uniqueDevices: uniqueDevs };
+}
+
+export interface ApplyRoomDirectoryDeps {
+  deferredRemovalQueue: DeferredRemovalQueue | null;
+  roomDirectoryRef: { current: RoomDirectoryEntry[] };
+  setRoomDirectory: (next: RoomDirectoryEntry[]) => void;
+}
+
+export function applyRoomDirectoryUpdate(
+  entries: RoomDirectoryEntry[],
+  deps: ApplyRoomDirectoryDeps
+): { changed: boolean; nextEntries: RoomDirectoryEntry[] } {
+  const next = deps.deferredRemovalQueue ? deps.deferredRemovalQueue.reconcile(entries) : entries;
+  if (areRoomDirectoryEntriesEqual(deps.roomDirectoryRef.current, next)) {
+    return { changed: false, nextEntries: deps.roomDirectoryRef.current };
+  }
+  deps.roomDirectoryRef.current = next;
+  deps.setRoomDirectory(next);
+  return { changed: true, nextEntries: next };
 }
 
 export interface UseWebSocketOptions {
@@ -527,7 +662,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (!hasLiveDevicesRef.current && persistedDevices.length > 0) {
           const clean = deduplicateDevices(persistedDevices);
           if (clean.length > 0) {
-            setDevices((prev) => (hasLiveDevicesRef.current || prev.length > 0 ? prev : clean));
+            setDevices((prev) => {
+              if (hasLiveDevicesRef.current || prev.length > 0) return prev;
+              devicesRef.current = clean;
+              return clean;
+            });
           }
         }
 
@@ -642,11 +781,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   );
 
   const applyRoomDirectory = useCallback((entries: RoomDirectoryEntry[]) => {
-    const queue = deferredRemovalQueueRef.current;
-    const next = queue ? queue.reconcile(entries) : entries;
-    roomDirectoryRef.current = next;
-    setRoomDirectory(next);
+    applyRoomDirectoryUpdate(entries, {
+      deferredRemovalQueue: deferredRemovalQueueRef.current,
+      roomDirectoryRef,
+      setRoomDirectory,
+    });
   }, []);
+
+  const applyDevicesSnapshot = useCallback(
+    (rawDevices: ConnectedDevice[]) => {
+      hasLiveDevicesRef.current = true;
+      applyDeviceSnapshotUpdate(rawDevices, {
+        devicesRef,
+        setDevices,
+        replaceCachedDevices,
+        flushOutboxForDevices,
+        hasPendingOutbox: () => outboxMessagesRef.current.length > 0,
+        myDeviceId: myDeviceIdRef.current,
+        prevOnlinePeerIds: prevOnlinePeerIdsRef.current,
+      });
+    },
+    [flushOutboxForDevices]
+  );
 
   const markDirectoryOffline = useCallback(() => {
     setRoomDirectory((prev) => {
@@ -1043,14 +1199,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 }
               }
               if (data.devices && Array.isArray(data.devices)) {
-                hasLiveDevicesRef.current = true;
-                const uniqueDevs = deduplicateDevices(data.devices);
-                devicesRef.current = uniqueDevs;
-                setDevices(uniqueDevs);
-                if (uniqueDevs.length > 0) {
-                  void replaceCachedDevices(uniqueDevs);
-                }
-                flushOutboxForDevices(uniqueDevs);
+                applyDevicesSnapshot(data.devices as ConnectedDevice[]);
               }
               if (Array.isArray(data.roomDirectory)) {
                 applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
@@ -1105,14 +1254,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'devices_update': {
               if (data.devices && Array.isArray(data.devices)) {
-                hasLiveDevicesRef.current = true;
-                const uniqueDevs = deduplicateDevices(data.devices);
-                devicesRef.current = uniqueDevs;
-                setDevices(uniqueDevs);
-                if (uniqueDevs.length > 0) {
-                  void replaceCachedDevices(uniqueDevs);
-                }
-                flushOutboxForDevices(uniqueDevs);
+                applyDevicesSnapshot(data.devices as ConnectedDevice[]);
               }
               if (Array.isArray(data.roomDirectory)) {
                 applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
@@ -1668,7 +1810,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, markDirectoryOffline, flushOutboxForDevices]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline]);
 
   useEffect(() => {
     connectRef.current = connect;
