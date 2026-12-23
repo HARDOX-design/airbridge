@@ -32,7 +32,6 @@ const {
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
 const {
-  AIRBRIDGE_EXTENSION_ORIGIN,
   isHostRequest,
   isLoopbackAddress,
   getClientDeviceId,
@@ -4104,15 +4103,9 @@ function createFilesRouter(options) {
 
       if (inlineSafe) {
         const ext = path.extname(filename).toLowerCase();
-        const allowExtensionPreview =
-          ext === '.pdf' && isLoopbackAddress(getNormalizedRemoteAddress(req));
-        const frameAncestors = allowExtensionPreview
-          ? ` frame-ancestors 'self' ${AIRBRIDGE_EXTENSION_ORIGIN};`
-          : '';
         res.setHeader(
           'Content-Security-Policy',
-          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';" +
-            frameAncestors,
+          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';",
         );
         if (UNSAFE_INLINE_EXTS.has(ext)) {
           res.setHeader('Content-Type', 'application/octet-stream');

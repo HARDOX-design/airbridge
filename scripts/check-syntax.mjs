@@ -7,20 +7,10 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
-const DEFAULT_TARGETS = [
-  'bin',
-  'server',
-  'extension',
-  'native-host',
-  'scripts',
-];
+const DEFAULT_TARGETS = ['bin', 'server', 'scripts'];
 const JS_EXTENSIONS = new Set(['.js', '.cjs', '.mjs']);
 const EXCLUDED_DIR_NAMES = new Set(['node_modules', '.git', 'dist']);
-const EXCLUDED_RELATIVE_PREFIXES = [
-  'extension/assets',
-  'frontend/dist',
-  'server/public',
-];
+const EXCLUDED_RELATIVE_PREFIXES = ['frontend/dist', 'server/public'];
 
 function toPosix(filePath) {
   return filePath.split(path.sep).join('/');
@@ -78,11 +68,10 @@ function collectFiles(rootDir, targetPath, jsFiles, jsonFiles) {
 
   const stat = fs.statSync(targetPath);
   if (stat.isFile()) {
-    const rel = toPosix(path.relative(rootDir, targetPath));
     const ext = path.extname(targetPath).toLowerCase();
     if (JS_EXTENSIONS.has(ext)) {
       jsFiles.add(targetPath);
-    } else if (rel === 'extension/manifest.json' || ext === '.json') {
+    } else if (ext === '.json') {
       jsonFiles.add(targetPath);
     }
     return;
@@ -103,12 +92,9 @@ function collectFiles(rootDir, targetPath, jsFiles, jsonFiles) {
     if (entry.isDirectory()) {
       collectFiles(rootDir, fullPath, jsFiles, jsonFiles);
     } else if (entry.isFile()) {
-      const rel = toPosix(path.relative(rootDir, fullPath));
       const ext = path.extname(entry.name).toLowerCase();
       if (JS_EXTENSIONS.has(ext)) {
         jsFiles.add(fullPath);
-      } else if (rel === 'extension/manifest.json') {
-        jsonFiles.add(fullPath);
       }
     }
   }
