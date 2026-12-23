@@ -2343,6 +2343,95 @@ function createFilesRouter(options) {
     }
   }
 
+  async function streamChunksToFileHandle({
+    stream,
+    fileHandle,
+    startOffset = 0,
+    maxBytes,
+    isTruncated,
+    isAborted,
+  }) {
+    let bytesWritten = 0;
+    let flushedBytes = 0;
+    let pendingBuffers = [];
+    let pendingBytes = 0;
+    let oversized = false;
+
+    for await (const chunk of stream) {
+      if (isAborted && isAborted()) {
+        continue;
+      }
+      if (oversized || isTruncated()) {
+        continue;
+      }
+      if (bytesWritten + chunk.length > maxBytes) {
+        oversized = true;
+        pendingBuffers = [];
+        pendingBytes = 0;
+        continue;
+      }
+      pendingBuffers.push(chunk);
+      pendingBytes += chunk.length;
+      bytesWritten += chunk.length;
+      if (pendingBytes >= DIRECT_WRITE_BATCH_BYTES) {
+        await writeBuffersFully(
+          fileHandle,
+          pendingBuffers,
+          startOffset + flushedBytes,
+        );
+        flushedBytes += pendingBytes;
+        pendingBuffers = [];
+        pendingBytes = 0;
+      }
+    }
+
+    if (
+      !(isAborted && isAborted()) &&
+      !oversized &&
+      !isTruncated() &&
+      pendingBuffers.length > 0
+    ) {
+      await writeBuffersFully(
+        fileHandle,
+        pendingBuffers,
+        startOffset + flushedBytes,
+      );
+    }
+
+    return { bytesWritten, oversized };
+  }
+
+  function markParallelTransferCompleted(safeFileId, transfer, file) {
+    completedTransfers.set(safeFileId, {
+      clientIp: transfer.clientIp,
+      ownerIp: transfer.ownerIp,
+      isHost: transfer.isHost,
+      deviceId: transfer.deviceId,
+      sessionId: transfer.sessionId,
+      filename: transfer.filename,
+      totalChunks: transfer.totalChunks,
+      chunkSize: transfer.chunkSize,
+      relativePath: transfer.requestedRelativePath,
+      fileSize: transfer.fileSize,
+      file,
+      completedAt: Date.now(),
+    });
+    activeTransfers.delete(safeFileId);
+  }
+
+  function buildEmptyParallelUploadStatus(aborted) {
+    return {
+      exists: false,
+      completed: false,
+      aborted: Boolean(aborted),
+      receivedChunks: [],
+      totalChunks: 0,
+      chunkSize: 0,
+      fileSize: null,
+      paused: false,
+    };
+  }
+
   function createDirectChunkStorage() {
     const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
 
@@ -2446,9 +2535,6 @@ function createFilesRouter(options) {
             );
             let fileHandle = null;
             let bytesWritten = 0;
-            let flushedBytes = 0;
-            let pendingBuffers = [];
-            let pendingBytes = 0;
             let oversized = false;
 
             transfer.activeWrites++;
@@ -2464,49 +2550,15 @@ function createFilesRouter(options) {
                 return finish(createHttpError(410, 'Upload was cancelled'));
               }
               fileHandle = await fs.promises.open(transfer.partPath, 'r+');
-              for await (const chunk of file.stream) {
-                if (
-                  transfer.aborted ||
-                  isAbortedForRequest(meta.safeFileId, req)
-                ) {
-                  continue;
-                }
-                if (oversized || streamTruncated) {
-                  continue;
-                }
-                if (bytesWritten + chunk.length > maxAllowedBytes) {
-                  oversized = true;
-                  pendingBuffers = [];
-                  pendingBytes = 0;
-                  continue;
-                }
-                pendingBuffers.push(chunk);
-                pendingBytes += chunk.length;
-                bytesWritten += chunk.length;
-                if (pendingBytes >= DIRECT_WRITE_BATCH_BYTES) {
-                  await writeBuffersFully(
-                    fileHandle,
-                    pendingBuffers,
-                    meta.position + flushedBytes,
-                  );
-                  flushedBytes += pendingBytes;
-                  pendingBuffers = [];
-                  pendingBytes = 0;
-                }
-              }
-              if (
-                !transfer.aborted &&
-                !isAbortedForRequest(meta.safeFileId, req) &&
-                !oversized &&
-                !streamTruncated &&
-                pendingBuffers.length > 0
-              ) {
-                await writeBuffersFully(
-                  fileHandle,
-                  pendingBuffers,
-                  meta.position + flushedBytes,
-                );
-              }
+              ({ bytesWritten, oversized } = await streamChunksToFileHandle({
+                stream: file.stream,
+                fileHandle,
+                startOffset: meta.position,
+                maxBytes: maxAllowedBytes,
+                isTruncated: () => streamTruncated,
+                isAborted: () =>
+                  transfer.aborted || isAbortedForRequest(meta.safeFileId, req),
+              }));
             } finally {
               if (fileHandle) {
                 try {
@@ -2594,9 +2646,6 @@ function createFilesRouter(options) {
 
           let tempHandle = null;
           let bytesWritten = 0;
-          let flushedBytes = 0;
-          let pendingBuffers = [];
-          let pendingBytes = 0;
           let oversized = false;
 
           try {
@@ -2614,33 +2663,13 @@ function createFilesRouter(options) {
               }
             }
 
-            for await (const chunk of file.stream) {
-              if (oversized || streamTruncated) {
-                continue;
-              }
-              if (bytesWritten + chunk.length > MAX_CHUNK_SIZE_BYTES) {
-                oversized = true;
-                pendingBuffers = [];
-                pendingBytes = 0;
-                continue;
-              }
-              pendingBuffers.push(chunk);
-              pendingBytes += chunk.length;
-              bytesWritten += chunk.length;
-              if (pendingBytes >= DIRECT_WRITE_BATCH_BYTES) {
-                await writeBuffersFully(
-                  tempHandle,
-                  pendingBuffers,
-                  flushedBytes,
-                );
-                flushedBytes += pendingBytes;
-                pendingBuffers = [];
-                pendingBytes = 0;
-              }
-            }
-            if (!oversized && !streamTruncated && pendingBuffers.length > 0) {
-              await writeBuffersFully(tempHandle, pendingBuffers, flushedBytes);
-            }
+            ({ bytesWritten, oversized } = await streamChunksToFileHandle({
+              stream: file.stream,
+              fileHandle: tempHandle,
+              startOffset: 0,
+              maxBytes: MAX_CHUNK_SIZE_BYTES,
+              isTruncated: () => streamTruncated,
+            }));
           } catch (err) {
             if (tempHandle) {
               try {
@@ -3041,21 +3070,11 @@ function createFilesRouter(options) {
               skipped: true,
               collisionAction: 'skip',
             };
-            completedTransfers.set(safeFileId, {
-              clientIp: transfer.clientIp,
-              ownerIp: transfer.ownerIp,
-              isHost: transfer.isHost,
-              deviceId: transfer.deviceId,
-              sessionId: transfer.sessionId,
-              filename: transfer.filename,
-              totalChunks: transfer.totalChunks,
-              chunkSize: transfer.chunkSize,
-              relativePath: transfer.requestedRelativePath,
-              fileSize: transfer.fileSize,
-              file: skippedFileInfo,
-              completedAt: Date.now(),
-            });
-            activeTransfers.delete(safeFileId);
+            markParallelTransferCompleted(
+              safeFileId,
+              transfer,
+              skippedFileInfo,
+            );
             return res.json({
               success: true,
               completed: true,
@@ -3122,21 +3141,7 @@ function createFilesRouter(options) {
             );
           }
 
-          completedTransfers.set(safeFileId, {
-            clientIp: transfer.clientIp,
-            ownerIp: transfer.ownerIp,
-            isHost: transfer.isHost,
-            deviceId: transfer.deviceId,
-            sessionId: transfer.sessionId,
-            filename: transfer.filename,
-            totalChunks: transfer.totalChunks,
-            chunkSize: transfer.chunkSize,
-            relativePath: transfer.requestedRelativePath,
-            fileSize: transfer.fileSize,
-            file: fileInfo,
-            completedAt: Date.now(),
-          });
-          activeTransfers.delete(safeFileId);
+          markParallelTransferCompleted(safeFileId, transfer, fileInfo);
 
           return res.json({
             success: true,
@@ -3265,16 +3270,7 @@ function createFilesRouter(options) {
 
       if (active) {
         if (active.aborted || isAbortedForRequest(safeFileId, req)) {
-          return res.status(200).json({
-            exists: false,
-            completed: false,
-            aborted: true,
-            receivedChunks: [],
-            totalChunks: 0,
-            chunkSize: 0,
-            fileSize: null,
-            paused: false,
-          });
+          return res.status(200).json(buildEmptyParallelUploadStatus(true));
         }
         const receivedChunks = Array.from(active.received).sort(
           (a, b) => a - b,
@@ -3324,28 +3320,10 @@ function createFilesRouter(options) {
       }
 
       if (isAbortedForRequest(safeFileId, req)) {
-        return res.status(200).json({
-          exists: false,
-          completed: false,
-          aborted: true,
-          receivedChunks: [],
-          totalChunks: 0,
-          chunkSize: 0,
-          fileSize: null,
-          paused: false,
-        });
+        return res.status(200).json(buildEmptyParallelUploadStatus(true));
       }
 
-      return res.status(200).json({
-        exists: false,
-        completed: false,
-        aborted: false,
-        receivedChunks: [],
-        totalChunks: 0,
-        chunkSize: 0,
-        fileSize: null,
-        paused: false,
-      });
+      return res.status(200).json(buildEmptyParallelUploadStatus(false));
     },
   );
 
