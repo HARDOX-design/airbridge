@@ -43,6 +43,17 @@ const {
   getContextMenuStatus,
 } = require('./lib/contextMenu');
 
+function hasSendOnlyFlags(parsed) {
+  return Boolean(
+    parsed.qr ||
+    parsed.qrPin !== null ||
+    (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
+    (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
+    (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
+    parsed.sender !== null,
+  );
+}
+
 async function runCli(argv, io = {}) {
   const stdout = io.stdout || process.stdout;
   const stderr = io.stderr || process.stderr;
@@ -60,13 +71,27 @@ async function runCli(argv, io = {}) {
     return 1;
   }
 
-  if (parsed.help || (!parsed.command && !parsed.version)) {
+  if (parsed.help) {
     stdout.write(`${getHelpText()}\n`);
     return 0;
   }
 
   if (parsed.version) {
     stdout.write(`airbridge v${pkg.version}\n`);
+    return 0;
+  }
+
+  if (!parsed.command) {
+    const hasNonTtyStdin = Boolean(stdin && !stdin.isTTY);
+    const hasFlags = Array.isArray(argv) && argv.length > 0;
+    if (hasSendOnlyFlags(parsed) || (hasNonTtyStdin && hasFlags)) {
+      stderr.write(
+        'Error: No command or upload target specified. To upload piped stdin, use "airbridge send" or "airbridge -" (for example: "airbridge send --qr" or "airbridge - --qr").\n',
+      );
+      stderr.write('Run "airbridge --help" for usage information.\n');
+      return 1;
+    }
+    stdout.write(`${getHelpText()}\n`);
     return 0;
   }
 
