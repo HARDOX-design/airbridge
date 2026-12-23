@@ -104,14 +104,6 @@ function isHostRequest(req, requireToken = false) {
   return isHostAddress(remoteIp);
 }
 
-// Extension origin resolved from AIRBRIDGE_EXTENSION_ID or published Web Store ID fallback
-const configuredExtensionId = process.env.AIRBRIDGE_EXTENSION_ID;
-const AIRBRIDGE_EXTENSION_ORIGIN = `chrome-extension://${
-  /^[a-p]{32}$/.test(configuredExtensionId || '')
-    ? configuredExtensionId
-    : 'mmcdohjcjbkehiabglfbjoppdlclnndc'
-}`;
-
 function normalizePort(port) {
   if (port === null || port === undefined || port === '') return null;
   const num = Number(port);
@@ -146,9 +138,6 @@ function getAllowedOriginPorts() {
 function isAllowedBrowserOrigin(req, ports = null) {
   const origin = req && req.headers ? req.headers.origin : null;
   if (!origin) return true;
-  if (origin === AIRBRIDGE_EXTENSION_ORIGIN) {
-    return isLoopbackAddress(getNormalizedRemoteAddress(req));
-  }
 
   try {
     const parsed = new URL(origin);
@@ -194,7 +183,6 @@ module.exports = {
   isHostAddress,
   isHostRequest,
   getHostAddresses,
-  AIRBRIDGE_EXTENSION_ORIGIN,
   setAllowedOriginPorts,
   getAllowedOriginPorts,
   isAllowedBrowserOrigin,

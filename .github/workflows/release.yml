@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Verify, Test & Package Extension
+    name: Verify & Test Release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -53,34 +53,6 @@ jobs:
       - name: Build production frontend bundle
         working-directory: frontend
         run: npm run build
-
-      - name: Build extension dashboard bundle
-        working-directory: frontend
-        run: npm run build:extension
-
-      - name: Package extension ZIP and SHA-256 checksums
-        env:
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          node scripts/package-extension.mjs --version "$VERSION" --out-dir dist
-          (cd dist && sha256sum -c SHA256SUMS.txt)
-
-      - name: Upload extension archive artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: airbridge-extension-zip
-          path: dist/AirBridge-Extension-v*.zip
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Upload checksums artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: airbridge-extension-checksums
-          path: dist/SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: 1
 
   build-standalone:
     name: Build Standalone (${{ matrix.target }})
@@ -251,18 +223,6 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Download extension archive artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: airbridge-extension-zip
-          path: release-assets
-
-      - name: Download checksums artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: airbridge-extension-checksums
-          path: release-assets
-
       - name: Download standalone artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -274,7 +234,7 @@ jobs:
         working-directory: release-assets
         run: |
           set -euo pipefail
-          cat SHA256SUMS.txt SHA256SUMS-*.txt | sort -k2 > merged.sha256
+          cat SHA256SUMS-*.txt | sort -k2 > merged.sha256
           rm -f SHA256SUMS-*.txt
           mv merged.sha256 SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
@@ -282,9 +242,7 @@ jobs:
       - name: Attest SLSA build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
-          subject-path: |
-            release-assets/AirBridge-Extension-v*.zip
-            release-assets/AirBridge-v*
+          subject-path: release-assets/AirBridge-v*
 
       - name: Publish GitHub Release
         env:
