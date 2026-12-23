@@ -30,6 +30,24 @@ export interface MintJoinTicketFailure {
 
 export type MintJoinTicketResult = MintJoinTicketSuccess | MintJoinTicketFailure;
 
+export interface MintPairingCodeSuccess {
+  ok: true;
+  code: string;
+  expiresInMs: number;
+  expiresAt: number;
+}
+
+export interface MintPairingCodeFailure {
+  ok: false;
+  code: '';
+  expiresInMs: 0;
+  expiresAt: null;
+  error: string;
+  aborted?: boolean;
+}
+
+export type MintPairingCodeResult = MintPairingCodeSuccess | MintPairingCodeFailure;
+
 export interface PairingNetworkIp {
   interface: string;
   address: string;
@@ -120,6 +138,94 @@ export async function mintJoinTicket(
       ...(isAbort ? { aborted: true } : {}),
     };
   }
+}
+
+export async function mintPairingCode(
+  options: {
+    force?: boolean;
+    signal?: AbortSignal;
+    now?: number;
+  } = {}
+): Promise<MintPairingCodeResult> {
+  const { force = false, signal, now = Date.now() } = options;
+  try {
+    const res = await fetch(serverUrl('/api/office/pairing-code'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(force ? { force: true } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const serverError =
+        typeof data?.error === 'string' && data.error.trim().length > 0
+          ? data.error.trim()
+          : `HTTP ${res.status}`;
+      return {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: serverError,
+      };
+    }
+    const rawCode = typeof data?.code === 'string' ? data.code.replace(/\D/g, '') : '';
+    if (!/^\d{6}$/.test(rawCode)) {
+      return {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Invalid pairing code response',
+      };
+    }
+    const expiresInMs =
+      typeof data.expiresInMs === 'number' &&
+      Number.isFinite(data.expiresInMs) &&
+      data.expiresInMs > 0
+        ? data.expiresInMs
+        : DEFAULT_JOIN_TICKET_TTL_MS;
+    const timestamp = Number.isFinite(now) ? now : Date.now();
+    const expiresAt =
+      typeof data.expiresAt === 'number' &&
+      Number.isFinite(data.expiresAt) &&
+      data.expiresAt > timestamp
+        ? data.expiresAt
+        : timestamp + expiresInMs;
+    return {
+      ok: true,
+      code: rawCode,
+      expiresInMs,
+      expiresAt,
+    };
+  } catch (err) {
+    const isAbort =
+      Boolean(signal?.aborted) ||
+      (err instanceof Error && err.name === 'AbortError');
+    return {
+      ok: false,
+      code: '',
+      expiresInMs: 0,
+      expiresAt: null,
+      error: isAbort
+        ? 'Request aborted'
+        : err instanceof Error && err.message
+          ? err.message
+          : 'Network error',
+      ...(isAbort ? { aborted: true } : {}),
+    };
+  }
+}
+
+export function formatPairingCode(code: string): string {
+  const digits = String(code || '').replace(/\D/g, '');
+  if (digits.length !== 6) return digits;
+  return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+}
+
+export function buildJoinPathUrl(baseUrl: string): string {
+  if (!baseUrl) return '';
+  return `${baseUrl.replace(/\/+$/, '')}/join`;
 }
 
 export function computeRemainingSeconds(
