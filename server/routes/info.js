@@ -1,5 +1,6 @@
 const express = require('express');
 const os = require('os');
+const { execFile } = require('child_process');
 const {
   isHostRequest,
   isHostAddress,
@@ -258,6 +259,7 @@ function createInfoRouter(options) {
     stateStore,
     getHostBattery,
     getDiskSpaceInfo,
+    execFileImpl = execFile,
   } = options;
 
   const requireOfficeAuth = createRequireOfficeAuth(() =>
@@ -401,6 +403,52 @@ function createInfoRouter(options) {
         hostOs,
         commands: buildFirewallCommands(activeHttpPort, activeHttpsPort),
       },
+    });
+  });
+
+  router.post('/diagnostics/open-firewall', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can open firewall settings' });
+    }
+
+    if (isMac) {
+      return execFileImpl(
+        'open',
+        ['x-apple.systempreferences:com.apple.preference.security?Firewall'],
+        (err) => {
+          if (err) {
+            return res.status(500).json({
+              ok: false,
+              supported: true,
+              platform: 'macos',
+              error: 'Failed to open macOS Firewall settings',
+            });
+          }
+          return res.json({ ok: true, supported: true, platform: 'macos' });
+        },
+      );
+    }
+
+    if (isWindows) {
+      return execFileImpl('mmc.exe', ['wf.msc'], (err) => {
+        if (err) {
+          return res.status(500).json({
+            ok: false,
+            supported: true,
+            platform: 'windows',
+            error: 'Failed to open Windows Defender Firewall',
+          });
+        }
+        return res.json({ ok: true, supported: true, platform: 'windows' });
+      });
+    }
+
+    return res.json({
+      ok: true,
+      supported: false,
+      platform: isLinux ? 'linux' : process.platform,
     });
   });
 

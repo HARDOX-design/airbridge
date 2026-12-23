@@ -5,6 +5,7 @@ import type { ClipboardItem } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
+import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
@@ -455,15 +456,6 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    if (!previewItem) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPreviewItem(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [previewItem]);
-
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
   const handleCopyItem = useCallback(async (item: ClipboardItem) => {
@@ -677,23 +669,22 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         onClose={() => setIsConfirmOpen(false)}
       />
 
-      {previewItem?.imageUrl && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={previewItem.filename || t('clipboard.imagePreviewAria')}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-          onClick={() => setPreviewItem(null)}
-        >
-          <div
-            className="relative max-w-4xl max-h-[90vh] w-full flex flex-col items-center gap-3"
-            onClick={(e) => e.stopPropagation()}
-          >
+      <AccessibleModal
+        isOpen={Boolean(previewItem?.imageUrl)}
+        onClose={() => setPreviewItem(null)}
+        role="dialog"
+        barePanel
+        ariaLabel={previewItem?.filename || t('clipboard.imagePreviewAria')}
+        backdropClassName="!bg-black/80 !backdrop-blur-sm"
+        className="max-w-4xl max-h-[90vh] w-full flex flex-col items-center gap-3"
+      >
+        {previewItem?.imageUrl && (
+          <>
             <button
               type="button"
               onClick={() => setPreviewItem(null)}
               aria-label={t('clipboard.closeImagePreviewAria')}
-              className="apple-press self-end w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+              className="apple-press self-end w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             >
               <X className="w-4 h-4" />
             </button>
@@ -720,9 +711,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                 <span>{t('common.download')}</span>
               </a>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AccessibleModal>
     </div>
   );
 };

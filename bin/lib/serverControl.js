@@ -217,7 +217,5 @@ async function ensureServerRunning(options) {
 
 module.exports = {
   isLoopbackHost,
-  isAirBridgeInfo,
-  probeAirBridge,
   ensureServerRunning,
 };

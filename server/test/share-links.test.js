@@ -5180,6 +5180,188 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     });
   });
 
+  it('unlinks partial files and preserves single-use receive links when a guest aborts an upload mid-stream', async () => {
+    await withServer(async (url) => {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: true,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      const linkRec = getShareLinkById(created.id);
+      assert.ok(linkRec && linkRec.dropFolder);
+      const dropDir = path.join(UPLOADS_DIR, linkRec.dropFolder);
+
+      const boundary = '----AirBridgeAbortTestBoundary7357';
+      const pathsJson = JSON.stringify([
+        'Design-Assets/first.txt',
+        'Design-Assets/large.bin',
+      ]);
+      const part1 =
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="paths"\r\n\r\n` +
+        `${pathsJson}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="files"; filename="first.txt"\r\n` +
+        `Content-Type: text/plain\r\n\r\n` +
+        `complete-first-file-content\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="files"; filename="large.bin"\r\n` +
+        `Content-Type: application/octet-stream\r\n\r\n` +
+        `${'A'.repeat(64 * 1024)}`;
+      const fullExpectedLen = Buffer.byteLength(part1) + 512 * 1024;
+
+      const parsedUrl = new URL(
+        `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+      );
+      await new Promise((resolve) => {
+        const req = http.request({
+          hostname: parsedUrl.hostname,
+          port: parsedUrl.port,
+          path: parsedUrl.pathname,
+          method: 'POST',
+          headers: {
+            'Content-Type': `multipart/form-data; boundary=${boundary}`,
+            'Content-Length': String(fullExpectedLen),
+            'x-airbridge-simulated-peer': 'true',
+          },
+        });
+        req.on('error', () => resolve());
+        req.on('close', () => resolve());
+        req.write(part1, () => {
+          setTimeout(() => {
+            req.destroy();
+          }, 80);
+        });
+      });
+
+      const firstFilePath = path.join(dropDir, 'Design-Assets', 'first.txt');
+      const largeFilePath = path.join(dropDir, 'Design-Assets', 'large.bin');
+
+      // Wait briefly for asynchronous server unlink cleanup
+      for (let i = 0; i < 20; i++) {
+        if (!fs.existsSync(firstFilePath) && !fs.existsSync(largeFilePath)) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      assert.equal(
+        fs.existsSync(firstFilePath),
+        false,
+        'Completed file from aborted multipart request must be unlinked',
+      );
+      assert.equal(
+        fs.existsSync(largeFilePath),
+        false,
+        'Partially written file from aborted multipart request must be unlinked',
+      );
+      assert.equal(
+        linkRec.uploadCount,
+        0,
+        'Aborted upload must not consume single-use receive link',
+      );
+
+      // Retrying the same file on the single-use link must succeed with exact filename
+      const retryForm = new FormData();
+      retryForm.append('paths', JSON.stringify(['Design-Assets/first.txt']));
+      retryForm.append(
+        'files',
+        new Blob(['retried-content'], { type: 'text/plain' }),
+        'Design-Assets/first.txt',
+      );
+      const retryRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: retryForm,
+        },
+      );
+      assert.equal(retryRes.status, 201);
+      assert.equal(fs.readFileSync(firstFilePath, 'utf8'), 'retried-content');
+      assert.equal(linkRec.uploadCount, 1);
+    });
+  });
+
+  it('preserves nested directories across multi-batch (250 files) uploads on a multi-use receive link', async () => {
+    await withServer(async (url) => {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      const linkRec = getShareLinkById(created.id);
+      const dropDir = path.join(UPLOADS_DIR, linkRec.dropFolder);
+
+      const uploadBatch = async (startIdx, count) => {
+        const form = new FormData();
+        const paths = [];
+        for (let i = startIdx; i < startIdx + count; i++) {
+          paths.push(`Album/sub-${i % 5}/photo-${i}.txt`);
+        }
+        form.append('paths', JSON.stringify(paths));
+        for (let i = 0; i < paths.length; i++) {
+          form.append(
+            'files',
+            new Blob([`payload-${startIdx + i}`], { type: 'text/plain' }),
+            paths[i],
+          );
+        }
+        const res = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+          {
+            method: 'POST',
+            headers: { 'x-airbridge-simulated-peer': 'true' },
+            body: form,
+          },
+        );
+        assert.equal(res.status, 201);
+        const data = await res.json();
+        assert.equal(data.uploadedCount, count);
+      };
+
+      await uploadBatch(0, 200);
+      await uploadBatch(200, 50);
+
+      assert.equal(
+        fs.readFileSync(
+          path.join(dropDir, 'Album', 'sub-0', 'photo-0.txt'),
+          'utf8',
+        ),
+        'payload-0',
+      );
+      assert.equal(
+        fs.readFileSync(
+          path.join(dropDir, 'Album', 'sub-4', 'photo-249.txt'),
+          'utf8',
+        ),
+        'payload-249',
+      );
+    });
+  });
+
   it('serves sandboxed inline previews with PIN enforcement, unsafe extension fallback, bundle indexing, and strict rejections', async () => {
     await withServer(async (url) => {
       const pngBytes = Buffer.from(

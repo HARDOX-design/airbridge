@@ -15,6 +15,9 @@ const {
   issueDownloadToken,
   issueJoinTicket,
   consumeJoinTicket,
+  issuePairingCode,
+  getActivePairingCode,
+  consumePairingCode,
   getNormalizedRemoteAddress,
   getClientDeviceId,
   extractVerifiedSession,
@@ -230,7 +233,15 @@ function createOfficeRouter(options) {
     req,
     res,
     state,
-    { deviceId, deviceToken = null, deviceName, isHost, ip, viaTicket = false },
+    {
+      deviceId,
+      deviceToken = null,
+      deviceName,
+      isHost,
+      ip,
+      viaTicket = false,
+      viaPairingCode = false,
+    },
   ) {
     if (!state.officeSecurity?.enabled) {
       const token = issueSession(ip, deviceId);
@@ -363,10 +374,12 @@ function createOfficeRouter(options) {
         });
       }
 
-      if (viaTicket) {
+      if (viaTicket || viaPairingCode) {
         recordSecurityEvent('ticket_redeemed_pending', {
           ip,
-          detail: `${deviceName} pending approval via QR ticket`,
+          detail: viaPairingCode
+            ? `${deviceName} pending approval via 6-digit pairing code`
+            : `${deviceName} pending approval via QR ticket`,
         });
       }
       return res.json({
@@ -375,9 +388,11 @@ function createOfficeRouter(options) {
         pendingApproval: true,
         deviceId,
         ...(deviceToken ? { deviceToken } : {}),
-        message: viaTicket
-          ? 'QR join ticket verified. Waiting for host approval.'
-          : 'PIN verified. Waiting for host approval.',
+        message: viaPairingCode
+          ? 'Pairing code verified. Waiting for host approval.'
+          : viaTicket
+            ? 'QR join ticket verified. Waiting for host approval.'
+            : 'PIN verified. Waiting for host approval.',
       });
     }
 
@@ -388,10 +403,12 @@ function createOfficeRouter(options) {
       sameSite: 'strict',
       maxAge: 24 * 60 * 60 * 1000,
     });
-    if (viaTicket) {
+    if (viaTicket || viaPairingCode) {
       recordSecurityEvent('ticket_redeemed', {
         ip,
-        detail: `${deviceName} paired with single-use QR ticket`,
+        detail: viaPairingCode
+          ? `${deviceName} paired with single-use 6-digit pairing code`
+          : `${deviceName} paired with single-use QR ticket`,
       });
     }
     return res.json({
@@ -535,6 +552,72 @@ function createOfficeRouter(options) {
       isHost,
       ip,
       viaTicket: true,
+    });
+  });
+
+  // Mint (or reuse active) single-use 6-digit pairing code (Host-only, valid 5 minutes)
+  router.post('/pairing-code', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({
+        error: 'Only the host machine can generate 6-digit pairing codes',
+      });
+    }
+    const force = Boolean(req.body && req.body.force === true);
+    const ttlMs = 5 * 60 * 1000;
+    const active = !force ? getActivePairingCode(30 * 1000) : null;
+    const issued = active || issuePairingCode(ttlMs);
+    return res.json({
+      success: true,
+      code: issued.code,
+      expiresInMs: issued.expiresInMs,
+      expiresAt: issued.expiresAt,
+    });
+  });
+
+  // Exchange a single-use 6-digit pairing code for an authenticated peer session
+  router.post('/redeem-code', redeemTicketLimiter, async (req, res) => {
+    const joinContext = runPreJoinGuards(
+      req,
+      res,
+      'Too many verification attempts',
+    );
+    if (!joinContext) {
+      return;
+    }
+
+    const { ip, state, deviceId, deviceToken, deviceName, isHost } =
+      joinContext;
+    const rawCode =
+      req.body && req.body.code !== undefined && req.body.code !== null
+        ? String(req.body.code)
+            .replace(/[\s-]+/g, '')
+            .trim()
+        : '';
+
+    if (!/^\d{6}$/.test(rawCode)) {
+      return res
+        .status(400)
+        .json({ error: 'Please enter a valid 6-digit pairing code' });
+    }
+
+    const codePayload = consumePairingCode(rawCode);
+    if (!codePayload) {
+      recordSecurityEvent('ticket_rejected', {
+        ip,
+        detail: 'Invalid, expired, or already-used 6-digit pairing code',
+      });
+      return res.status(401).json({
+        error: 'Pairing code is invalid, expired, or already used',
+      });
+    }
+
+    return completeRoomJoin(req, res, state, {
+      deviceId,
+      deviceToken,
+      deviceName,
+      isHost,
+      ip,
+      viaPairingCode: true,
     });
   });
 
@@ -850,12 +933,12 @@ function createOfficeRouter(options) {
     return res.json({ roomDirectory });
   });
 
-  // Update a device's shared roomAlias or isPinned status (Strictly host-only)
-  router.patch('/room-directory/:deviceId', async (req, res) => {
+  function requireRoomDirectoryDeviceId(req, res) {
     if (!isHostRequest(req, true)) {
-      return res
+      res
         .status(403)
         .json({ error: 'Only the host machine can manage the room directory' });
+      return null;
     }
 
     const rawDeviceId =
@@ -867,8 +950,30 @@ function createOfficeRouter(options) {
       rawDeviceId.length > MAX_DEVICE_ID_LENGTH ||
       ['__proto__', 'constructor', 'prototype'].includes(rawDeviceId)
     ) {
-      return res.status(400).json({ error: 'Invalid deviceId' });
+      res.status(400).json({ error: 'Invalid deviceId' });
+      return null;
     }
+
+    return rawDeviceId;
+  }
+
+  function broadcastAndResolveRoomDirectory() {
+    const broadcastResult =
+      typeof broadcastDevicesList === 'function'
+        ? broadcastDevicesList()
+        : null;
+
+    return Array.isArray(broadcastResult?.roomDirectory)
+      ? broadcastResult.roomDirectory
+      : typeof getRoomDirectoryWithStatus === 'function'
+        ? getRoomDirectoryWithStatus()
+        : stateStore.getRoomDirectory();
+  }
+
+  // Update a device's shared roomAlias or isPinned status (Strictly host-only)
+  router.patch('/room-directory/:deviceId', async (req, res) => {
+    const rawDeviceId = requireRoomDirectoryDeviceId(req, res);
+    if (!rawDeviceId) return;
 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const hasAlias = Object.prototype.hasOwnProperty.call(body, 'roomAlias');
@@ -911,16 +1016,7 @@ function createOfficeRouter(options) {
 
     await stateStore.updateRoomDirectoryEntry(rawDeviceId, updates);
 
-    const broadcastResult =
-      typeof broadcastDevicesList === 'function'
-        ? broadcastDevicesList()
-        : null;
-
-    const roomDirectory = Array.isArray(broadcastResult?.roomDirectory)
-      ? broadcastResult.roomDirectory
-      : typeof getRoomDirectoryWithStatus === 'function'
-        ? getRoomDirectoryWithStatus()
-        : stateStore.getRoomDirectory();
+    const roomDirectory = broadcastAndResolveRoomDirectory();
     const entry = roomDirectory.find((d) => d.deviceId === rawDeviceId) || null;
 
     return res.json({
@@ -932,36 +1028,12 @@ function createOfficeRouter(options) {
 
   // Remove a stale entry from the room directory (Strictly host-only)
   router.delete('/room-directory/:deviceId', async (req, res) => {
-    if (!isHostRequest(req, true)) {
-      return res
-        .status(403)
-        .json({ error: 'Only the host machine can manage the room directory' });
-    }
-
-    const rawDeviceId =
-      req.params && typeof req.params.deviceId === 'string'
-        ? req.params.deviceId.trim()
-        : '';
-    if (
-      !rawDeviceId ||
-      rawDeviceId.length > MAX_DEVICE_ID_LENGTH ||
-      ['__proto__', 'constructor', 'prototype'].includes(rawDeviceId)
-    ) {
-      return res.status(400).json({ error: 'Invalid deviceId' });
-    }
+    const rawDeviceId = requireRoomDirectoryDeviceId(req, res);
+    if (!rawDeviceId) return;
 
     await stateStore.removeRoomDirectoryEntry(rawDeviceId);
 
-    const broadcastResult =
-      typeof broadcastDevicesList === 'function'
-        ? broadcastDevicesList()
-        : null;
-
-    const roomDirectory = Array.isArray(broadcastResult?.roomDirectory)
-      ? broadcastResult.roomDirectory
-      : typeof getRoomDirectoryWithStatus === 'function'
-        ? getRoomDirectoryWithStatus()
-        : stateStore.getRoomDirectory();
+    const roomDirectory = broadcastAndResolveRoomDirectory();
 
     return res.json({
       success: true,

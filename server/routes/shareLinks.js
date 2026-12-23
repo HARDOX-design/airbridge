@@ -1135,6 +1135,13 @@ function createShareLinksPublicRouter({
           err.status = 400;
           return cb(err);
         }
+        if (ctx.aborted || req.aborted || (req.destroyed && !req.complete)) {
+          ctx.aborted = true;
+          const err = new Error('Upload canceled');
+          err.status = 499;
+          err.aborted = true;
+          return cb(err);
+        }
 
         let rawRel = file.originalname || '';
         const pathsArray = getCachedUploadPaths(req);
@@ -1239,6 +1246,13 @@ function createShareLinksPublicRouter({
         err.status = 400;
         return cb(err);
       }
+      if (ctx.aborted || req.aborted || (req.destroyed && !req.complete)) {
+        ctx.aborted = true;
+        const err = new Error('Upload canceled');
+        err.status = 499;
+        err.aborted = true;
+        return cb(err);
+      }
 
       let finalName = meta.fileName;
       const relKey = meta.cleanRel.toLowerCase();
@@ -1252,6 +1266,9 @@ function createShareLinksPublicRouter({
       ctx.link.uploadedNames.add(addedKey);
       if (Array.isArray(ctx.addedUploadedNames)) {
         ctx.addedUploadedNames.push(addedKey);
+      }
+      if (ctx.writtenPaths instanceof Set) {
+        ctx.writtenPaths.add(path.resolve(meta.targetDir, finalName));
       }
       return cb(null, finalName);
     },
@@ -2150,11 +2167,25 @@ function createShareLinksPublicRouter({
   router.head('/:token/preview', handleScopedPreview);
 
   async function cleanupShareUploadFiles(files, ROOT, ctx) {
-    if (Array.isArray(files) && files.length > 0) {
+    const pathsToUnlink = new Set();
+    if (Array.isArray(files)) {
+      for (const f of files) {
+        if (f && f.path) {
+          pathsToUnlink.add(path.resolve(f.path));
+        }
+      }
+    }
+    if (ctx && ctx.writtenPaths instanceof Set) {
+      for (const writtenPath of ctx.writtenPaths) {
+        if (writtenPath) {
+          pathsToUnlink.add(path.resolve(writtenPath));
+        }
+      }
+    }
+    if (pathsToUnlink.size > 0) {
       await Promise.all(
-        files.map(async (f) => {
-          if (!f || !f.path) return;
-          const resolvedPath = path.resolve(f.path);
+        [...pathsToUnlink].map(async (candidatePath) => {
+          const resolvedPath = path.resolve(candidatePath);
           const rel = path.relative(ROOT, resolvedPath);
           if (
             rel &&
@@ -2280,8 +2311,26 @@ function createShareLinksPublicRouter({
         verifiedDirs,
         approvalClaim,
         addedUploadedNames: [],
+        writtenPaths: new Set(),
+        aborted: false,
+        completed: false,
       };
       shareUploadContextMap.set(req, uploadCtx);
+
+      const handleClientAbort = () => {
+        if (uploadCtx.completed || uploadCtx.aborted) return;
+        uploadCtx.aborted = true;
+        if (approvalClaim) {
+          approvalClaim.release();
+        }
+        void cleanupShareUploadFiles(req.files, ROOT, uploadCtx);
+      };
+      req.once('aborted', handleClientAbort);
+      res.once('close', () => {
+        if (!res.writableEnded && !uploadCtx.completed) {
+          handleClientAbort();
+        }
+      });
 
       const activeUpload = approvalClaim
         ? multer({
@@ -2295,6 +2344,23 @@ function createShareLinksPublicRouter({
         : shareDropUpload;
 
       return activeUpload.array('files')(req, res, async (err) => {
+        if (
+          uploadCtx.aborted ||
+          req.aborted ||
+          (req.destroyed && !req.complete) ||
+          (res.destroyed && !res.writableEnded) ||
+          (err && err.aborted)
+        ) {
+          uploadCtx.aborted = true;
+          await cleanupShareUploadFiles(req.files, ROOT, uploadCtx);
+          if (approvalClaim) {
+            approvalClaim.release();
+          }
+          if (!res.writableEnded && !res.destroyed) {
+            return res.status(499).json({ error: 'Upload canceled' });
+          }
+          return;
+        }
         if (err) {
           await cleanupShareUploadFiles(req.files, ROOT, uploadCtx);
           if (approvalClaim) {
@@ -2336,6 +2402,18 @@ function createShareLinksPublicRouter({
       const cleanupUploadedFiles = () =>
         cleanupShareUploadFiles(req.files, ROOT, ctx);
 
+      if (
+        ctx.aborted ||
+        req.aborted ||
+        (req.destroyed && !req.complete) ||
+        (res.destroyed && !res.writableEnded)
+      ) {
+        ctx.aborted = true;
+        await cleanupUploadedFiles();
+        if (approvalClaim) approvalClaim.release();
+        return;
+      }
+
       if (approvalClaim) {
         const batchCheck = approvalClaim.verifyUploadedBatch(req.files);
         if (!batchCheck.ok) {
@@ -2358,15 +2436,6 @@ function createShareLinksPublicRouter({
         return res
           .status(507)
           .json({ error: 'Insufficient disk space on host storage' });
-      }
-
-      if (!consumeShareUpload(link)) {
-        await cleanupUploadedFiles();
-        if (approvalClaim) approvalClaim.consume();
-        return res.status(410).json({
-          error: 'This single-use receive link has already been used',
-          status: 'exhausted',
-        });
       }
 
       const realRoot = await resolveVaultRealRootAsync(ROOT).catch(() => null);
@@ -2419,6 +2488,29 @@ function createShareLinksPublicRouter({
           targeted: false,
         });
       }
+
+      if (
+        ctx.aborted ||
+        req.aborted ||
+        (req.destroyed && !req.complete) ||
+        (res.destroyed && !res.writableEnded)
+      ) {
+        ctx.aborted = true;
+        await cleanupUploadedFiles();
+        if (approvalClaim) approvalClaim.release();
+        return;
+      }
+
+      if (!consumeShareUpload(link)) {
+        await cleanupUploadedFiles();
+        if (approvalClaim) approvalClaim.consume();
+        return res.status(410).json({
+          error: 'This single-use receive link has already been used',
+          status: 'exhausted',
+        });
+      }
+
+      ctx.completed = true;
 
       if (approvalClaim) {
         approvalClaim.consume();
