@@ -86,6 +86,22 @@ actionlint
 zizmor --strict-collection --collect=workflows .
 ```
 
+- Matches the `workflow-lint` CI job (`raven-actions/actionlint` and `zizmorcore/zizmor-action` with `collect: workflows` and `strict-collection: true`); both commands must exit 0 with zero errors or warnings.
+
+### Standalone Toolchain
+
+If modifying `tools/standalone/`, `scripts/standalone-node-runtime.json`, or standalone release workflows (`.github/workflows/build-standalone.yml` and `.github/workflows/release.yml`):
+
+```bash
+npm --prefix tools/standalone ci --ignore-scripts --no-audit --no-fund
+npm --prefix tools/standalone audit --audit-level=high
+./tools/standalone/node_modules/esbuild/bin/esbuild --version
+node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
+```
+
+- Verifies the locked `esbuild` and `postject` toolchain installs cleanly under `--ignore-scripts`, passes `npm audit`, and resolves the platform `esbuild` binary without lifecycle scripts.
+- Keep `scripts/standalone-node-runtime.json` pinned to a single Node 20.x patch version with official SHA-256 digests for `darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-x64.tar.xz`, and `win-x64.zip`.
+
 ### Shell Scripts
 
 ```bash
