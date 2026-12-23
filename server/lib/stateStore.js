@@ -31,6 +31,19 @@ function sanitizeRoomAlias(value) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function mergeRoomDirectoryMetadata(payload, existing) {
+  return {
+    roomAlias: Object.prototype.hasOwnProperty.call(payload, 'roomAlias')
+      ? sanitizeRoomAlias(payload.roomAlias)
+      : existing
+        ? sanitizeRoomAlias(existing.roomAlias)
+        : null,
+    isPinned: Object.prototype.hasOwnProperty.call(payload, 'isPinned')
+      ? Boolean(payload.isPinned)
+      : Boolean(existing?.isPinned),
+  };
+}
+
 function normalizeRoomDirectoryEntry(raw, fallbackNow = Date.now()) {
   if (!raw || typeof raw !== 'object') return null;
   const rawId =
@@ -682,14 +695,7 @@ class StateStore {
         const mergedRaw = {
           ...existing,
           ...payload,
-          roomAlias: Object.prototype.hasOwnProperty.call(payload, 'roomAlias')
-            ? sanitizeRoomAlias(payload.roomAlias)
-            : existing
-              ? sanitizeRoomAlias(existing.roomAlias)
-              : null,
-          isPinned: Object.prototype.hasOwnProperty.call(payload, 'isPinned')
-            ? Boolean(payload.isPinned)
-            : Boolean(existing?.isPinned),
+          ...mergeRoomDirectoryMetadata(payload, existing),
         };
         if (typeof payload.name === 'string' && payload.name.trim()) {
           mergedRaw.lastKnownName = payload.name.trim().slice(0, 80);
@@ -697,20 +703,7 @@ class StateStore {
         if (Number.isFinite(Number(payload.lastSeen))) {
           mergedRaw.lastSeenAt = Number(payload.lastSeen);
         }
-        const normalized = normalizeRoomDirectoryEntry(mergedRaw);
-        if (!normalized) return;
-        if (existingIdx >= 0) {
-          this.state.knownDevices[existingIdx] = normalized;
-        } else {
-          this.state.knownDevices.push(normalized);
-        }
-        if (this.state.knownDevices.length > MAX_ROOM_DIRECTORY_ENTRIES) {
-          this.state.knownDevices = pruneRoomDirectoryEntries(
-            this.state.knownDevices,
-            MAX_ROOM_DIRECTORY_ENTRIES,
-          );
-        }
-        this._invalidateRoomDirectoryCache();
+        this._commitRoomDirectoryEntry(mergedRaw, existingIdx);
         break;
       }
       case 'room_directory_update': {
@@ -741,29 +734,9 @@ class StateStore {
           ...(payload.ip && !existing?.ip ? { ip: payload.ip } : {}),
           lastSeen: existing?.lastSeen || payload.lastSeenAt || Date.now(),
           lastSeenAt: existing?.lastSeenAt || payload.lastSeenAt || Date.now(),
-          roomAlias: Object.prototype.hasOwnProperty.call(payload, 'roomAlias')
-            ? sanitizeRoomAlias(payload.roomAlias)
-            : existing
-              ? sanitizeRoomAlias(existing.roomAlias)
-              : null,
-          isPinned: Object.prototype.hasOwnProperty.call(payload, 'isPinned')
-            ? Boolean(payload.isPinned)
-            : Boolean(existing?.isPinned),
+          ...mergeRoomDirectoryMetadata(payload, existing),
         };
-        const normalized = normalizeRoomDirectoryEntry(mergedRaw);
-        if (!normalized) return;
-        if (existingIdx >= 0) {
-          this.state.knownDevices[existingIdx] = normalized;
-        } else {
-          this.state.knownDevices.push(normalized);
-        }
-        if (this.state.knownDevices.length > MAX_ROOM_DIRECTORY_ENTRIES) {
-          this.state.knownDevices = pruneRoomDirectoryEntries(
-            this.state.knownDevices,
-            MAX_ROOM_DIRECTORY_ENTRIES,
-          );
-        }
-        this._invalidateRoomDirectoryCache();
+        this._commitRoomDirectoryEntry(mergedRaw, existingIdx);
         break;
       }
       case 'room_directory_remove': {
@@ -1148,6 +1121,23 @@ class StateStore {
   _invalidateRoomDirectoryCache() {
     this._roomDirectoryCache = null;
     this._roomDirectorySourceRef = null;
+  }
+
+  _commitRoomDirectoryEntry(mergedRaw, existingIdx) {
+    const normalized = normalizeRoomDirectoryEntry(mergedRaw);
+    if (!normalized) return;
+    if (existingIdx >= 0) {
+      this.state.knownDevices[existingIdx] = normalized;
+    } else {
+      this.state.knownDevices.push(normalized);
+    }
+    if (this.state.knownDevices.length > MAX_ROOM_DIRECTORY_ENTRIES) {
+      this.state.knownDevices = pruneRoomDirectoryEntries(
+        this.state.knownDevices,
+        MAX_ROOM_DIRECTORY_ENTRIES,
+      );
+    }
+    this._invalidateRoomDirectoryCache();
   }
 
   getRoomDirectory() {
