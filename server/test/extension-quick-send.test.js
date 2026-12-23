@@ -235,6 +235,7 @@ function createMockPopupDocument() {
       textContent: 'CHECKING',
     }),
     message: createMockElement('message'),
+    'popup-announcer': createMockElement('popup-announcer'),
     'send-tab-btn': createMockElement('send-tab-btn', { disabled: true }),
     'current-tab-url': createMockElement('current-tab-url'),
     'quick-send-input': createMockElement('quick-send-input', { value: '' }),
@@ -833,6 +834,11 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
       startDom.elements.message.textContent,
       'Failed to launch server',
     );
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(
+      startDom.elements['popup-announcer'].textContent,
+      'Failed to launch server',
+    );
 
     // Case B: stopping server fails -> restores ON
     const stopDom = createMockPopupDocument();
@@ -865,6 +871,48 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     assert.equal(stopDom.elements.toggle.getAttribute('aria-checked'), 'true');
     assert.equal(stopDom.elements.toggle.disabled, false);
     assert.match(stopDom.elements.message.textContent, /Host setup required/);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.match(
+      stopDom.elements['popup-announcer'].textContent,
+      /Host setup required/,
+    );
+  });
+
+  it('routes popup setup errors through persistent #popup-announcer without role="status" on #message', async () => {
+    const popupHtmlPath = path.resolve(__dirname, '../../extension/popup.html');
+    const popupHtml = fs.readFileSync(popupHtmlPath, 'utf8');
+    assert.doesNotMatch(
+      popupHtml,
+      /<p[^>]*id="message"[^>]*role="status"/,
+      '#message must not have role="status" when hidden via .message:empty',
+    );
+    assert.match(
+      popupHtml,
+      /<div[^>]*id="popup-announcer"[^>]*class="sr-only"[^>]*role="alert"[^>]*aria-live="assertive"[^>]*aria-atomic="true"/,
+      '#popup-announcer must be a persistent visually hidden alert live region',
+    );
+
+    const { doc, elements } = createMockPopupDocument();
+    const mock = createMockChrome({
+      ensureServerImpl: async () => {
+        throw new Error('Native host missing');
+      },
+    });
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async () => {
+        throw new Error('offline');
+      },
+    });
+    await flushMicrotasks();
+
+    assert.match(elements.message.textContent, /Host setup required/);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.match(
+      elements['popup-announcer'].textContent,
+      /Host setup required/,
+    );
   });
 
   it('disables #send-note-btn when composer input is blank and toggles on input events', async () => {

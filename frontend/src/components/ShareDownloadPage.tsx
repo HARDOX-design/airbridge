@@ -29,6 +29,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { AccessibleModal } from './AccessibleModal';
@@ -1169,6 +1170,22 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const isSingleUseCompleted = Boolean(meta?.singleUse && downloadStarted);
   const isReceiveMode = meta?.mode === 'receive';
+  const pendingApprovalAnnouncement = pendingApproval
+    ? `${t('shareDownload.waitingApproval')}. ${
+        pendingApproval.action === 'upload'
+          ? t('shareDownload.uploadingLabel', { target: pendingApproval.label })
+          : t('shareDownload.downloadingLabel', { target: pendingApproval.label })
+      }`
+    : null;
+  const skippedHiddenAnnouncement =
+    isReceiveMode && !pendingApproval && skippedHiddenCount > 0
+      ? skippedHiddenCount === 1
+        ? t('shareDownload.skippedHiddenOne')
+        : t('shareDownload.skippedHiddenMany', { count: skippedHiddenCount })
+      : null;
+
+  useStatusAnnouncement(pendingApprovalAnnouncement, 'polite');
+  useStatusAnnouncement(skippedHiddenAnnouncement, 'polite');
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
   const canPreviewSingleFile = Boolean(
     meta &&
@@ -1431,9 +1448,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               ) : pendingApproval ? (
                 <div className="py-4 flex flex-col items-center text-center gap-3">
                   <div
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
                     data-testid="share-pending-approval-status"
                     className="flex flex-col items-center text-center gap-3"
                   >
@@ -1565,8 +1579,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
                   {skippedHiddenCount > 0 && (
                     <div
-                      role="status"
-                      aria-live="polite"
                       data-testid="share-hidden-files-notice"
                       className="flex items-center gap-1.5 px-1 text-[11px] font-medium"
                       style={{ color: 'var(--text-secondary)' }}

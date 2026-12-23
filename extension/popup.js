@@ -183,6 +183,7 @@ function initPopup(options = {}) {
   const statusDot = doc.getElementById('status-dot');
   const switchState = doc.getElementById('switch-state');
   const message = doc.getElementById('message');
+  const popupAnnouncer = doc.getElementById('popup-announcer');
   const sendTabButton = doc.getElementById('send-tab-btn');
   const currentTabUrlEl = doc.getElementById('current-tab-url');
   const quickSendInput = doc.getElementById('quick-send-input');
@@ -201,6 +202,45 @@ function initPopup(options = {}) {
   let lastConnectedCount = null;
 
   let feedbackAnnouncementFrame = 0;
+  let popupMessageAnnouncementFrame = 0;
+
+  function schedulePopupFrame(callback) {
+    if (typeof requestAnimationFrame === 'function') {
+      return requestAnimationFrame(callback);
+    }
+    return setTimeout(callback, 0);
+  }
+
+  function cancelPopupFrame(handle) {
+    if (typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(handle);
+      return;
+    }
+    clearTimeout(handle);
+  }
+
+  function announcePopupMessage(text) {
+    if (!popupAnnouncer) return;
+    if (popupMessageAnnouncementFrame) {
+      cancelPopupFrame(popupMessageAnnouncementFrame);
+      popupMessageAnnouncementFrame = 0;
+    }
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    popupAnnouncer.textContent = '';
+    if (!trimmed) return;
+    popupMessageAnnouncementFrame = schedulePopupFrame(() => {
+      popupMessageAnnouncementFrame = 0;
+      popupAnnouncer.textContent = trimmed;
+    });
+  }
+
+  function setPopupMessage(text) {
+    const nextText = typeof text === 'string' ? text : '';
+    if (message) {
+      message.textContent = nextText;
+    }
+    announcePopupMessage(nextText);
+  }
 
   function setQuickSendFeedback(kind, text) {
     if (!quickSendStatus || !quickSendStatusText) return;
@@ -368,7 +408,7 @@ function initPopup(options = {}) {
         const formatted = formatPeerStatus(info);
         lastConnectedCount = formatted.connectedCount;
         setStatusDetail(formatted.text, formatted.isMono);
-        message.textContent = '';
+        setPopupMessage('');
         return;
       }
       statusTitle.textContent = 'AirBridge status unavailable';
@@ -380,7 +420,7 @@ function initPopup(options = {}) {
       toggleButton.classList.remove('is-on');
       toggleButton.disabled = false;
       openButton.hidden = true;
-      message.textContent = error.message;
+      setPopupMessage(error.message);
     }
   }
 
@@ -439,7 +479,7 @@ function initPopup(options = {}) {
     busy = true;
     toggleButton.disabled = true;
     switchState.textContent = running ? 'TURNING OFF' : 'STARTING';
-    message.textContent = '';
+    setPopupMessage('');
 
     try {
       if (running) {
@@ -454,7 +494,7 @@ function initPopup(options = {}) {
         await openOrFocusDashboard(chromeApi);
       }
     } catch (error) {
-      message.textContent = error.message;
+      setPopupMessage(error.message);
       setRunning(running);
     } finally {
       busy = false;
