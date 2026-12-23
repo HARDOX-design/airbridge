@@ -1345,11 +1345,13 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
     return;
   }
 
-  // Hover .send-btn to verify hover border contrast
+  // Hover enabled .send-btn to verify hover border contrast
+  await page.locator('#quick-send-input').fill('Sample note');
   await page.locator('#send-note-btn').hover();
   await page.waitForTimeout(200);
   const hovered = await measureComposer();
   await page.mouse.move(0, 0);
+  await page.locator('#quick-send-input').fill('');
 
   const pairChecks = [
     {
@@ -1453,7 +1455,8 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
     });
   }
 
-  // Trigger validation feedback by clicking Send with empty textarea
+  // Trigger client-side validation feedback (>256 KiB payload) since blank input disables #send-note-btn
+  await page.locator('#quick-send-input').fill('x'.repeat(256 * 1024 + 1));
   await page.locator('#send-note-btn').click();
   await page.waitForTimeout(100);
   const withFeedback = await measureComposer();

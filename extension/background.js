@@ -14,6 +14,8 @@ const clipboardClient =
 
 const { API_BASE, MAX_CLIPBOARD_BYTES } = clipboardClient;
 const BADGE_DURATION_MS = 2500;
+const LAST_CONTEXT_MENU_ERROR_KEY = 'airbridge_last_context_menu_error';
+const DEFAULT_ACTION_TITLE = 'AirBridge controls';
 
 const MENU_IDS = {
   LINK: 'airbridge-send-link',
@@ -174,6 +176,62 @@ async function sendTextToAirBridge(text, options = {}) {
   return data;
 }
 
+async function persistContextMenuError(
+  errorMessage,
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
+  if (!chromeApi) return;
+  if (
+    chromeApi.storage &&
+    chromeApi.storage.local &&
+    typeof chromeApi.storage.local.set === 'function'
+  ) {
+    try {
+      await chromeApi.storage.local.set({
+        [LAST_CONTEXT_MENU_ERROR_KEY]: {
+          message: errorMessage,
+          timestamp: Date.now(),
+        },
+      });
+    } catch {
+      // Best-effort error persistence.
+    }
+  }
+  if (chromeApi.action && typeof chromeApi.action.setTitle === 'function') {
+    try {
+      await chromeApi.action.setTitle({
+        title: `AirBridge — ${errorMessage}`,
+      });
+    } catch {
+      // Best-effort tooltip update.
+    }
+  }
+}
+
+async function clearContextMenuError(
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
+  if (!chromeApi) return;
+  if (
+    chromeApi.storage &&
+    chromeApi.storage.local &&
+    typeof chromeApi.storage.local.remove === 'function'
+  ) {
+    try {
+      await chromeApi.storage.local.remove(LAST_CONTEXT_MENU_ERROR_KEY);
+    } catch {
+      // Best-effort error cleanup.
+    }
+  }
+  if (chromeApi.action && typeof chromeApi.action.setTitle === 'function') {
+    try {
+      await chromeApi.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+    } catch {
+      // Best-effort tooltip reset.
+    }
+  }
+}
+
 async function handleContextMenuClick(info, tab, options = {}) {
   const chromeApi =
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
@@ -183,20 +241,25 @@ async function handleContextMenuClick(info, tab, options = {}) {
       : BADGE_DURATION_MS;
   const text = extractContextMenuPayload(info, tab);
   if (!text || text.trim().length === 0) {
+    const errorMessage = 'Nothing to send.';
     flashBadge('error', chromeApi, badgeDurationMs);
-    return { ok: false, error: 'Nothing to send.' };
+    await persistContextMenuError(errorMessage, chromeApi);
+    return { ok: false, error: errorMessage };
   }
 
   try {
     const result = await sendTextToAirBridge(text, options);
     flashBadge('success', chromeApi, badgeDurationMs);
+    await clearContextMenuError(chromeApi);
     return { ok: true, result };
   } catch (error) {
+    const errorMessage =
+      error instanceof Error ? error.message : 'Failed to send to AirBridge.';
     flashBadge('error', chromeApi, badgeDurationMs);
+    await persistContextMenuError(errorMessage, chromeApi);
     return {
       ok: false,
-      error:
-        error instanceof Error ? error.message : 'Failed to send to AirBridge.',
+      error: errorMessage,
     };
   }
 }
@@ -226,11 +289,15 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     API_BASE,
     MAX_CLIPBOARD_BYTES,
+    LAST_CONTEXT_MENU_ERROR_KEY,
+    DEFAULT_ACTION_TITLE,
     MENU_IDS,
     CONTEXT_MENU_ITEMS,
     extractContextMenuPayload,
     registerContextMenus,
     flashBadge,
+    persistContextMenuError,
+    clearContextMenuError,
     sendTextToAirBridge,
     handleContextMenuClick,
   };
