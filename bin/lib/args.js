@@ -373,6 +373,7 @@ function getHelpText() {
   return [
     'Usage:',
     '  airbridge [send] [options] <file-or-folder...>',
+    '  airbridge send [options] -',
     '  airbridge ls [options]',
     '  airbridge get|pull [options] <remote-path...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
@@ -404,7 +405,7 @@ function getHelpText() {
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
-    '  --name <filename>           Filename for piped stdin uploads (use "-" or pipe stdin)',
+    '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
     '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
     '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
     '  --qr                        Create a share link and print a LAN QR code after sending',
@@ -424,6 +425,7 @@ function getHelpText() {
     '  -v, --version               Show CLI version',
     '',
     'Notes:',
+    '  Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
     '  "airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
     '  This briefly appears as a room join and requires Node.js 22+ or installed server/node_modules/ws.',
   ].join('\n');
@@ -949,6 +951,16 @@ function parseArgs(argv, env = process.env) {
         'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
       );
     }
+  }
+
+  if (
+    parsed.command === 'send' &&
+    parsed.name !== null &&
+    parsed.paths.some((targetPath) => targetPath !== '-')
+  ) {
+    throw new Error(
+      '--name is only valid for stdin uploads (use "airbridge send --name <filename> -" or pipe stdin without file paths).',
+    );
   }
 
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {

@@ -723,7 +723,17 @@ async function collectUploadItems(
   }
 
   if (items.length === 0) {
-    throw new Error('No transferable files found in the specified path(s).');
+    const details = [];
+    if (stats.excludedCount > 0) {
+      details.push(`${stats.excludedCount} excluded by pattern`);
+    }
+    if (skippedHidden.length > 0) {
+      details.push(`${skippedHidden.length} hidden item(s) skipped`);
+    }
+    const suffix = details.length > 0 ? ` (${details.join(', ')})` : '';
+    throw new Error(
+      `No transferable files found in the specified path(s)${suffix}.`,
+    );
   }
 
   return { items, skippedHidden, excludedCount: walkState.excludedCount };
