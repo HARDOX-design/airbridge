@@ -768,5 +768,11 @@
   "networkSettings.serverStopped": "AirBridge-Server gestoppt",
   "networkSettings.stopFailed": "Server konnte nicht gestoppt werden",
   "networkSettings.wsServerRestarting": "Host-Server startet auf HTTP {httpPort} neu...",
-  "networkSettings.wsServerStopping": "Host-Server wird beendet"
+  "networkSettings.wsServerStopping": "Host-Server wird beendet",
+  "chat.attachFile": "Datei anhängen",
+  "chat.removeAttachmentAria": "{name} entfernen",
+  "chat.offlineAttachmentsHint": "Dateianhänge erfordern, dass {name} online ist. Textnachrichten werden weiterhin eingereiht.",
+  "chat.dropFilesHint": "Dateien zum Anhängen an {target} ablegen",
+  "chat.attachmentUnavailable": "Datei im Tresor nicht mehr verfügbar",
+  "chat.uploadingAttachments": "Anhänge werden hochgeladen..."
 }

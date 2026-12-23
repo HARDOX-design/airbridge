@@ -768,5 +768,11 @@
   "networkSettings.serverStopped": "AirBridge 服务器已停止",
   "networkSettings.stopFailed": "停止服务器失败",
   "networkSettings.wsServerRestarting": "主机服务器正在 HTTP {httpPort} 上重启...",
-  "networkSettings.wsServerStopping": "主机服务器正在关闭"
+  "networkSettings.wsServerStopping": "主机服务器正在关闭",
+  "chat.attachFile": "附加文件",
+  "chat.removeAttachmentAria": "移除 {name}",
+  "chat.offlineAttachmentsHint": "发送文件附件需要 {name} 在线。纯文本消息仍会排队发送。",
+  "chat.dropFilesHint": "拖放文件以附加到 {target}",
+  "chat.attachmentUnavailable": "文件在保险库中已不可用",
+  "chat.uploadingAttachments": "正在上传附件..."
 }

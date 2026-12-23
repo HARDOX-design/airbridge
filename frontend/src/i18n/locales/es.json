@@ -768,5 +768,11 @@
   "networkSettings.serverStopped": "Servidor AirBridge detenido",
   "networkSettings.stopFailed": "No se pudo detener el servidor",
   "networkSettings.wsServerRestarting": "El servidor host se está reiniciando en HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "El servidor host se está apagando"
+  "networkSettings.wsServerStopping": "El servidor host se está apagando",
+  "chat.attachFile": "Adjuntar archivo",
+  "chat.removeAttachmentAria": "Quitar {name}",
+  "chat.offlineAttachmentsHint": "Los archivos adjuntos requieren que {name} esté en línea. Los mensajes de texto siguen en cola.",
+  "chat.dropFilesHint": "Suelta archivos para adjuntar a {target}",
+  "chat.attachmentUnavailable": "Archivo ya no disponible en la bóveda",
+  "chat.uploadingAttachments": "Subiendo archivos adjuntos..."
 }

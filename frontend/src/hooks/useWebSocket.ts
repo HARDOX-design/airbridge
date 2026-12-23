@@ -2,6 +2,7 @@ import { serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
+import type { ChatAttachment } from '../utils/chatAttachments';
 import {
   getDeviceId,
   setDeviceId,
@@ -237,6 +238,8 @@ export interface FilesArrivedEventDetail {
   isSelfUpload?: boolean;
 }
 
+export type { ChatAttachment };
+
 export interface ChatMessage {
   id: string;
   text: string;
@@ -245,6 +248,7 @@ export interface ChatMessage {
   timestamp: number;
   targetId?: string | null;
   targetName?: string | null;
+  attachments?: ChatAttachment[];
 }
 
 export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
@@ -1517,9 +1521,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   senderDeviceId: incoming.fromId,
                 })
               ) {
-                const preview = incoming.text.length > 120
-                  ? `${incoming.text.slice(0, 117)}...`
-                  : incoming.text;
+                const fallbackAttachmentPreview =
+                  Array.isArray(incoming.attachments) && incoming.attachments.length > 0
+                    ? incoming.attachments.length === 1
+                      ? `Sent ${incoming.attachments[0].name}`
+                      : `Sent ${incoming.attachments.length} files`
+                    : '';
+                const rawPreview = incoming.text || fallbackAttachmentPreview;
+                const preview = rawPreview.length > 120
+                  ? `${rawPreview.slice(0, 117)}...`
+                  : rawPreview;
                 notifyIfHidden({
                   enabled: desktopNotificationsEnabledRef.current,
                   title: `New message from ${incoming.from || 'Peer'}`,
@@ -2159,9 +2170,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const sendChatMessage = useCallback((
     text: string,
     targetId?: string | null,
-    targetName?: string | null
+    targetName?: string | null,
+    attachments?: ChatAttachment[]
   ) => {
-    if (!text.trim()) return false;
+    const trimmedText = text.trim();
+    const cleanAttachments = Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined;
+    if (!trimmedText && !cleanAttachments) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
       showToast('Peer chat is disabled by the room host', 'error');
       return false;
@@ -2176,12 +2190,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       : undefined;
     const newMsg: ChatMessage = {
       id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      text: text.trim(),
+      text: trimmedText,
       from: deviceName,
       fromId: myDeviceId,
       timestamp: Date.now(),
       ...(cleanTargetId ? { targetId: cleanTargetId } : {}),
       ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
+      ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
     };
 
     if (cleanTargetId) {

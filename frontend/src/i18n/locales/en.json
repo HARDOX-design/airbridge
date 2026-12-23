@@ -768,5 +768,11 @@
   "networkSettings.serverStopped": "AirBridge server stopped",
   "networkSettings.stopFailed": "Failed to stop server",
   "networkSettings.wsServerRestarting": "Host server is restarting on HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Host server is shutting down"
+  "networkSettings.wsServerStopping": "Host server is shutting down",
+  "chat.attachFile": "Attach file",
+  "chat.removeAttachmentAria": "Remove {name}",
+  "chat.offlineAttachmentsHint": "File attachments require {name} to be online. Text messages still queue.",
+  "chat.dropFilesHint": "Drop files to attach to {target}",
+  "chat.attachmentUnavailable": "File no longer available in Vault",
+  "chat.uploadingAttachments": "Uploading attachments..."
 }

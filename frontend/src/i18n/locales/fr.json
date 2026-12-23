@@ -768,5 +768,11 @@
   "networkSettings.serverStopped": "Serveur AirBridge arrêté",
   "networkSettings.stopFailed": "Échec de l’arrêt du serveur",
   "networkSettings.wsServerRestarting": "Le serveur hôte redémarre sur HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt"
+  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt",
+  "chat.attachFile": "Joindre un fichier",
+  "chat.removeAttachmentAria": "Retirer {name}",
+  "chat.offlineAttachmentsHint": "Les pièces jointes nécessitent que {name} soit en ligne. Les messages texte restent en file d’attente.",
+  "chat.dropFilesHint": "Déposez des fichiers pour les joindre à {target}",
+  "chat.attachmentUnavailable": "Fichier introuvable dans le coffre",
+  "chat.uploadingAttachments": "Envoi des pièces jointes..."
 }

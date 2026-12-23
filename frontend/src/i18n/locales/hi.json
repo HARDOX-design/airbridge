@@ -768,5 +768,11 @@
   "networkSettings.serverStopped": "AirBridge सर्वर बंद हो गया",
   "networkSettings.stopFailed": "सर्वर रोकने में विफल",
   "networkSettings.wsServerRestarting": "होस्ट सर्वर HTTP {httpPort} पर रीस्टार्ट हो रहा है...",
-  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है"
+  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है",
+  "chat.attachFile": "फ़ाइल संलग्न करें",
+  "chat.removeAttachmentAria": "{name} हटाएं",
+  "chat.offlineAttachmentsHint": "फ़ाइल अटैचमेंट के लिए {name} का ऑनलाइन होना ज़रूरी है। टेक्स्ट संदेश कतार में लगेंगे।",
+  "chat.dropFilesHint": "{target} में संलग्न करने के लिए फ़ाइलें छोड़ें",
+  "chat.attachmentUnavailable": "फ़ाइल वॉल्ट में अब उपलब्ध नहीं है",
+  "chat.uploadingAttachments": "अटैचमेंट अपलोड हो रहे हैं..."
 }
