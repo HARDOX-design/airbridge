@@ -4,7 +4,11 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
 const DEFAULT_CONCURRENCY = 6;
 const MAX_CONCURRENCY = 64;
+const DEFAULT_DISCOVER_TIMEOUT_MS = 2000;
+const MIN_DISCOVER_TIMEOUT_MS = 50;
+const MAX_DISCOVER_TIMEOUT_MS = 60000;
 const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
+const REMEMBER_IMPLICIT_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 const COMMAND_ALIASES = new Map([
   ['send', 'send'],
@@ -13,6 +17,9 @@ const COMMAND_ALIASES = new Map([
   ['pull', 'get'],
   ['peers', 'peers'],
   ['devices', 'peers'],
+  ['discover', 'discover'],
+  ['scan', 'discover'],
+  ['hosts', 'hosts'],
   ['clipboard', 'clipboard'],
   ['paste', 'paste'],
   ['start', 'start'],
@@ -83,6 +90,32 @@ function parseQrExpire(value, flagName) {
   return trimmed;
 }
 
+function parseTimeoutMs(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid timeout for ${flagName}: ${value} (expected integer ${MIN_DISCOVER_TIMEOUT_MS}-${MAX_DISCOVER_TIMEOUT_MS} ms)`,
+    );
+  }
+  const num = Number(trimmed);
+  if (
+    !Number.isInteger(num) ||
+    num < MIN_DISCOVER_TIMEOUT_MS ||
+    num > MAX_DISCOVER_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `Invalid timeout for ${flagName}: ${value} (expected integer ${MIN_DISCOVER_TIMEOUT_MS}-${MAX_DISCOVER_TIMEOUT_MS} ms)`,
+    );
+  }
+  return num;
+}
+
+function readEnvString(env, key) {
+  if (!env || env[key] === undefined || env[key] === null) return null;
+  const trimmed = String(env[key]).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function getHelpText() {
   return [
     'Usage:',
@@ -91,6 +124,8 @@ function getHelpText() {
     '  airbridge get|pull [options] <remote-path...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
+    '  airbridge discover|scan [--timeout <ms>] [--json]',
+    '  airbridge hosts <list|add|remove|default> [options]',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
     '  airbridge clipboard [--get] [options]',
@@ -124,10 +159,16 @@ function getHelpText() {
     '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
     '  --qr-expire <15m|1h|24h>    Expiry preset for --qr share link (default: 1h)',
     '  --no-progress               Disable live progress bars on stderr',
-    '  --host <host>               AirBridge server host (default: 127.0.0.1)',
-    '  -p, --port <port>           AirBridge server port (default: PORT env or 5050)',
+    `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
+    '  --host-alias <name>         Target a saved host profile from hosts.json',
+    '  --remember [alias]          Save the remote host profile after a successful command',
+    '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
+    '  --default                   Mark a saved host as the default target (with "hosts add")',
+    '  --clear                     Clear the default saved host (with "hosts default")',
+    '  --host <host>               AirBridge server host (default: AIRBRIDGE_HOST or 127.0.0.1)',
+    '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
-    '  --pin <pin>                 Office Security Room PIN for remote hosts',
+    '  --pin <pin>                 Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
     '  --sender <name>             Sender display name (default: machine hostname)',
     '  --notify                    Show a native desktop notification when done',
     '  --no-autostart              Do not auto-start the local AirBridge server',
@@ -136,6 +177,13 @@ function getHelpText() {
     '  -h, --help                  Show this help message',
     '  -v, --version               Show CLI version',
     '',
+    'Environment:',
+    '  AIRBRIDGE_URL               Full remote AirBridge server base URL',
+    '  AIRBRIDGE_HOST              AirBridge server hostname or IP address',
+    '  AIRBRIDGE_PORT              AirBridge server HTTP port (falls back to PORT)',
+    '  AIRBRIDGE_PIN               Office Security Room PIN (avoids exposing PIN in process lists)',
+    '  AIRBRIDGE_HOST_ALIAS        Saved host profile alias from hosts.json',
+    '',
     'Notes:',
     '  "airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
     '  This briefly appears as a room join and requires Node.js 22+ or installed server/node_modules/ws.',
@@ -143,17 +191,45 @@ function getHelpText() {
 }
 
 function parseArgs(argv, env = process.env) {
-  const hasEnvPort = Boolean(
+  const envUrl = readEnvString(env, 'AIRBRIDGE_URL');
+  const envHost = readEnvString(env, 'AIRBRIDGE_HOST');
+  const rawAirbridgePort = readEnvString(env, 'AIRBRIDGE_PORT');
+  const envPort = rawAirbridgePort
+    ? parsePort(rawAirbridgePort, 'AIRBRIDGE_PORT')
+    : null;
+  const hasLegacyPort = Boolean(
     env && env.PORT && /^\d+$/.test(String(env.PORT).trim()),
   );
-  const defaultPort = hasEnvPort
+  const legacyPort = hasLegacyPort
     ? parsePort(String(env.PORT).trim(), 'PORT')
-    : DEFAULT_PORT;
+    : null;
+  const envPin = readEnvString(env, 'AIRBRIDGE_PIN');
+  const envHostAlias = readEnvString(env, 'AIRBRIDGE_HOST_ALIAS');
+
+  const envConfig = {
+    url: envUrl,
+    host: envHost,
+    port: envPort,
+    legacyPort,
+    pin: envPin,
+    hostAlias: envHostAlias,
+  };
+
+  const cliFlags = {
+    url: null,
+    host: null,
+    port: null,
+    pin: null,
+    hostAlias: null,
+  };
+
+  const defaultPort = envPort ?? legacyPort ?? DEFAULT_PORT;
 
   const parsed = {
     command: null,
     contextMenuAction: null,
     autostartAction: null,
+    hostsAction: null,
     paths: [],
     text: null,
     readStdin: false,
@@ -174,11 +250,18 @@ function parseArgs(argv, env = process.env) {
     qrPin: null,
     qrExpire: '1h',
     recipients: [],
-    host: DEFAULT_HOST,
+    host: envHost || DEFAULT_HOST,
     port: defaultPort,
-    portExplicit: hasEnvPort,
-    url: null,
-    pin: null,
+    portExplicit: envPort !== null || hasLegacyPort,
+    url: envUrl,
+    pin: envPin,
+    hostAlias: envHostAlias,
+    hostAliasExplicit: false,
+    remember: null,
+    timeout: DEFAULT_DISCOVER_TIMEOUT_MS,
+    hostname: null,
+    setDefault: false,
+    clearDefault: false,
     sender: null,
     notify: false,
     autoStart: true,
@@ -186,6 +269,8 @@ function parseArgs(argv, env = process.env) {
     platform: null,
     help: false,
     version: false,
+    cliFlags,
+    envConfig,
   };
 
   let positionalOnly = false;
@@ -455,12 +540,14 @@ function parseArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) {
         throw new Error('Missing value for --host');
       }
-      parsed.host = argv[++i];
+      cliFlags.host = argv[++i];
+      parsed.host = cliFlags.host;
       continue;
     }
 
     if (arg.startsWith('--host=')) {
-      parsed.host = arg.slice('--host='.length);
+      cliFlags.host = arg.slice('--host='.length);
+      parsed.host = cliFlags.host;
       continue;
     }
 
@@ -468,13 +555,15 @@ function parseArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) {
         throw new Error(`Missing value for ${arg}`);
       }
-      parsed.port = parsePort(argv[++i], arg);
+      cliFlags.port = parsePort(argv[++i], arg);
+      parsed.port = cliFlags.port;
       parsed.portExplicit = true;
       continue;
     }
 
     if (arg.startsWith('--port=')) {
-      parsed.port = parsePort(arg.slice('--port='.length), '--port');
+      cliFlags.port = parsePort(arg.slice('--port='.length), '--port');
+      parsed.port = cliFlags.port;
       parsed.portExplicit = true;
       continue;
     }
@@ -483,13 +572,15 @@ function parseArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) {
         throw new Error('Missing value for --url');
       }
-      parsed.url = argv[++i];
+      cliFlags.url = argv[++i];
+      parsed.url = cliFlags.url;
       parsed.portExplicit = true;
       continue;
     }
 
     if (arg.startsWith('--url=')) {
-      parsed.url = arg.slice('--url='.length);
+      cliFlags.url = arg.slice('--url='.length);
+      parsed.url = cliFlags.url;
       parsed.portExplicit = true;
       continue;
     }
@@ -498,12 +589,106 @@ function parseArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) {
         throw new Error('Missing value for --pin');
       }
-      parsed.pin = argv[++i];
+      cliFlags.pin = argv[++i];
+      parsed.pin = cliFlags.pin;
       continue;
     }
 
     if (arg.startsWith('--pin=')) {
-      parsed.pin = arg.slice('--pin='.length);
+      cliFlags.pin = arg.slice('--pin='.length);
+      parsed.pin = cliFlags.pin;
+      continue;
+    }
+
+    if (arg === '--host-alias') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --host-alias');
+      }
+      const aliasVal = String(argv[++i]).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --host-alias');
+      }
+      cliFlags.hostAlias = aliasVal;
+      parsed.hostAlias = aliasVal;
+      parsed.hostAliasExplicit = true;
+      continue;
+    }
+
+    if (arg.startsWith('--host-alias=')) {
+      const aliasVal = arg.slice('--host-alias='.length).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --host-alias');
+      }
+      cliFlags.hostAlias = aliasVal;
+      parsed.hostAlias = aliasVal;
+      parsed.hostAliasExplicit = true;
+      continue;
+    }
+
+    if (arg === '--remember') {
+      const next = argv[i + 1];
+      if (
+        next !== undefined &&
+        !next.startsWith('-') &&
+        REMEMBER_IMPLICIT_ALIAS_RE.test(next)
+      ) {
+        parsed.remember = argv[++i];
+      } else {
+        parsed.remember = true;
+      }
+      continue;
+    }
+
+    if (arg.startsWith('--remember=')) {
+      const aliasVal = arg.slice('--remember='.length).trim();
+      parsed.remember = aliasVal || true;
+      continue;
+    }
+
+    if (arg === '--timeout') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --timeout');
+      }
+      parsed.timeout = parseTimeoutMs(argv[++i], '--timeout');
+      continue;
+    }
+
+    if (arg.startsWith('--timeout=')) {
+      parsed.timeout = parseTimeoutMs(
+        arg.slice('--timeout='.length),
+        '--timeout',
+      );
+      continue;
+    }
+
+    if (arg === '--hostname') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --hostname');
+      }
+      const hostnameVal = String(argv[++i]).trim();
+      if (!hostnameVal) {
+        throw new Error('Missing value for --hostname');
+      }
+      parsed.hostname = hostnameVal;
+      continue;
+    }
+
+    if (arg.startsWith('--hostname=')) {
+      const hostnameVal = arg.slice('--hostname='.length).trim();
+      if (!hostnameVal) {
+        throw new Error('Missing value for --hostname');
+      }
+      parsed.hostname = hostnameVal;
+      continue;
+    }
+
+    if (arg === '--default') {
+      parsed.setDefault = true;
+      continue;
+    }
+
+    if (arg === '--clear') {
+      parsed.clearDefault = true;
       continue;
     }
 
@@ -593,6 +778,26 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (parsed.command === 'hosts' && parsed.hostsAction === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      const actionMap = {
+        list: 'list',
+        ls: 'list',
+        add: 'add',
+        remove: 'remove',
+        rm: 'remove',
+        delete: 'remove',
+        default: 'default',
+      };
+      if (!Object.prototype.hasOwnProperty.call(actionMap, normalized)) {
+        throw new Error(
+          `Invalid hosts action "${arg}". Expected one of: list, add, remove, default.`,
+        );
+      }
+      parsed.hostsAction = actionMap[normalized];
+      continue;
+    }
+
     if (
       parsed.command === 'clipboard' &&
       !parsed.get &&
@@ -643,23 +848,32 @@ function parseArgs(argv, env = process.env) {
     throw new Error('Cannot combine --stdout with --json.');
   }
 
+  // Explicit CLI --host or --port overrides AIRBRIDGE_URL from env unless --url was also passed on CLI.
+  if (!cliFlags.url && (cliFlags.host !== null || cliFlags.port !== null)) {
+    parsed.url = null;
+  }
+
   if (parsed.url) {
     let urlObj;
+    const sourceLabel = cliFlags.url ? '--url' : 'AIRBRIDGE_URL';
     try {
       urlObj = new URL(parsed.url);
     } catch {
-      throw new Error(`Invalid URL for --url: ${parsed.url}`);
+      throw new Error(`Invalid URL for ${sourceLabel}: ${parsed.url}`);
     }
     if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
-      throw new Error(`Unsupported protocol for --url: ${urlObj.protocol}`);
+      throw new Error(
+        `Unsupported protocol for ${sourceLabel}: ${urlObj.protocol}`,
+      );
     }
     parsed.host = urlObj.hostname;
     parsed.port = urlObj.port
-      ? parsePort(urlObj.port, '--url')
+      ? parsePort(urlObj.port, sourceLabel)
       : urlObj.protocol === 'https:'
         ? 443
         : 80;
     parsed.baseUrl = urlObj.origin;
+    parsed.portExplicit = true;
   } else {
     const formattedHost =
       parsed.host.includes(':') && !parsed.host.startsWith('[')
