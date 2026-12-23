@@ -1,8 +1,6 @@
-// The packaged dashboard connects to the AirBridge service on this computer.
+// Resolve URLs against the current AirBridge server origin.
 export function serverOrigin(): string {
-  return window.location.protocol === 'chrome-extension:'
-    ? 'http://localhost:5050'
-    : window.location.origin;
+  return window.location.origin;
 }
 
 export function serverUrl(path: string): string {

@@ -11,6 +11,7 @@ import {
 export interface UsePairingTicketOptions {
   enabled: boolean;
   resetKey?: string;
+  consumedVersion?: number;
 }
 
 export interface UsePairingTicketResult {
@@ -31,6 +32,7 @@ function isDocumentHidden(): boolean {
 export function usePairingTicket({
   enabled,
   resetKey = '',
+  consumedVersion = 0,
 }: UsePairingTicketOptions): UsePairingTicketResult {
   const syncKey = enabled ? resetKey : null;
   const [joinTicket, setJoinTicket] = useState('');
@@ -45,6 +47,7 @@ export function usePairingTicket({
   const controllerRef = useRef<AbortController | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const ticketRef = useRef<string>('');
+  const lastConsumedVersionRef = useRef<number>(consumedVersion);
   const expiresAtRef = useRef<number | null>(null);
   const ttlMsRef = useRef<number | undefined>(undefined);
   const errorRef = useRef<string | null>(null);
@@ -166,6 +169,18 @@ export function usePairingTicket({
       controllerRef.current = null;
     };
   }, [clearRefreshTimer, enabled, resetKey, startTicketMint]);
+
+  // Immediate rotation when host receives pairing_credential_consumed for a QR ticket
+  useEffect(() => {
+    if (consumedVersion === lastConsumedVersionRef.current) {
+      return;
+    }
+    lastConsumedVersionRef.current = consumedVersion;
+    if (!enabled || consumedVersion <= 0) {
+      return;
+    }
+    startTicketMint('auto');
+  }, [consumedVersion, enabled, startTicketMint]);
 
   // Live 1-second countdown ticker while a valid expiry timestamp is active
   useEffect(() => {

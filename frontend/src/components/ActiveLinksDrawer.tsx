@@ -296,7 +296,9 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                                 className="font-mono tabular-nums font-medium"
                                 style={{ color: 'var(--text-primary)' }}
                               >
-                                {countValue}
+                                {typeof item.maxDownloads === 'number' && item.maxDownloads > 1
+                                  ? `${countValue}/${item.maxDownloads}`
+                                  : countValue}
                               </span>{' '}
                               {countLabel}
                             </p>

@@ -2,6 +2,7 @@ import { serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
+import type { ChatAttachment } from '../utils/chatAttachments';
 import {
   getDeviceId,
   setDeviceId,
@@ -33,6 +34,7 @@ import {
   putOutboxMessage,
   replaceCachedClipboard,
   replaceCachedDevices,
+  type PeerPreference,
 } from '../utils/historyStore';
 import type { PendingOutboxMessage } from '../utils/chatChannels';
 import {
@@ -64,6 +66,10 @@ import {
   resolveRestartTarget,
   type ResolvedRestartTarget,
 } from '../utils/serverLifecycleTransition';
+import {
+  PAIRING_CREDENTIAL_CONSUMED_EVENT,
+  type PairingCredentialConsumedDetail,
+} from '../utils/pairing';
 
 export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
 
@@ -115,8 +121,11 @@ export interface ConnectedDevice {
   roomAlias?: string | null;
   isPinned?: boolean;
   os: 'Android' | 'macOS' | 'Windows' | 'iOS' | 'Linux' | 'Browser';
+  deviceType?: string;
   ip: string;
   connectedAt: number;
+  lastSeen?: number;
+  lastSeenAt?: number;
   battery?: {
     level: number;
     charging: boolean;
@@ -234,6 +243,26 @@ export interface ClipboardItem {
   timestamp: number;
   isUrl: boolean;
   isPhone: boolean;
+  pinned?: boolean;
+  pinnedAt?: number;
+}
+
+function capClipboardItems(items: ClipboardItem[]): ClipboardItem[] {
+  const map = new Map<string, ClipboardItem>();
+  for (const item of items) {
+    if (item && typeof item.id === 'string') {
+      map.set(item.id, item);
+    }
+  }
+  const all = Array.from(map.values());
+  const pinned = all
+    .filter((item) => item.pinned === true)
+    .sort((a, b) => (b.pinnedAt ?? b.timestamp) - (a.pinnedAt ?? a.timestamp));
+  const unpinned = all
+    .filter((item) => item.pinned !== true)
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, CLIPBOARD_HISTORY_LIMIT);
+  return [...pinned, ...unpinned];
 }
 
 export interface UploadedFileItem {
@@ -256,6 +285,8 @@ export interface FilesArrivedEventDetail {
   isSelfUpload?: boolean;
 }
 
+export type { ChatAttachment };
+
 export interface ChatMessage {
   id: string;
   text: string;
@@ -264,6 +295,7 @@ export interface ChatMessage {
   timestamp: number;
   targetId?: string | null;
   targetName?: string | null;
+  attachments?: ChatAttachment[];
 }
 
 export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
@@ -286,6 +318,138 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
     }
   }
   return Array.from(map.values()).slice(0, 50);
+}
+
+function areDeviceBatteriesEqual(
+  a?: { level: number; charging: boolean } | null,
+  b?: { level: number; charging: boolean } | null
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.level === b.level && a.charging === b.charging;
+}
+
+export function areConnectedDevicesEqual(
+  prev: readonly ConnectedDevice[],
+  next: readonly ConnectedDevice[]
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a === b) continue;
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.os !== b.os ||
+      (a.deviceType ?? null) !== (b.deviceType ?? null) ||
+      a.ip !== b.ip ||
+      (a.roomAlias ?? null) !== (b.roomAlias ?? null) ||
+      Boolean(a.isPinned) !== Boolean(b.isPinned) ||
+      a.connectedAt !== b.connectedAt ||
+      (a.lastSeen ?? null) !== (b.lastSeen ?? null) ||
+      (a.lastSeenAt ?? null) !== (b.lastSeenAt ?? null) ||
+      !areDeviceBatteriesEqual(a.battery, b.battery)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function areRoomDirectoryEntriesEqual(
+  prev: readonly RoomDirectoryEntry[],
+  next: readonly RoomDirectoryEntry[]
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a === b) continue;
+    if (
+      a.deviceId !== b.deviceId ||
+      (a.roomAlias ?? null) !== (b.roomAlias ?? null) ||
+      Boolean(a.isPinned) !== Boolean(b.isPinned) ||
+      a.lastKnownName !== b.lastKnownName ||
+      a.os !== b.os ||
+      a.lastSeenAt !== b.lastSeenAt ||
+      Boolean(a.isOnline) !== Boolean(b.isOnline) ||
+      (a.ip ?? null) !== (b.ip ?? null) ||
+      !areDeviceBatteriesEqual(a.battery, b.battery)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasOnlinePeerIdsChanged(
+  devices: readonly ConnectedDevice[],
+  myDeviceId: string,
+  prevOnlineIds: ReadonlySet<string>
+): boolean {
+  let onlineCount = 0;
+  for (const dev of devices) {
+    if (dev?.id && dev.id !== myDeviceId) {
+      if (!prevOnlineIds.has(dev.id)) return true;
+      onlineCount += 1;
+    }
+  }
+  return onlineCount !== prevOnlineIds.size;
+}
+
+export interface ApplyDeviceSnapshotDeps {
+  devicesRef: { current: ConnectedDevice[] };
+  setDevices: (next: ConnectedDevice[]) => void;
+  replaceCachedDevices: (devices: ConnectedDevice[]) => unknown;
+  flushOutboxForDevices: (devices: ConnectedDevice[]) => void;
+  hasPendingOutbox: () => boolean;
+  myDeviceId: string;
+  prevOnlinePeerIds: ReadonlySet<string>;
+}
+
+export function applyDeviceSnapshotUpdate(
+  rawDevices: ConnectedDevice[],
+  deps: ApplyDeviceSnapshotDeps
+): { changed: boolean; uniqueDevices: ConnectedDevice[] } {
+  const uniqueDevs = deduplicateDevices(rawDevices);
+  const changed = !areConnectedDevicesEqual(deps.devicesRef.current, uniqueDevs);
+  if (changed) {
+    deps.devicesRef.current = uniqueDevs;
+    deps.setDevices(uniqueDevs);
+    if (uniqueDevs.length > 0) {
+      void deps.replaceCachedDevices(uniqueDevs);
+    }
+  }
+  if (
+    changed ||
+    deps.hasPendingOutbox() ||
+    hasOnlinePeerIdsChanged(uniqueDevs, deps.myDeviceId, deps.prevOnlinePeerIds)
+  ) {
+    deps.flushOutboxForDevices(uniqueDevs);
+  }
+  return { changed, uniqueDevices: uniqueDevs };
+}
+
+export interface ApplyRoomDirectoryDeps {
+  deferredRemovalQueue: DeferredRemovalQueue | null;
+  roomDirectoryRef: { current: RoomDirectoryEntry[] };
+  setRoomDirectory: (next: RoomDirectoryEntry[]) => void;
+}
+
+export function applyRoomDirectoryUpdate(
+  entries: RoomDirectoryEntry[],
+  deps: ApplyRoomDirectoryDeps
+): { changed: boolean; nextEntries: RoomDirectoryEntry[] } {
+  const next = deps.deferredRemovalQueue ? deps.deferredRemovalQueue.reconcile(entries) : entries;
+  if (areRoomDirectoryEntriesEqual(deps.roomDirectoryRef.current, next)) {
+    return { changed: false, nextEntries: deps.roomDirectoryRef.current };
+  }
+  deps.roomDirectoryRef.current = next;
+  deps.setRoomDirectory(next);
+  return { changed: true, nextEntries: next };
 }
 
 export interface UseWebSocketOptions {
@@ -385,6 +549,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Persistent Chat messages hydrated asynchronously from IndexedDB
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [outboxMessages, setOutboxMessages] = useState<PendingOutboxMessage[]>([]);
+  const [hydratedPeerPreferences, setHydratedPeerPreferences] = useState<PeerPreference[] | null>(null);
 
   const hasLiveDevicesRef = useRef(false);
   const hasLiveClipboardRef = useRef(false);
@@ -543,13 +708,25 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const startClipboardEpoch = clipboardClearEpochRef.current;
 
     hydrateHistory()
-      .then(({ chatMessages: persistedChat, clipboardItems: persistedClipboard, devices: persistedDevices, outboxMessages: persistedOutbox }) => {
+      .then(({
+        chatMessages: persistedChat,
+        clipboardItems: persistedClipboard,
+        devices: persistedDevices,
+        peerPreferences: persistedPeerPreferences,
+        outboxMessages: persistedOutbox,
+      }) => {
         if (cancelled) return;
+
+        setHydratedPeerPreferences(persistedPeerPreferences);
 
         if (!hasLiveDevicesRef.current && persistedDevices.length > 0) {
           const clean = deduplicateDevices(persistedDevices);
           if (clean.length > 0) {
-            setDevices((prev) => (hasLiveDevicesRef.current || prev.length > 0 ? prev : clean));
+            setDevices((prev) => {
+              if (hasLiveDevicesRef.current || prev.length > 0) return prev;
+              devicesRef.current = clean;
+              return clean;
+            });
           }
         }
 
@@ -598,14 +775,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             const map = new Map<string, ClipboardItem>();
             persistedClipboard.forEach((c) => map.set(c.id, c));
             prev.forEach((c) => map.set(c.id, c));
-            const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
-            const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
+            const merged = Array.from(map.values());
+            const capped = capClipboardItems(merged);
             clipboardItemsRef.current = capped;
             return capped;
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setHydratedPeerPreferences([]);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -664,11 +845,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   );
 
   const applyRoomDirectory = useCallback((entries: RoomDirectoryEntry[]) => {
-    const queue = deferredRemovalQueueRef.current;
-    const next = queue ? queue.reconcile(entries) : entries;
-    roomDirectoryRef.current = next;
-    setRoomDirectory(next);
+    applyRoomDirectoryUpdate(entries, {
+      deferredRemovalQueue: deferredRemovalQueueRef.current,
+      roomDirectoryRef,
+      setRoomDirectory,
+    });
   }, []);
+
+  const applyDevicesSnapshot = useCallback(
+    (rawDevices: ConnectedDevice[]) => {
+      hasLiveDevicesRef.current = true;
+      applyDeviceSnapshotUpdate(rawDevices, {
+        devicesRef,
+        setDevices,
+        replaceCachedDevices,
+        flushOutboxForDevices,
+        hasPendingOutbox: () => outboxMessagesRef.current.length > 0,
+        myDeviceId: myDeviceIdRef.current,
+        prevOnlinePeerIds: prevOnlinePeerIdsRef.current,
+      });
+    },
+    [flushOutboxForDevices]
+  );
 
   const markDirectoryOffline = useCallback(() => {
     setRoomDirectory((prev) => {
@@ -1129,14 +1327,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 }
               }
               if (data.devices && Array.isArray(data.devices)) {
-                hasLiveDevicesRef.current = true;
-                const uniqueDevs = deduplicateDevices(data.devices);
-                devicesRef.current = uniqueDevs;
-                setDevices(uniqueDevs);
-                if (uniqueDevs.length > 0) {
-                  void replaceCachedDevices(uniqueDevs);
-                }
-                flushOutboxForDevices(uniqueDevs);
+                applyDevicesSnapshot(data.devices as ConnectedDevice[]);
               }
               if (Array.isArray(data.roomDirectory)) {
                 applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
@@ -1158,9 +1349,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               // Replace local clipboard cache with authoritative server clipboard history
               if (data.clipboardHistory && Array.isArray(data.clipboardHistory)) {
                 hasLiveClipboardRef.current = true;
-                const serverClipboard: ClipboardItem[] = [...(data.clipboardHistory as ClipboardItem[])]
-                  .sort((a, b) => b.timestamp - a.timestamp)
-                  .slice(0, CLIPBOARD_HISTORY_LIMIT);
+                const serverClipboard: ClipboardItem[] = capClipboardItems(
+                  data.clipboardHistory as ClipboardItem[]
+                );
                 clipboardItemsRef.current = serverClipboard;
                 setClipboardItems(serverClipboard);
                 void replaceCachedClipboard(serverClipboard);
@@ -1191,14 +1382,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'devices_update': {
               if (data.devices && Array.isArray(data.devices)) {
-                hasLiveDevicesRef.current = true;
-                const uniqueDevs = deduplicateDevices(data.devices);
-                devicesRef.current = uniqueDevs;
-                setDevices(uniqueDevs);
-                if (uniqueDevs.length > 0) {
-                  void replaceCachedDevices(uniqueDevs);
-                }
-                flushOutboxForDevices(uniqueDevs);
+                applyDevicesSnapshot(data.devices as ConnectedDevice[]);
               }
               if (Array.isArray(data.roomDirectory)) {
                 applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
@@ -1247,12 +1431,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   ? `Synced image from ${incoming.from}`
                   : `Synced clipboard from ${incoming.from}`
               );
-              clipboardItemsRef.current = [incoming, ...clipboardItemsRef.current].slice(0, CLIPBOARD_HISTORY_LIMIT);
+              clipboardItemsRef.current = capClipboardItems([incoming, ...clipboardItemsRef.current]);
               setClipboardItems((prev) => {
                 if (prev.some((c) => isClipDup(c, incoming))) {
                   return prev;
                 }
-                const next = [incoming, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+                const next = capClipboardItems([incoming, ...prev]);
                 clipboardItemsRef.current = next;
                 return next;
               });
@@ -1431,6 +1615,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'pairing_credential_consumed': {
+              const kind = data.kind === 'code' || data.kind === 'ticket' ? data.kind : null;
+              if (kind && isHostRef.current) {
+                const detail: PairingCredentialConsumedDetail = {
+                  kind,
+                  ...(typeof data.deviceName === 'string' && data.deviceName.trim()
+                    ? { deviceName: data.deviceName.trim() }
+                    : {}),
+                  ...(typeof data.consumedAt === 'number' && Number.isFinite(data.consumedAt)
+                    ? { consumedAt: data.consumedAt }
+                    : {}),
+                };
+                window.dispatchEvent(
+                  new CustomEvent<PairingCredentialConsumedDetail>(
+                    PAIRING_CREDENTIAL_CONSUMED_EVENT,
+                    { detail }
+                  )
+                );
+              }
+              break;
+            }
+
             case 'incoming_transfer_review': {
               if (data.session && typeof data.session.sessionId === 'string') {
                 const incoming = data.session as IncomingTransferReview;
@@ -1603,9 +1809,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   senderDeviceId: incoming.fromId,
                 })
               ) {
-                const preview = incoming.text.length > 120
-                  ? `${incoming.text.slice(0, 117)}...`
-                  : incoming.text;
+                const fallbackAttachmentPreview =
+                  Array.isArray(incoming.attachments) && incoming.attachments.length > 0
+                    ? incoming.attachments.length === 1
+                      ? `Sent ${incoming.attachments[0].name}`
+                      : `Sent ${incoming.attachments.length} files`
+                    : '';
+                const rawPreview = incoming.text || fallbackAttachmentPreview;
+                const preview = rawPreview.length > 120
+                  ? `${rawPreview.slice(0, 117)}...`
+                  : rawPreview;
                 notifyIfHidden({
                   enabled: desktopNotificationsEnabledRef.current,
                   title: `New message from ${incoming.from || 'Peer'}`,
@@ -1634,6 +1847,51 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'clipboard_pin': {
+              const targetId =
+                typeof data.id === 'string'
+                  ? data.id
+                  : data.item && typeof data.item.id === 'string'
+                    ? data.item.id
+                    : '';
+              if (targetId) {
+                const nextPinned = Boolean(data.pinned ?? data.item?.pinned);
+                const nextPinnedAt =
+                  nextPinned && typeof (data.pinnedAt ?? data.item?.pinnedAt) === 'number'
+                    ? Number(data.pinnedAt ?? data.item?.pinnedAt)
+                    : undefined;
+                const existing = clipboardItemsRef.current.find((item) => item.id === targetId);
+                let updatedItem: ClipboardItem | null = null;
+                let next: ClipboardItem[];
+                if (existing) {
+                  updatedItem = {
+                    ...existing,
+                    pinned: nextPinned,
+                    ...(nextPinned && nextPinnedAt !== undefined ? { pinnedAt: nextPinnedAt } : {}),
+                  };
+                  if (!nextPinned) {
+                    delete updatedItem.pinnedAt;
+                  }
+                  next = capClipboardItems(
+                    clipboardItemsRef.current.map((item) =>
+                      item.id === targetId ? updatedItem! : item
+                    )
+                  );
+                } else if (data.item && typeof data.item === 'object') {
+                  updatedItem = data.item as ClipboardItem;
+                  next = capClipboardItems([updatedItem, ...clipboardItemsRef.current]);
+                } else {
+                  next = clipboardItemsRef.current;
+                }
+                clipboardItemsRef.current = next;
+                setClipboardItems(next);
+                if (updatedItem) {
+                  void putClipboardItem(updatedItem);
+                }
+              }
+              break;
+            }
+
             case 'clipboard_delete': {
               const deletedId =
                 typeof data.id === 'string'
@@ -1652,10 +1910,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'clipboard_cleared': {
               clipboardClearEpochRef.current += 1;
-              clipboardItemsRef.current = [];
-              setClipboardItems([]);
-              void clearClipboardHistory();
-              showToast('Clipboard cleared');
+              const preservedPinned = data.preservedPinned !== false;
+              if (preservedPinned) {
+                const remaining = clipboardItemsRef.current.filter((item) => item.pinned === true);
+                clipboardItemsRef.current = remaining;
+                setClipboardItems(remaining);
+                void replaceCachedClipboard(remaining);
+              } else {
+                clipboardItemsRef.current = [];
+                setClipboardItems([]);
+                void clearClipboardHistory();
+              }
+              showToast(
+                translate(
+                  resolveLocale(getSavedLanguagePreference(), getBrowserLanguages()),
+                  'clipboard.cleared'
+                )
+              );
               break;
             }
 
@@ -1820,7 +2091,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, markDirectoryOffline, flushOutboxForDevices]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -2211,7 +2482,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       hasLiveClipboardRef.current = true;
       setClipboardItems((prev) => {
         if (prev.some((c) => c.id === synced.id)) return prev;
-        const next = [synced, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+        const next = capClipboardItems([synced, ...prev]);
         clipboardItemsRef.current = next;
         return next;
       });
@@ -2222,6 +2493,39 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       return null;
     }
   }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
+
+  const toggleClipboardPin = useCallback(async (id: string, pinned?: boolean): Promise<boolean> => {
+    if (!id) return false;
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const body = typeof pinned === 'boolean' ? JSON.stringify({ pinned }) : JSON.stringify({});
+      const res = await fetch(serverUrl(`/api/clipboard/${encodeURIComponent(id)}/pin`), {
+        method: 'PATCH',
+        headers,
+        body,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.item) {
+        const updated = data.item as ClipboardItem;
+        const exists = clipboardItemsRef.current.some((item) => item.id === updated.id);
+        const next = capClipboardItems(
+          exists
+            ? clipboardItemsRef.current.map((item) => (item.id === updated.id ? updated : item))
+            : [updated, ...clipboardItemsRef.current]
+        );
+        clipboardItemsRef.current = next;
+        setClipboardItems(next);
+        void putClipboardItem(updated);
+        return true;
+      }
+      showToast(data.error || 'Failed to update pin state', 'error');
+      return false;
+    } catch {
+      showToast('Failed to update pin state', 'error');
+      return false;
+    }
+  }, [showToast]);
 
   const deleteClipboardItem = useCallback(async (id: string): Promise<boolean> => {
     if (!id) return false;
@@ -2258,9 +2562,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         clipboardClearEpochRef.current += 1;
-        clipboardItemsRef.current = [];
-        setClipboardItems([]);
-        void clearClipboardHistory();
+        const preservedPinned = data.preservedPinned !== false;
+        if (preservedPinned) {
+          const remaining = clipboardItemsRef.current.filter((item) => item.pinned === true);
+          clipboardItemsRef.current = remaining;
+          setClipboardItems(remaining);
+          void replaceCachedClipboard(remaining);
+        } else {
+          clipboardItemsRef.current = [];
+          setClipboardItems([]);
+          void clearClipboardHistory();
+        }
         return true;
       }
       showToast(data.error || 'Failed to clear clipboard history', 'error');
@@ -2317,9 +2629,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const sendChatMessage = useCallback((
     text: string,
     targetId?: string | null,
-    targetName?: string | null
+    targetName?: string | null,
+    attachments?: ChatAttachment[]
   ) => {
-    if (!text.trim()) return false;
+    const trimmedText = text.trim();
+    const cleanAttachments = Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined;
+    if (!trimmedText && !cleanAttachments) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
       showToast('Peer chat is disabled by the room host', 'error');
       return false;
@@ -2334,12 +2649,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       : undefined;
     const newMsg: ChatMessage = {
       id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      text: text.trim(),
+      text: trimmedText,
       from: deviceName,
       fromId: myDeviceId,
       timestamp: Date.now(),
       ...(cleanTargetId ? { targetId: cleanTargetId } : {}),
       ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
+      ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
     };
 
     if (cleanTargetId) {
@@ -2936,6 +3252,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     clipboardItems,
     chatMessages,
     outboxMessages,
+    hydratedPeerPreferences,
     isRinging,
     ringSource,
     recentUploadedFiles,
@@ -2945,6 +3262,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     activeToast,
     sendClipboard,
     sendClipboardImage,
+    toggleClipboardPin,
     deleteClipboardItem,
     clearClipboard,
     ringDevice,
