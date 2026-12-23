@@ -791,6 +791,32 @@ export async function putPeerPreference(preference: PeerPreference): Promise<voi
   });
 }
 
+export async function putPeerPreferences(preferences: PeerPreference[]): Promise<void> {
+  if (!Array.isArray(preferences) || preferences.length === 0) return;
+  const sanitized = sanitizePeerPreferences(preferences);
+  if (sanitized.length === 0) return;
+
+  storeGenerations.peerPreferences += 1;
+  const db = await openHistoryDB();
+  if (!db || !db.objectStoreNames.contains(STORE_PEER_PREFERENCES)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PEER_PREFERENCES, 'readwrite');
+      const store = tx.objectStore(STORE_PEER_PREFERENCES);
+      for (const pref of sanitized) {
+        store.put(pref);
+      }
+      pruneStoreByIndex(store, INDEX_LAST_SEEN_AT, PEER_PREFERENCES_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export async function putOutboxMessage(message: PendingOutboxMessage): Promise<void> {
   const gen = storeGenerations.outbox;
   const db = await openHistoryDB();

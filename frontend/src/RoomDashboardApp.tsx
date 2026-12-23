@@ -204,6 +204,7 @@ const RoomDashboardContent: React.FC = () => {
     clipboardItems,
     chatMessages,
     outboxMessages,
+    hydratedPeerPreferences,
     isRinging,
     ringSource,
     recentUploadedFiles,
@@ -959,7 +960,10 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
-  const { peerPreferences, toggleFavoritePeer, setPeerNickname } = usePeerPreferences(cleanDevices);
+  const { peerPreferences, toggleFavoritePeer, setPeerNickname } = usePeerPreferences(
+    cleanDevices,
+    { hydratedPeerPreferences }
+  );
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
     new Set(remoteDevices.map((d) => d.id)),
