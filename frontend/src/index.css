@@ -352,6 +352,11 @@ button, [role="button"], a {
   .ab-loading-spinner {
     animation: none !important;
   }
+
+  .ab-skeleton-pulse {
+    animation: none !important;
+    opacity: 1 !important;
+  }
 }
 
 /* Prevent iOS Safari auto-zoom on form focus while keeping desktop typography unchanged */
@@ -404,4 +409,17 @@ button, [role="button"], a {
 
 .ab-loading-spinner {
   animation: ab-spin 0.8s linear infinite;
+}
+
+@keyframes ab-skeleton-shimmer {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.ab-skeleton-pulse {
+  animation: ab-skeleton-shimmer 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
