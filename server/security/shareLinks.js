@@ -865,14 +865,7 @@ function updateShareLink(
       prunePendingRequestsForLink(link, now);
       for (const reqRec of link.pendingRequests.values()) {
         if (reqRec.status === 'pending' && reqRec.expiresAt > now) {
-          reqRec.status = 'approved';
-          reqRec.decidedAt = now;
-          reqRec.approvedByHost = Boolean(isHost);
-          reqRec.grantExpiresAt = Math.min(
-            link.expiresAt,
-            now + SHARE_APPROVAL_GRANT_TTL_MS,
-          );
-          reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
+          approvePendingAccessRequest(link, reqRec, now, isHost);
         }
       }
     }
@@ -1009,6 +1002,59 @@ function normalizeIpForGrant(ip) {
     .replace(/^::ffff:/, '');
 }
 
+function signShareGrantToken(subject, payload) {
+  const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SHARE_LINK_SECRET)
+    .update(`${subject}:${raw}`)
+    .digest('base64url');
+  return `${raw}.${sig}`;
+}
+
+function parseAndVerifyShareGrantToken(
+  token,
+  subject,
+  expectedLinkId,
+  clientIp,
+) {
+  if (typeof token !== 'string' || !token || !expectedLinkId) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [raw, sig] = parts;
+    if (!raw || !sig) return null;
+
+    const expectedSig = crypto
+      .createHmac('sha256', SHARE_LINK_SECRET)
+      .update(`${subject}:${raw}`)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (
+      sigBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(sigBuf, expectedBuf)
+    ) {
+      return null;
+    }
+
+    const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (!payload || payload.sub !== subject) return null;
+    if (payload.linkId !== expectedLinkId) return null;
+    if (typeof payload.exp !== 'number' || Date.now() > payload.exp)
+      return null;
+    if (
+      payload.ip &&
+      clientIp &&
+      normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)
+    ) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Issues a short-lived signed PIN verification token scoped strictly to one share link and client IP.
  * Never mints an office_user session.
@@ -1023,12 +1069,7 @@ function issueSharePinAccessToken(link, clientIp) {
     iat: now,
     exp: Math.min(link.expiresAt, now + SHARE_PIN_GRANT_TTL_MS),
   };
-  const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', SHARE_LINK_SECRET)
-    .update(`share_pin_grant:${raw}`)
-    .digest('base64url');
-  return `${raw}.${sig}`;
+  return signShareGrantToken('share_pin_grant', payload);
 }
 
 function verifySharePinAccessToken(
@@ -1037,48 +1078,20 @@ function verifySharePinAccessToken(
   clientIp,
   expectedPinVersion = null,
 ) {
-  if (typeof accessToken !== 'string' || !accessToken || !expectedLinkId)
-    return false;
-  try {
-    const parts = accessToken.split('.');
-    if (parts.length !== 2) return false;
-    const [raw, sig] = parts;
-    if (!raw || !sig) return false;
-
-    const expectedSig = crypto
-      .createHmac('sha256', SHARE_LINK_SECRET)
-      .update(`share_pin_grant:${raw}`)
-      .digest('base64url');
-    const sigBuf = Buffer.from(sig, 'utf8');
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    if (
-      sigBuf.length !== expectedBuf.length ||
-      !crypto.timingSafeEqual(sigBuf, expectedBuf)
-    ) {
-      return false;
-    }
-
-    const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
-    if (!payload || payload.sub !== 'share_pin_grant') return false;
-    if (payload.linkId !== expectedLinkId) return false;
-    if (
-      typeof expectedPinVersion === 'number' &&
-      payload.pv !== expectedPinVersion
-    )
-      return false;
-    if (typeof payload.exp !== 'number' || Date.now() > payload.exp)
-      return false;
-    if (
-      payload.ip &&
-      clientIp &&
-      normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
+  const payload = parseAndVerifyShareGrantToken(
+    accessToken,
+    'share_pin_grant',
+    expectedLinkId,
+    clientIp,
+  );
+  if (!payload) return false;
+  if (
+    typeof expectedPinVersion === 'number' &&
+    payload.pv !== expectedPinVersion
+  ) {
     return false;
   }
+  return true;
 }
 
 function getShareDownloadLeaseKey(req, linkId) {
@@ -1173,12 +1186,18 @@ function issueShareApprovalToken(link, request) {
     iat: now,
     exp,
   };
-  const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', SHARE_LINK_SECRET)
-    .update(`share_approval_grant:${raw}`)
-    .digest('base64url');
-  return `${raw}.${sig}`;
+  return signShareGrantToken('share_approval_grant', payload);
+}
+
+function approvePendingAccessRequest(link, reqRec, now, isHost) {
+  reqRec.status = 'approved';
+  reqRec.decidedAt = now;
+  reqRec.approvedByHost = Boolean(isHost);
+  reqRec.grantExpiresAt = Math.min(
+    link.expiresAt,
+    now + SHARE_APPROVAL_GRANT_TTL_MS,
+  );
+  reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
 }
 
 function parseAndVerifyShareApprovalToken(
@@ -1189,52 +1208,23 @@ function parseAndVerifyShareApprovalToken(
   expectedItemIndex = null,
   { requireHostApproval = false } = {},
 ) {
-  if (typeof approvalToken !== 'string' || !approvalToken || !expectedLinkId)
-    return null;
-  try {
-    const parts = approvalToken.split('.');
-    if (parts.length !== 2) return null;
-    const [raw, sig] = parts;
-    if (!raw || !sig) return null;
-
-    const expectedSig = crypto
-      .createHmac('sha256', SHARE_LINK_SECRET)
-      .update(`share_approval_grant:${raw}`)
-      .digest('base64url');
-    const sigBuf = Buffer.from(sig, 'utf8');
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    if (
-      sigBuf.length !== expectedBuf.length ||
-      !crypto.timingSafeEqual(sigBuf, expectedBuf)
-    ) {
-      return null;
-    }
-
-    const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
-    if (!payload || payload.sub !== 'share_approval_grant') return null;
-    if (payload.linkId !== expectedLinkId) return null;
-    if (typeof payload.exp !== 'number' || Date.now() > payload.exp)
-      return null;
-    if (
-      payload.ip &&
-      clientIp &&
-      normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)
-    ) {
-      return null;
-    }
-    if (expectedAction && payload.action !== expectedAction) return null;
-    if (requireHostApproval && !payload.hostApproved) return null;
-    const normExpectedIdx = Number.isInteger(expectedItemIndex)
-      ? expectedItemIndex
-      : null;
-    const normPayloadIdx = Number.isInteger(payload.itemIndex)
-      ? payload.itemIndex
-      : null;
-    if (normPayloadIdx !== normExpectedIdx) return null;
-    return payload;
-  } catch {
-    return null;
-  }
+  const payload = parseAndVerifyShareGrantToken(
+    approvalToken,
+    'share_approval_grant',
+    expectedLinkId,
+    clientIp,
+  );
+  if (!payload) return null;
+  if (expectedAction && payload.action !== expectedAction) return null;
+  if (requireHostApproval && !payload.hostApproved) return null;
+  const normExpectedIdx = Number.isInteger(expectedItemIndex)
+    ? expectedItemIndex
+    : null;
+  const normPayloadIdx = Number.isInteger(payload.itemIndex)
+    ? payload.itemIndex
+    : null;
+  if (normPayloadIdx !== normExpectedIdx) return null;
+  return payload;
 }
 
 function verifyShareApprovalToken(
@@ -1623,14 +1613,7 @@ function decideShareAccessRequest(
     .trim()
     .toLowerCase();
   if (normalizedDecision === 'accept' || normalizedDecision === 'approve') {
-    reqRec.status = 'approved';
-    reqRec.decidedAt = now;
-    reqRec.approvedByHost = Boolean(isHost);
-    reqRec.grantExpiresAt = Math.min(
-      link.expiresAt,
-      now + SHARE_APPROVAL_GRANT_TTL_MS,
-    );
-    reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
+    approvePendingAccessRequest(link, reqRec, now, isHost);
   } else if (
     normalizedDecision === 'decline' ||
     normalizedDecision === 'reject'
