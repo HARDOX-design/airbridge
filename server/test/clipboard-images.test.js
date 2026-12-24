@@ -204,6 +204,76 @@ describe('clipboard images', () => {
     }
   });
 
+  it('enforces allowClipboard for simulated peers and falls back to raw malformed headers on POST /image', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-clipguard-'));
+    try {
+      const store = createClipboardImageStore({
+        baseDir: tmpDir,
+        maxImages: 5,
+      });
+      const stateStore = createMockStateStore();
+      const broadcasts = [];
+
+      const app = express();
+      app.use(
+        '/api/clipboard',
+        createClipboardRouter({
+          stateStore,
+          broadcast: (msg) => broadcasts.push(msg),
+          getDefaultSenderName: () => 'MacBook',
+          clipboardImageStore: store,
+        }),
+      );
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      const base = `http://127.0.0.1:${port}`;
+
+      try {
+        // Block simulated peer when allowClipboard is false
+        stateStore.getState().roomSettings.allowClipboard = false;
+        const blockedPeerRes = await fetch(`${base}/api/clipboard/image`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'image/png',
+            'x-airbridge-simulated-peer': '1',
+          },
+          body: TINY_PNG,
+        });
+        assert.equal(blockedPeerRes.status, 403);
+        const blockedBody = await blockedPeerRes.json();
+        assert.equal(
+          blockedBody.error,
+          'Clipboard sync is disabled by the room host',
+        );
+        assert.equal(broadcasts.length, 0);
+
+        // Host can still upload and malformed percent-encoded headers fall back to raw values
+        const malformedRes = await fetch(`${base}/api/clipboard/image`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'image/png',
+            'X-Clipboard-Filename': 'bad%ZZname.png',
+            'X-Clipboard-From': 'Peer%E0%A4%A',
+          },
+          body: TINY_PNG,
+        });
+        assert.equal(malformedRes.status, 201);
+        const malformedData = await malformedRes.json();
+        assert.equal(malformedData.success, true);
+        assert.equal(malformedData.item.filename, 'bad_ZZname.png');
+        assert.equal(malformedData.item.from, 'Peer%E0%A4%A');
+        assert.equal(broadcasts.length, 1);
+      } finally {
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('uses zero synchronous fs calls across all store operations and handles cache invalidation', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-clipasync-'));
     const syncMethods = [

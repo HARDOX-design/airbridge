@@ -4,6 +4,11 @@ const crypto = require('crypto');
 
 const HOST_TOKEN_PREFIX = 'host-token-';
 const HOST_TOKEN_SUFFIX = '.json';
+const HOST_TOKEN_HEX_RE = /^[0-9a-f]{32,128}$/i;
+
+function isValidHostRuntimeToken(token) {
+  return typeof token === 'string' && HOST_TOKEN_HEX_RE.test(token);
+}
 
 function normalizePortNumber(port) {
   const num = Number(port);
@@ -111,8 +116,39 @@ function removeHostRuntimeToken({ appDataDir, port, pid = process.pid }) {
   }
 }
 
+function readHostRuntimeTokenRecord(filePath) {
+  if (!filePath || typeof filePath !== 'string') return null;
+
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const raw = fs.readFileSync(fd, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return {
+      port: normalizePortNumber(parsed.port),
+      pid: Number.isInteger(parsed.pid) ? parsed.pid : null,
+      token: isValidHostRuntimeToken(parsed.token) ? parsed.token : null,
+      updatedAt: Number(parsed.updatedAt) || 0,
+      filePath,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 module.exports = {
   getHostTokenFilePath,
+  isValidHostRuntimeToken,
+  readHostRuntimeTokenRecord,
   writeHostRuntimeToken,
   removeHostRuntimeToken,
 };

@@ -185,20 +185,43 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     assert.equal(createdAnchors.length, 0);
   });
 
-  it('caches ciphertext across retries, decrypts, triggers anchor download, and respects revokeAfterMs', async () => {
+  it('caches legacy ABENC1 ciphertext across retries, decrypts, triggers anchor download, and respects revokeAfterMs', async () => {
     const plaintext = new TextEncoder().encode('Confidential LAN payload');
     const originalFile = new File([plaintext], 'notes.txt', { type: 'text/plain' });
-    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'right-pass');
-    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    // Build a genuine legacy ABENC1 payload
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const header = new Uint8Array(34);
+    header.set(new TextEncoder().encode('ABENC1'), 0);
+    header.set(salt, 6);
+    header.set(iv, 22);
+    const metaBytes = new TextEncoder().encode(JSON.stringify({ name: originalFile.name, mimeType: originalFile.type }));
+    const frame = new Uint8Array(4 + metaBytes.length + plaintext.length);
+    new DataView(frame.buffer).setUint32(0, metaBytes.length, false);
+    frame.set(metaBytes, 4);
+    frame.set(plaintext, 4 + metaBytes.length);
+    const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode('right-pass'), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt']
+    );
+    const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: header, tagLength: 128 }, key, frame);
+    const encryptedBytes = new Uint8Array(34 + cipherBuf.byteLength);
+    encryptedBytes.set(header, 0);
+    encryptedBytes.set(new Uint8Array(cipherBuf), 34);
 
     const harness = createHarness();
     let fetchCalls = 0;
 
-    // 1. First attempt with wrong passphrase fetches and caches ciphertext, then reports error
+    // 1. First attempt with wrong passphrase fetches and caches ABENC1 ciphertext, then reports error
     const failedResult = await hookMod.executeEncryptedFileDecrypt(
       {
         cacheKey: 'tok-1',
-        fallbackName: encryptedFile.name,
+        fallbackName: 'notes.txt.abenc',
         fallbackTotalBytes: encryptedBytes.byteLength,
         passphrase: 'wrong-pass',
         fetchCiphertext: async () => {
@@ -219,12 +242,12 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     assert.equal(createdAnchors.length, 0);
     assert.equal(harness.passphraseCleared, 0);
 
-    // 2. Retry with right passphrase reuses cached ciphertext without re-fetching
+    // 2. Retry with right passphrase reuses cached ABENC1 ciphertext without re-fetching
     const onSuccessPayloads: Array<{ name: string; blobUrl: string; durationMs: number }> = [];
     const okResult = await hookMod.executeEncryptedFileDecrypt(
       {
         cacheKey: 'tok-1',
-        fallbackName: encryptedFile.name,
+        fallbackName: 'notes.txt.abenc',
         fallbackTotalBytes: encryptedBytes.byteLength,
         passphrase: 'right-pass',
         fetchCiphertext: async () => {
@@ -239,7 +262,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     );
 
     assert.equal(okResult.status, 'success');
-    assert.equal(fetchCalls, 1, 'Retry with matching cacheKey must reuse cached ciphertext');
+    assert.equal(fetchCalls, 1, 'Retry with matching cacheKey must reuse cached ABENC1 ciphertext');
     assert.equal(createdAnchors.length, 1);
     assert.equal(createdAnchors[0].download, 'notes.txt');
     assert.equal(createdAnchors[0].href, 'blob:mock-1');
@@ -261,7 +284,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     const okRevokeResult = await hookMod.executeEncryptedFileDecrypt(
       {
         cacheKey: 'tok-2',
-        fallbackName: encryptedFile.name,
+        fallbackName: 'notes.txt.abenc',
         fallbackTotalBytes: encryptedBytes.byteLength,
         passphrase: 'right-pass',
         revokeAfterMs: 10,
@@ -281,5 +304,328 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     assert.equal(harness.cache?.key, 'tok-2');
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.deepEqual(revokedBlobUrls, ['blob:mock-2']);
+  });
+
+  it('rejects wrong passphrase on ABENC2 after Frame 0 without downloading the full ciphertext body or caching', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 5 + 321);
+    for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
+    const originalFile = new File([payload], 'huge-secret.bin', { type: 'application/octet-stream' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'correct-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const metaCipherLen = new DataView(encryptedBytes.buffer).getUint32(e2eeMod.ABENC2_HEADER_BYTES, false);
+    const prefixLen = e2eeMod.ABENC2_HEADER_BYTES + 4 + metaCipherLen;
+
+    let bytesPulled = 0;
+    let streamCancelled = false;
+    let offset = 0;
+    const slicedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= encryptedBytes.byteLength) {
+          controller.close();
+          return;
+        }
+        // First chunk delivers exact prefix (header + Frame 0), subsequent pulls deliver 4KB data chunks
+        const nextEnd = offset === 0 ? prefixLen : Math.min(encryptedBytes.byteLength, offset + 4096);
+        const slice = encryptedBytes.subarray(offset, nextEnd);
+        offset = nextEnd;
+        bytesPulled += slice.byteLength;
+        controller.enqueue(slice);
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+
+    const harness = createHarness();
+    const res = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abenc2-wrong-pass',
+        fallbackName: encryptedFile.name,
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'wrong-pass',
+        fetchCiphertext: async () =>
+          new Response(slicedStream, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          }),
+      },
+      harness.callbacks
+    );
+
+    assert.equal(res.status, 'error');
+    assert.equal(harness.cache, null, 'ABENC2 streams must never cache full ciphertext in cacheRef');
+    assert.equal(streamCancelled, true, 'Underlying response stream must be cancelled on Frame 0 auth failure');
+    assert.ok(
+      bytesPulled <= prefixLen + 4096 && bytesPulled < encryptedBytes.byteLength,
+      `Expected early abort after Frame 0 (pulled ${bytesPulled} of ${encryptedBytes.byteLength} bytes)`
+    );
+  });
+
+  it('streams ABENC2 plaintext directly to disk via showSaveFilePicker and aborts writable on tampered chunk', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 777);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 13) & 0xff;
+    const originalFile = new File([payload], 'movie.mp4', { type: 'video/mp4' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'disk-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    const writtenChunks: Uint8Array[] = [];
+    let closed = false;
+    let aborted = false;
+    let suggestedFilename = '';
+
+    (globalThis as any).window = {
+      async showSaveFilePicker(opts?: { suggestedName?: string }) {
+        suggestedFilename = opts?.suggestedName || '';
+        return {
+          async createWritable() {
+            return {
+              async write(chunk: Uint8Array) {
+                writtenChunks.push(chunk.slice());
+              },
+              async close() {
+                closed = true;
+              },
+              async abort() {
+                aborted = true;
+              },
+            };
+          },
+        };
+      },
+    };
+
+    try {
+      const harness = createHarness();
+      const okRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-disk-ok',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'disk-pass',
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(okRes.status, 'success');
+      if (okRes.status === 'success') {
+        assert.equal(okRes.deliveryMode, 'direct_disk');
+        assert.equal(okRes.totalBytes, payload.byteLength);
+        assert.equal(okRes.decrypted.bytes.byteLength, 0, 'Must not retain plaintext bytes in RAM when streaming to disk');
+        assert.equal(okRes.blobUrl, '');
+      }
+      assert.equal(suggestedFilename, 'movie.mp4');
+      assert.equal(closed, true);
+      assert.equal(aborted, false);
+      assert.equal(harness.cache, null);
+      assert.equal(createdAnchors.length, 0);
+
+      const totalWritten = writtenChunks.reduce((sum, c) => sum + c.byteLength, 0);
+      const mergedWritten = new Uint8Array(totalWritten);
+      let off = 0;
+      for (const c of writtenChunks) {
+        mergedWritten.set(c, off);
+        off += c.byteLength;
+      }
+      assert.deepEqual(mergedWritten, payload);
+
+      // Tamper with final chunk -> writable.abort() MUST be called, writable.close() MUST NOT be called
+      writtenChunks.length = 0;
+      closed = false;
+      aborted = false;
+      const tampered = encryptedBytes.slice();
+      tampered[tampered.byteLength - 5] ^= 0xff;
+
+      const failRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-disk-tamper',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: tampered.byteLength,
+          passphrase: 'disk-pass',
+          fetchCiphertext: async () =>
+            new Response(tampered, {
+              status: 200,
+              headers: { 'content-length': String(tampered.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(failRes.status, 'error');
+      assert.equal(closed, false, 'Tampered download must never close writable as a completed file');
+      assert.equal(aborted, true, 'Tampered download must abort FileSystemWritableFileStream');
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+    }
+  });
+
+  it('streams ABENC2 plaintext via Service Worker when showSaveFilePicker is unavailable and signals error on tampering', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 500);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 7) & 0xff;
+    const originalFile = new File([payload], 'archive.tar', { type: 'application/x-tar' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'sw-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
+    const originalDoc = (globalThis as any).document;
+
+    let swReceivedChunks: Uint8Array[] = [];
+    let swEnded = false;
+    let swErrorMessage: string | null = null;
+    let swRegisteredMeta: any = null;
+
+    // Remove showSaveFilePicker so Service Worker path is selected
+    (globalThis as any).window = {};
+    (globalThis as any).document = {
+      ...originalDoc,
+      createElement(tag: string) {
+        if (tag === 'iframe') {
+          return {
+            style: {},
+            src: '',
+            remove() {},
+          };
+        }
+        return originalDoc.createElement(tag);
+      },
+      body: {
+        appendChild(el: any) {
+          return el;
+        },
+        removeChild(el: any) {
+          return el;
+        },
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:124.0) Gecko/20100101 Firefox/124.0',
+        serviceWorker: {
+          controller: {
+            postMessage(data: any, transfer: any[]) {
+              assert.equal(data.type, 'AIRBRIDGE_SW_DOWNLOAD_REGISTER');
+              swRegisteredMeta = data;
+              const swPort = transfer[0] as MessagePort;
+              swPort.onmessage = (ev: MessageEvent) => {
+                const msg = ev.data;
+                if (msg.type === 'chunk') {
+                  swReceivedChunks.push(new Uint8Array(msg.data));
+                  swPort.postMessage({ type: 'pull' });
+                } else if (msg.type === 'end') {
+                  swEnded = true;
+                  swPort.postMessage({ type: 'done' });
+                  swPort.close();
+                } else if (msg.type === 'error') {
+                  swErrorMessage = msg.message;
+                  swPort.close();
+                }
+              };
+              setTimeout(() => {
+                swPort.postMessage({ type: 'ready', id: data.id });
+                setTimeout(() => {
+                  swPort.postMessage({ type: 'start', id: data.id });
+                }, 5);
+              }, 5);
+            },
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const harness = createHarness();
+      const okRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-sw-ok',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'sw-pass',
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(okRes.status, 'success');
+      if (okRes.status === 'success') {
+        assert.equal(okRes.deliveryMode, 'service_worker');
+        assert.equal(okRes.totalBytes, payload.byteLength);
+        assert.equal(okRes.decrypted.bytes.byteLength, 0);
+      }
+      assert.equal(swRegisteredMeta.filename, 'archive.tar');
+      assert.equal(swRegisteredMeta.size, payload.byteLength);
+      assert.equal(swEnded, true);
+      assert.equal(swErrorMessage, null);
+
+      const totalSw = swReceivedChunks.reduce((sum, c) => sum + c.byteLength, 0);
+      const mergedSw = new Uint8Array(totalSw);
+      let off = 0;
+      for (const c of swReceivedChunks) {
+        mergedSw.set(c, off);
+        off += c.byteLength;
+      }
+      assert.deepEqual(mergedSw, payload);
+
+      // Tamper final chunk -> SW port must receive `{ type: 'error' }` and never `{ type: 'end' }`
+      swReceivedChunks = [];
+      swEnded = false;
+      swErrorMessage = null;
+      const tampered = encryptedBytes.slice();
+      tampered[tampered.byteLength - 3] ^= 0x55;
+
+      const failRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-sw-tamper',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: tampered.byteLength,
+          passphrase: 'sw-pass',
+          fetchCiphertext: async () =>
+            new Response(tampered, {
+              status: 200,
+              headers: { 'content-length': String(tampered.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(failRes.status, 'error');
+      assert.equal(swEnded, false, 'Tampered SW stream must never send end');
+      assert.ok(swErrorMessage && /Incorrect passphrase or tampered/.test(swErrorMessage));
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+      if (originalNavigator === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+          writable: true,
+        });
+      }
+      (globalThis as any).document = originalDoc;
+    }
   });
 });
