@@ -435,17 +435,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'revoked', message: 'This share link has been revoked' });
+          setErrorState({ status: 'revoked', message: t('shareDownload.statusRevoked') });
         } else if (status === 'expired') {
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'expired', message: 'This share link has expired' });
+          setErrorState({ status: 'expired', message: t('shareDownload.statusExpired') });
         } else if (status === 'unavailable') {
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'unavailable', message: 'The shared item is no longer available' });
+          setErrorState({ status: 'unavailable', message: t('shareDownload.statusUnavailable') });
         } else if (status === 'exhausted') {
           es.close();
           setPreviewTarget(null);
@@ -472,8 +472,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               status: 'exhausted',
               message:
                 payload.maxDownloads === 1
-                  ? 'This single-use share link has already been downloaded'
-                  : 'This share link has reached its download limit',
+                  ? t('shareDownload.statusSingleUseExhausted')
+                  : t('shareDownload.statusDownloadLimitReached'),
             });
           }
         } else if (status === 'pin_updated') {
@@ -497,7 +497,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             setVerified(false);
             setAccessToken('');
             setPinInput('');
-            setPinError('The sender updated the PIN. Enter the new 4-digit PIN to continue.');
+            setPinError(t('shareDownload.pinUpdatedPrompt'));
           } else {
             if (previewDisallowed) {
               setPreviewTarget(null);
@@ -539,7 +539,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       es.removeEventListener('status', handleStatus as EventListener);
       es.close();
     };
-  }, [token, isActiveMeta]);
+  }, [token, isActiveMeta, t]);
 
   const handleRetryLoad = () => {
     setLoading(true);
