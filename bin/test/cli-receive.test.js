@@ -15,11 +15,15 @@ const TEST_ROOT_DIR = fs.mkdtempSync(
 );
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
+process.env.AIRBRIDGE_DOWNLOAD_GRANT_TTL_MS = '100';
+process.env.AIRBRIDGE_DOWNLOAD_RESUME_LEASE_TTL_MS = '60000';
 
 const { parseArgs, getHelpText } = require('../lib/args');
 const { fetchClipboardHistory } = require('../lib/clipboard');
+const { createProgressReporter } = require('../lib/progress');
 const {
   DEFAULT_CONCURRENCY,
+  getResumeSidecarPath,
   getSha256CheckpointPath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
@@ -42,6 +46,7 @@ const {
   WebSocketServer,
 } = require('../../server/node_modules/ws');
 const { server, stateStore } = require('../../server/index');
+const { issueDeviceToken } = require('../../server/middleware/auth');
 
 after(async () => {
   try {
@@ -1582,13 +1587,31 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     assert.equal(alreadyDone.alreadyComplete, true);
     assert.equal(alreadyDone.bytesWritten, fullContent.length);
 
-    // 4. HTTP 200 restarts cleanly from byte 0
+    // 4. HTTP 200 on an existing file without --overwrite refuses to truncate with EEXIST
     const restartPath = path.join(outDir, 'restart.bin');
     fs.writeFileSync(restartPath, 'STALE_PREFIX');
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/restart.bin',
+          destPath: restartPath,
+          resume: true,
+          fetchImpl: async () =>
+            new Response(fullContent, {
+              status: 200,
+              headers: { 'X-Content-SHA256': fullSha },
+            }),
+        }),
+      (err) => err && err.code === 'EEXIST' && /--overwrite/.test(err.message),
+    );
+    assert.equal(fs.readFileSync(restartPath, 'utf8'), 'STALE_PREFIX');
+
+    // 4b. With --overwrite, HTTP 200 restarts cleanly from byte 0
     const restarted = await downloadUrlToFile({
       url: 'http://127.0.0.1:5050/api/files/restart.bin',
       destPath: restartPath,
       resume: true,
+      overwrite: true,
       fetchImpl: async () =>
         new Response(fullContent, {
           status: 200,
@@ -1668,6 +1691,589 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  it('persists X-AirBridge-Resume-Token in a 0600 sibling sidecar, loads it automatically on retry, and cleans it up on completion or checksum mismatch', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-sidecar-'),
+    );
+    const fullContent = Buffer.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789');
+    const fullSha = crypto
+      .createHash('sha256')
+      .update(fullContent)
+      .digest('hex');
+    const destPath = path.join(outDir, 'secret-report.bin');
+    const sidecarPath = getResumeSidecarPath(destPath);
+    const fileUrl = 'http://127.0.0.1:5050/api/files/secret-report.bin';
+    const token = 'tok_0123456789abcdef0123456789abcdef';
+
+    // 1. Initial run sends Range: bytes=0- and persists sidecar with 0600 permissions before stream drops
+    let firstRangeHeader = null;
+    let chunkCount = 0;
+    const interruptedStream = new ReadableStream({
+      async pull(controller) {
+        if (chunkCount === 0) {
+          chunkCount += 1;
+          controller.enqueue(fullContent.subarray(0, 12));
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        controller.error(new Error('Connection reset'));
+      },
+    });
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: fileUrl,
+          destPath,
+          resume: true,
+          fetchImpl: async (_url, init) => {
+            firstRangeHeader = init.headers.Range;
+            return new Response(interruptedStream, {
+              status: 206,
+              headers: {
+                'Content-Range': `bytes 0-${fullContent.length - 1}/${fullContent.length}`,
+                'Content-Length': String(fullContent.length),
+                'X-Content-SHA256': fullSha,
+                'X-AirBridge-Resume-Token': token,
+              },
+            });
+          },
+        }),
+      /Connection reset/,
+    );
+
+    assert.equal(firstRangeHeader, 'bytes=0-');
+    assert.equal(path.dirname(sidecarPath), outDir);
+    assert.ok(path.basename(sidecarPath).startsWith('.'));
+    assert.equal(fs.existsSync(sidecarPath), true);
+    if (process.platform !== 'win32') {
+      const mode = fs.statSync(sidecarPath).mode & 0o777;
+      assert.equal(mode, 0o600);
+    }
+    const savedSidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+    assert.equal(savedSidecar.url, fileUrl);
+    assert.equal(savedSidecar.resumeToken, token);
+    assert.equal(savedSidecar.sha256, fullSha);
+
+    // 2. Retry automatically loads sidecar token, finishes download, and removes sidecar
+    let retryHeaders = null;
+    const resumed = await downloadUrlToFile({
+      url: fileUrl,
+      destPath,
+      resume: true,
+      fetchImpl: async (_url, init) => {
+        retryHeaders = init.headers;
+        return new Response(fullContent.subarray(12), {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes 12-${fullContent.length - 1}/${fullContent.length}`,
+            'Content-Length': String(fullContent.length - 12),
+            'X-Content-SHA256': fullSha,
+            'X-AirBridge-Resume-Token': token,
+          },
+        });
+      },
+    });
+    assert.equal(retryHeaders.Range, 'bytes=12-');
+    assert.equal(retryHeaders['X-AirBridge-Resume-Token'], token);
+    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.bytesWritten, fullContent.length);
+    assert.equal('resumeToken' in resumed, false);
+    assert.equal(fs.existsSync(sidecarPath), false);
+    assert.deepEqual(fs.readFileSync(destPath), fullContent);
+
+    // 3. Checksum mismatch removes both stale partial file and sidecar
+    const mismatchPath = path.join(outDir, 'mismatch.bin');
+    const mismatchSidecar = getResumeSidecarPath(mismatchPath);
+    fs.writeFileSync(mismatchPath, Buffer.from('STALE_BYTES!'));
+    fs.writeFileSync(
+      mismatchSidecar,
+      JSON.stringify({
+        version: 1,
+        url: 'http://127.0.0.1:5050/api/files/mismatch.bin',
+        resumeToken: token,
+        sha256: fullSha,
+      }),
+      { mode: 0o600 },
+    );
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/mismatch.bin',
+          destPath: mismatchPath,
+          resume: true,
+          fetchImpl: async () =>
+            new Response(fullContent.subarray(12), {
+              status: 206,
+              headers: {
+                'Content-Range': `bytes 12-${fullContent.length - 1}/${fullContent.length}`,
+                'X-Content-SHA256': fullSha,
+              },
+            }),
+        }),
+      /SHA-256 mismatch/i,
+    );
+    assert.equal(fs.existsSync(mismatchPath), false);
+    assert.equal(fs.existsSync(mismatchSidecar), false);
+  });
+
+  it('recovers a targeted maxDownloads: 1 download after active lease expires using persisted sidecar token without leaking the token', async () => {
+    const crypto = require('node:crypto');
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-targeted-'),
+    );
+    const filename = 'targeted-lease-resume.bin';
+    const payload = crypto.randomBytes(4 * 1024 * 1024);
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.writeFileSync(path.join(uploadsDir, filename), payload);
+    stateStore.setTargetedFile(filename, {
+      recipientIds: ['dev_cli_alice'],
+      maxDownloads: 1,
+      downloadCount: 0,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const aliceToken = issueDeviceToken('dev_cli_alice');
+    const localFile = path.join(outDir, filename);
+    const sidecarPath = getResumeSidecarPath(localFile);
+    let capturedToken = null;
+
+    // Helper that injects Alice's targeted device auth headers
+    const makeTargetedFetch = ({ abortAfterBytes = null } = {}) => {
+      return async (url, init = {}) => {
+        const headers = {
+          ...init.headers,
+          'x-airbridge-device-token': aliceToken,
+          'x-airbridge-simulated-peer': 'true',
+        };
+        if (
+          abortAfterBytes !== null &&
+          url.includes(`/api/files/${filename}`)
+        ) {
+          const controller = new AbortController();
+          const res = await fetch(url, {
+            ...init,
+            headers,
+            signal: controller.signal,
+          });
+          const tok = res.headers.get('x-airbridge-resume-token');
+          if (tok) capturedToken = tok;
+          const reader = res.body.getReader();
+          let sent = 0;
+          let shouldErrorNext = false;
+          const partialStream = new ReadableStream({
+            async pull(streamController) {
+              if (shouldErrorNext) {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                streamController.error(new Error('Simulated mid-stream drop'));
+                return;
+              }
+              const { value, done } = await reader.read();
+              if (done) {
+                streamController.close();
+                return;
+              }
+              const buf = Buffer.from(value);
+              const remaining = abortAfterBytes - sent;
+              if (buf.length >= remaining) {
+                if (remaining > 0) {
+                  streamController.enqueue(buf.subarray(0, remaining));
+                  sent += remaining;
+                }
+                controller.abort();
+                shouldErrorNext = true;
+                return;
+              }
+              streamController.enqueue(buf);
+              sent += buf.length;
+            },
+          });
+          return new Response(partialStream, {
+            status: res.status,
+            headers: res.headers,
+          });
+        }
+        return fetch(url, { ...init, headers });
+      };
+    };
+
+    try {
+      // 1. First run aborts mid-stream after 64 KB; sidecar token is saved
+      const err1 = createCaptureStream();
+      const out1 = createCaptureStream();
+      const code1 = await runCli(
+        [
+          'get',
+          filename,
+          '--resume',
+          '--out',
+          outDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        {
+          stdout: out1,
+          stderr: err1,
+          fetchImpl: makeTargetedFetch({ abortAfterBytes: 64 * 1024 }),
+        },
+      );
+      assert.equal(code1, 1);
+      assert.ok(capturedToken && capturedToken.length >= 16);
+      assert.equal(fs.readFileSync(localFile).length, 64 * 1024);
+      assert.equal(fs.existsSync(sidecarPath), true);
+      assert.equal(out1.getText().includes(capturedToken), false);
+      assert.equal(err1.getText().includes(capturedToken), false);
+
+      // 2. Wait past the 100ms active grant TTL so grant.expiresAt has expired
+      await new Promise((resolve) => setTimeout(resolve, 160));
+
+      // 3. Retry with --resume --json; should succeed without HTTP 403 and delete sidecar
+      const out2 = createCaptureStream();
+      const err2 = createCaptureStream();
+      const code2 = await runCli(
+        [
+          'get',
+          filename,
+          '--resume',
+          '--json',
+          '--out',
+          outDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        {
+          stdout: out2,
+          stderr: err2,
+          fetchImpl: makeTargetedFetch(),
+        },
+      );
+      assert.equal(code2, 0, err2.getText());
+      assert.equal(fs.existsSync(sidecarPath), false);
+      const finalBytes = fs.readFileSync(localFile);
+      assert.equal(finalBytes.length, payload.length);
+      const actualSha = crypto
+        .createHash('sha256')
+        .update(finalBytes)
+        .digest('hex');
+      assert.equal(actualSha, expectedSha);
+      assert.equal(stateStore.getTargetedFile(filename).downloadCount, 1);
+
+      const jsonText = out2.getText();
+      assert.equal(jsonText.includes(capturedToken), false);
+      assert.equal(err2.getText().includes(capturedToken), false);
+      const parsedJson = JSON.parse(jsonText);
+      assert.equal(parsedJson.files[0].resumed, true);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('rejects --resume combined with --zip and leaves existing local .zip files untouched', async () => {
+    assert.throws(
+      () => parseArgs(['get', '--all', '--zip', '--resume'], {}),
+      /Cannot combine --resume with --zip/,
+    );
+    assert.throws(
+      () => parseArgs(['get', 'docs', '--zip', '--resume'], {}),
+      /Cannot combine --resume with --zip/,
+    );
+
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-zip-guard-'));
+    const allZipPath = path.join(outDir, 'AirBridge_Files.zip');
+    const docsZipPath = path.join(outDir, 'docs.zip');
+    fs.writeFileSync(allZipPath, 'ORIGINAL_ALL_ZIP', 'utf8');
+    fs.writeFileSync(docsZipPath, 'ORIGINAL_DOCS_ZIP', 'utf8');
+
+    await assert.rejects(
+      () =>
+        downloadTargets({
+          baseUrl: 'http://127.0.0.1:5050',
+          all: true,
+          zip: true,
+          resume: true,
+          outDir,
+          fetchImpl: async () => {
+            throw new Error('Should not have made any network request');
+          },
+        }),
+      /Cannot combine --resume with --zip/,
+    );
+
+    const errAll = createCaptureStream();
+    const codeAll = await runCli(
+      ['get', '--all', '--zip', '--resume', '--out', outDir, '--no-autostart'],
+      { stdout: createCaptureStream(), stderr: errAll },
+    );
+    assert.equal(codeAll, 1);
+    assert.match(errAll.getText(), /Cannot combine --resume with --zip/);
+    assert.equal(fs.readFileSync(allZipPath, 'utf8'), 'ORIGINAL_ALL_ZIP');
+
+    const errDir = createCaptureStream();
+    const codeDir = await runCli(
+      ['get', 'docs', '--zip', '--resume', '--out', outDir, '--no-autostart'],
+      { stdout: createCaptureStream(), stderr: errDir },
+    );
+    assert.equal(codeDir, 1);
+    assert.match(errDir.getText(), /Cannot combine --resume with --zip/);
+    assert.equal(fs.readFileSync(docsZipPath, 'utf8'), 'ORIGINAL_DOCS_ZIP');
+  });
+
+  it('credits preexisting bytes in folder resume progress without skewing speed and prints distinct downloaded, resumed, and skipped counts', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-folder-resume-'),
+    );
+    const completeData = Buffer.alloc(10 * 1024, 0x41); // 10 KB already complete
+    const partialData = Buffer.alloc(10 * 1024, 0x42); // 10 KB (6 KB local, 4 KB remaining)
+    const freshData = Buffer.alloc(4 * 1024, 0x43); // 4 KB brand new
+    const totalFolderBytes =
+      completeData.length + partialData.length + freshData.length; // 24 KB
+
+    const shaOf = (buf) =>
+      crypto.createHash('sha256').update(buf).digest('hex');
+
+    fs.mkdirSync(path.join(outDir, 'bundle'), { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'bundle', 'done.bin'), completeData);
+    fs.writeFileSync(
+      path.join(outDir, 'bundle', 'half.bin'),
+      partialData.subarray(0, 6 * 1024),
+    );
+
+    const filesMap = new Map([
+      ['bundle/done.bin', completeData],
+      ['bundle/half.bin', partialData],
+      ['bundle/new.bin', freshData],
+    ]);
+
+    let fakeClock = 10_000;
+    const progressChunks = [];
+    const ttyStderr = new Writable({
+      write(chunk, _encoding, callback) {
+        progressChunks.push(chunk.toString('utf8'));
+        callback();
+      },
+    });
+    ttyStderr.isTTY = true;
+    ttyStderr.columns = 140;
+
+    const httpSrv = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            hostname: 'mock-host',
+            primaryIp: '127.0.0.1',
+            allIps: ['127.0.0.1'],
+            platform: process.platform,
+            officeSecurity: { enabled: false },
+            roomSettings: { roomName: 'Test Room' },
+          }),
+        );
+        return;
+      }
+      if (req.url === '/api/files') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            files: [
+              { name: 'bundle', isDirectory: true, size: totalFolderBytes },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === '/api/folder-manifest/bundle') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            folderName: 'bundle',
+            totalBytes: totalFolderBytes,
+            files: [
+              {
+                relativePath: 'done.bin',
+                size: completeData.length,
+                url: '/api/files/bundle/done.bin',
+              },
+              {
+                relativePath: 'half.bin',
+                size: partialData.length,
+                url: '/api/files/bundle/half.bin',
+              },
+              {
+                relativePath: 'new.bin',
+                size: freshData.length,
+                url: '/api/files/bundle/new.bin',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url.startsWith('/api/files/')) {
+        const key = decodeURIComponent(req.url.slice('/api/files/'.length));
+        const data = filesMap.get(key);
+        if (!data) {
+          res.writeHead(404);
+          res.end('Not found');
+          return;
+        }
+        const rangeHeader = req.headers.range || '';
+        const match = /^bytes=(\d+)-$/i.exec(rangeHeader);
+        const start = match ? Number(match[1]) : 0;
+        if (start >= data.length) {
+          res.writeHead(416, {
+            'Content-Range': `bytes */${data.length}`,
+            'X-Content-SHA256': shaOf(data),
+          });
+          res.end();
+          return;
+        }
+        // Advance clock by 2 seconds per network transfer so speed is deterministic
+        fakeClock += 2000;
+        const slice = data.subarray(start);
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${data.length - 1}/${data.length}`,
+          'Content-Length': String(slice.length),
+          'X-Content-SHA256': shaOf(data),
+        });
+        res.end(slice);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise((resolve) => httpSrv.listen(0, '127.0.0.1', resolve));
+    const port = httpSrv.address().port;
+
+    try {
+      const stdout = createCaptureStream();
+      const code = await runCli(
+        [
+          'get',
+          'bundle',
+          '--resume',
+          '--concurrency',
+          '1',
+          '--out',
+          outDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        {
+          stdout,
+          stderr: ttyStderr,
+          progressOptions: {
+            isTTY: true,
+            throttleMs: 0,
+            now: () => fakeClock,
+          },
+        },
+      );
+      assert.equal(code, 0);
+
+      // Progress output reached 100% (24.0 KB / 24.0 KB) and speed was computed from 8 KB new bytes / 4s = 2.0 KB/s (not 24 KB / 4s = 6.0 KB/s)
+      const rendered = progressChunks.join('');
+      assert.match(rendered, /100%/);
+      assert.match(rendered, /24\.0 KB \/ 24\.0 KB/);
+      assert.match(rendered, /2\.0 KB\/s/);
+      assert.doesNotMatch(rendered, /6\.0 KB\/s/);
+
+      // Human-readable summary distinguishes downloaded, resumed, and skipped counts
+      const outText = stdout.getText();
+      assert.match(outText, /1 downloaded/);
+      assert.match(outText, /1 resumed/);
+      assert.match(outText, /1 already complete \(skipped\)/);
+      assert.match(outText, /bundle\/done\.bin.*already complete/);
+      assert.match(outText, /bundle\/half\.bin.*resumed/);
+
+      // Also verify --json preserves top-level fields and per-file status flags
+      const jsonOutDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'cli-folder-resume-json-'),
+      );
+      fs.mkdirSync(path.join(jsonOutDir, 'bundle'), { recursive: true });
+      fs.writeFileSync(
+        path.join(jsonOutDir, 'bundle', 'done.bin'),
+        completeData,
+      );
+      fs.writeFileSync(
+        path.join(jsonOutDir, 'bundle', 'half.bin'),
+        partialData.subarray(0, 6 * 1024),
+      );
+
+      const jsonStdout = createCaptureStream();
+      const jsonCode = await runCli(
+        [
+          'get',
+          'bundle',
+          '--resume',
+          '--json',
+          '--concurrency',
+          '1',
+          '--out',
+          jsonOutDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        {
+          stdout: jsonStdout,
+          stderr: createCaptureStream(),
+        },
+      );
+      assert.equal(jsonCode, 0);
+      const jsonPayload = JSON.parse(jsonStdout.getText());
+      assert.equal(jsonPayload.mode, 'files');
+      assert.equal(jsonPayload.outDir, path.resolve(jsonOutDir));
+      assert.equal(jsonPayload.totalBytes, totalFolderBytes);
+      assert.equal(jsonPayload.files.length, 3);
+      const byPath = new Map(jsonPayload.files.map((f) => [f.remotePath, f]));
+      assert.equal(byPath.get('bundle/done.bin').alreadyComplete, true);
+      assert.equal(byPath.get('bundle/done.bin').resumed, true);
+      assert.equal(byPath.get('bundle/half.bin').resumed, true);
+      assert.equal(byPath.get('bundle/half.bin').alreadyComplete, undefined);
+      assert.equal(byPath.get('bundle/new.bin').resumed, undefined);
+      assert.equal(byPath.get('bundle/new.bin').alreadyComplete, undefined);
+    } finally {
+      httpSrv.closeAllConnections?.();
+      await new Promise((resolve) => httpSrv.close(resolve));
+    }
+
+    // Direct unit check on createProgressReporter preexistingBytes speed & ETA
+    let t = 0;
+    const unitErr = createCaptureStream();
+    unitErr.isTTY = true;
+    unitErr.columns = 120;
+    const rep = createProgressReporter({
+      stderr: unitErr,
+      enabled: true,
+      isTTY: true,
+      throttleMs: 0,
+      now: () => t,
+    });
+    rep.start({ phase: 'Downloading', totalBytes: 10000, totalFiles: 2 });
+    rep.addPreexistingBytes(5000, 'a.bin'); // 50% done, 0 B/s
+    t = 1000; // 1s elapsed
+    rep.addBytes(1000, 'b.bin'); // 60% done, 1000 B/s, remaining 4000 B -> ETA 4s
+    const unitOutput = unitErr.getText();
+    assert.match(unitOutput, /60%/);
+    assert.match(unitOutput, /1000 B\/s/);
+    assert.match(unitOutput, /ETA 4s/);
   });
 
   function makeDeterministicPayload(length, seed = 0x9e3779b9) {
@@ -2114,7 +2720,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     assert.equal(fs.existsSync(tamperedPath), false);
     assert.equal(fs.existsSync(tamperedCpPath), false);
 
-    // 3. HTTP 200 restart from byte 0 removes any stale sidecar checkpoint file
+    // 3. HTTP 200 restart from byte 0 (with --overwrite) removes any stale sidecar checkpoint file
     const restartPath = path.join(outDir, 'restart-cp.bin');
     const restartCpPath = getSha256CheckpointPath(restartPath);
     fs.writeFileSync(restartPath, Buffer.from('OLD_DATA'));
@@ -2126,6 +2732,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
       url: 'http://127.0.0.1:5050/api/files/restart-cp.bin',
       destPath: restartPath,
       resume: true,
+      overwrite: true,
       fetchImpl: async () =>
         new Response(payload, {
           status: 200,

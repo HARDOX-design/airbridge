@@ -769,6 +769,4 @@ module.exports = {
   WS_CLOSE_SERVER_RESTARTING,
   WS_CLOSE_SERVER_STOPPING,
   createServerLifecycleManager,
-  probeTcpPortAvailability,
-  closeHttpServer,
 };

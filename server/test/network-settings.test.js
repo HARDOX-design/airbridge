@@ -14,6 +14,7 @@ const {
   matchWildcard,
   isValidPort,
   isValidInterfacePattern,
+  isValidTransferRateLimit,
   normalizeNetworkSettings,
   validateNetworkSettingsPayload,
   evaluateNetworkInterfaces,
@@ -101,7 +102,37 @@ describe('networkSettings unit helpers', () => {
       httpsPort: 5444,
       interfaceFilterMode: 'blocklist',
       interfacePatterns: ['172.17.*', 'utun3'],
+      transferRateLimitBytesPerSec: 0,
     });
+
+    assert.equal(isValidTransferRateLimit(0), true);
+    assert.equal(isValidTransferRateLimit(10 * 1024 * 1024), true);
+    assert.equal(isValidTransferRateLimit(-1), false);
+    assert.equal(isValidTransferRateLimit(1.5), false);
+    assert.equal(isValidTransferRateLimit(''), false);
+    assert.equal(isValidTransferRateLimit(true), false);
+
+    const badRate = validateNetworkSettingsPayload({
+      transferRateLimitBytesPerSec: -500,
+    });
+    assert.equal(badRate.ok, false);
+
+    const validRate = validateNetworkSettingsPayload({
+      transferRateLimitBytesPerSec: 10 * 1024 * 1024,
+    });
+    assert.equal(validRate.ok, true);
+    assert.equal(
+      validRate.settings.transferRateLimitBytesPerSec,
+      10 * 1024 * 1024,
+    );
+    assert.equal(
+      isRestartRequired(validRate.settings, {
+        httpPort: 5050,
+        httpsPort: 5443,
+        httpsEnabled: true,
+      }),
+      false,
+    );
   });
 
   it('evaluates blocklist and allowlist filters and falls back safely when all adapters are ignored', () => {
@@ -232,6 +263,7 @@ describe('networkSettings unit helpers', () => {
         httpsPort: 5444,
         interfaceFilterMode: 'blocklist',
         interfacePatterns: ['172.17.*', 'docker0'],
+        transferRateLimitBytesPerSec: 10 * 1024 * 1024,
       };
       await store1.save();
       await store1.flush();
@@ -243,6 +275,7 @@ describe('networkSettings unit helpers', () => {
         httpsPort: 5444,
         interfaceFilterMode: 'blocklist',
         interfacePatterns: ['172.17.*', 'docker0'],
+        transferRateLimitBytesPerSec: 10 * 1024 * 1024,
       });
     } finally {
       fs.rmSync(storeDir, { recursive: true, force: true });

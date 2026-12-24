@@ -459,7 +459,6 @@ module.exports = {
   DEFAULT_COLLISION_POLICY,
   normalizeCollisionPolicy,
   isValidCollisionPolicy,
-  formatSuffixedFileName,
   createDirectoryNameAllocator,
   findAvailableSuffixedNameAsync,
   placeParallelFileWithPolicy,

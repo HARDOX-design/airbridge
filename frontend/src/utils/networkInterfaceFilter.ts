@@ -10,6 +10,11 @@ const defaultTranslator: NetworkSettingsTranslator = (key, params) =>
   translate(getFallbackTranslationLocale(), key, params);
 
 export type InterfaceFilterMode = 'none' | 'allowlist' | 'blocklist';
+export type TransferSpeedPresetId = 'unlimited' | '2' | '10' | '25' | 'custom';
+
+export const BYTES_PER_MB = 1024 * 1024;
+export const MAX_TRANSFER_RATE_LIMIT_BYTES_PER_SEC = 10 * 1024 * 1024 * 1024; // 10 GiB/s
+export const TRANSFER_SPEED_PRESETS_MBS = [2, 10, 25] as const;
 
 export interface NetworkSettings {
   httpPort: number;
@@ -17,6 +22,7 @@ export interface NetworkSettings {
   httpsPort: number;
   interfaceFilterMode: InterfaceFilterMode;
   interfacePatterns: string[];
+  transferRateLimitBytesPerSec: number;
 }
 
 export interface NetworkRuntimeInfo {
@@ -173,6 +179,48 @@ export function flushPendingInterfacePattern(
   return { ok: true, patterns: [...patterns, trimmed], flushed: true };
 }
 
+export function isValidTransferRateLimitBytes(value: unknown): boolean {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    return false;
+  }
+  const num = Number(value);
+  return Number.isInteger(num) && num >= 0 && num <= MAX_TRANSFER_RATE_LIMIT_BYTES_PER_SEC;
+}
+
+export function resolveTransferSpeedPreset(bytesPerSec: number): TransferSpeedPresetId {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
+    return 'unlimited';
+  }
+  for (const presetMBs of TRANSFER_SPEED_PRESETS_MBS) {
+    if (bytesPerSec === presetMBs * BYTES_PER_MB) {
+      return String(presetMBs) as TransferSpeedPresetId;
+    }
+  }
+  return 'custom';
+}
+
+export function formatTransferSpeedMBs(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
+    return '';
+  }
+  const mbs = bytesPerSec / BYTES_PER_MB;
+  if (Number.isInteger(mbs)) {
+    return String(mbs);
+  }
+  return Number(mbs.toFixed(2)).toString();
+}
+
+export function parseCustomTransferSpeedMBs(raw: string): number | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const bytesPerSec = Math.round(num * BYTES_PER_MB);
+  if (!isValidTransferRateLimitBytes(bytesPerSec) || bytesPerSec <= 0) return null;
+  return bytesPerSec;
+}
+
 export function validateNetworkSettingsDraft(
   draft: {
     httpPort: string | number;
@@ -180,6 +228,7 @@ export function validateNetworkSettingsDraft(
     httpsPort: string | number;
     interfaceFilterMode: InterfaceFilterMode;
     interfacePatterns: readonly string[];
+    transferRateLimitBytesPerSec?: number | string;
   },
   t: NetworkSettingsTranslator = defaultTranslator
 ): { ok: true; settings: NetworkSettings } | { ok: false; error: string } {
@@ -222,6 +271,13 @@ export function validateNetworkSettingsDraft(
       };
     }
   }
+  const rawRateLimit = draft.transferRateLimitBytesPerSec ?? 0;
+  if (!isValidTransferRateLimitBytes(rawRateLimit)) {
+    return {
+      ok: false,
+      error: t('networkSettings.errorTransferRateLimit'),
+    };
+  }
   return {
     ok: true,
     settings: {
@@ -230,6 +286,7 @@ export function validateNetworkSettingsDraft(
       httpsPort,
       interfaceFilterMode: draft.interfaceFilterMode,
       interfacePatterns: draft.interfacePatterns.map((p) => p.trim()),
+      transferRateLimitBytesPerSec: Number(rawRateLimit),
     },
   };
 }

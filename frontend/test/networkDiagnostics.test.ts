@@ -237,6 +237,15 @@ describe('buildDiagnosticReport & sanitization', () => {
     assert.equal(stoppedWsProbe.status, 'fail');
     assert.match(stoppedWsProbe.summary, /4006/);
 
+    const stoppedHttpProbe = stoppedRun.probes.find((p) => p.id === 'http_info');
+    assert.ok(stoppedHttpProbe);
+    assert.match(stoppedHttpProbe.summary, /4006/);
+    assert.doesNotMatch(stoppedHttpProbe.hint ?? '', /Wi-Fi|firewall/i);
+
+    const stoppedDiagProbe = stoppedRun.probes.find((p) => p.id === 'host_diagnostics');
+    assert.ok(stoppedDiagProbe);
+    assert.equal(stoppedDiagProbe.hint, undefined);
+
     const restartingRun = await runNetworkDiagnostics({
       isConnected: false,
       connectionState: 'restarting',

@@ -2,6 +2,7 @@ const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const MAX_INTERFACE_PATTERNS = 64;
 const MAX_PATTERN_LENGTH = 64;
+const MAX_TRANSFER_RATE_LIMIT_BYTES_PER_SEC = 10 * 1024 * 1024 * 1024; // 10 GiB/s
 
 const VALID_INTERFACE_FILTER_MODES = new Set([
   'none',
@@ -16,7 +17,25 @@ const DEFAULT_NETWORK_SETTINGS = Object.freeze({
   httpsPort: 5443,
   interfaceFilterMode: 'none',
   interfacePatterns: [],
+  transferRateLimitBytesPerSec: 0,
 });
+
+function isValidTransferRateLimit(value) {
+  if (
+    typeof value === 'boolean' ||
+    value === null ||
+    value === undefined ||
+    value === ''
+  ) {
+    return false;
+  }
+  const num = Number(value);
+  return (
+    Number.isInteger(num) &&
+    num >= 0 &&
+    num <= MAX_TRANSFER_RATE_LIMIT_BYTES_PER_SEC
+  );
+}
 
 function isValidPort(value) {
   if (
@@ -141,12 +160,19 @@ function normalizeNetworkSettings(raw) {
     }
   }
 
+  const transferRateLimitBytesPerSec = isValidTransferRateLimit(
+    src.transferRateLimitBytesPerSec,
+  )
+    ? Number(src.transferRateLimitBytesPerSec)
+    : DEFAULT_NETWORK_SETTINGS.transferRateLimitBytesPerSec;
+
   return {
     httpPort,
     httpsEnabled,
     httpsPort,
     interfaceFilterMode,
     interfacePatterns: patterns,
+    transferRateLimitBytesPerSec,
   };
 }
 
@@ -165,6 +191,7 @@ function validateNetworkSettingsPayload(
     httpsPort: base.httpsPort,
     interfaceFilterMode: base.interfaceFilterMode,
     interfacePatterns: [...base.interfacePatterns],
+    transferRateLimitBytesPerSec: base.transferRateLimitBytesPerSec,
   };
 
   if (payload.httpPort !== undefined) {
@@ -245,6 +272,19 @@ function validateNetworkSettingsPayload(
       }
     }
     next.interfacePatterns = deduped;
+  }
+
+  if (payload.transferRateLimitBytesPerSec !== undefined) {
+    if (!isValidTransferRateLimit(payload.transferRateLimitBytesPerSec)) {
+      return {
+        ok: false,
+        error:
+          'Transfer speed limit must be 0 (unlimited) or a positive integer in bytes per second',
+      };
+    }
+    next.transferRateLimitBytesPerSec = Number(
+      payload.transferRateLimitBytesPerSec,
+    );
   }
 
   return { ok: true, settings: next };
@@ -428,8 +468,10 @@ function isRestartRequired(savedSettings, activeRuntime) {
 
 module.exports = {
   DEFAULT_NETWORK_SETTINGS,
+  MAX_TRANSFER_RATE_LIMIT_BYTES_PER_SEC,
   isValidPort,
   isValidInterfacePattern,
+  isValidTransferRateLimit,
   matchWildcard,
   normalizeNetworkSettings,
   validateNetworkSettingsPayload,

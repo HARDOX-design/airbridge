@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { useDisclosure } from '../hooks/useDisclosure';
 import { useTabList } from '../hooks/useTabList';
 import { ScrollableRegion } from './ScrollableRegion';
 import { SlidingIndicator } from './SlidingIndicator';
@@ -90,7 +91,6 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const { t, locale } = useTranslation();
   const titleId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
-  const logsPanelId = useId();
   const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() => createInitialProbes());
   const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(null);
   const [isRunning, setIsRunning] = useState(false);
@@ -102,6 +102,13 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isOpeningFirewall, setIsOpeningFirewall] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(true);
+  const {
+    getTriggerProps: getLogsTriggerProps,
+    getPanelProps: getLogsPanelProps,
+  } = useDisclosure({
+    isOpen: logsExpanded,
+    onOpenChange: setLogsExpanded,
+  });
   const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
   const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
   const [auditLogsUnavailable, setAuditLogsUnavailable] = useState(false);
@@ -252,6 +259,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const httpFailed = probes.find((p) => p.id === 'http_info')?.status === 'fail';
   const isKicked = connectionState === 'kicked' || lastCloseEvent?.code === 4004;
   const isRoomFull = connectionState === 'room_full' || lastCloseEvent?.code === 4003;
+  const isServerStopped = connectionState === 'server_stopped' || lastCloseEvent?.code === 4006;
 
   const handleCopy = async (key: string, text: string, label: string) => {
     const ok = await copyToClipboard(text);
@@ -557,7 +565,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       </section>
 
       {/* Offline Fallback Guidance when HTTP is Unreachable */}
-      {httpFailed && (
+      {httpFailed && !isServerStopped && (
         <section
           aria-label={t('troubleshooter.offlineGuidanceAria')}
           className="rounded-2xl p-4 mb-5 border space-y-2"
@@ -665,6 +673,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       )}
 
       {/* Copyable OS-Specific Firewall Commands */}
+      {!isServerStopped && (
       <section aria-label={t('troubleshooter.hostFirewallCommandsAria')} className="mb-5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
@@ -776,6 +785,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           })}
         </m.div>
       </section>
+      )}
 
       {/* Collapsible Recent Connection Logs */}
       <section
@@ -784,10 +794,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       >
         <div className="flex items-center justify-between gap-2">
           <button
-            type="button"
-            onClick={() => setLogsExpanded((prev) => !prev)}
-            aria-expanded={logsExpanded}
-            aria-controls={logsPanelId}
+            {...getLogsTriggerProps()}
             className="ab-target-min justify-start gap-1.5 py-0.5 rounded text-start font-display text-xs font-bold transition-opacity hover:opacity-80"
             style={{ color: 'var(--text-primary)' }}
           >
@@ -828,7 +835,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         </div>
 
         {logsExpanded && (
-          <div id={logsPanelId} className="space-y-2">
+          <div {...getLogsPanelProps()} className="space-y-2">
             {isHostSession && isLoadingAuditLogs && (
               <p className="text-[11px] font-mono flex items-center gap-1.5" style={{ color: 'var(--text-tertiary)' }}>
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
