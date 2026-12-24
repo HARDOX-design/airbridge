@@ -1172,6 +1172,12 @@ function parseArgs(argv, env = process.env) {
     throw new Error('Cannot combine --stdout with --json.');
   }
 
+  if (parsed.command === 'get' && parsed.resume && parsed.zip) {
+    throw new Error(
+      'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
+  }
+
   // Explicit CLI --host or --port overrides AIRBRIDGE_URL from env unless --url was also passed on CLI.
   if (!cliFlags.url && (cliFlags.host !== null || cliFlags.port !== null)) {
     parsed.url = null;
