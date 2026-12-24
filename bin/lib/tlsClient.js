@@ -60,10 +60,15 @@ function loadCaCertPem(caCertPath, cwd = process.cwd(), label = '--ca-cert') {
   }
 
   const resolvedPath = path.resolve(cwd, caCertPath.trim());
-  let stat;
+  let fd;
   try {
-    stat = fs.statSync(resolvedPath);
+    fd = fs.openSync(resolvedPath, 'r');
   } catch (err) {
+    if (err && err.code === 'EISDIR') {
+      throw new Error(
+        `Invalid ${label} path "${caCertPath}" (${resolvedPath}): expected a readable PEM certificate file.`,
+      );
+    }
     const reason =
       err && err.code === 'ENOENT'
         ? 'file not found'
@@ -75,19 +80,28 @@ function loadCaCertPem(caCertPath, cwd = process.cwd(), label = '--ca-cert') {
     );
   }
 
-  if (!stat.isFile()) {
-    throw new Error(
-      `Invalid ${label} path "${caCertPath}" (${resolvedPath}): expected a readable PEM certificate file.`,
-    );
-  }
-
   let pemText;
   try {
-    pemText = fs.readFileSync(resolvedPath, 'utf8');
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(
+        `Invalid ${label} path "${caCertPath}" (${resolvedPath}): expected a readable PEM certificate file.`,
+      );
+    }
+    pemText = fs.readFileSync(fd, 'utf8');
   } catch (err) {
+    if (
+      err &&
+      typeof err.message === 'string' &&
+      err.message.startsWith(`Invalid ${label} path `)
+    ) {
+      throw err;
+    }
     throw new Error(
       `Cannot read ${label} file "${caCertPath}" (${resolvedPath}): ${err && err.message ? err.message : String(err)}`,
     );
+  } finally {
+    fs.closeSync(fd);
   }
 
   const blocks = pemText.match(PEM_CERT_BLOCK_RE);

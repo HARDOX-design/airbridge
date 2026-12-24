@@ -505,7 +505,7 @@ describe('wsPeers TLS routing', () => {
       }
     }
 
-    const tlsOptions = { rejectUnauthorized: false, ca: 'FAKE_CA' };
+    const tlsOptions = { rejectUnauthorized: true, ca: 'FAKE_CA' };
     const result = await fetchPeers({
       baseUrl: 'https://192.168.1.20:5443',
       WebSocketImpl: FakeWs,
