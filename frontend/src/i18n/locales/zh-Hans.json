@@ -383,7 +383,6 @@
   "onTheGo.backToDevices": "返回设备选择",
   "confirmModal.defaultConfirm": "确认",
   "confirmModal.defaultCancel": "取消",
-  "accessibleModal.closeDialog": "关闭对话框",
   "app.roomFullTitle": "房间已满",
   "app.roomFullDesc": "此 AirBridge 房间已达到人数上限（{limit}）。",
   "app.kickedTitle": "已被主机断开连接",

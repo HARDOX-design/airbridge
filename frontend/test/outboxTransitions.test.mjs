@@ -41,9 +41,7 @@ window.__historyStore = {
   putOutboxMessage,
   clearAllHistory: async () => {
     const { outboxMessages } = await hydrateHistory();
-    for (const msg of outboxMessages) {
-      await deleteOutboxMessage(msg.id);
-    }
+    await Promise.all(outboxMessages.map((msg) => deleteOutboxMessage(msg.id)));
     await clearChatHistory();
   },
 };
