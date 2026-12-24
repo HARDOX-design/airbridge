@@ -282,12 +282,10 @@ describe('Path traversal protection and HTTP receive helpers', () => {
     const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'manifest-sec-'));
 
     const traversalFetch = async (url) => {
-      if (url.endsWith('/api/files')) {
+      if (url.endsWith('/api/files/evil')) {
         return createFakeResponse(
-          200,
-          {
-            files: [{ name: 'evil', isDirectory: true, size: 10 }],
-          },
+          400,
+          { error: 'Not a file' },
           { 'content-type': 'application/json' },
         );
       }
@@ -324,12 +322,10 @@ describe('Path traversal protection and HTTP receive helpers', () => {
     );
 
     const crossOriginFetch = async (url) => {
-      if (url.endsWith('/api/files')) {
+      if (url.endsWith('/api/files/evil')) {
         return createFakeResponse(
-          200,
-          {
-            files: [{ name: 'evil', isDirectory: true, size: 10 }],
-          },
+          400,
+          { error: 'Not a file' },
           { 'content-type': 'application/json' },
         );
       }
@@ -861,12 +857,10 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
     const seenUrls = [];
     const archiveFetch = async (url) => {
       seenUrls.push(url);
-      if (url.endsWith('/api/files')) {
+      if (url.endsWith('/api/files/proj')) {
         return createFakeResponse(
-          200,
-          {
-            files: [{ name: 'proj', isDirectory: true, size: 9 }],
-          },
+          400,
+          { error: 'Not a file' },
           { 'content-type': 'application/json' },
         );
       }
@@ -903,12 +897,10 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
     const fallbackUrls = [];
     const fallbackFetch = async (url) => {
       fallbackUrls.push(url);
-      if (url.endsWith('/api/files')) {
+      if (url.endsWith('/api/files/proj')) {
         return createFakeResponse(
-          200,
-          {
-            files: [{ name: 'proj', isDirectory: true, size: 9 }],
-          },
+          400,
+          { error: 'Not a file' },
           { 'content-type': 'application/json' },
         );
       }
@@ -2085,17 +2077,6 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
         );
         return;
       }
-      if (req.url === '/api/files') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            files: [
-              { name: 'bundle', isDirectory: true, size: totalFolderBytes },
-            ],
-          }),
-        );
-        return;
-      }
       if (req.url === '/api/folder-manifest/bundle') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
@@ -2125,6 +2106,11 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
       }
       if (req.url.startsWith('/api/files/')) {
         const key = decodeURIComponent(req.url.slice('/api/files/'.length));
+        if (key === 'bundle') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Not a file' }));
+          return;
+        }
         const data = filesMap.get(key);
         if (!data) {
           res.writeHead(404);
@@ -2841,5 +2827,162 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     assert.equal(restarted.bytesWritten, payload.length);
     assert.deepEqual(fs.readFileSync(restartPath), payload);
     assert.equal(fs.existsSync(restartCpPath), false);
+  });
+
+  it('never requests GET /api/files for explicit files, nested paths, --zip targets, or top-level folders', async () => {
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'no-upfront-listing-'),
+    );
+    const folderZip = buildSyntheticZip([
+      {
+        name: 'bundle/inside.txt',
+        data: 'bundle-content',
+        method: 0,
+        dataDescriptor: true,
+      },
+    ]);
+
+    const requestedUrls = [];
+    const mockFetch = async (url) => {
+      requestedUrls.push(url);
+      if (url.endsWith('/api/files')) {
+        throw new Error(`Unexpected upfront vault listing request: ${url}`);
+      }
+      if (url.endsWith('/api/files/single.txt')) {
+        return createFakeResponse(200, 'single-body', {
+          'content-type': 'text/plain',
+        });
+      }
+      if (url.endsWith('/api/files/nested/target.txt')) {
+        return createFakeResponse(200, 'nested-body', {
+          'content-type': 'text/plain',
+        });
+      }
+      if (url.endsWith('/api/files/bundle')) {
+        return createFakeResponse(
+          400,
+          { error: 'Not a file' },
+          { 'content-type': 'application/json' },
+        );
+      }
+      if (url.endsWith('/api/download-folder/bundle')) {
+        return createFakeResponse(200, folderZip, {
+          'content-type': 'application/zip',
+        });
+      }
+      if (url.endsWith('/api/download-folder/bundle?compress=0')) {
+        return createFakeResponse(200, folderZip, {
+          'content-type': 'application/zip',
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    // 1. Single top-level file to disk -> 1 request, no /api/files
+    requestedUrls.length = 0;
+    const singleRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['single.txt'],
+      outDir,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(singleRes.totalBytes, 11);
+    assert.deepEqual(requestedUrls, [
+      'http://127.0.0.1:5050/api/files/single.txt',
+    ]);
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'single.txt'), 'utf8'),
+      'single-body',
+    );
+
+    // 2. Nested file to disk -> 1 request, no /api/files
+    requestedUrls.length = 0;
+    const nestedRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['nested/target.txt'],
+      outDir,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(nestedRes.totalBytes, 11);
+    assert.deepEqual(requestedUrls, [
+      'http://127.0.0.1:5050/api/files/nested/target.txt',
+    ]);
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'nested', 'target.txt'), 'utf8'),
+      'nested-body',
+    );
+
+    // 3. Explicit --zip folder to disk -> 1 request, no /api/files
+    requestedUrls.length = 0;
+    const zipDiskRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['bundle'],
+      zip: true,
+      outDir,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(zipDiskRes.totalBytes, folderZip.length);
+    assert.deepEqual(requestedUrls, [
+      'http://127.0.0.1:5050/api/download-folder/bundle',
+    ]);
+    assert.deepEqual(
+      fs.readFileSync(path.join(outDir, 'bundle.zip')),
+      folderZip,
+    );
+
+    // 4. Explicit --zip folder to stdout -> 1 request, no /api/files
+    requestedUrls.length = 0;
+    const zipStdout = createCaptureStream();
+    const zipStdoutRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['bundle'],
+      zip: true,
+      toStdout: true,
+      stdout: zipStdout,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(zipStdoutRes.totalBytes, folderZip.length);
+    assert.deepEqual(requestedUrls, [
+      'http://127.0.0.1:5050/api/download-folder/bundle',
+    ]);
+    assert.deepEqual(zipStdout.getBuffer(), folderZip);
+
+    // 5. Top-level folder to disk -> 400 fallback to downloadTargetFolder, no /api/files
+    requestedUrls.length = 0;
+    const folderOutDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'no-upfront-folder-'),
+    );
+    const folderRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['bundle'],
+      outDir: folderOutDir,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(folderRes.files.length, 1);
+    assert.deepEqual(requestedUrls, [
+      'http://127.0.0.1:5050/api/files/bundle',
+      'http://127.0.0.1:5050/api/download-folder/bundle?compress=0',
+    ]);
+    assert.equal(
+      fs.readFileSync(path.join(folderOutDir, 'bundle', 'inside.txt'), 'utf8'),
+      'bundle-content',
+    );
+
+    // 6. Top-level folder to stdout without --zip -> 400 throws clear error, no /api/files
+    requestedUrls.length = 0;
+    const dirStdout = createCaptureStream();
+    await assert.rejects(
+      () =>
+        downloadTargets({
+          baseUrl: 'http://127.0.0.1:5050',
+          targets: ['bundle'],
+          toStdout: true,
+          stdout: dirStdout,
+          fetchImpl: mockFetch,
+        }),
+      /Cannot stream directory "bundle" to stdout without --zip\./,
+    );
+    assert.deepEqual(requestedUrls, ['http://127.0.0.1:5050/api/files/bundle']);
+    assert.equal(dirStdout.getBuffer().length, 0);
   });
 });
