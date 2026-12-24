@@ -3,16 +3,17 @@ import { X, Copy, Check, Info, Link2, Inbox } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import {
   filterPendingShareRequests,
-  formatShareCountdown,
   type ShareLinkRecord,
   type ShareLinkRevokeResult,
   type ShareRequestDecisionResult,
 } from '../hooks/useShareLinks';
 import { useShareLinksContext } from '../hooks/useShareLinksContext';
 import { AccessibleModal } from './AccessibleModal';
+import { ExpiryCountdown } from './ExpiryCountdown';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { ShareRequestCard } from './ShareRequestCard';
 import { copyToClipboard } from '../utils/clipboard';
+import { getEarliestActiveExpiry, scheduleExpiryTimer } from '../utils/expiryCountdown';
 import { serverOrigin } from '../utils/serverUrl';
 import { useTranslation } from '../i18n';
 
@@ -49,20 +50,19 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
   const resolvedLinks = links ?? shareLinksContext.links;
   const effectiveDecidingRequestId =
     decidingRequestId !== undefined ? decidingRequestId : shareLinksContext.decidingShareRequestId;
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [expiryClockMs, setExpiryClockMs] = useState(() => Date.now());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [localDecidingRequestId, setLocalDecidingRequestId] = useState<string | null>(null);
 
+  const nextExpiryAt = getEarliestActiveExpiry(resolvedLinks, expiryClockMs);
+
   useEffect(() => {
-    if (!isOpen) return;
-    const tick = setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => {
-      clearInterval(tick);
-    };
-  }, [isOpen]);
+    if (!isOpen || nextExpiryAt === null) return;
+    return scheduleExpiryTimer(nextExpiryAt, (nowMs) => {
+      setExpiryClockMs(nowMs);
+    });
+  }, [isOpen, nextExpiryAt]);
 
   const baseOrigin = serverInfo
     ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
@@ -70,7 +70,9 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
       ? serverOrigin()
       : '';
 
-  const activeLinks = resolvedLinks.filter((item) => !item.revoked && item.expiresAt > nowMs);
+  const activeLinks = resolvedLinks.filter(
+    (item) => !item.revoked && item.expiresAt > expiryClockMs
+  );
 
   const handleCopyUrl = async (item: ShareLinkRecord) => {
     const fullUrl = `${baseOrigin}${item.sharePath}`;
@@ -199,7 +201,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     {t('shareLink.noActiveLinks')}
                   </p>
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    Click the link icon on any file or folder in the vault to configure and create a share link.
+                    {t('shareLink.emptyHint')}
                   </p>
                 </div>
               ) : (
@@ -208,16 +210,27 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     const isCopied = copiedId === item.id;
                     const isRevoking = revokingId === item.id;
                     const isReceive = item.mode === 'receive';
-                    const countdown = formatShareCountdown(item.expiresAt, nowMs);
                     const countValue = isReceive ? item.uploadCount : item.downloadCount;
-                    const countLabel = isReceive
+                    const countText =
+                      typeof item.maxDownloads === 'number' && item.maxDownloads > 1
+                        ? `${countValue}/${item.maxDownloads}`
+                        : String(countValue);
+                    const countSummary = isReceive
                       ? countValue === 1
-                        ? 'upload'
-                        : 'uploads'
+                        ? t('shareLink.uploadCountOne', { count: countText })
+                        : t('shareLink.uploadCountMany', { count: countText })
                       : countValue === 1
-                        ? 'download'
-                        : 'downloads';
-                    const pendingRequests = filterPendingShareRequests(item.pendingRequests, nowMs);
+                        ? t('shareLink.downloadCountOne', { count: countText })
+                        : t('shareLink.downloadCountMany', { count: countText });
+                    const trailingMetadataParts = [
+                      ...(item.requirePin ? [t('shareLink.pinBadge')] : []),
+                      ...(item.singleUse ? [t('shareLink.singleUseBadge')] : []),
+                      countSummary,
+                    ];
+                    const pendingRequests = filterPendingShareRequests(
+                      item.pendingRequests,
+                      expiryClockMs
+                    );
 
                     return (
                       <article
@@ -273,34 +286,19 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                                     color: 'var(--status-success-text)',
                                   }}
                                 >
-                                  Receive
+                                  {t('shareLink.receiveBadge')}
                                 </span>
                               )}
                             </div>
 
                             <p
-                              className="text-xs leading-relaxed mt-0.5"
+                              className="text-xs leading-relaxed mt-0.5 tabular-nums"
                               style={{ color: 'var(--text-secondary)' }}
                             >
-                              Expires in{' '}
-                              <span
-                                className="font-mono tabular-nums font-medium"
-                                style={{ color: 'var(--text-primary)' }}
-                              >
-                                {countdown}
-                              </span>
-                              {item.requirePin ? ' · 4-digit PIN' : ''}
-                              {item.singleUse ? ' · Single-use' : ''}
-                              {' · '}
-                              <span
-                                className="font-mono tabular-nums font-medium"
-                                style={{ color: 'var(--text-primary)' }}
-                              >
-                                {typeof item.maxDownloads === 'number' && item.maxDownloads > 1
-                                  ? `${countValue}/${item.maxDownloads}`
-                                  : countValue}
-                              </span>{' '}
-                              {countLabel}
+                              <ExpiryCountdown expiresAt={item.expiresAt} mode="short" />
+                              {trailingMetadataParts.length > 0
+                                ? ` · ${trailingMetadataParts.join(' · ')}`
+                                : ''}
                             </p>
                           </div>
                         </div>

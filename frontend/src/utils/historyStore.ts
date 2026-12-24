@@ -10,7 +10,7 @@ import { sanitizeChatAttachments } from './chatAttachments.ts';
 export type { PeerPreference };
 
 const DB_NAME = 'airbridge_history';
-export const HISTORY_DB_VERSION = 3;
+export const HISTORY_DB_VERSION = 4;
 
 const STORE_CHAT = 'chat';
 const STORE_CLIPBOARD = 'clipboard';
@@ -19,9 +19,36 @@ const STORE_PEER_PREFERENCES = 'peerPreferences';
 const STORE_OUTBOX = 'dm_outbox';
 
 const INDEX_TIMESTAMP = 'timestamp';
+const INDEX_UNPINNED_TIMESTAMP = 'unpinnedTimestamp';
 const INDEX_CONNECTED_AT = 'connectedAt';
 const INDEX_LAST_SEEN_AT = 'lastSeenAt';
 const INDEX_TARGET_ID = 'targetId';
+
+type StoredClipboardItem = ClipboardItem & {
+  unpinnedTimestamp?: number;
+};
+
+function toStoredClipboardItem(item: ClipboardItem | StoredClipboardItem): StoredClipboardItem {
+  const normalized: StoredClipboardItem = { ...item };
+  if (normalized.pinned === true) {
+    delete normalized.unpinnedTimestamp;
+    return normalized;
+  }
+  normalized.unpinnedTimestamp =
+    typeof normalized.timestamp === 'number' && Number.isFinite(normalized.timestamp)
+      ? normalized.timestamp
+      : 0;
+  return normalized;
+}
+
+function fromStoredClipboardItem(item: StoredClipboardItem): ClipboardItem {
+  if (!item || typeof item !== 'object' || !Object.prototype.hasOwnProperty.call(item, 'unpinnedTimestamp')) {
+    return item;
+  }
+  const clean: StoredClipboardItem = { ...item };
+  delete clean.unpinnedTimestamp;
+  return clean;
+}
 
 const LEGACY_CHAT_KEY = 'airbridge_chat_history';
 const LEGACY_CLIPBOARD_KEY = 'airbridge_clipboard_history';
@@ -66,7 +93,7 @@ function openHistoryDB(): Promise<IDBDatabase | null> {
 
       const request = indexedDB.open(DB_NAME, HISTORY_DB_VERSION);
 
-      request.onupgradeneeded = () => {
+      request.onupgradeneeded = (event: IDBVersionChangeEvent) => {
         try {
           const db = request.result;
           if (!db.objectStoreNames.contains(STORE_CHAT)) {
@@ -76,6 +103,34 @@ function openHistoryDB(): Promise<IDBDatabase | null> {
           if (!db.objectStoreNames.contains(STORE_CLIPBOARD)) {
             const clipboardStore = db.createObjectStore(STORE_CLIPBOARD, { keyPath: 'id' });
             clipboardStore.createIndex(INDEX_TIMESTAMP, 'timestamp', { unique: false });
+            clipboardStore.createIndex(INDEX_UNPINNED_TIMESTAMP, 'unpinnedTimestamp', { unique: false });
+          } else if (request.transaction) {
+            const clipboardStore = request.transaction.objectStore(STORE_CLIPBOARD);
+            const createdUnpinnedIndex =
+              !clipboardStore.indexNames ||
+              !clipboardStore.indexNames.contains(INDEX_UNPINNED_TIMESTAMP);
+            if (createdUnpinnedIndex) {
+              clipboardStore.createIndex(INDEX_UNPINNED_TIMESTAMP, 'unpinnedTimestamp', { unique: false });
+            }
+            if (createdUnpinnedIndex || (typeof event?.oldVersion === 'number' && event.oldVersion < 4)) {
+              const cursorReq = clipboardStore.openCursor();
+              cursorReq.onsuccess = () => {
+                const cursor = cursorReq.result;
+                if (!cursor) return;
+                const record = cursor.value as StoredClipboardItem | undefined;
+                if (record && typeof record === 'object') {
+                  const normalized = toStoredClipboardItem(record);
+                  const needsUpdate =
+                    record.pinned === true
+                      ? Object.prototype.hasOwnProperty.call(record, 'unpinnedTimestamp')
+                      : record.unpinnedTimestamp !== normalized.unpinnedTimestamp;
+                  if (needsUpdate) {
+                    cursor.update(normalized);
+                  }
+                }
+                cursor.continue();
+              };
+            }
           }
           if (!db.objectStoreNames.contains(STORE_DEVICES)) {
             const devicesStore = db.createObjectStore(STORE_DEVICES, { keyPath: 'id' });
@@ -196,7 +251,8 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
         : '';
     if (!targetId) continue;
     const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
-    if (!text) continue;
+    const attachments = sanitizeChatAttachments(candidate.attachments);
+    if (!text && attachments.length === 0) continue;
     const timestamp =
       typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
@@ -219,6 +275,7 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
       fromId: typeof candidate.fromId === 'string' ? candidate.fromId : '',
       targetId,
       ...(targetName ? { targetName } : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
       timestamp,
       status,
       ...(errorReason ? { errorReason } : {}),
@@ -397,9 +454,9 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
         if (migrateClipboard) {
           const clipboardStore = tx.objectStore(STORE_CLIPBOARD);
           for (const item of clipboardToMigrate) {
-            clipboardStore.put(item);
+            clipboardStore.put(toStoredClipboardItem(item));
           }
-          pruneStoreByIndex(clipboardStore, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+          pruneUnpinnedClipboardStore(clipboardStore, CLIPBOARD_HISTORY_LIMIT);
         }
 
         if (migrateDevices) {
@@ -475,7 +532,7 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
     const tx = db.transaction(stores, 'readonly');
     const [chatRaw, clipboardRaw, devicesRaw, peerPrefsRaw, outboxRaw] = await Promise.all([
       readAllByIndex<ChatMessage>(tx, STORE_CHAT, INDEX_TIMESTAMP),
-      readAllByIndex<ClipboardItem>(tx, STORE_CLIPBOARD, INDEX_TIMESTAMP),
+      readAllByIndex<StoredClipboardItem>(tx, STORE_CLIPBOARD, INDEX_TIMESTAMP),
       readAllByIndex<ConnectedDevice>(tx, STORE_DEVICES, INDEX_CONNECTED_AT),
       hasPeerPrefsStore
         ? readAllByIndex<PeerPreference>(tx, STORE_PEER_PREFERENCES, INDEX_LAST_SEEN_AT)
@@ -491,7 +548,7 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
         : [];
     const clipboardItems =
       storeGenerations.clipboard === capturedGenerations.clipboard
-        ? clipboardRaw.reverse().slice(0, CLIPBOARD_HISTORY_LIMIT)
+        ? clipboardRaw.reverse().slice(0, CLIPBOARD_HISTORY_LIMIT).map(fromStoredClipboardItem)
         : [];
     const devices =
       storeGenerations.devices === capturedGenerations.devices
@@ -564,6 +621,28 @@ export async function putChatMessages(messages: ChatMessage[]): Promise<void> {
 
 function pruneUnpinnedClipboardStore(store: IDBObjectStore, limit: number): void {
   try {
+    if (store.indexNames?.contains(INDEX_UNPINNED_TIMESTAMP)) {
+      const unpinnedIndex = store.index(INDEX_UNPINNED_TIMESTAMP);
+      const countReq = unpinnedIndex.count();
+      countReq.onsuccess = () => {
+        const excess = countReq.result - limit;
+        if (excess <= 0) return;
+
+        let deleted = 0;
+        const cursorReq = unpinnedIndex.openKeyCursor(null, 'next');
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor || deleted >= excess) return;
+          store.delete(cursor.primaryKey);
+          deleted += 1;
+          if (deleted < excess) {
+            cursor.continue();
+          }
+        };
+      };
+      return;
+    }
+
     const allReq = store.getAll();
     allReq.onsuccess = () => {
       const records = (allReq.result || []) as ClipboardItem[];
@@ -592,7 +671,7 @@ export async function putClipboardItem(item: ClipboardItem): Promise<void> {
     try {
       const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
       const store = tx.objectStore(STORE_CLIPBOARD);
-      store.put(item);
+      store.put(toStoredClipboardItem(item));
       pruneUnpinnedClipboardStore(store, CLIPBOARD_HISTORY_LIMIT);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -617,7 +696,7 @@ export async function putClipboardItems(items: ClipboardItem[]): Promise<void> {
       const store = tx.objectStore(STORE_CLIPBOARD);
       for (const item of trimmed) {
         if (item && typeof item.id === 'string') {
-          store.put(item);
+          store.put(toStoredClipboardItem(item));
         }
       }
       pruneUnpinnedClipboardStore(store, CLIPBOARD_HISTORY_LIMIT);
@@ -728,10 +807,10 @@ export async function replaceCachedClipboard(items: ClipboardItem[]): Promise<vo
       store.clear();
       for (const item of trimmed) {
         if (item && typeof item.id === 'string') {
-          store.put(item);
+          store.put(toStoredClipboardItem(item));
         }
       }
-      pruneStoreByIndex(store, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+      pruneUnpinnedClipboardStore(store, CLIPBOARD_HISTORY_LIMIT);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

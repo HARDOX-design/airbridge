@@ -39,6 +39,7 @@ const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const {
   resolveUploadTarget,
   isSafeVaultPathAsync,
+  resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
@@ -54,6 +55,7 @@ const {
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
 const {
+  generateClipboardItemId,
   deleteClipboardItem,
   clearClipboardHistory,
 } = require('./lib/clipboardMutations');
@@ -298,7 +300,10 @@ if (compression) {
           url.includes('/api/files') ||
           url.includes('/api/download') ||
           url.includes('/api/upload') ||
-          url.includes('/events')
+          url.includes('/events') ||
+          url.includes('/pairing-events') ||
+          (req.headers.accept &&
+            req.headers.accept.includes('text/event-stream'))
         ) {
           return false;
         }
@@ -323,6 +328,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // Per-request upload collision metadata keyed by req (avoids mutating multer req.file with internal paths)
 const uploadCollisionMeta = new WeakMap();
 const uploadNameAllocators = new WeakMap();
+const uploadVaultContexts = new WeakMap();
 
 function getUploadMetaMap(req) {
   let map = uploadCollisionMeta.get(req);
@@ -349,6 +355,82 @@ function getUploadNameAllocator(req, uploadsRoot) {
     byRoot.set(resolvedRoot, allocator);
   }
   return allocator;
+}
+
+function getUploadVaultContext(req, uploadsRoot) {
+  const resolvedRoot = path.resolve(uploadsRoot);
+  let byRoot = uploadVaultContexts.get(req);
+  if (!byRoot) {
+    byRoot = new Map();
+    uploadVaultContexts.set(req, byRoot);
+  }
+  let ctx = byRoot.get(resolvedRoot);
+  if (!ctx) {
+    ctx = {
+      realRootPromise: null,
+      verifiedDirs: new Set(),
+      createdDirs: new Map(),
+      seenDestPaths: new Set(),
+    };
+    byRoot.set(resolvedRoot, ctx);
+  }
+  return ctx;
+}
+
+function getVaultRealRootPromise(vaultCtx, uploadsRoot) {
+  if (!vaultCtx.realRootPromise) {
+    const resolvedRoot = path.resolve(uploadsRoot);
+    vaultCtx.realRootPromise = resolveVaultRealRootAsync(resolvedRoot).catch(
+      () => null,
+    );
+  }
+  return vaultCtx.realRootPromise;
+}
+
+function getUploadDestPathKey(destPath) {
+  const resolved = path.resolve(destPath);
+  return stateStore && stateStore.caseInsensitive
+    ? resolved.normalize('NFC').toLowerCase()
+    : resolved;
+}
+
+function recordVerifiedDirChain(uploadsRoot, targetDir, verifiedDirs) {
+  const base = path.resolve(uploadsRoot);
+  const resolvedDir = path.resolve(targetDir);
+  if (!resolvedDir.startsWith(base + path.sep)) {
+    return;
+  }
+  const rel = path.relative(base, resolvedDir);
+  const segments = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let current = base;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    verifiedDirs.add(current);
+  }
+}
+
+async function ensureUploadDirCreated(dirPath, vaultCtx, uploadsRoot = null) {
+  const resolvedDir = path.resolve(dirPath);
+  let pending = vaultCtx.createdDirs.get(resolvedDir);
+  if (!pending) {
+    pending = fs.promises
+      .mkdir(resolvedDir, { recursive: true })
+      .then(() => {
+        if (uploadsRoot) {
+          recordVerifiedDirChain(
+            uploadsRoot,
+            resolvedDir,
+            vaultCtx.verifiedDirs,
+          );
+        }
+      })
+      .catch((err) => {
+        vaultCtx.createdDirs.delete(resolvedDir);
+        throw err;
+      });
+    vaultCtx.createdDirs.set(resolvedDir, pending);
+  }
+  await pending;
 }
 
 // Configure multer for file uploads (resolves active save folder, preflight session, & collision policy dynamically per request)
@@ -382,6 +464,7 @@ const storage = multer.diskStorage({
         rawRel = preflight.approvedFile.relativePath;
       }
       const policy = preflight.policy;
+      const vaultCtx = getUploadVaultContext(req, uploadsRoot);
 
       const normalizedRaw = rawRel
         ? path.posix
@@ -409,28 +492,42 @@ const storage = multer.diskStorage({
         err.status = 403;
         return cb(err);
       }
-      if (!(await isSafeVaultPathAsync(uploadsRoot, initialDestPath))) {
+      if (
+        !(await isSafeVaultPathAsync(uploadsRoot, initialDestPath, {
+          verifiedDirs: vaultCtx.verifiedDirs,
+        }))
+      ) {
         const err = new Error('Access denied: symbolic links are not allowed');
         err.status = 403;
         return cb(err);
       }
 
-      let destExists = false;
-      try {
-        await fs.promises.access(initialDestPath);
-        destExists = true;
-      } catch (err) {
-        if (err && err.code !== 'ENOENT') {
-          return cb(err);
+      const destPathKey = getUploadDestPathKey(initialDestPath);
+      const alreadySeenInReq = vaultCtx.seenDestPaths.has(destPathKey);
+      let destExists = alreadySeenInReq;
+      if (!destExists) {
+        vaultCtx.seenDestPaths.add(destPathKey);
+        try {
+          await fs.promises.access(initialDestPath);
+          destExists = true;
+        } catch (err) {
+          if (err && err.code !== 'ENOENT') {
+            vaultCtx.seenDestPaths.delete(destPathKey);
+            return cb(err);
+          }
         }
       }
 
       if (policy === 'skip' && destExists) {
-        await fs.promises.mkdir(CHUNKS_TEMP_DIR, { recursive: true });
+        await ensureUploadDirCreated(CHUNKS_TEMP_DIR, vaultCtx);
         const tempName = `.skip_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`;
         const entry = {
           uploadsRoot,
           cleanRel: target.cleanRel,
+          targetDir: target.targetDir,
+          fileName: target.fileName,
+          isNested: target.isNested,
+          destExists,
           skipped: true,
           tempName,
           existingRelPath: target.cleanRel,
@@ -444,13 +541,17 @@ const storage = multer.diskStorage({
       const entry = {
         uploadsRoot,
         cleanRel: target.cleanRel,
+        targetDir: target.targetDir,
+        fileName: target.fileName,
+        isNested: target.isNested,
+        destExists,
         skipped: false,
         policy,
       };
       metaMap.set(fileIndex, entry);
       metaMap.set(file, entry);
 
-      await fs.promises.mkdir(target.targetDir, { recursive: true });
+      await ensureUploadDirCreated(target.targetDir, vaultCtx, uploadsRoot);
       return cb(null, target.targetDir);
     } catch (err) {
       return cb(err);
@@ -467,18 +568,30 @@ const storage = multer.diskStorage({
         return cb(null, entry.tempName);
       }
 
-      const target = resolveUploadTarget(
-        uploadsRoot,
-        entry?.cleanRel || file._cleanRelPath || file.originalname || 'file',
-      );
-      const targetDir = target.targetDir;
+      const vaultCtx = getUploadVaultContext(req, uploadsRoot);
+      let targetDir;
+      let finalName;
+      let isNested;
+      if (entry && entry.targetDir && entry.fileName) {
+        targetDir = entry.targetDir;
+        finalName = entry.fileName;
+        isNested = Boolean(entry.isNested);
+      } else {
+        const target = resolveUploadTarget(
+          uploadsRoot,
+          entry?.cleanRel || file._cleanRelPath || file.originalname || 'file',
+        );
+        targetDir = target.targetDir;
+        finalName = target.fileName;
+        isNested = target.isNested;
+      }
       const policy =
         entry?.policy ||
         normalizeCollisionPolicy(
           stateStore.getState()?.roomSettings?.collisionPolicy,
         );
 
-      let finalName = target.fileName;
+      const initialFileName = finalName;
       const destPath = path.resolve(targetDir, finalName);
       if (!destPath.startsWith(uploadsRoot + path.sep)) {
         const err = new Error('Access denied: Path traversal detected');
@@ -486,20 +599,35 @@ const storage = multer.diskStorage({
         return cb(err);
       }
 
-      let destExists = false;
-      try {
-        await fs.promises.access(destPath);
-        destExists = true;
-      } catch (err) {
-        if (err && err.code !== 'ENOENT') {
-          return cb(err);
+      let destExists;
+      if (entry && typeof entry.destExists === 'boolean') {
+        destExists = entry.destExists;
+      } else {
+        const destPathKey = getUploadDestPathKey(destPath);
+        destExists = vaultCtx.seenDestPaths.has(destPathKey);
+        if (!destExists) {
+          vaultCtx.seenDestPaths.add(destPathKey);
+          try {
+            await fs.promises.access(destPath);
+            destExists = true;
+          } catch (err) {
+            if (err && err.code !== 'ENOENT') {
+              vaultCtx.seenDestPaths.delete(destPathKey);
+              return cb(err);
+            }
+          }
         }
       }
 
-      if (destExists && (target.isNested || policy === 'overwrite')) {
+      if (destExists && (isNested || policy === 'overwrite')) {
+        const realRoot = await getVaultRealRootPromise(vaultCtx, uploadsRoot);
         const canonical = await canonicalizeVaultPathAsync(
           uploadsRoot,
           destPath,
+          {
+            realRoot,
+            verifiedDirs: vaultCtx.verifiedDirs,
+          },
         );
         if (!canonical.ok) {
           const err = new Error(
@@ -547,8 +675,12 @@ const storage = multer.diskStorage({
         }
       }
 
+      const finalDestPath = path.resolve(targetDir, finalName);
+      if (finalName !== initialFileName) {
+        vaultCtx.seenDestPaths.add(getUploadDestPathKey(finalDestPath));
+      }
       if (entry) {
-        metaMap.set(path.resolve(targetDir, finalName), entry);
+        metaMap.set(finalDestPath, entry);
       }
       return cb(null, finalName);
     } catch (err) {
@@ -2029,13 +2161,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           }
           const text = msg.payload.text.slice(0, 256 * 1024);
           const clipItem = {
-            id:
-              (typeof msg.payload.id === 'string' &&
-                msg.payload.id.trim().slice(0, 80)) ||
-              'clip_' +
-                Date.now() +
-                '_' +
-                Math.random().toString(36).substring(2, 6),
+            id: generateClipboardItemId(),
             text,
             from:
               (typeof msg.payload.from === 'string' &&
@@ -2577,6 +2703,7 @@ const filesRouter = createFilesRouter({
   storageManager,
   uploadPreflightManager,
   uploadCollisionMeta,
+  uploadVaultContexts,
   CHUNKS_TEMP_DIR,
   upload,
   broadcastFilesUploaded,
@@ -2658,6 +2785,8 @@ const JOIN_PAGE_HTML = `<!doctype html>
       --accent: #ffffff;
       --accent-text: #0b0b0c;
       --danger: #f87171;
+      --danger-soft: rgba(239, 68, 68, 0.14);
+      --waiting-soft: rgba(148, 163, 184, 0.14);
       --danger-bg: rgba(239, 68, 68, 0.14);
       --danger-border: rgba(248, 113, 113, 0.35);
       --danger-text: #fca5a5;
@@ -2677,6 +2806,8 @@ const JOIN_PAGE_HTML = `<!doctype html>
         --accent: #111827;
         --accent-text: #ffffff;
         --danger: #dc2626;
+        --danger-soft: #fef2f2;
+        --waiting-soft: #f1f5f9;
         --success: #047857;
         --danger-bg: #fef2f2;
         --danger-border: #fecaca;
@@ -2685,6 +2816,7 @@ const JOIN_PAGE_HTML = `<!doctype html>
       }
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body {
       margin: 0;
       min-height: 100vh;
@@ -2699,21 +2831,22 @@ const JOIN_PAGE_HTML = `<!doctype html>
     }
     .card {
       width: 100%;
-      max-width: 420px;
+      max-width: 392px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 28px 24px;
+      border-radius: 24px;
+      padding: 32px 24px;
       text-align: center;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
     }
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      margin-bottom: 18px;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 24px;
       font-weight: 700;
-      font-size: 15px;
+      font-size: 16px;
       letter-spacing: -0.01em;
     }
     .brand-icon {
@@ -2725,19 +2858,53 @@ const JOIN_PAGE_HTML = `<!doctype html>
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-weight: 800;
-      font-size: 14px;
+    }
+    .brand-icon svg {
+      width: 16px;
+      height: 16px;
+    }
+    .state-badge {
+      width: 56px;
+      height: 56px;
+      border-radius: 999px;
+      margin: 0 auto 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .state-badge--waiting {
+      background: var(--waiting-soft);
+      color: var(--text);
+    }
+    .state-badge--denied {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+    .state-badge svg {
+      width: 28px;
+      height: 28px;
+    }
+    .spinner {
+      animation: ab-spin 1s linear infinite;
+    }
+    @keyframes ab-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation: none; }
     }
     h1 {
-      margin: 0 0 8px;
+      margin: 0 0 10px;
       font-size: 20px;
       font-weight: 700;
       letter-spacing: -0.02em;
     }
     p.subtitle {
-      margin: 0 0 22px;
-      font-size: 13px;
-      line-height: 1.5;
+      margin: 0 auto 24px;
+      max-width: 280px;
+      font-size: 14px;
+      line-height: 1.55;
       color: var(--muted);
     }
     .digits {
@@ -2789,27 +2956,45 @@ const JOIN_PAGE_HTML = `<!doctype html>
       outline: 2px solid var(--focus-ring);
       outline-offset: 2px;
     }
-    .submit-btn {
+    .secondary-btn:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+    .submit-btn,
+    .secondary-btn {
       width: 100%;
-      height: 44px;
-      border: none;
+      height: 48px;
       border-radius: 12px;
-      background: var(--accent);
-      color: var(--accent-text);
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
-      transition: opacity 120ms ease;
+      transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+    }
+    .submit-btn {
+      border: none;
+      background: var(--accent);
+      color: var(--accent-text);
     }
     .submit-btn:disabled {
       opacity: 0.55;
       cursor: not-allowed;
+    }
+    .secondary-btn {
+      border: 1.5px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
     }
     .status {
       min-height: 20px;
       margin-top: 16px;
       font-size: 13px;
       line-height: 1.4;
+      color: var(--muted);
+    }
+    .waiting-status {
+      margin-top: 0;
+      margin-bottom: 24px;
+      font-size: 13px;
       color: var(--muted);
     }
     .status:empty {
@@ -2866,9 +3051,10 @@ const JOIN_PAGE_HTML = `<!doctype html>
       margin-top: 10px;
       border-radius: 6px;
       font-size: 12px;
+      font-weight: 500;
       color: var(--muted);
       text-decoration: underline;
-      text-underline-offset: 3px;
+      text-underline-offset: 4px;
     }
     @media (max-width: 380px) {
       body {
@@ -2895,7 +3081,7 @@ const JOIN_PAGE_HTML = `<!doctype html>
 </head>
 <body>
   <main class="card">
-    <div class="brand">
+    <header class="brand">
       <span class="brand-icon" aria-hidden="true">
         <svg width="18" height="18" viewBox="120 120 760 760" fill="none" xmlns="http://www.w3.org/2000/svg" focusable="false">
           <path d="M 160 290 C 160 245, 185 225, 225 225 L 425 272 C 455 278, 470 295, 470 325 L 470 435 C 440 448, 412 460, 385 470 L 385 390 C 385 370, 375 358, 355 352 L 270 330 C 250 325, 245 338, 245 358 L 245 642 C 245 662, 250 675, 270 670 L 355 648 C 375 642, 385 630, 385 610 L 385 530 C 412 520, 440 512, 470 510 L 470 675 C 470 705, 455 722, 425 728 L 225 775 C 185 775, 160 755, 160 710 Z" fill="currentColor" />
@@ -2903,27 +3089,55 @@ const JOIN_PAGE_HTML = `<!doctype html>
         </svg>
       </span>
       <span>AirBridge</span>
-    </div>
-    <h1>Enter 6-digit pairing code</h1>
-    <p class="subtitle">Type the 6-digit code shown on the host device to join this local room.</p>
-    <form id="join-form" novalidate>
-      <div class="digits" role="group" aria-label="6-digit pairing code">
-        <div class="digit-group">
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1 of 6" data-index="0" autofocus />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2 of 6" data-index="1" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3 of 6" data-index="2" />
+    </header>
+
+    <section id="join-entry-view" aria-labelledby="entry-heading">
+      <h1 id="entry-heading">Enter 6-digit pairing code</h1>
+      <p class="subtitle">Type the 6-digit code shown on the host device to join this local room.</p>
+      <form id="join-form" novalidate>
+        <div class="digits" role="group" aria-label="6-digit pairing code">
+          <div class="digit-group">
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1 of 6" data-index="0" autofocus />
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2 of 6" data-index="1" />
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3 of 6" data-index="2" />
+          </div>
+          <span class="digit-sep" aria-hidden="true">-</span>
+          <div class="digit-group">
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4 of 6" data-index="3" />
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5 of 6" data-index="4" />
+            <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6 of 6" data-index="5" />
+          </div>
         </div>
-        <span class="digit-sep" aria-hidden="true">-</span>
-        <div class="digit-group">
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4 of 6" data-index="3" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5 of 6" data-index="4" />
-          <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6 of 6" data-index="5" />
-        </div>
+        <button id="join-submit" class="submit-btn" type="submit" disabled>Join Room</button>
+        <div id="join-status" class="status" role="status" aria-live="assertive" aria-atomic="true"></div>
+      </form>
+    </section>
+
+    <section id="join-waiting-view" aria-labelledby="waiting-heading" hidden>
+      <div class="state-badge state-badge--waiting" aria-hidden="true">
+        <svg class="spinner" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" stroke-opacity="0.2"></circle>
+          <path d="M21 12a9 9 0 0 0-9-9"></path>
+        </svg>
       </div>
-      <button id="join-submit" class="submit-btn" type="submit" disabled>Join Room</button>
-      <div id="join-status" class="status" role="status" aria-live="assertive" aria-atomic="true"></div>
-      <button id="join-cancel" class="cancel-btn" type="button" hidden>Cancel</button>
-    </form>
+      <h1 id="waiting-heading">Waiting for host approval</h1>
+      <p id="waiting-subtitle" class="subtitle">Code verified. Ask the host to approve your request.</p>
+      <div id="waiting-status" class="status waiting-status" role="status" aria-live="polite" aria-atomic="true">Listening for live approval update...</div>
+      <button id="join-cancel" class="secondary-btn" type="button">Cancel</button>
+    </section>
+
+    <section id="join-denied-view" aria-labelledby="denied-heading" hidden>
+      <div class="state-badge state-badge--denied" aria-hidden="true">
+        <svg fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          <path d="m9.5 9.5 5 5"></path>
+          <path d="m14.5 9.5-5 5"></path>
+        </svg>
+      </div>
+      <h1 id="denied-heading">Access denied by host</h1>
+      <p id="denied-subtitle" class="subtitle">The host declined the join request. Ask the host for a new 6-digit code to try again.</p>
+      <button id="denied-retry" class="submit-btn" type="button">Enter new code</button>
+    </section>
     <a class="back-link" href="/">Open AirBridge directly</a>
   </main>
   <script src="/join.js" defer></script>
@@ -2931,13 +3145,24 @@ const JOIN_PAGE_HTML = `<!doctype html>
 </html>`;
 
 const JOIN_PAGE_SCRIPT = `(function () {
+  var entryView = document.getElementById('join-entry-view');
+  var waitingView = document.getElementById('join-waiting-view');
+  var deniedView = document.getElementById('join-denied-view');
+  var waitingSubtitle = document.getElementById('waiting-subtitle');
+  var waitingStatus = document.getElementById('waiting-status');
+  var waitingCancelBtn = document.getElementById('join-cancel');
+  var deniedHeading = document.getElementById('denied-heading');
+  var deniedSubtitle = document.getElementById('denied-subtitle');
+  var deniedRetryBtn = document.getElementById('denied-retry');
   var form = document.getElementById('join-form');
   var inputs = Array.prototype.slice.call(document.querySelectorAll('.digit-input'));
   var submitBtn = document.getElementById('join-submit');
   var statusEl = document.getElementById('join-status');
-  var cancelBtn = document.getElementById('join-cancel');
   var submitting = false;
+  var currentView = 'entry';
+  var activeDeviceName = '';
   var pollTimer = null;
+  var eventSource = null;
   var pollGeneration = 0;
 
   function setStatus(message, tone) {
@@ -3009,84 +3234,153 @@ const JOIN_PAGE_SCRIPT = `(function () {
     inputs.forEach(function (el) { el.disabled = disabled; });
   }
 
-  function stopApprovalPoll() {
+  function stopApprovalWatch() {
     pollGeneration++;
+    if (eventSource) {
+      try { eventSource.close(); } catch (e) {}
+      eventSource = null;
+    }
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
-    if (cancelBtn) {
-      cancelBtn.hidden = true;
+  }
+
+  function showView(nextView, opts) {
+    currentView = nextView;
+    if (entryView) entryView.hidden = nextView !== 'entry';
+    if (waitingView) waitingView.hidden = nextView !== 'waiting';
+    if (deniedView) deniedView.hidden = nextView !== 'denied';
+
+    if (nextView === 'waiting') {
+      var deviceLabel = (opts && opts.deviceName) || activeDeviceName || inferDeviceName();
+      if (waitingSubtitle) {
+        waitingSubtitle.textContent = 'Code verified for ' + deviceLabel + '. Ask the host to approve your request.';
+      }
+      if (waitingStatus) {
+        waitingStatus.textContent = (opts && opts.statusText) || 'Waiting for host response...';
+      }
+    } else if (nextView === 'denied') {
+      var deniedDevice = (opts && opts.deviceName) || activeDeviceName || inferDeviceName();
+      if (opts && opts.reason === 'expired') {
+        if (deniedHeading) deniedHeading.textContent = 'Approval request expired';
+        if (deniedSubtitle) {
+          deniedSubtitle.textContent = 'The join request from ' + deniedDevice + ' expired before the host responded. Ask the host for a new 6-digit code to try again.';
+        }
+      } else {
+        if (deniedHeading) deniedHeading.textContent = 'Access denied by host';
+        if (deniedSubtitle) {
+          deniedSubtitle.textContent = 'The host declined the join request from ' + deniedDevice + '. Ask the host for a new 6-digit code to try again.';
+        }
+      }
+      if (deniedRetryBtn) deniedRetryBtn.focus();
     }
   }
 
-  function resetForNewCode(message, tone) {
-    stopApprovalPoll();
+  function resetToCodeEntry() {
+    stopApprovalWatch();
     submitting = false;
     setInputsDisabled(false);
     inputs.forEach(function (el) { el.value = ''; });
+    setStatus('', '');
     updateButton();
-    setStatus(message, tone);
+    showView('entry');
     if (inputs[0]) inputs[0].focus();
   }
 
-  function startApprovalPoll() {
-    stopApprovalPoll();
-    var activeGeneration = pollGeneration;
-    if (cancelBtn) {
-      cancelBtn.hidden = false;
+  function handleApprovalResolution(data) {
+    if (!data || currentView !== 'waiting') return;
+    if (data.approved || data.status === 'approved') {
+      stopApprovalWatch();
+      if (waitingStatus) waitingStatus.textContent = 'Approved! Entering room...';
+      window.location.replace('/');
+      return;
     }
-    pollTimer = setInterval(function () {
-      var deviceId = getStoredDeviceId();
-      var pollHeaders = {};
-      if (deviceId) {
-        pollHeaders['x-airbridge-device-id'] = deviceId;
-      }
-      fetch('/api/office/approval-status', {
-        credentials: 'same-origin',
-        headers: pollHeaders
+    if (data.denied || data.status === 'denied' || data.approved === false) {
+      stopApprovalWatch();
+      submitting = false;
+      showView('denied', { deviceName: activeDeviceName, reason: 'denied' });
+      return;
+    }
+    if (data.expired || data.status === 'expired') {
+      stopApprovalWatch();
+      submitting = false;
+      showView('denied', { deviceName: activeDeviceName, reason: 'expired' });
+    }
+  }
+
+  function checkApprovalStatusOnce(activeGeneration) {
+    if (currentView !== 'waiting' || activeGeneration !== pollGeneration) return;
+    var deviceId = getStoredDeviceId();
+    var pollHeaders = {};
+    if (deviceId) {
+      pollHeaders['x-airbridge-device-id'] = deviceId;
+    }
+    fetch('/api/office/approval-status', {
+      credentials: 'same-origin',
+      headers: pollHeaders
+    })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (!data || currentView !== 'waiting' || activeGeneration !== pollGeneration) return;
+        if (data.approved || data.status === 'approved') {
+          handleApprovalResolution({ status: 'approved', approved: true });
+        } else if (data.denied || data.status === 'denied') {
+          handleApprovalResolution({ status: 'denied', approved: false });
+        } else if (data.expired || data.status === 'expired') {
+          handleApprovalResolution({ status: 'expired' });
+        }
       })
-        .then(function (res) { return res.ok ? res.json() : null; })
-        .then(function (data) {
-          if (activeGeneration !== pollGeneration || !data) return;
-          if (data.approved || data.status === 'approved') {
-            stopApprovalPoll();
-            window.location.replace('/');
-            return;
-          }
-          if (data.status === 'denied') {
-            resetForNewCode(
-              'Host denied this device. Ask the host for a fresh 6-digit code and enter it above.',
-              'error'
-            );
-            return;
-          }
-          if (data.status === 'expired') {
-            resetForNewCode(
-              'Approval request expired. Ask the host for a fresh 6-digit code and enter it above.',
-              'error'
-            );
-          }
-        })
-        .catch(function () {});
+      .catch(function () {});
+  }
+
+  function startApprovalPoll() {
+    if (pollTimer || currentView !== 'waiting') return;
+    var activeGeneration = pollGeneration;
+    if (waitingStatus) waitingStatus.textContent = 'Checking host approval status...';
+    checkApprovalStatusOnce(activeGeneration);
+    pollTimer = setInterval(function () {
+      checkApprovalStatusOnce(activeGeneration);
     }, 2000);
   }
 
-  if (cancelBtn) {
-    cancelBtn.addEventListener('click', function () {
-      resetForNewCode('Approval cancelled. Enter a new 6-digit code to try again.', '');
-    });
+  function startApprovalWatch() {
+    stopApprovalWatch();
+    if (typeof EventSource !== 'function') {
+      startApprovalPoll();
+      return;
+    }
+    try {
+      var es = new EventSource('/api/office/pairing-events');
+      eventSource = es;
+      es.addEventListener('approval_resolved', function (event) {
+        if (eventSource !== es || currentView !== 'waiting') return;
+        try {
+          var payload = JSON.parse(event.data || '{}');
+          handleApprovalResolution(payload);
+        } catch (e) {}
+      });
+      es.onerror = function () {
+        if (eventSource !== es || currentView !== 'waiting') return;
+        try { es.close(); } catch (e) {}
+        eventSource = null;
+        startApprovalPoll();
+      };
+    } catch (e) {
+      startApprovalPoll();
+    }
   }
 
   function redeemCode(code) {
     if (submitting || code.length !== 6) return;
-    stopApprovalPoll();
+    stopApprovalWatch();
     submitting = true;
     setInputsDisabled(true);
     updateButton();
     setStatus('Verifying pairing code...', '');
 
     var deviceId = getStoredDeviceId();
+    activeDeviceName = inferDeviceName();
     var headers = { 'Content-Type': 'application/json' };
     if (deviceId) {
       headers['x-airbridge-device-id'] = deviceId;
@@ -3099,7 +3393,7 @@ const JOIN_PAGE_SCRIPT = `(function () {
       body: JSON.stringify({
         code: code,
         deviceId: deviceId || undefined,
-        deviceName: inferDeviceName()
+        deviceName: activeDeviceName
       })
     })
       .then(function (res) {
@@ -3122,8 +3416,11 @@ const JOIN_PAGE_SCRIPT = `(function () {
           } catch (e) {}
 
           if (result.data.pendingApproval) {
-            setStatus(result.data.message || 'Code verified. Waiting for host approval...', 'success');
-            startApprovalPoll();
+            showView('waiting', {
+              deviceName: activeDeviceName,
+              statusText: 'Waiting for host response...'
+            });
+            startApprovalWatch();
             return;
           }
 
@@ -3148,6 +3445,17 @@ const JOIN_PAGE_SCRIPT = `(function () {
         setStatus('Could not reach host. Check Wi-Fi and try again.', 'error');
         updateButton();
       });
+  }
+
+  if (waitingCancelBtn) {
+    waitingCancelBtn.addEventListener('click', resetToCodeEntry);
+  }
+  if (deniedRetryBtn) {
+    deniedRetryBtn.addEventListener('click', resetToCodeEntry);
+  }
+  if (window && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', stopApprovalWatch);
+    window.addEventListener('beforeunload', stopApprovalWatch);
   }
 
   function fillFromString(raw, startIndex) {

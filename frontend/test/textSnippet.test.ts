@@ -3,14 +3,15 @@ import { describe, it } from 'node:test';
 import {
   SHARED_SNIPPETS_FOLDER,
   formatDefaultSnippetFilename,
+  parseSnippetUploadResponse,
   validateSnippetFilename,
 } from '../src/utils/textSnippet.ts';
 import { formatShareCountdown } from '../src/hooks/useShareLinks.ts';
 
 describe('textSnippet filename helpers', () => {
-  it('formats default snippet filenames as snippet-YYYYMMDD-HHmm.txt', () => {
-    const sample = new Date(2026, 11, 23, 9, 5, 0);
-    assert.equal(formatDefaultSnippetFilename(sample), 'snippet-20261223-0905.txt');
+  it('formats default snippet filenames as snippet-YYYYMMDD-HHmmss.txt', () => {
+    const sample = new Date(2026, 11, 23, 9, 5, 7);
+    assert.equal(formatDefaultSnippetFilename(sample), 'snippet-20261223-090507.txt');
   });
 
   it('validates clean filenames and appends .txt when omitted', () => {
@@ -51,6 +52,85 @@ describe('textSnippet filename helpers', () => {
       const result = validateSnippetFilename(candidate);
       assert.equal(result.ok, false, `Expected "${candidate}" to be rejected`);
     }
+  });
+});
+
+describe('parseSnippetUploadResponse', () => {
+  const fallback = {
+    filename: 'notes.txt',
+    relPath: `${SHARED_SNIPPETS_FOLDER}/notes.txt`,
+    byteLength: 42,
+  };
+
+  it('returns uploaded result when data.files contains a saved entry', () => {
+    const result = parseSnippetUploadResponse(
+      {
+        success: true,
+        files: [
+          {
+            name: 'notes-1.txt',
+            relativePath: `${SHARED_SNIPPETS_FOLDER}/notes-1.txt`,
+            size: 128,
+          },
+        ],
+      },
+      fallback
+    );
+    assert.deepEqual(result, {
+      status: 'uploaded',
+      name: 'notes-1.txt',
+      relPath: `${SHARED_SNIPPETS_FOLDER}/notes-1.txt`,
+      size: 128,
+    });
+  });
+
+  it('falls back to local metadata for missing fields on an uploaded entry', () => {
+    const result = parseSnippetUploadResponse(
+      {
+        success: true,
+        files: [{ size: 0 }],
+      },
+      fallback
+    );
+    assert.deepEqual(result, {
+      status: 'uploaded',
+      name: 'notes.txt',
+      relPath: `${SHARED_SNIPPETS_FOLDER}/notes.txt`,
+      size: 0,
+    });
+  });
+
+  it('returns skipped result when data.files is empty and data.skippedFiles is populated', () => {
+    const result = parseSnippetUploadResponse(
+      {
+        success: true,
+        files: [],
+        skippedFiles: [
+          {
+            name: 'notes.txt',
+            relativePath: `${SHARED_SNIPPETS_FOLDER}/notes.txt`,
+          },
+        ],
+      },
+      fallback
+    );
+    assert.deepEqual(result, {
+      status: 'skipped',
+      name: 'notes.txt',
+      relPath: `${SHARED_SNIPPETS_FOLDER}/notes.txt`,
+    });
+  });
+
+  it('returns empty result when both files and skippedFiles are empty or absent', () => {
+    assert.deepEqual(parseSnippetUploadResponse({ success: true, files: [] }, fallback), {
+      status: 'empty',
+    });
+    assert.deepEqual(
+      parseSnippetUploadResponse({ success: true, files: [], skippedFiles: [] }, fallback),
+      { status: 'empty' }
+    );
+    assert.deepEqual(parseSnippetUploadResponse({}, fallback), { status: 'empty' });
+    assert.deepEqual(parseSnippetUploadResponse(null, fallback), { status: 'empty' });
   });
 });
 

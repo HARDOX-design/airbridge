@@ -1,4 +1,5 @@
 import type { ChatMessage, ConnectedDevice } from '../hooks/useWebSocket';
+import type { ChatAttachment } from './chatAttachments.ts';
 import type { RoomDirectoryEntry } from './roomDirectory';
 import {
   resolvePeerLabel,
@@ -20,6 +21,7 @@ export interface PendingOutboxMessage {
   timestamp: number;
   status: OutboxMessageStatus;
   errorReason?: string;
+  attachments?: ChatAttachment[];
 }
 
 export interface DmChannelItem {

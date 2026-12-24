@@ -965,6 +965,7 @@ function resolveShareToken(
       return {
         ok: false,
         status: 'exhausted',
+        mode: 'receive',
         httpStatus: 410,
         error:
           link.maxDownloads === 1
@@ -983,6 +984,7 @@ function resolveShareToken(
     return {
       ok: false,
       status: 'exhausted',
+      mode: 'send',
       httpStatus: 410,
       error:
         link.maxDownloads === 1
