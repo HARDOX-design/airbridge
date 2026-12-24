@@ -235,7 +235,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
 
   it('includes enum presets and subcommand actions in all three shells', () => {
     const enumGroups = [
-      ['15m', '1h', '24h'],
+      ['15m', '1h', '24h', '3d', '7d'],
       ['darwin', 'win32', 'linux'],
       ['list', 'add', 'remove', 'default'],
       ['on', 'off', 'status'],
@@ -342,7 +342,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     assert.equal(probe.status, 0, probe.stderr);
     assert.match(probe.stdout, /CMD:completions/);
     assert.match(probe.stdout, /SHELLS:bash zsh fish/);
-    assert.match(probe.stdout, /EXPIRE:15m 1h 24h/);
+    assert.match(probe.stdout, /EXPIRE:15m 1h 24h 3d 7d/);
     assert.match(probe.stdout, /AUTO:on off status/);
     assert.match(probe.stdout, /HOSTS:list add remove default/);
     assert.match(probe.stdout, /DISC:discover/);
