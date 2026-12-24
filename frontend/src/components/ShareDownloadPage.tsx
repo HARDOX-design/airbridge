@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { AccessibleModal } from './AccessibleModal';
@@ -921,132 +922,82 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   // Poll host approval status when a guest request is pending
-  useEffect(() => {
-    if (!pendingApproval) return;
-    let cancelled = false;
-    let resolved = false;
-    let inFlight = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let activeController: AbortController | null = null;
+  const pollApprovalStatus = useCallback(
+    async (signal: AbortSignal) => {
+      if (!pendingApproval) return true;
 
-    const clearPendingTimer = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (accessToken) headers['x-airbridge-share-access'] = accessToken;
 
-    const scheduleNext = () => {
-      if (cancelled || resolved || document.hidden) return;
-      clearPendingTimer();
-      timer = setTimeout(() => {
-        timer = null;
-        void checkStatus();
-      }, 1200);
-    };
+      const res = await fetch(
+        serverUrl(`/api/share/${encodeURIComponent(token)}/request-status/${encodeURIComponent(pendingApproval.requestId)}`),
+        { headers, signal }
+      );
+      const data = await res.json().catch(() => ({}));
 
-    const checkStatus = async () => {
-      if (cancelled || resolved || inFlight) return;
-      inFlight = true;
-      clearPendingTimer();
-      const controller = new AbortController();
-      activeController = controller;
+      if (signal.aborted) return false;
 
-      try {
-        const headers: Record<string, string> = { Accept: 'application/json' };
-        if (accessToken) headers['x-airbridge-share-access'] = accessToken;
-
-        const res = await fetch(
-          serverUrl(`/api/share/${encodeURIComponent(token)}/request-status/${encodeURIComponent(pendingApproval.requestId)}`),
-          { headers, signal: controller.signal }
-        );
-        const data = await res.json().catch(() => ({}));
-
-        if (cancelled || controller.signal.aborted) return;
-
-        if (res.status === 410 || res.status === 404) {
-          resolved = true;
-          setPendingApproval(null);
-          if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
-            const errorMessage = data.error || 'This share link is no longer active';
-            setMeta(null);
-            setErrorState({
-              status: data.status as ShareErrorStatus,
-              message: errorMessage,
-              mode: resolveShareErrorMode(
-                data.mode,
-                pendingApproval.action === 'upload' ? 'receive' : 'send',
-                errorMessage
-              ),
-            });
-          } else {
-            setApprovalFeedback(data.error || 'Approval request expired. Please try again.');
-          }
-          return;
+      if (res.status === 410 || res.status === 404) {
+        setPendingApproval(null);
+        if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
+          const errorMessage = data.error || 'This share link is no longer active';
+          setMeta(null);
+          setErrorState({
+            status: data.status as ShareErrorStatus,
+            message: errorMessage,
+            mode: resolveShareErrorMode(
+              data.mode,
+              pendingApproval.action === 'upload' ? 'receive' : 'send',
+              errorMessage
+            ),
+          });
+        } else {
+          setApprovalFeedback(data.error || 'Approval request expired. Please try again.');
         }
+        return true;
+      }
 
-        if (data.status === 'approved' && typeof data.approvalToken === 'string') {
-          resolved = true;
-          const action = pendingApproval.action;
-          const itemIdx = pendingApproval.itemIndex;
-          setPendingApproval(null);
-          setApprovalFeedback('');
-          if (action === 'upload') {
-            void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
-          } else if (pendingDecryptPassphraseRef.current) {
-            const activePass = pendingDecryptPassphraseRef.current;
-            pendingDecryptPassphraseRef.current = '';
-            void decryptAndSaveWithUrl(activePass, data.approvalToken);
-          } else {
-            void triggerBrowserDownload(itemIdx, data.approvalToken);
-          }
-        } else if (data.status === 'declined') {
-          resolved = true;
+      if (data.status === 'approved' && typeof data.approvalToken === 'string') {
+        const action = pendingApproval.action;
+        const itemIdx = pendingApproval.itemIndex;
+        setPendingApproval(null);
+        setApprovalFeedback('');
+        if (action === 'upload') {
+          void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
+        } else if (pendingDecryptPassphraseRef.current) {
+          const activePass = pendingDecryptPassphraseRef.current;
           pendingDecryptPassphraseRef.current = '';
-          setPendingApproval(null);
-          setApprovalFeedback('The host declined your request.');
-        } else if (data.status === 'expired') {
-          resolved = true;
-          pendingDecryptPassphraseRef.current = '';
-          setPendingApproval(null);
-          setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
+          void decryptAndSaveWithUrl(activePass, data.approvalToken);
+        } else {
+          void triggerBrowserDownload(itemIdx, data.approvalToken);
         }
-      } catch {
-        // Ignore transient network poll hiccups and aborts
-      } finally {
-        if (activeController === controller) {
-          activeController = null;
-        }
-        inFlight = false;
-        if (!cancelled && !resolved && !document.hidden) {
-          scheduleNext();
-        }
+        return true;
       }
-    };
 
-    const handleVisibilityChange = () => {
-      if (cancelled || resolved) return;
-      if (document.hidden) {
-        clearPendingTimer();
-        return;
+      if (data.status === 'declined') {
+        pendingDecryptPassphraseRef.current = '';
+        setPendingApproval(null);
+        setApprovalFeedback('The host declined your request.');
+        return true;
       }
-      if (!inFlight) {
-        clearPendingTimer();
-        void checkStatus();
+
+      if (data.status === 'expired') {
+        pendingDecryptPassphraseRef.current = '';
+        setPendingApproval(null);
+        setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
+        return true;
       }
-    };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    scheduleNext();
+      return false;
+    },
+    [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]
+  );
 
-    return () => {
-      cancelled = true;
-      clearPendingTimer();
-      activeController?.abort();
-      activeController = null;
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
+  useVisibilityAwarePoll({
+    enabled: Boolean(pendingApproval),
+    intervalMs: 1200,
+    poll: pollApprovalStatus,
+  });
 
   const handleVerifyPin = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();

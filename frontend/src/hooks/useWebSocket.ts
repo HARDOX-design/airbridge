@@ -436,6 +436,7 @@ export function applyRoomDirectoryUpdate(
 export interface UseWebSocketOptions {
   onToast?: (toast: ToastInfo) => void;
   onChatMessage?: (message: ChatMessage) => void;
+  onRoomDirectoryEntryRemoved?: (deviceId: string) => void;
   desktopNotificationsEnabled?: boolean;
 }
 
@@ -448,6 +449,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     onChatMessageRef.current = options?.onChatMessage;
   }, [options?.onChatMessage]);
+  const onRoomDirectoryEntryRemovedRef = useRef(options?.onRoomDirectoryEntryRemoved);
+  useEffect(() => {
+    onRoomDirectoryEntryRemovedRef.current = options?.onRoomDirectoryEntryRemoved;
+  }, [options?.onRoomDirectoryEntryRemoved]);
   const desktopNotificationsEnabledRef = useRef(Boolean(options?.desktopNotificationsEnabled));
   useEffect(() => {
     desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
@@ -517,6 +522,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Cached devices hydrated asynchronously from IndexedDB
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
   const [roomDirectory, setRoomDirectory] = useState<RoomDirectoryEntry[]>([]);
+  const [pendingRoomDirectoryRemovals, setPendingRoomDirectoryRemovals] = useState<RoomDirectoryEntry[]>([]);
   const roomDirectoryRef = useRef<RoomDirectoryEntry[]>([]);
   const deferredRemovalQueueRef = useRef<DeferredRemovalQueue | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -682,24 +688,30 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
 
     if (failedIds.size > 0) {
-      const rolledBack: PendingOutboxMessage[] = [];
-      const revertedOutbox = outboxMessagesRef.current.map((entry) => {
-        if (!failedIds.has(entry.id)) return entry;
-        const failedEntry: PendingOutboxMessage = {
-          ...entry,
-          status: 'rejected',
-          errorReason: 'send_failed',
-        };
-        rolledBack.push(failedEntry);
-        return failedEntry;
-      });
+      const revertedOutbox = outboxMessagesRef.current.map((item) =>
+        failedIds.has(item.id)
+          ? { ...item, status: 'queued' as const, errorReason: undefined }
+          : item
+      );
       outboxMessagesRef.current = revertedOutbox;
       setOutboxMessages(revertedOutbox);
-      for (const failedEntry of rolledBack) {
-        void putOutboxMessage(failedEntry);
+      for (const item of revertedOutbox) {
+        if (failedIds.has(item.id)) {
+          void putOutboxMessage(item);
+        }
       }
     }
   }, []);
+
+  const prevIsOfficeLockedRef = useRef(isOfficeLocked);
+  useEffect(() => {
+    const wasLocked = prevIsOfficeLockedRef.current;
+    prevIsOfficeLockedRef.current = isOfficeLocked;
+    if (wasLocked && !isOfficeLocked && devicesRef.current.length > 0) {
+      isOfficeLockedRef.current = false;
+      flushOutboxForDevices(devicesRef.current);
+    }
+  }, [isOfficeLocked, flushOutboxForDevices]);
 
   // Hydrate persisted chat, clipboard, cached devices, and DM outbox asynchronously from IndexedDB
   useEffect(() => {
@@ -1136,8 +1148,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ? data.downloadsDir.trim()
                 : null;
               if (data.roomSettings && typeof data.roomSettings === 'object') {
-                confirmedRoomSettingsRef.current = data.roomSettings;
+                const prevAllowChat = allowChatRef.current;
                 const nextAllowChat = data.roomSettings.allowChat !== false;
+                confirmedRoomSettingsRef.current = data.roomSettings;
                 if (inFlightRoomSettingsRef.current === 0) {
                   allowChatRef.current = nextAllowChat;
                   setRoomSettings(data.roomSettings);
@@ -1147,7 +1160,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   roomSettings: data.roomSettings,
                   ...(nextDownloadsDir ? { downloadsDir: nextDownloadsDir } : {}),
                 } : prev);
-                if (nextAllowChat && hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+                if (!prevAllowChat && nextAllowChat && hasLiveDevicesRef.current && devicesRef.current.length > 0) {
                   flushOutboxForDevices(devicesRef.current);
                 }
               } else if (nextDownloadsDir) {
@@ -2614,7 +2627,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     outboxMessagesRef.current = nextOutbox;
     setOutboxMessages(nextOutbox);
     void putOutboxMessage(updated);
-    if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+    if ((existing.status === 'rejected' || existing.status === 'queued') && hasLiveDevicesRef.current && devicesRef.current.length > 0) {
       flushOutboxForDevices(devicesRef.current);
     }
     return true;
@@ -2668,17 +2681,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return true;
       } catch {
         inFlightDmRef.current.delete(item.id);
-        const failedEntry: PendingOutboxMessage = {
+        const revertedEntry: PendingOutboxMessage = {
           ...item,
-          status: 'rejected',
-          errorReason: 'send_failed',
+          status: 'queued',
+          errorReason: undefined,
         };
-        const revertedOutbox = outboxMessagesRef.current.map((m) =>
-          m.id === id ? failedEntry : m
-        );
+        const revertedOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? revertedEntry : m));
         outboxMessagesRef.current = revertedOutbox;
         setOutboxMessages(revertedOutbox);
-        void putOutboxMessage(failedEntry);
+        void putOutboxMessage(revertedEntry);
         return false;
       }
     }
@@ -2969,6 +2980,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           if (Array.isArray(data.roomDirectory)) {
             applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
           }
+          onRoomDirectoryEntryRemovedRef.current?.(deviceId);
           return true;
         }
         if (removedEntry) {
@@ -3003,6 +3015,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           void commitRoomDirectoryRemoval(deviceId, entry);
         },
         onFlush: (deviceId) => {
+          onRoomDirectoryEntryRemovedRef.current?.(deviceId);
           void fetch(
             serverUrl(`/api/office/room-directory/${encodeURIComponent(deviceId)}`),
             {
@@ -3012,10 +3025,45 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
           ).catch(() => {});
         },
+        onChange: (pendingEntries) => {
+          setPendingRoomDirectoryRemovals(pendingEntries);
+        },
       });
     }
     return deferredRemovalQueueRef.current;
   }, [commitRoomDirectoryRemoval]);
+
+  const undoRoomDirectoryRemoval = useCallback(
+    (deviceId: string): boolean => {
+      const queue = deferredRemovalQueueRef.current;
+      if (!queue) return false;
+      const restored = queue.cancel(deviceId);
+      if (!restored) return false;
+      setRoomDirectory((prev) => {
+        const next = restoreRemovedRoomDirectoryEntry(prev, restored);
+        roomDirectoryRef.current = next;
+        return next;
+      });
+      return true;
+    },
+    []
+  );
+
+  const undoAllRoomDirectoryRemovals = useCallback((): number => {
+    const queue = deferredRemovalQueueRef.current;
+    if (!queue) return 0;
+    const restoredEntries = queue.cancelAll();
+    if (restoredEntries.length === 0) return 0;
+    setRoomDirectory((prev) => {
+      let next = prev;
+      for (const restored of restoredEntries) {
+        next = restoreRemovedRoomDirectoryEntry(next, restored);
+      }
+      roomDirectoryRef.current = next;
+      return next;
+    });
+    return restoredEntries.length;
+  }, []);
 
   // Remove device from room directory with 5-second undo window (Host-only)
   const removeRoomDirectoryEntry = useCallback(
@@ -3045,20 +3093,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           actionLabel: translate(activeLocale, 'common.undo'),
           durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
           onAction: () => {
-            const restored = queue.cancel(deviceId);
-            if (!restored) return;
-            setRoomDirectory((prev) => {
-              const next = restoreRemovedRoomDirectoryEntry(prev, restored);
-              roomDirectoryRef.current = next;
-              return next;
-            });
+            undoRoomDirectoryRemoval(deviceId);
           },
         }
       );
 
       return true;
     },
-    [commitRoomDirectoryRemoval, getDeferredRemovalQueue, showToast]
+    [commitRoomDirectoryRemoval, getDeferredRemovalQueue, showToast, undoRoomDirectoryRemoval]
   );
 
   const retryConnection = useCallback(() => {
@@ -3105,6 +3147,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     reconnectAttempt,
     devices,
     roomDirectory,
+    pendingRoomDirectoryRemovals,
     myDeviceId,
     deviceName,
     updateDeviceName,
@@ -3117,6 +3160,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
+    undoRoomDirectoryRemoval,
+    undoAllRoomDirectoryRemovals,
     retryConnection,
     isAndroid,
     isMac,

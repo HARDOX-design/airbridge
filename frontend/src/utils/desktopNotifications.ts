@@ -28,21 +28,6 @@ export function isDesktopNotificationSupported(): boolean {
   }
 }
 
-export function getDesktopNotificationPermission(): DesktopNotificationPermissionState {
-  if (!isDesktopNotificationSupported()) {
-    return 'unsupported';
-  }
-  try {
-    const permission = window.Notification.permission;
-    if (permission === 'granted' || permission === 'denied' || permission === 'default') {
-      return permission;
-    }
-    return 'unsupported';
-  } catch {
-    return 'unsupported';
-  }
-}
-
 export async function requestDesktopNotificationPermission(): Promise<DesktopNotificationPermissionState> {
   if (!isDesktopNotificationSupported()) {
     return 'unsupported';

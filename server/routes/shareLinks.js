@@ -870,6 +870,30 @@ function createShareLinksManagementRouter({
     return res.json(serializeShareLinkForOwner(link));
   });
 
+  function guardReceiveLinkUploadControls(
+    res,
+    linkId,
+    requireReceiveReviewError,
+  ) {
+    const existingLink = getShareLinkById(linkId);
+    if (!existingLink || existingLink.mode !== 'receive') {
+      return true;
+    }
+    const { allowUploads, requireReceiveReview } =
+      getRoomUploadControls(stateStore);
+    if (!allowUploads) {
+      res
+        .status(403)
+        .json({ error: 'File uploads are disabled by the room host' });
+      return false;
+    }
+    if (requireReceiveReview) {
+      res.status(403).json({ error: requireReceiveReviewError });
+      return false;
+    }
+    return true;
+  }
+
   // Update a share link in place without rotating its token or changing QR code
   router.patch('/:id', (req, res) => {
     const isSimulatedPeer = Boolean(
@@ -879,23 +903,17 @@ function createShareLinksManagementRouter({
     const deviceId = getClientDeviceId(req);
     const body = req.body || {};
 
-    if (!isHost && body.autoAccept !== undefined && Boolean(body.autoAccept)) {
-      const existingLink = getShareLinkById(req.params.id);
-      if (existingLink && existingLink.mode === 'receive') {
-        const { allowUploads, requireReceiveReview } =
-          getRoomUploadControls(stateStore);
-        if (!allowUploads) {
-          return res
-            .status(403)
-            .json({ error: 'File uploads are disabled by the room host' });
-        }
-        if (requireReceiveReview) {
-          return res.status(403).json({
-            error:
-              'Host review is required for incoming uploads; auto-accept cannot be enabled',
-          });
-        }
-      }
+    if (
+      !isHost &&
+      body.autoAccept !== undefined &&
+      Boolean(body.autoAccept) &&
+      !guardReceiveLinkUploadControls(
+        res,
+        req.params.id,
+        'Host review is required for incoming uploads; auto-accept cannot be enabled',
+      )
+    ) {
+      return;
     }
 
     const result = updateShareLink(
@@ -937,21 +955,8 @@ function createShareLinksManagementRouter({
       path: link.relPath,
     });
 
-    if (pinChanged) {
-      notifyShareLinkSubscribers(
-        link.id,
-        {
-          status: 'pin_updated',
-          requirePin: Boolean(link.requirePin),
-          expiresAt: link.expiresAt,
-          maxDownloads:
-            typeof link.maxDownloads === 'number' ? link.maxDownloads : null,
-          singleUse: Boolean(link.singleUse),
-          autoAccept: Boolean(link.autoAccept),
-        },
-        { nextExpiresAt: expiryChanged ? link.expiresAt : null },
-      );
-    } else if (
+    if (
+      pinChanged ||
       expiryChanged ||
       singleUseChanged ||
       maxDownloadsChanged ||
@@ -960,7 +965,7 @@ function createShareLinksManagementRouter({
       notifyShareLinkSubscribers(
         link.id,
         {
-          status: 'updated',
+          status: pinChanged ? 'pin_updated' : 'updated',
           requirePin: Boolean(link.requirePin),
           expiresAt: link.expiresAt,
           maxDownloads:
@@ -989,24 +994,14 @@ function createShareLinksManagementRouter({
 
     if (
       !isHost &&
-      (normalizedDecision === 'accept' || normalizedDecision === 'approve')
+      (normalizedDecision === 'accept' || normalizedDecision === 'approve') &&
+      !guardReceiveLinkUploadControls(
+        res,
+        req.params.id,
+        'Only the room host can approve incoming upload requests when receive review is required',
+      )
     ) {
-      const existingLink = getShareLinkById(req.params.id);
-      if (existingLink && existingLink.mode === 'receive') {
-        const { allowUploads, requireReceiveReview } =
-          getRoomUploadControls(stateStore);
-        if (!allowUploads) {
-          return res
-            .status(403)
-            .json({ error: 'File uploads are disabled by the room host' });
-        }
-        if (requireReceiveReview) {
-          return res.status(403).json({
-            error:
-              'Only the room host can approve incoming upload requests when receive review is required',
-          });
-        }
-      }
+      return;
     }
 
     const result = decideShareAccessRequest(
@@ -1501,6 +1496,63 @@ function createShareLinksPublicRouter({
     return { link, live, clientIp };
   }
 
+  async function guardScopedSendShareRequest(
+    req,
+    res,
+    { resolveOptions, onError } = {},
+  ) {
+    const link = resolveShareLinkOrRespond(req, res, {
+      resolveOptions,
+      onError,
+    });
+    if (!link) return null;
+
+    if (link.mode === 'receive') {
+      setNoStoreHeaders(res);
+      res
+        .status(400)
+        .json({ error: 'This link is configured for receiving uploads only' });
+      return null;
+    }
+
+    const live = await validateLiveTargetOrRespond(req, res, link, {
+      onError,
+    });
+    if (!live) return null;
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    if (
+      !verifySharePinOrRespond(req, res, link, clientIp, {
+        onError,
+      })
+    ) {
+      return null;
+    }
+
+    return { link, live, clientIp };
+  }
+
+  function resolveRequestedItemIndex(req, res, itemCount, { onError } = {}) {
+    if (req.query && req.query.item !== undefined && req.query.item !== '') {
+      const parsed = Number(req.query.item);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed >= itemCount) {
+        const errorPayload = {
+          httpStatus: 400,
+          status: 'bad_request',
+          error: 'Invalid item index',
+        };
+        if (typeof onError === 'function') {
+          onError(errorPayload);
+        } else {
+          sendJsonShareError(res, errorPayload);
+        }
+        return { ok: false, index: null };
+      }
+      return { ok: true, index: parsed };
+    }
+    return { ok: true, index: null };
+  }
+
   // Public metadata endpoint (strictly scoped to shared items or receive dropbox)
   router.get('/:token/meta', async (req, res) => {
     const guarded = await guardPublicShareRequest(req, res);
@@ -1884,49 +1936,21 @@ function createShareLinksPublicRouter({
   // Public scoped download endpoint (supports single file, single folder ZIP, multi-file bundle ZIP, and ?item=<index>)
   const handleScopedDownload = async (req, res) => {
     const onDownloadGuardError = (err) => sendDownloadError(req, res, err);
-    const link = resolveShareLinkOrRespond(req, res, {
+    const guarded = await guardScopedSendShareRequest(req, res, {
       resolveOptions: { allowExhaustedWithLease: true, req },
       onError: onDownloadGuardError,
     });
-    if (!link) return;
+    if (!guarded) return;
+    const { link, live, clientIp } = guarded;
 
-    if (link.mode === 'receive') {
-      setNoStoreHeaders(res);
-      return res
-        .status(400)
-        .json({ error: 'This link is configured for receiving uploads only' });
-    }
-
-    const live = await validateLiveTargetOrRespond(req, res, link, {
-      onError: onDownloadGuardError,
-    });
-    if (!live) return;
-
-    const clientIp = getNormalizedRemoteAddress(req);
-    if (
-      !verifySharePinOrRespond(req, res, link, clientIp, {
-        onError: onDownloadGuardError,
-      })
-    ) {
-      return;
-    }
-
-    let requestedItemIndex = null;
-    if (req.query && req.query.item !== undefined && req.query.item !== '') {
-      const parsed = Number(req.query.item);
-      if (
-        !Number.isInteger(parsed) ||
-        parsed < 0 ||
-        parsed >= live.items.length
-      ) {
-        return sendDownloadError(req, res, {
-          httpStatus: 400,
-          status: 'bad_request',
-          error: 'Invalid item index',
-        });
-      }
-      requestedItemIndex = parsed;
-    }
+    const itemIndexResult = resolveRequestedItemIndex(
+      req,
+      res,
+      live.items.length,
+      { onError: onDownloadGuardError },
+    );
+    if (!itemIndexResult.ok) return;
+    const requestedItemIndex = itemIndexResult.index;
 
     if (!link.autoAccept) {
       const approvalToken = extractShareApproval(req);
@@ -2127,31 +2151,11 @@ function createShareLinksPublicRouter({
       setNoStoreHeaders(res);
       return sendJsonShareError(res, err);
     };
-    const link = resolveShareLinkOrRespond(req, res, {
+    const guarded = await guardScopedSendShareRequest(req, res, {
       onError: onPreviewGuardError,
     });
-    if (!link) return;
-
-    if (link.mode === 'receive') {
-      setNoStoreHeaders(res);
-      return res
-        .status(400)
-        .json({ error: 'This link is configured for receiving uploads only' });
-    }
-
-    const live = await validateLiveTargetOrRespond(req, res, link, {
-      onError: onPreviewGuardError,
-    });
-    if (!live) return;
-
-    const clientIp = getNormalizedRemoteAddress(req);
-    if (
-      !verifySharePinOrRespond(req, res, link, clientIp, {
-        onError: onPreviewGuardError,
-      })
-    ) {
-      return;
-    }
+    if (!guarded) return;
+    const { link, live } = guarded;
 
     const effectiveMaxDownloads =
       typeof link.maxDownloads === 'number'
@@ -2179,21 +2183,17 @@ function createShareLinksPublicRouter({
       });
     }
 
+    const itemIndexResult = resolveRequestedItemIndex(
+      req,
+      res,
+      live.items.length,
+      { onError: onPreviewGuardError },
+    );
+    if (!itemIndexResult.ok) return;
+
     let selected = null;
-    if (req.query && req.query.item !== undefined && req.query.item !== '') {
-      const parsed = Number(req.query.item);
-      if (
-        !Number.isInteger(parsed) ||
-        parsed < 0 ||
-        parsed >= live.items.length
-      ) {
-        setNoStoreHeaders(res);
-        return res.status(400).json({
-          status: 'bad_request',
-          error: 'Invalid item index',
-        });
-      }
-      selected = live.items[parsed];
+    if (itemIndexResult.index !== null) {
+      selected = live.items[itemIndexResult.index];
     } else if (link.isBundle && live.items.length > 1) {
       setNoStoreHeaders(res);
       return res.status(400).json({
