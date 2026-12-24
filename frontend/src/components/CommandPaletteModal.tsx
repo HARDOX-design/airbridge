@@ -21,16 +21,20 @@ import {
   Eye,
   Smartphone,
 } from 'lucide-react';
-import type { ConnectedDevice, RingTarget } from '../hooks/useWebSocket';
+import type { ConnectedDevice, RingTarget, RoomDirectoryEntry } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TabType } from '../utils/uiPreferences';
+import type { PeerPreference } from '../utils/peerPreferences';
 import { AccessibleModal } from './AccessibleModal';
 import { useTranslation } from '../i18n';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import {
+  buildRingPickerPeers,
   getVaultItemActionKinds,
   shouldOpenVaultSubmenu,
   shouldPopPaletteView,
+  shouldShowPingHostAction,
+  shouldShowRingAllMobile,
   type CommandPaletteView,
 } from '../utils/commandPalette';
 
@@ -40,6 +44,7 @@ interface CommandItem {
   subtitle: string;
   category: string;
   badge?: string;
+  searchKeywords?: string;
   icon: React.ReactNode;
   nextView?: CommandPaletteView;
   onSelect?: () => void;
@@ -52,6 +57,8 @@ interface CommandPaletteModalProps {
   isHost: boolean;
   files: VaultFileItem[];
   mobileDevices: ConnectedDevice[];
+  roomDirectory?: RoomDirectoryEntry[];
+  peerPreferences?: Record<string, PeerPreference>;
   onNavigate: (tab: TabType) => void;
   onToggleTheme: () => void;
   onOpenQR: () => void;
@@ -71,6 +78,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isHost,
   files,
   mobileDevices,
+  roomDirectory = [],
+  peerPreferences = {},
   onNavigate,
   onToggleTheme,
   onOpenQR,
@@ -185,37 +194,47 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     if (view.kind === 'ring-picker') {
-      const peerItems: CommandItem[] = mobileDevices.map((device) => ({
+      const resolvedMobilePeers = buildRingPickerPeers(
+        mobileDevices,
+        peerPreferences,
+        roomDirectory
+      );
+      const peerItems: CommandItem[] = resolvedMobilePeers.map(({ device, displayName, rawName }) => ({
         id: `ring-peer-${device.id}`,
-        label: device.name,
+        label: displayName,
         subtitle: t('commandPalette.ringDeviceSubtitle'),
         category: t('tools.findPhone'),
         badge: device.os,
+        searchKeywords: rawName !== displayName ? rawName : undefined,
         icon: <Smartphone className="w-4 h-4 text-[#10B981]" />,
         onSelect: () =>
           onRingDevice(
             device.os === 'iOS' ? 'ios' : 'android',
             device.id,
-            device.name
+            displayName
           ),
       }));
 
-      const ringAllItem: CommandItem = {
-        id: 'ring-all-mobile',
-        label: t('commandPalette.ringAllMobile'),
-        subtitle: t('commandPalette.ringAllMobileDesc'),
-        category: t('tools.findPhone'),
-        icon: <Volume2 className="w-4 h-4 text-[#10B981]" />,
-        onSelect: () => onRingDevice('mobile'),
-      };
-
-      const allRingItems = [...peerItems, ringAllItem];
+      const allRingItems: CommandItem[] = shouldShowRingAllMobile(mobileDevices)
+        ? [
+            ...peerItems,
+            {
+              id: 'ring-all-mobile',
+              label: t('commandPalette.ringAllMobile'),
+              subtitle: t('commandPalette.ringAllMobileDesc'),
+              category: t('tools.findPhone'),
+              icon: <Volume2 className="w-4 h-4 text-[#10B981]" />,
+              onSelect: () => onRingDevice('mobile'),
+            },
+          ]
+        : peerItems;
       if (!q) return allRingItems;
       return allRingItems.filter(
         (item) =>
           item.label.toLowerCase().includes(q) ||
           item.subtitle.toLowerCase().includes(q) ||
-          (item.badge && item.badge.toLowerCase().includes(q))
+          (item.badge && item.badge.toLowerCase().includes(q)) ||
+          (item.searchKeywords && item.searchKeywords.toLowerCase().includes(q))
       );
     }
 
@@ -293,14 +312,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <Volume2 className="w-4 h-4 text-[#10B981]" />,
         nextView: { kind: 'ring-picker' },
       },
-      {
-        id: 'act-ping',
-        label: t('tools.pingHost'),
-        subtitle: t('tools.pingHostDesc'),
-        category: actCat,
-        icon: <Zap className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
-        onSelect: onPingMac,
-      },
+      ...(shouldShowPingHostAction(isHost)
+        ? [
+            {
+              id: 'act-ping',
+              label: t('tools.pingHost'),
+              subtitle: t('tools.pingHostDesc'),
+              category: actCat,
+              icon: <Zap className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+              onSelect: onPingMac,
+            },
+          ]
+        : []),
     ];
 
     const fileCommands: CommandItem[] = files.slice(0, 12).map((f) => {
@@ -345,7 +368,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onPreviewFile,
     onRingDevice,
     onToggleTheme,
+    peerPreferences,
     query,
+    roomDirectory,
     t,
     theme,
     view,

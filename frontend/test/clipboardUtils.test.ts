@@ -180,6 +180,72 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
       );
       assert.deepEqual(clipboardMod.filterClipboardItems(sampleItems, 'nonexistent'), []);
     });
+
+    it('resolves sender nicknames/aliases and matches them in filterClipboardItems while preserving legacy fallback', () => {
+      const peerPreferences = {
+        'dev-1': {
+          deviceId: 'dev-1',
+          isFavorite: true,
+          nickname: 'Pocket Pixel',
+          lastKnownName: 'Pixel 9',
+          lastKnownOs: 'Android',
+          pinnedAt: 100,
+          lastSeenAt: 1000,
+        },
+      };
+      const roomDirectory = [
+        {
+          deviceId: 'dev-2',
+          lastKnownName: 'MacBook Pro',
+          roomAlias: 'Studio Host',
+        },
+      ];
+      const itemsWithLegacy = [
+        ...sampleItems,
+        { id: '4', text: 'legacy clip', from: 'Old iPad' },
+      ];
+
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(itemsWithLegacy[0], {
+          peerPreferences,
+          roomDirectory,
+        }),
+        'Pocket Pixel'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(itemsWithLegacy[1], {
+          peerPreferences,
+          roomDirectory,
+        }),
+        'Studio Host'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(itemsWithLegacy[3], {
+          peerPreferences,
+          roomDirectory,
+        }),
+        'Old iPad'
+      );
+
+      assert.deepEqual(
+        clipboardMod
+          .filterClipboardItems(itemsWithLegacy, 'pocket', { peerPreferences, roomDirectory })
+          .map((i) => i.id),
+        ['1']
+      );
+      assert.deepEqual(
+        clipboardMod
+          .filterClipboardItems(itemsWithLegacy, 'studio host', { peerPreferences, roomDirectory })
+          .map((i) => i.id),
+        ['2']
+      );
+      assert.deepEqual(
+        clipboardMod
+          .filterClipboardItems(itemsWithLegacy, 'old ipad', { peerPreferences, roomDirectory })
+          .map((i) => i.id),
+        ['4']
+      );
+    });
   });
 
   describe('sanitizeClipboardItems', () => {
