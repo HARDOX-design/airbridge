@@ -1,6 +1,10 @@
 const express = require('express');
 const { isHostRequest, getClientDeviceId } = require('../middleware/auth');
 const { MAX_CLIPBOARD_IMAGE_BYTES } = require('../lib/clipboardImages');
+const {
+  deleteClipboardItem,
+  clearClipboardHistory,
+} = require('../lib/clipboardMutations');
 const { MAX_PINNED_CLIPS } = require('../lib/stateStore');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
@@ -378,63 +382,38 @@ function createClipboardRouter(options) {
   });
 
   router.delete('/:id', async (req, res) => {
-    const id = String(req.params.id || '').trim();
-    if (!id) {
-      return res.status(400).json({ error: 'Clipboard item ID is required' });
+    const result = await deleteClipboardItem({
+      stateStore,
+      clipboardImageStore,
+      broadcast,
+      id: req.params.id,
+      isHost: isHostRequest(req, true),
+      requesterId: getClientDeviceId(req),
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
     }
-
-    const state = stateStore.getState();
-    const target = state.clipboardHistory.find((c) => c && c.id === id);
-    if (!target) {
-      return res.status(404).json({ error: 'Clipboard item not found' });
-    }
-
-    const isHost = isHostRequest(req, true);
-    const requesterId = getClientDeviceId(req);
-    const isOriginalSender = Boolean(
-      requesterId && target.fromId && requesterId === target.fromId,
-    );
-    if (!isHost && !isOriginalSender) {
-      return res.status(403).json({
-        error:
-          'Only the host or original sender can delete this clipboard item',
-      });
-    }
-
-    await stateStore.recordClipboardDelete(id);
-    if (clipboardImageStore && target.kind === 'image') {
-      await clipboardImageStore.pruneToItems(
-        stateStore.getState().clipboardHistory,
-      );
-    }
-    broadcast({ type: 'clipboard_delete', id });
-    return res.json({ success: true, id });
+    return res.json({ success: true, id: result.id });
   });
 
   router.post('/clear', async (req, res) => {
-    if (!isHostRequest(req, true)) {
-      return res
-        .status(403)
-        .json({ error: 'Only the host machine can clear clipboard history' });
-    }
     const includePinned = Boolean(
       req.body && typeof req.body === 'object' && req.body.includePinned,
     );
-    await stateStore.recordClipboardClear({ includePinned });
-    if (clipboardImageStore) {
-      if (includePinned) {
-        await clipboardImageStore.clearAll();
-      } else {
-        await clipboardImageStore.pruneToItems(
-          stateStore.getState().clipboardHistory,
-        );
-      }
-    }
-    broadcast({
-      type: 'clipboard_cleared',
-      preservedPinned: !includePinned,
+    const result = await clearClipboardHistory({
+      stateStore,
+      clipboardImageStore,
+      broadcast,
+      isHost: isHostRequest(req, true),
+      includePinned,
     });
-    res.json({ success: true, preservedPinned: !includePinned });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({
+      success: true,
+      preservedPinned: result.preservedPinned,
+    });
   });
 
   return router;

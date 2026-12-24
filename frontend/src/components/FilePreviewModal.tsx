@@ -22,7 +22,7 @@ import type { UploadedFileItem } from '../hooks/useWebSocket';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
-import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
+import { fetchBoundedTextPreview, getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import { useTranslation } from '../i18n';
 
 export interface PreviewableFileItem extends UploadedFileItem {
@@ -37,44 +37,6 @@ interface FilePreviewModalProps {
   onDownload: (file: PreviewableFileItem) => void;
   onClose: () => void;
   showToast: (msg: string) => void;
-}
-
-const PREVIEW_MAX_BYTES = 262144;
-const PREVIEW_MAX_CHARS = 250000;
-const PREVIEW_TRUNCATED_SUFFIX = '\n\n... [Preview truncated at 250 KB]';
-
-function isEmptyFileRangeResponse(status: number, contentRange: string | null): boolean {
-  return status === 416 && /^bytes\s+\*\/0$/i.test((contentRange || '').trim());
-}
-
-function decodeBoundedTextPreview(
-  buffer: ArrayBuffer,
-  status: number,
-  contentRange: string | null,
-  expectedFileSize?: number
-): string {
-  const bytes = new Uint8Array(buffer);
-  let isPartialRange = false;
-
-  if (status === 206) {
-    const match = (contentRange || '').trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
-    if (match && match[3] !== '*') {
-      const rangeEnd = Number(match[2]);
-      const totalSize = Number(match[3]);
-      isPartialRange = rangeEnd + 1 < totalSize;
-    } else if (typeof expectedFileSize === 'number' && expectedFileSize > bytes.byteLength) {
-      isPartialRange = true;
-    }
-  }
-
-  const decoder = new TextDecoder('utf-8');
-  const decoded = isPartialRange
-    ? decoder.decode(bytes, { stream: true })
-    : decoder.decode(bytes);
-
-  const wasTruncated = isPartialRange || decoded.length > PREVIEW_MAX_CHARS;
-  const clipped = decoded.length > PREVIEW_MAX_CHARS ? decoded.slice(0, PREVIEW_MAX_CHARS) : decoded;
-  return wasTruncated ? clipped + PREVIEW_TRUNCATED_SUFFIX : clipped;
 }
 
 function buildRawMediaUrl(filePath: string): string {
@@ -127,23 +89,15 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     let cancelled = false;
     const controller = new AbortController();
     const rawUrl = filePath.replace('/api/files/', '/api/files-raw/');
-    const headers: Record<string, string> = { ...getAuthHeaders() };
-    if (fileSize > 0) {
-      headers.Range = `bytes=0-${PREVIEW_MAX_BYTES - 1}`;
-    }
 
-    fetch(serverUrl(rawUrl), { headers, signal: controller.signal })
-      .then(async (res) => {
-        const contentRange = res.headers.get('content-range');
-        if (isEmptyFileRangeResponse(res.status, contentRange)) {
-          if (!cancelled) setTextContent('');
-          return;
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const buffer = await res.arrayBuffer();
-        if (!cancelled) {
-          setTextContent(decodeBoundedTextPreview(buffer, res.status, contentRange, fileSize));
-        }
+    fetchBoundedTextPreview(serverUrl(rawUrl), {
+      headers: getAuthHeaders(),
+      signal: controller.signal,
+      expectedFileSize: fileSize,
+      includeRangeHeader: fileSize > 0,
+    })
+      .then((content) => {
+        if (!cancelled) setTextContent(content);
       })
       .catch((err) => {
         if (cancelled || err?.name === 'AbortError') return;

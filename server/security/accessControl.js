@@ -209,7 +209,12 @@ function isClientPermittedForFile(
 
   const clientDevId = getClientDeviceId(req);
 
-  if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) {
+  if (
+    typeof targetInfo.expiresAt === 'number' &&
+    Number.isFinite(targetInfo.expiresAt) &&
+    targetInfo.expiresAt > 0 &&
+    Date.now() >= targetInfo.expiresAt
+  ) {
     return { permitted: false, reason: 'File link has expired' };
   }
 

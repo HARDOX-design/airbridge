@@ -51,6 +51,43 @@ const {
   getContextMenuStatus,
 } = require('./lib/contextMenu');
 
+function formatCliUpdateStatus(updateStatus) {
+  if (!updateStatus || typeof updateStatus !== 'object') return null;
+  const state = updateStatus.status;
+  if (typeof state !== 'string' || !state) return null;
+  const latest = updateStatus.latestVersion
+    ? `v${String(updateStatus.latestVersion).replace(/^v/, '')}`
+    : null;
+  const downloaded = updateStatus.downloadedVersion
+    ? `v${String(updateStatus.downloadedVersion).replace(/^v/, '')}`
+    : latest;
+
+  switch (state) {
+    case 'ready':
+      return downloaded
+        ? `ready (${downloaded} downloaded — restart AirBridge to apply)`
+        : 'ready (restart AirBridge to apply)';
+    case 'available':
+      return latest ? `available (${latest})` : 'available';
+    case 'up_to_date':
+      return 'up to date';
+    case 'checking':
+      return 'checking for updates';
+    case 'downloading':
+      return latest ? `downloading (${latest})` : 'downloading';
+    case 'error':
+      return 'check failed';
+    case 'unsupported':
+      return 'unsupported platform';
+    case 'disabled':
+      return 'disabled';
+    case 'idle':
+      return 'idle';
+    default:
+      return state;
+  }
+}
+
 function hasSendOnlyFlags(parsed) {
   return Boolean(
     parsed.qr ||
@@ -514,6 +551,15 @@ async function runCli(argv, io = {}) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
       } else if (status.running) {
         stdout.write('AirBridge server: running\n');
+        if (status.version) {
+          stdout.write(
+            `  Version:    v${String(status.version).replace(/^v/, '')}\n`,
+          );
+        }
+        const updateSummary = formatCliUpdateStatus(status.updateStatus);
+        if (updateSummary) {
+          stdout.write(`  Update:     ${updateSummary}\n`);
+        }
         if (status.pid) {
           stdout.write(`  PID:        ${status.pid}\n`);
         }
@@ -619,8 +665,17 @@ async function runCli(argv, io = {}) {
       return 0;
     }
 
-    if (parsed.command === 'context-menu') {
-      const action = parsed.contextMenuAction || 'status';
+    if (
+      parsed.command === 'context-menu' ||
+      parsed.command === 'install-context-menu' ||
+      parsed.command === 'uninstall-context-menu'
+    ) {
+      const action =
+        parsed.command === 'install-context-menu'
+          ? 'install'
+          : parsed.command === 'uninstall-context-menu'
+            ? 'uninstall'
+            : parsed.contextMenuAction || 'status';
       if (action === 'on' || action === 'enable' || action === 'install') {
         const result = await installContextMenu({
           platform: parsed.platform || undefined,
@@ -662,32 +717,6 @@ async function runCli(argv, io = {}) {
         stdout.write(
           `Context menu (${status.platform}): ${status.installed ? 'enabled' : 'disabled'}\n  ${status.path}\n`,
         );
-      }
-      return 0;
-    }
-
-    if (parsed.command === 'install-context-menu') {
-      const result = await installContextMenu({
-        platform: parsed.platform || undefined,
-      });
-      if (parsed.json) {
-        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else {
-        stdout.write(`Installed ${result.label}:\n  ${result.path}\n`);
-      }
-      return 0;
-    }
-
-    if (parsed.command === 'uninstall-context-menu') {
-      const result = await uninstallContextMenu({
-        platform: parsed.platform || undefined,
-      });
-      if (parsed.json) {
-        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else if (result.removed) {
-        stdout.write(`Removed context menu action:\n  ${result.path}\n`);
-      } else {
-        stdout.write(`No context menu action found at:\n  ${result.path}\n`);
       }
       return 0;
     }
@@ -780,23 +809,51 @@ async function runCli(argv, io = {}) {
         enabled: parsed.progress && !parsed.json && !parsed.stdout,
         ...io.progressOptions,
       });
-      const result = await downloadTargets({
-        baseUrl: target.baseUrl,
-        targets: parsed.paths,
-        outDir,
-        toStdout: parsed.stdout,
-        zip: parsed.zip,
-        all: parsed.all,
-        overwrite: parsed.overwrite,
-        rename: parsed.rename,
-        resume: parsed.resume,
-        concurrency: parsed.concurrency,
-        archiveStream: parsed.archiveStream,
-        pin: target.pin,
-        stdout,
-        fetchImpl: io.fetchImpl || undefined,
-        progress,
-      });
+      const downloadAbortController = new AbortController();
+      const onGetSigInt = () => {
+        downloadAbortController.abort();
+      };
+      const onGetExternalAbort = () => {
+        downloadAbortController.abort();
+      };
+      if (io.signal) {
+        if (io.signal.aborted) {
+          downloadAbortController.abort();
+        } else {
+          io.signal.addEventListener('abort', onGetExternalAbort, {
+            once: true,
+          });
+        }
+      }
+      process.on('SIGINT', onGetSigInt);
+
+      let result;
+      try {
+        result = await downloadTargets({
+          baseUrl: target.baseUrl,
+          targets: parsed.paths,
+          outDir,
+          toStdout: parsed.stdout,
+          zip: parsed.zip,
+          all: parsed.all,
+          overwrite: parsed.overwrite,
+          rename: parsed.rename,
+          resume: parsed.resume,
+          concurrency: parsed.concurrency,
+          throttleBytesPerSec: parsed.throttleBytesPerSec,
+          archiveStream: parsed.archiveStream,
+          pin: target.pin,
+          stdout,
+          fetchImpl: io.fetchImpl || undefined,
+          progress,
+          signal: downloadAbortController.signal,
+        });
+      } finally {
+        process.off('SIGINT', onGetSigInt);
+        if (io.signal) {
+          io.signal.removeEventListener('abort', onGetExternalAbort);
+        }
+      }
 
       const rememberedHost = maybeRememberTarget(
         parsed,
@@ -833,9 +890,39 @@ async function runCli(argv, io = {}) {
         if (result.files.length === 0) {
           stdout.write(`No shared files to download from ${target.baseUrl}.\n`);
         } else {
-          stdout.write(
-            `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
-          );
+          let downloadedCount = 0;
+          let resumedCount = 0;
+          let skippedCount = 0;
+          for (const file of result.files) {
+            if (file.alreadyComplete) {
+              skippedCount += 1;
+            } else if (file.resumed) {
+              resumedCount += 1;
+            } else {
+              downloadedCount += 1;
+            }
+          }
+
+          if (resumedCount > 0 || skippedCount > 0) {
+            const summaryParts = [];
+            if (downloadedCount > 0) {
+              summaryParts.push(`${downloadedCount} downloaded`);
+            }
+            if (resumedCount > 0) {
+              summaryParts.push(`${resumedCount} resumed`);
+            }
+            if (skippedCount > 0) {
+              summaryParts.push(`${skippedCount} already complete (skipped)`);
+            }
+            stdout.write(
+              `Processed ${result.files.length} file(s) (${summaryParts.join(', ')}; ${formatBytes(result.totalBytes)}) in ${result.outDir}:\n`,
+            );
+          } else {
+            stdout.write(
+              `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
+            );
+          }
+
           for (const file of result.files) {
             const relLocal =
               parsed.rename && file.localPath
@@ -847,7 +934,14 @@ async function runCli(argv, io = {}) {
               relLocal && relLocal !== file.remotePath
                 ? `${file.remotePath} -> ${relLocal}`
                 : file.remotePath;
-            stdout.write(`  - ${renamedLabel} (${formatBytes(file.size)})\n`);
+            const statusSuffix = file.alreadyComplete
+              ? ', already complete'
+              : file.resumed
+                ? ', resumed'
+                : '';
+            stdout.write(
+              `  - ${renamedLabel} (${formatBytes(file.size)}${statusSuffix})\n`,
+            );
           }
         }
         if (rememberedHost) {
@@ -1313,13 +1407,16 @@ async function runCli(argv, io = {}) {
             parallelThresholdBytes: io.parallelThresholdBytes,
             chunkSizeBytes: io.chunkSizeBytes,
             concurrency: parsed.concurrency,
+            throttleBytesPerSec: parsed.throttleBytesPerSec,
           });
         } else {
           const resolvedPaths = parsed.paths.map((rawPath) =>
             path.resolve(cwd, rawPath),
           );
           const hostToken =
-            !io.disableLocalStage && isLoopbackHost(target.host)
+            !io.disableLocalStage &&
+            !parsed.throttleBytesPerSec &&
+            isLoopbackHost(target.host)
               ? readHostRuntimeToken(target.port, env)
               : null;
 
@@ -1368,6 +1465,7 @@ async function runCli(argv, io = {}) {
               parallelThresholdBytes: io.parallelThresholdBytes,
               chunkSizeBytes: io.chunkSizeBytes,
               concurrency: parsed.concurrency,
+              throttleBytesPerSec: parsed.throttleBytesPerSec,
               smallBatchMaxFiles: io.smallBatchMaxFiles,
               smallBatchMaxBytes: io.smallBatchMaxBytes,
               maxInflightSmallBatches: io.maxInflightSmallBatches,

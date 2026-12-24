@@ -22,6 +22,12 @@ import {
   translatePreflightError,
 } from '../i18n/locale';
 import { computeFileSha256, sha256HexSync, getSha256WorkerPoolConcurrency } from './sha256';
+import {
+  computeServerPacedResponseTimeoutMs,
+  watchUploadActivity,
+} from './uploadActivityWatchdog';
+
+export { computeServerPacedResponseTimeoutMs, watchUploadActivity };
 
 export type UploadFileStatus =
   | 'queued'
@@ -105,7 +111,6 @@ export const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunke
 const MAX_CONCURRENT_BATCHES = isMobileUpload ? 3 : 4;
 const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 2;
 const MAX_CONCURRENT_ENCRYPTIONS = 2;
-const UPLOAD_IDLE_TIMEOUT_MS = 60000;
 const MAX_THROTTLE_RETRIES = 6;
 const MAX_THROTTLE_WAIT_MS = 30000;
 const FILE_PROGRESS_FLUSH_MS = 80;
@@ -223,26 +228,6 @@ function isBatchBisectableError(err: unknown): boolean {
   return !/uploads are disabled|pin|locked|session|unlock/i.test(err.message);
 }
 
-function watchUploadActivity(
-  xhr: XMLHttpRequest,
-  reject: (error: Error) => void,
-  signal?: AbortSignal
-): { markActivity: () => void; cleanup: () => void } {
-  let timer: ReturnType<typeof setTimeout>;
-  const clear = () => clearTimeout(timer);
-  const reset = () => {
-    clear();
-    if (signal?.aborted) return;
-    timer = setTimeout(() => {
-      xhr.abort();
-      reject(new Error('Upload stopped responding for 60 seconds'));
-    }, UPLOAD_IDLE_TIMEOUT_MS);
-  };
-  xhr.addEventListener('loadend', clear);
-  reset();
-  return { markActivity: reset, cleanup: clear };
-}
-
 interface SendXhrFormDataParams<T> {
   endpoint: string;
   formData: FormData;
@@ -277,6 +262,7 @@ async function sendXhrFormData<T>({
     return await new Promise<T>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       let settled = false;
+      let lastUploadedBytes = 0;
       const done = (fn: () => void) => {
         if (settled) return;
         settled = true;
@@ -304,7 +290,25 @@ async function sendXhrFormData<T>({
       xhr.upload.onprogress = (e) => {
         activity.markActivity();
         if (e.lengthComputable) {
+          lastUploadedBytes = Math.max(lastUploadedBytes, e.loaded);
           onProgress(e.loaded);
+        } else if (e.loaded > 0) {
+          lastUploadedBytes = Math.max(lastUploadedBytes, e.loaded);
+        }
+      };
+
+      xhr.upload.onload = (e) => {
+        const flushedBytes = Math.max(lastUploadedBytes, e.loaded || e.total || 0);
+        activity.markUploadComplete(flushedBytes);
+      };
+
+      xhr.onprogress = () => {
+        activity.markActivity();
+      };
+
+      xhr.onreadystatechange = () => {
+        if (xhr.readyState >= 2) {
+          activity.markActivity();
         }
       };
 
