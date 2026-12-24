@@ -13,6 +13,65 @@ export interface ChatAttachment {
 export const MAX_CHAT_ATTACHMENTS = 20;
 export const MAX_CHAT_COMPOSER_LINES = 5;
 
+export interface StagedChatFile {
+  id: string;
+  file: File;
+  previewUrl?: string;
+  isImage: boolean;
+}
+
+export interface ChannelChatDraft {
+  text: string;
+  stagedFiles: StagedChatFile[];
+  pendingUploadedAttachments: ChatAttachment[];
+}
+
+export const EMPTY_CHANNEL_DRAFT: ChannelChatDraft = {
+  text: '',
+  stagedFiles: [],
+  pendingUploadedAttachments: [],
+};
+
+export interface ChatAttachmentUploadProgress {
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  fileCount: number;
+  phase: 'preflight' | 'uploading';
+}
+
+export interface ChatAttachmentUploadOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: ChatAttachmentUploadProgress) => void;
+}
+
+export type ChatAttachmentUploadResult =
+  | { status: 'uploaded'; attachments: ChatAttachment[] }
+  | { status: 'cancelled' }
+  | { status: 'failed'; error: string };
+
+export function hasChannelDraftContent(draft?: ChannelChatDraft | null): boolean {
+  if (!draft) return false;
+  return (
+    draft.text.trim().length > 0 ||
+    draft.stagedFiles.length > 0 ||
+    draft.pendingUploadedAttachments.length > 0
+  );
+}
+
+export function partitionStagedAttachmentLimit(
+  existingCount: number,
+  incomingCount: number,
+  max = MAX_CHAT_ATTACHMENTS
+): { acceptedCount: number; skippedCount: number } {
+  const safeExisting = Math.max(0, existingCount);
+  const safeIncoming = Math.max(0, incomingCount);
+  const remainingSlots = Math.max(0, max - safeExisting);
+  const acceptedCount = Math.min(safeIncoming, remainingSlots);
+  const skippedCount = Math.max(0, safeIncoming - acceptedCount);
+  return { acceptedCount, skippedCount };
+}
+
 /**
  * Sanitizes and normalizes an array of chat attachments for safe rendering and
  * IndexedDB persistence, enforcing vault-relative paths without traversal or hidden segments.

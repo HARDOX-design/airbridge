@@ -35,7 +35,6 @@ import {
   type PeerPreference,
 } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
-import { PeerRenamePopover } from './PeerRenamePopover';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTabList } from '../hooks/useTabList';
 import { hasOpenModal } from '../hooks/useModalFocusTrap';
@@ -58,6 +57,7 @@ import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
 
 import { LazyBoundary } from './LazyBoundary';
+import { ModalLoadingShell } from './LoadingShells';
 import {
   LazyCommandPaletteModal,
   LazyDevicePairingQR,
@@ -65,12 +65,14 @@ import {
   LazyNetworkTroubleshooterModal,
   LazyOfficeSecuritySettingsModal,
   LazyOnTheGoModal,
+  LazyPeerRenamePopover,
   createPrefetchHandlers,
   preloadTab,
 } from '../utils/lazyRegistry';
 import { useSuspenseLoadingState } from '../utils/suspenseProgress';
 
 const HeaderQuickQr = LazyHeaderQuickQr.Component;
+const PeerRenamePopover = LazyPeerRenamePopover.Component;
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import {
   copyToClipboard,
@@ -1072,23 +1074,32 @@ export const Header: React.FC<HeaderProps> = ({
                                     </div>
                                   </div>
                                   {isRenaming && onSetPeerNickname && (
-                                    <PeerRenamePopover
-                                      rawName={resolved.rawName}
-                                      currentNickname={pref?.nickname ?? null}
-                                      onSave={async (nextNickname) => {
-                                        await onSetPeerNickname(
-                                          {
-                                            deviceId: dev.id,
-                                            name: dev.name,
-                                            os: dev.os,
-                                            lastSeenAt: Date.now(),
-                                          },
-                                          nextNickname
-                                        );
-                                        setRenamingPeerId(null);
-                                      }}
-                                      onCancel={() => setRenamingPeerId(null)}
-                                    />
+                                    <React.Suspense
+                                      fallback={
+                                        <ModalLoadingShell
+                                          title={t('peerPrefs.renamePeer')}
+                                          onClose={() => setRenamingPeerId(null)}
+                                        />
+                                      }
+                                    >
+                                      <PeerRenamePopover
+                                        rawName={resolved.rawName}
+                                        currentNickname={pref?.nickname ?? null}
+                                        onSave={async (nextNickname) => {
+                                          await onSetPeerNickname(
+                                            {
+                                              deviceId: dev.id,
+                                              name: dev.name,
+                                              os: dev.os,
+                                              lastSeenAt: Date.now(),
+                                            },
+                                            nextNickname
+                                          );
+                                          setRenamingPeerId(null);
+                                        }}
+                                        onCancel={() => setRenamingPeerId(null)}
+                                      />
+                                    </React.Suspense>
                                   )}
                                 </div>
                               );

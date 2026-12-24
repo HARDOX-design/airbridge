@@ -1,0 +1,37 @@
+services:
+  airbridge:
+    build: .
+    container_name: airbridge
+    # Stable hostname keeps the self-signed TLS certificate (and SANs) intact across container recreations.
+    # Comment out hostname: and ports: if you enable network_mode: host below.
+    hostname: airbridge
+    restart: unless-stopped
+    # For Linux LAN auto-discovery (mDNS .local URLs & host LAN IP detection),
+    # uncomment network_mode: host below and comment out hostname: and ports:.
+    # network_mode: host
+    ports:
+      - "5050:5050"
+      - "5443:5443"
+    environment:
+      - AUTO_OPEN=false
+      - AIRBRIDGE_DATA_DIR=/data/config
+      - AIRBRIDGE_UPLOADS_DIR=/data/uploads
+      - AIRBRIDGE_SSL_DIR=/data/ssl
+      # Uncomment when running behind a reverse proxy (e.g., Nginx, Caddy, Traefik):
+      # - AIRBRIDGE_TRUST_PROXY=1
+      # Uncomment to disable built-in self-signed HTTPS (e.g., when TLS terminates at a proxy):
+      # - DISABLE_HTTPS=1
+      # Optional custom ports:
+      # - PORT=5050
+      # - HTTPS_PORT=5443
+    volumes:
+      # Named volumes persist data across rebuilds and automatically match the non-root container user (UID 1000).
+      # To use host bind mounts instead, replace with paths owned by UID/GID 1000 (e.g., ./data/uploads:/data/uploads).
+      - airbridge_uploads:/data/uploads
+      - airbridge_config:/data/config
+      - airbridge_ssl:/data/ssl
+
+volumes:
+  airbridge_uploads:
+  airbridge_config:
+  airbridge_ssl:

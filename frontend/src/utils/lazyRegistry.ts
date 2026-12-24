@@ -90,6 +90,18 @@ export const LazyCommandPaletteModal = createLazyComponent(() =>
   }))
 );
 
+export const LazyPeerRenamePopover = createLazyComponent(() =>
+  import('../components/PeerRenamePopover.tsx').then((m) => ({
+    default: m.PeerRenamePopover,
+  }))
+);
+
+export const LazyDragDropPortal = createLazyComponent(() =>
+  import('../components/DragDropPortal.tsx').then((m) => ({
+    default: m.DragDropPortal,
+  }))
+);
+
 // ── File transfer, dropzone & header chunks ──
 export const LazyStagingQueueCard = createLazyComponent(() =>
   import('../components/StagingQueueCard.tsx').then((m) => ({ default: m.StagingQueueCard }))
@@ -129,10 +141,6 @@ export const LazyTextSnippetModal = createLazyComponent(() =>
 
 export const LazyClipboardQrModal = createLazyComponent(() =>
   import('../components/ClipboardQrModal.tsx').then((m) => ({ default: m.ClipboardQrModal }))
-);
-
-export const LazyDragDropPortal = createLazyComponent(() =>
-  import('../components/DragDropPortal.tsx').then((m) => ({ default: m.DragDropPortal }))
 );
 
 export function preloadTab(tab: TabType): Promise<void> {

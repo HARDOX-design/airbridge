@@ -95,6 +95,7 @@ const {
 const {
   ensureSelfSignedCert,
   getLocalCertInfo,
+  getTlsStatus,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,
@@ -124,7 +125,11 @@ const {
   createShareLinksPublicRouter,
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
-const { createAutoUpdater, isStandaloneSea } = require('./lib/autoUpdater');
+const {
+  createAutoUpdater,
+  isAutoUpdateWorkerArgv,
+  isStandaloneSea,
+} = require('./lib/autoUpdater');
 const { createBandwidthLimiter } = require('./lib/bandwidthLimiter');
 const { normalizeNetworkSettings } = require('./lib/networkSettings');
 
@@ -148,6 +153,7 @@ const autoUpdater = createAutoUpdater({
   currentVersion: APP_VERSION,
   isStandalone: isStandaloneSea(),
 });
+let autoUpdateTimer = null;
 
 // Host OS detection
 const isWindows = process.platform === 'win32';
@@ -2564,6 +2570,7 @@ const sharedInfoOptions = {
   getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getCertInfo: getLocalCertInfo,
+  getTlsStatus,
   getMdnsInfo: () => mdnsResponder.getStatus(),
   getSanitizedHostname,
   isWindows,
@@ -2625,8 +2632,16 @@ const serverLifecycle = createServerLifecycleManager({
   BOOT_HOST_SECRET,
   getNetworkIps,
   ensureSelfSignedCert,
+  getTlsStatus,
   handleUpgradeRequest,
   onStop: async () => {
+    if (autoUpdateTimer) {
+      clearTimeout(autoUpdateTimer);
+      autoUpdateTimer = null;
+    }
+    try {
+      autoUpdater.stop();
+    } catch {}
     if (osClipboardPoller) {
       try {
         osClipboardPoller.stop();
@@ -3773,6 +3788,13 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
   const handleShutdownSignal = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (autoUpdateTimer) {
+      clearTimeout(autoUpdateTimer);
+      autoUpdateTimer = null;
+    }
+    try {
+      autoUpdater.stop();
+    } catch {}
     if (osClipboardPoller) {
       osClipboardPoller.stop();
     }
@@ -3804,6 +3826,16 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         ...(net.allIps || []).map((a) => a.address),
       ].filter(Boolean);
       const creds = !HTTPS_ENABLED ? null : ensureSelfSignedCert(allIpAddrs);
+      const tlsStatus = HTTPS_ENABLED ? getTlsStatus() : null;
+      if (creds && tlsStatus?.generator === 'in_process_fallback') {
+        console.log(
+          `  TLS Certificate:         Generated via in-process Node.js fallback (${tlsStatus.fallbackReason || 'openssl unavailable'})`,
+        );
+      } else if (HTTPS_ENABLED && !creds) {
+        console.warn(
+          `[TLS] HTTPS could not start: ${tlsStatus?.errorCode || 'TLS_CERT_GENERATION_FAILED'} - ${tlsStatus?.errorMessage || 'Failed to initialize self-signed TLS certificate'}. Continuing on HTTP only.`,
+        );
+      }
       if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
         try {
           httpsServer = https.createServer(
@@ -3822,7 +3854,10 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
           httpsServer.maxRequestsPerSocket = 0;
           httpsServer.timeout = 0;
           httpsServer.on('upgrade', handleUpgradeRequest);
-          httpsServer.on('error', () => {
+          httpsServer.on('error', (httpsErr) => {
+            console.warn(
+              `[TLS] HTTPS listener failed on port ${REQUESTED_HTTPS_PORT}: ${httpsErr && httpsErr.code ? httpsErr.code : 'UNKNOWN'} - ${httpsErr && httpsErr.message ? httpsErr.message : String(httpsErr)}`,
+            );
             activeHttpsPort = null;
             setAllowedOriginPorts({
               httpPort: activeHttpPort,
@@ -3849,7 +3884,10 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
               );
             }
           });
-        } catch {
+        } catch (httpsErr) {
+          console.warn(
+            `[TLS] HTTPS could not start on port ${REQUESTED_HTTPS_PORT}: ${httpsErr && httpsErr.code ? httpsErr.code : 'UNKNOWN'} - ${httpsErr && httpsErr.message ? httpsErr.message : String(httpsErr)}`,
+          );
           activeHttpsPort = null;
           setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
         }
@@ -3899,11 +3937,12 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         }
       }
 
-      if (isStandaloneSea()) {
-        const updateTimer = setTimeout(() => {
+      if (isStandaloneSea() && !isAutoUpdateWorkerArgv(process.argv)) {
+        autoUpdateTimer = setTimeout(() => {
+          autoUpdateTimer = null;
           void autoUpdater.checkAndUpdate();
         }, 3000);
-        updateTimer.unref?.();
+        autoUpdateTimer.unref?.();
       }
     });
   } catch (err) {

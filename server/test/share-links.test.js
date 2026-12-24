@@ -5826,4 +5826,337 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal((await recappedPreview.json()).status, 'preview_disabled');
     });
   });
+
+  it('enforces invalid item index errors, receive-mode 400 responses, and preview 403 precedence before item bounds checks', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'guard-check-a.txt'),
+        'guard check file a',
+      );
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'guard-check-b.txt'),
+        'guard check file b',
+      );
+
+      const hostJsonHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerHeaders = { 'x-airbridge-simulated-peer': 'true' };
+
+      // 1. Unlimited auto-accept bundle link: invalid ?item= values return 400 on download and preview
+      const bundleRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          paths: ['guard-check-a.txt', 'guard-check-b.txt'],
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(bundleRes.status, 201);
+      const bundleLink = await bundleRes.json();
+
+      for (const badItem of ['-1', '2', '99', 'abc', '0.5']) {
+        const dlRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(bundleLink.token)}/download?item=${encodeURIComponent(badItem)}`,
+          { headers: peerHeaders },
+        );
+        assert.equal(dlRes.status, 400);
+        const dlBody = await dlRes.json();
+        assert.equal(dlBody.status, 'bad_request');
+        assert.equal(dlBody.error, 'Invalid item index');
+
+        const prevRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(bundleLink.token)}/preview?item=${encodeURIComponent(badItem)}`,
+          { headers: peerHeaders },
+        );
+        assert.equal(prevRes.status, 400);
+        assert.match(prevRes.headers.get('cache-control') || '', /no-store/i);
+        const prevBody = await prevRes.json();
+        assert.equal(prevBody.status, 'bad_request');
+        assert.equal(prevBody.error, 'Invalid item index');
+      }
+
+      // Browser HTML download request with invalid ?item= still renders branded HTML 400 page
+      const htmlBadItemRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundleLink.token)}/download?item=99`,
+        {
+          headers: {
+            ...peerHeaders,
+            Accept: 'text/html',
+          },
+        },
+      );
+      assert.equal(htmlBadItemRes.status, 400);
+      assert.match(htmlBadItemRes.headers.get('content-type') || '', /html/i);
+      assert.match(await htmlBadItemRes.text(), /Invalid item index/);
+
+      // 2. Receive-mode link returns JSON 400 on both download (even with Accept: text/html) and preview
+      const receiveRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          mode: 'receive',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(receiveRes.status, 201);
+      const receiveLink = await receiveRes.json();
+
+      const receiveDlRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(receiveLink.token)}/download`,
+        {
+          headers: {
+            ...peerHeaders,
+            Accept: 'text/html',
+          },
+        },
+      );
+      assert.equal(receiveDlRes.status, 400);
+      assert.match(receiveDlRes.headers.get('content-type') || '', /json/i);
+      assert.equal(
+        (await receiveDlRes.json()).error,
+        'This link is configured for receiving uploads only',
+      );
+
+      const receivePreviewRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(receiveLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(receivePreviewRes.status, 400);
+      assert.match(
+        receivePreviewRes.headers.get('cache-control') || '',
+        /no-store/i,
+      );
+      assert.equal(
+        (await receivePreviewRes.json()).error,
+        'This link is configured for receiving uploads only',
+      );
+
+      // 3. Preview 403 checks (download-limited and approval-gated) take precedence over ?item= bounds validation
+      const limitedRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'guard-check-a.txt',
+          expiresIn: '1h',
+          requirePin: false,
+          maxDownloads: 2,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(limitedRes.status, 201);
+      const limitedLink = await limitedRes.json();
+
+      const limitedPreviewBadItem = await fetch(
+        `${url}/api/share/${encodeURIComponent(limitedLink.token)}/preview?item=999`,
+        { headers: peerHeaders },
+      );
+      assert.equal(limitedPreviewBadItem.status, 403);
+      const limitedPreviewBody = await limitedPreviewBadItem.json();
+      assert.equal(limitedPreviewBody.status, 'preview_disabled');
+
+      const approvalRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'guard-check-a.txt',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: false,
+        }),
+      });
+      assert.equal(approvalRes.status, 201);
+      const approvalLink = await approvalRes.json();
+
+      const approvalPreviewBadItem = await fetch(
+        `${url}/api/share/${encodeURIComponent(approvalLink.token)}/preview?item=999`,
+        { headers: peerHeaders },
+      );
+      assert.equal(approvalPreviewBadItem.status, 403);
+      const approvalPreviewBody = await approvalPreviewBadItem.json();
+      assert.equal(approvalPreviewBody.status, 'approval_required');
+    });
+  });
+
+  it('keeps extracted grant-token and approval helpers private and rejects cross-subject or malformed tokens', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const securityBarrel = require('../security');
+
+    for (const symbol of [
+      'signShareGrantToken',
+      'parseAndVerifyShareGrantToken',
+      'approvePendingAccessRequest',
+    ]) {
+      assert.strictEqual(shareLinksModule[symbol], undefined);
+      assert.strictEqual(securityBarrel[symbol], undefined);
+    }
+
+    shareLinksModule.clearShareLinks();
+    try {
+      const link = shareLinksModule.createShareLink({
+        relPath: 'helper-test.txt',
+        name: 'helper-test.txt',
+        isDirectory: false,
+        size: 12,
+        fileCount: 1,
+        requirePin: true,
+        pin: '4321',
+        autoAccept: false,
+        clientIp: '127.0.0.1',
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      assert.ok(link && link.id);
+
+      const pinToken = shareLinksModule.issueSharePinAccessToken(
+        link,
+        '::ffff:10.0.0.8',
+      );
+      assert.equal(
+        shareLinksModule.verifySharePinAccessToken(
+          pinToken,
+          link.id,
+          '10.0.0.8',
+          link.pinVersion,
+        ),
+        true,
+      );
+      assert.equal(
+        shareLinksModule.verifySharePinAccessToken(
+          pinToken,
+          link.id,
+          '10.0.0.9',
+          link.pinVersion,
+        ),
+        false,
+      );
+      assert.equal(
+        shareLinksModule.verifyShareApprovalToken(
+          pinToken,
+          link.id,
+          '10.0.0.8',
+          'download',
+          null,
+        ),
+        false,
+      );
+
+      // Verify decideShareAccessRequest approval path
+      const manualReqRes = shareLinksModule.createShareAccessRequest(link, {
+        clientIp: '::ffff:10.0.0.7',
+        action: 'download',
+      });
+      assert.equal(manualReqRes.ok, true);
+      const decideRes = shareLinksModule.decideShareAccessRequest(
+        link.id,
+        manualReqRes.request.requestId,
+        'accept',
+        { isHost: true },
+      );
+      assert.equal(decideRes.ok, true);
+      const manualStatusRes = shareLinksModule.getShareAccessRequestStatus(
+        link,
+        manualReqRes.request.requestId,
+        '10.0.0.7',
+      );
+      assert.equal(manualStatusRes.ok, true);
+      assert.equal(manualStatusRes.request.status, 'approved');
+      assert.equal(
+        shareLinksModule.verifyShareApprovalToken(
+          manualStatusRes.request.approvalToken,
+          link.id,
+          '10.0.0.7',
+          'download',
+          null,
+          { requireHostApproval: true },
+        ),
+        true,
+      );
+
+      // Verify updateShareLink autoAccept approval path
+      const reqRes = shareLinksModule.createShareAccessRequest(link, {
+        clientIp: '::ffff:10.0.0.8',
+        action: 'download',
+      });
+      assert.equal(reqRes.ok, true);
+      assert.equal(reqRes.request.status, 'pending');
+
+      const updateRes = shareLinksModule.updateShareLink(
+        link.id,
+        { autoAccept: true },
+        { isHost: true },
+      );
+      assert.equal(updateRes.ok, true);
+
+      const statusRes = shareLinksModule.getShareAccessRequestStatus(
+        link,
+        reqRes.request.requestId,
+        '10.0.0.8',
+      );
+      assert.equal(statusRes.ok, true);
+      assert.equal(statusRes.request.status, 'approved');
+      const approvalToken = statusRes.request.approvalToken;
+      assert.ok(approvalToken);
+
+      assert.equal(
+        shareLinksModule.verifyShareApprovalToken(
+          approvalToken,
+          link.id,
+          '10.0.0.8',
+          'download',
+          null,
+          { requireHostApproval: true },
+        ),
+        true,
+      );
+      assert.equal(
+        shareLinksModule.verifySharePinAccessToken(
+          approvalToken,
+          link.id,
+          '10.0.0.8',
+          link.pinVersion,
+        ),
+        false,
+      );
+
+      for (const badToken of [
+        '',
+        'no-dot',
+        'a.b.c',
+        '.sig',
+        'raw.',
+        `${pinToken.split('.')[0]}.short`,
+        `${pinToken.split('.')[0]}.${'x'.repeat(pinToken.split('.')[1].length)}`,
+        'not_valid_json.invalid_sig',
+      ]) {
+        assert.equal(
+          shareLinksModule.verifySharePinAccessToken(
+            badToken,
+            link.id,
+            '10.0.0.8',
+          ),
+          false,
+        );
+        assert.equal(
+          shareLinksModule.verifyShareApprovalToken(
+            badToken,
+            link.id,
+            '10.0.0.8',
+            'download',
+            null,
+          ),
+          false,
+        );
+      }
+    } finally {
+      shareLinksModule.clearShareLinks();
+    }
+  });
 });
