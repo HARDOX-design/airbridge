@@ -221,7 +221,7 @@ async function decryptFileAesGcm(options) {
   let succeeded = false;
 
   try {
-    inputHandle = await fs.promises.open(inputPath, 'r');
+    inputHandle = await fs.promises.open(inputPath, 'r', 0o600);
     const st = await inputHandle.stat();
     if (!st.isFile() || st.size < HEADER_BYTES + GCM_TAG_BYTES) {
       throw new Error('Invalid or truncated encrypted payload');

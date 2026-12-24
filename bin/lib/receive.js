@@ -1482,8 +1482,11 @@ async function downloadAndDecryptToStdout(options) {
     signal = null,
   } = options;
 
-  const tempEncPath = makeTempPath(os.tmpdir(), 'enc-stdout');
-  const tempDecPath = makeTempPath(os.tmpdir(), 'dec-stdout');
+  const tempDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), 'airbridge-e2ee-'),
+  );
+  const tempEncPath = makeTempPath(tempDir, 'enc-stdout');
+  const tempDecPath = makeTempPath(tempDir, 'dec-stdout');
 
   try {
     await downloadUrlToFile({
@@ -1516,6 +1519,11 @@ async function downloadAndDecryptToStdout(options) {
   } finally {
     await unlinkQuietly(tempEncPath);
     await unlinkQuietly(tempDecPath);
+    try {
+      await fs.promises.rm(tempDir, { recursive: true, force: true });
+    } catch {
+      // Ignore temp directory cleanup failures
+    }
   }
 }
 

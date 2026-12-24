@@ -34,7 +34,10 @@ const { parseShareLinkUrl, downloadTargets } = require('../lib/receive');
 const { runCli } = require('../airbridge');
 
 const { app, stateStore, BOOT_HOST_SECRET } = require('../../server/index');
-const { clearShareLinks } = require('../../server/security/shareLinks');
+const {
+  clearShareLinks,
+  listShareLinks,
+} = require('../../server/security/shareLinks');
 const {
   resetShareLinkRateLimiters,
 } = require('../../server/routes/shareLinks');
@@ -223,7 +226,11 @@ async function createHostShareLink(baseUrl, body) {
     201,
     `Expected 201 creating share link, got ${res.status}: ${JSON.stringify(payload)}`,
   );
-  return payload;
+  const created = listShareLinks({ isHost: true }).find(
+    (link) => link.id === payload.id,
+  );
+  assert.ok(created, 'Expected created share link to exist in store');
+  return { id: created.id, token: created.token };
 }
 
 describe('ABENC1 E2EE decryption compatibility & security', () => {
