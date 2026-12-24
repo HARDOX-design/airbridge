@@ -2361,8 +2361,8 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
     assert.ok(!((await page.locator(folderErrSelector).getAttribute('class')) || '').includes('sr-only'));
     await runAxeAudit(page, 'OfficeSecuritySettingsModal (security folder error)');
 
-    // Switch to Network & Interfaces tab
-    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    // Switch to Network tab
+    await page.getByRole('tab', { name: 'Network', exact: true }).click();
 
     const allIgnoredSelector = '[data-testid="network-all-ignored-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
     const restartSelector = '[data-testid="network-restart-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
@@ -2518,7 +2518,7 @@ async function testOfficeSecurityNetworkSettingsStates(browser, baseUrl) {
     // 1. Mount with serverInfo.httpsPort === null while GET /api/network-settings is pending
     await page.goto(`${baseUrl}/colocated-live-regions.html?flow=office-security-settings&httpsPort=null`);
     await page.getByRole('dialog').waitFor({ state: 'visible' });
-    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    await page.getByRole('tab', { name: 'Network', exact: true }).click();
 
     const restartSelector = '[data-testid="network-restart-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
     const netErrorSelector = '[data-testid="network-settings-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
@@ -2636,7 +2636,7 @@ async function testOfficeSecurityNetworkSettingsStates(browser, baseUrl) {
     });
     await recoveryPage.goto(`${baseUrl}/colocated-live-regions.html?flow=office-security-settings&httpsPort=null`);
     await recoveryPage.getByRole('dialog').waitFor({ state: 'visible' });
-    await recoveryPage.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    await recoveryPage.getByRole('tab', { name: 'Network', exact: true }).click();
     await waitForStatusText(recoveryPage, netErrorSelector, 'Failed to load network settings');
     assert.equal(await recoveryPage.getByRole('button', { name: 'Save Network Settings', exact: true }).isDisabled(), true);
 

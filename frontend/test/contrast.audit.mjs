@@ -1203,11 +1203,18 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.locator('button[title="Approve access"]').first().hover();
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Accept button hover)`, failures);
 
-    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    await page.getByRole('tab', { name: 'Network', exact: true }).click();
     await page.waitForSelector('text=docker0 · 172.17.0.1', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Network tab - ignored adapters)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-network-${theme}.png`) });
+    }
+
+    await page.getByRole('tab', { name: 'System & About', exact: true }).click();
+    await page.waitForSelector('[data-testid="about-updates-card"]', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (System & About tab)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-system-${theme}.png`) });
     }
 
     // StagingQueueCard (near-capacity state: SC 1.4.3 axe-core + SC 1.4.11 progress bar contrast)

@@ -254,10 +254,14 @@ describe('i18n core locale resolution & typed catalogs', () => {
     const testDir = path.dirname(fileURLToPath(import.meta.url));
     const componentsDir = path.resolve(testDir, '../src/components');
 
-    const modalSrc = fs.readFileSync(
-      path.join(componentsDir, 'OfficeSecuritySettingsModal.tsx'),
-      'utf8'
-    );
+    const modalSrc = [
+      'OfficeSecuritySettingsModal.tsx',
+      'SecurityTabPanel.tsx',
+      'NetworkTabPanel.tsx',
+      'SystemAboutTabPanel.tsx',
+    ]
+      .map((file) => fs.readFileSync(path.join(componentsDir, file), 'utf8'))
+      .join('\n');
     assert.ok(modalSrc.includes("t('officeSecurity.noAuditEvents')"));
     assert.ok(modalSrc.includes("t('officeSecurity.saveFolderDesc')"));
     assert.ok(modalSrc.includes('pe-8'));
