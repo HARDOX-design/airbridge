@@ -20,6 +20,7 @@ function createNetworkSettingsRouter(options) {
     getHttpsPort,
     broadcast,
     serverLifecycle,
+    bandwidthLimiter = null,
     autostart = defaultAutostart,
   } = options;
 
@@ -85,12 +86,22 @@ function createNetworkSettingsRouter(options) {
     state.networkSettings = validation.settings;
     await stateStore.save();
 
+    if (bandwidthLimiter && typeof bandwidthLimiter.setRate === 'function') {
+      bandwidthLimiter.setRate(
+        validation.settings.transferRateLimitBytesPerSec,
+      );
+    }
+
     const net = getNetworkIps();
     const activeRuntime = getActiveRuntime(req);
+    const rateDetail =
+      validation.settings.transferRateLimitBytesPerSec > 0
+        ? `${validation.settings.transferRateLimitBytesPerSec} B/s`
+        : 'unlimited';
 
     recordSecurityEvent('network_settings_updated', {
       ip: getNormalizedRemoteAddress(req),
-      detail: `HTTP ${validation.settings.httpPort}, HTTPS ${validation.settings.httpsEnabled ? validation.settings.httpsPort : 'disabled'}, filter ${validation.settings.interfaceFilterMode}`,
+      detail: `HTTP ${validation.settings.httpPort}, HTTPS ${validation.settings.httpsEnabled ? validation.settings.httpsPort : 'disabled'}, filter ${validation.settings.interfaceFilterMode}, speed ${rateDetail}`,
     });
 
     if (typeof broadcast === 'function') {

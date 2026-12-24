@@ -20,6 +20,21 @@ export type OnTheGoTab = 'install' | 'hotspot' | 'usb';
 const ON_THE_GO_TABS: readonly OnTheGoTab[] = ['install', 'hotspot', 'usb'];
 const RELEASES_LATEST_URL = 'https://github.com/ursishant/airbridge/releases/latest';
 const EASE_OUT_EXPO: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const SUCCESS_STEP_ACCENT_CLASS = 'bg-[#047857] dark:bg-[#34D399] text-white dark:text-[#0B0D11]';
+
+function renderFormattedText(
+  template: string,
+  replacements: Record<string, React.ReactNode>
+): React.ReactNode {
+  const parts = template.split(/(\{[a-zA-Z0-9_]+\})/g);
+  return parts.map((part, index) => {
+    const match = /^\{([a-zA-Z0-9_]+)\}$/.exec(part);
+    if (match && Object.prototype.hasOwnProperty.call(replacements, match[1])) {
+      return <React.Fragment key={index}>{replacements[match[1]]}</React.Fragment>;
+    }
+    return part;
+  });
+}
 
 interface OnTheGoModalProps {
   isOpen: boolean;
@@ -188,7 +203,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
     tabs: ON_THE_GO_TABS,
     activeTab: activeSubTab,
     onChange: handleTabChange,
-    labelKey: 'onTheGo.connectionModesAria',
+    labelKey: 'onTheGo.tabsLabel',
     panelMode: 'per-tab',
   });
 
@@ -315,8 +330,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 {tabId === 'install'
                   ? t('onTheGo.installTab')
                   : tabId === 'hotspot'
-                    ? 'Hotspot Mode'
-                    : 'USB Cable'}
+                    ? t('onTheGo.hotspotTab')
+                    : t('onTheGo.usbTab')}
               </span>
             </button>
           );
@@ -352,11 +367,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       <Smartphone className="w-5 h-5" aria-hidden="true" />
                     </div>
                     <div>
-                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
-                        Android App (PWA)
-                      </h4>
+                      <h3 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
+                        {t('onTheGo.androidTitle')}
+                      </h3>
                       <p className="text-xs text-ab-textSecondary">
-                        Add to home screen &amp; Share Sheet
+                        {t('onTheGo.androidSubtitle')}
                       </p>
                     </div>
                   </div>
@@ -378,49 +393,54 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         )}
                         <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#10B981]" />
                       </span>
-                      Ready
+                      {t('onTheGo.readyBadge')}
                     </span>
                   )}
                 </div>
 
                 <div className="text-xs text-[#0F1115] dark:text-[#F3F4F6] space-y-0.5 bg-white dark:bg-[#181A22] p-3.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                   <p className="font-semibold text-ab-statusSuccess mb-1">
-                    How to install on Android:
+                    {t('onTheGo.androidHowTo')}
                   </p>
                   <CheckableStep
                     stepKey="android-1"
                     number={1}
                     checked={Boolean(checkedSteps['android-1'])}
                     onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
+                    accentClass={SUCCESS_STEP_ACCENT_CLASS}
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Open Chrome or Samsung Internet on Android.
+                    {t('onTheGo.androidStep1')}
                   </CheckableStep>
                   <CheckableStep
                     stepKey="android-2"
                     number={2}
                     checked={Boolean(checkedSteps['android-2'])}
                     onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
+                    accentClass={SUCCESS_STEP_ACCENT_CLASS}
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Tap the <strong>⋮ (three dots menu)</strong>.
+                    {renderFormattedText(t('onTheGo.androidStep2'), {
+                      menu: <strong>{t('onTheGo.androidStep2Menu')}</strong>,
+                    })}
                   </CheckableStep>
                   <CheckableStep
                     stepKey="android-3"
                     number={3}
                     checked={Boolean(checkedSteps['android-3'])}
                     onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
+                    accentClass={SUCCESS_STEP_ACCENT_CLASS}
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Tap <strong>&quot;Install app&quot;</strong> or{' '}
-                    <strong>&quot;Add to Home screen&quot;</strong>.
+                    {renderFormattedText(t('onTheGo.androidStep3'), {
+                      installApp: <strong>{t('onTheGo.androidStep3Install')}</strong>,
+                      addToHome: <strong>{t('onTheGo.androidStep3AddToHome')}</strong>,
+                    })}
                   </CheckableStep>
                   <p className="text-ab-textSecondary text-[11px] pt-1.5">
-                    Automatically appears in your Android <strong>Share Sheet</strong>! Beam photos
-                    directly from Gallery.
+                    {renderFormattedText(t('onTheGo.androidFooter'), {
+                      shareSheet: <strong>{t('onTheGo.androidShareSheet')}</strong>,
+                    })}
                   </p>
                 </div>
               </m.div>
@@ -439,11 +459,17 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       <Laptop className="w-5 h-5" aria-hidden="true" />
                     </div>
                     <div>
-                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
-                        macOS Desktop App
-                      </h4>
+                      <h3 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
+                        {t('onTheGo.desktopTitle')}
+                      </h3>
                       <p className="text-xs text-ab-textSecondary">
-                        Standalone binary (no Node.js) or AirBridge.app
+                        {renderFormattedText(t('onTheGo.desktopSubtitle'), {
+                          app: (
+                            <span dir="ltr" lang="en">
+                              AirBridge.app
+                            </span>
+                          ),
+                        })}
                       </p>
                     </div>
                   </div>
@@ -455,13 +481,13 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       )}
                       <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#0071E3] dark:bg-[#38BDF8]" />
                     </span>
-                    Ready
+                    {t('onTheGo.readyBadge')}
                   </span>
                 </div>
 
                 <div className="text-xs text-[#0F1115] dark:text-[#F3F4F6] space-y-0.5 bg-white dark:bg-[#181A22] p-3.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                   <p className="font-semibold text-ab-accent mb-1">
-                    How to run on Desktop (macOS, Windows, Linux):
+                    {t('onTheGo.desktopHowTo')}
                   </p>
                   <CheckableStep
                     stepKey="desktop-1"
@@ -471,7 +497,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#0071E3] dark:bg-[#38BDF8] text-white dark:text-[#0B0D11]"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Download the standalone binary for your OS (under 30 MB, auto-updates enabled).
+                    {t('onTheGo.desktopStep1')}
                   </CheckableStep>
                   <CheckableStep
                     stepKey="desktop-2"
@@ -481,7 +507,13 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#0071E3] dark:bg-[#38BDF8] text-white dark:text-[#0B0D11]"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Or double-click <strong>AirBridge.app</strong> in your project directory.
+                    {renderFormattedText(t('onTheGo.desktopStep2'), {
+                      app: (
+                        <strong dir="ltr" lang="en">
+                          AirBridge.app
+                        </strong>
+                      ),
+                    })}
                   </CheckableStep>
                   <div className="pt-2">
                     <a
@@ -491,7 +523,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       className="group apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-[#0071E3]/10 dark:bg-[#38BDF8]/15 text-ab-accent hover:bg-[#0071E3]/20 dark:hover:bg-[#38BDF8]/25 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
                     >
                       <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Download Latest Standalone Release</span>
+                      <span>{t('onTheGo.desktopDownloadRelease')}</span>
                       <ExternalLink
                         className="w-3 h-3 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
                         aria-hidden="true"
@@ -522,50 +554,52 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 transition={cardTransition}
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#10B981]/30 dark:hover:border-[#10B981]/35 transition-colors space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]"
               >
-                <div className="flex items-center gap-2 font-bold text-sm text-[#0F1115] dark:text-[#F3F4F6]">
+                <h3 className="flex items-center gap-2 font-bold text-sm text-[#0F1115] dark:text-[#F3F4F6]">
                   <Radio
                     className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]"
                     aria-hidden="true"
                   />
-                  <span>Connect Anywhere (Trains, Flights, Parks, Cafes)</span>
-                </div>
+                  <span>{t('onTheGo.hotspotTitle')}</span>
+                </h3>
                 <p className="text-ab-textSecondary">
-                  You don&apos;t need a Wi-Fi router or home internet to connect Mac &amp; Android.
+                  {t('onTheGo.hotspotSubtitle')}
                 </p>
 
                 <div className="space-y-0.5 mt-2 p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                   <p className="font-semibold text-ab-statusSuccess mb-1">
-                    Android Personal Hotspot (Recommended)
+                    {t('onTheGo.hotspotHowTo')}
                   </p>
                   <CheckableStep
                     stepKey="hotspot-1"
                     number={1}
                     checked={Boolean(checkedSteps['hotspot-1'])}
                     onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
+                    accentClass={SUCCESS_STEP_ACCENT_CLASS}
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    On your Android phone, turn on <strong>Personal Hotspot</strong>.
+                    {renderFormattedText(t('onTheGo.hotspotStep1'), {
+                      hotspot: <strong>{t('onTheGo.hotspotSetting')}</strong>,
+                    })}
                   </CheckableStep>
                   <CheckableStep
                     stepKey="hotspot-2"
                     number={2}
                     checked={Boolean(checkedSteps['hotspot-2'])}
                     onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
+                    accentClass={SUCCESS_STEP_ACCENT_CLASS}
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Connect your Mac to your phone&apos;s Wi-Fi network.
+                    {t('onTheGo.hotspotStep2')}
                   </CheckableStep>
                   <CheckableStep
                     stepKey="hotspot-3"
                     number={3}
                     checked={Boolean(checkedSteps['hotspot-3'])}
                     onToggle={toggleStep}
-                    accentClass="bg-[#10B981] text-white"
+                    accentClass={SUCCESS_STEP_ACCENT_CLASS}
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Open AirBridge: everything works at full speed, even with zero cellular data!
+                    {t('onTheGo.hotspotStep3')}
                   </CheckableStep>
                 </div>
               </m.div>
@@ -591,17 +625,17 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 transition={cardTransition}
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#8B5CF6]/30 dark:hover:border-[#8B5CF6]/40 transition-colors space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]"
               >
-                <div className="flex items-center gap-2 font-bold text-sm text-ab-accentPurple">
+                <h3 className="flex items-center gap-2 font-bold text-sm text-ab-accentPurple">
                   <Cable className="w-4 h-4 text-ab-accentPurple" aria-hidden="true" />
-                  <span>Zero Wi-Fi USB-C Cable Mode</span>
-                </div>
+                  <span>{t('onTheGo.usbTitle')}</span>
+                </h3>
                 <p className="text-ab-textSecondary">
-                  When Wi-Fi is disabled (e.g., inside an airplane cabin):
+                  {t('onTheGo.usbSubtitle')}
                 </p>
 
                 <div className="space-y-0.5 p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                   <p className="font-semibold text-ab-accentPurple mb-1">
-                    1-Toggle USB Tethering:
+                    {t('onTheGo.usbHowTo')}
                   </p>
                   <CheckableStep
                     stepKey="usb-1"
@@ -611,7 +645,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Connect your Android phone to your Mac with a USB-C cable.
+                    {t('onTheGo.usbStep1')}
                   </CheckableStep>
                   <CheckableStep
                     stepKey="usb-2"
@@ -621,9 +655,9 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    On Android, go to{' '}
-                    <strong>Settings &rarr; Network &rarr; Hotspot &amp; tethering &rarr; USB tethering</strong>{' '}
-                    (toggle ON).
+                    {renderFormattedText(t('onTheGo.usbStep2'), {
+                      path: <strong>{t('onTheGo.usbTetheringPath')}</strong>,
+                    })}
                   </CheckableStep>
                   <CheckableStep
                     stepKey="usb-3"
@@ -633,8 +667,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    macOS instantly establishes a direct hardware network link at up to 10 Gbps
-                    speeds!
+                    {t('onTheGo.usbStep3')}
                   </CheckableStep>
                 </div>
               </m.div>

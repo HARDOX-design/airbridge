@@ -585,7 +585,6 @@ function createMdnsResponder(options = {}) {
     start,
     stop,
     refresh,
-    announce,
     getStatus,
     isActive: () => active,
     localHostname,
