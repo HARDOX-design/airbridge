@@ -108,7 +108,12 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={backdropTransition}
-              onClick={dismissible ? onClose : undefined}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (dismissible && onClose) {
+                  onClose();
+                }
+              }}
               aria-hidden="true"
               className={resolvedBackdropClass}
             />
@@ -127,10 +132,9 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
               exit={panelExit}
               transition={panelTransition}
               onClick={(e) => {
+                e.stopPropagation();
                 if (barePanel && e.target === e.currentTarget && dismissible && onClose) {
                   onClose();
-                } else {
-                  e.stopPropagation();
                 }
               }}
               className={resolvedPanelClass}

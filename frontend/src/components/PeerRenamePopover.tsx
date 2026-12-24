@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
 import { MAX_PEER_NICKNAME_LENGTH, sanitizePeerNickname } from '../utils/peerPreferences';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { AccessibleModal } from './AccessibleModal';
 import { useTranslation } from '../i18n';
 
 export interface PeerRenamePopoverProps {
@@ -22,23 +23,11 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
   const inputId = useId();
   const [draft, setDraft] = useState<string>(() => currentNickname || rawName);
   const [isSaving, setIsSaving] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
-
-  useEffect(() => {
-    const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        onCancel();
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [onCancel]);
 
   const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -65,16 +54,14 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
   };
 
   return (
-    <div
-      ref={containerRef}
-      role="region"
-      aria-label={t('peerPrefs.renamePeerAria', { name: rawName })}
-      onClick={(e) => e.stopPropagation()}
-      className={`mt-2 w-full rounded-xl p-3.5 shadow-xl z-20 ${className}`}
-      style={{
-        background: 'var(--surface)',
-        border: '1px solid var(--border-strong, var(--border))',
-      }}
+    <AccessibleModal
+      isOpen={true}
+      onClose={onCancel}
+      dismissible={!isSaving}
+      role="dialog"
+      ariaLabel={t('peerPrefs.renamePeerAria', { name: rawName })}
+      initialFocusRef={inputRef}
+      className={`max-w-sm p-4 ${className}`.trim()}
     >
       <form onSubmit={(e) => void handleSubmit(e)}>
         <label
@@ -90,13 +77,6 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
           type="text"
           value={draft}
           onChange={(e) => setDraft(sanitizePeerNickname(e.target.value))}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              e.stopPropagation();
-              onCancel();
-            }
-          }}
           maxLength={MAX_PEER_NICKNAME_LENGTH}
           placeholder={t('peerPrefs.nicknamePlaceholder')}
           className="ab-input w-full h-8 px-2.5 text-xs"
@@ -136,6 +116,6 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
           </div>
         </div>
       </form>
-    </div>
+    </AccessibleModal>
   );
 };
