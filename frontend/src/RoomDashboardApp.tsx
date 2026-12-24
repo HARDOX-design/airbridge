@@ -88,6 +88,7 @@ import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQu
 import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
+import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
 import { useTranslation, normalizeLanguagePreference } from './i18n/index.ts';
 import {
   scanDataTransferItems,
@@ -817,6 +818,18 @@ const RoomDashboardContent: React.FC = () => {
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
   const announcedShareRequestIdsRef = useRef<Set<string>>(new Set());
 
+  const kickedAnnouncement =
+    !isConnected && connectionState === 'kicked'
+      ? `${t('app.kickedTitle')}. ${kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')} (Code 4004)`
+      : null;
+  const offlineAnnouncement =
+    !isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo
+      ? `${connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}. ${lastCloseEvent?.reason || t('app.offlineBanner')}${lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}${connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}`
+      : null;
+
+  useStatusAnnouncement(kickedAnnouncement, 'assertive');
+  useStatusAnnouncement(offlineAnnouncement, 'polite');
+
   useEffect(() => {
     if (!roomFullInfo) {
       lastAnnouncedRoomFullRef.current = null;
@@ -1352,7 +1365,7 @@ const RoomDashboardContent: React.FC = () => {
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
           <ConnectionStatusBanner
-            role="alert"
+            role="region"
             ariaLabel={t('app.removedByHostAria')}
             borderClassName="border-rose-500/40"
             paddingClassName="p-5"
@@ -1401,7 +1414,7 @@ const RoomDashboardContent: React.FC = () => {
         {/* Persistent Offline / Reconnecting Recovery Banner */}
         {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
           <ConnectionStatusBanner
-            role="status"
+            role="region"
             ariaLabel={t('common.disconnected')}
             borderClassName="border-amber-500/40"
             paddingClassName="p-4 sm:p-5"

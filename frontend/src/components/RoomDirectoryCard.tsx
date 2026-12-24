@@ -20,6 +20,7 @@ import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveS
 import { CompactButton } from './CompactButton';
 import { PeerRenamePopover } from './PeerRenamePopover';
 import { useTranslation } from '../i18n';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 
 export interface RoomDirectoryCardProps {
   entries: RoomDirectoryEntry[];
@@ -77,6 +78,12 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [aliasDraft, setAliasDraft] = useState('');
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+
+  useStatusAnnouncement(aliasError, 'assertive');
+  useStatusAnnouncement(
+    !isConnected ? `${t('roomDirectory.offlineBannerTitle')}. ${t('roomDirectory.offlineBannerDesc')}` : null,
+    'polite'
+  );
 
   const normalizedEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
 
@@ -525,7 +532,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             </form>
             {aliasError && (
               <p
-                role="alert"
                 className="text-[11px] font-medium"
                 style={{ color: 'var(--status-danger-text)' }}
               >
@@ -593,7 +599,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       {/* Inline Offline Status Banner */}
       {!isConnected && (
         <div
-          role="status"
           className="mb-4 px-3.5 py-2.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
           style={{
             background: 'var(--surface-alt)',

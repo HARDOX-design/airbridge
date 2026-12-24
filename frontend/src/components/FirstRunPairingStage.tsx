@@ -31,6 +31,7 @@ import {
   PairingTicketRefreshButton,
 } from './PairingControls';
 import { useTranslation } from '../i18n';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 
 type PairingMethodTab = 'qr' | 'code';
 const PAIRING_METHOD_TABS: readonly PairingMethodTab[] = ['qr', 'code'];
@@ -113,6 +114,15 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   });
 
   const linkToCopy = activeTab === 'code' ? (joinUrl || baseUrl) : currentUrl;
+
+  useStatusAnnouncement(
+    isHost && activeTab === 'code' && codeError ? t('pairing.codeError') : null,
+    'assertive'
+  );
+  useStatusAnnouncement(
+    isHost && activeTab === 'code' && !codeError && !hasValidCode ? t('pairing.codeLoading') : null,
+    'polite'
+  );
 
   const handleCopy = async () => {
     if (!linkToCopy) return;
@@ -290,7 +300,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               }}
             >
               {codeError ? (
-                <div className="flex flex-col items-center gap-2.5 py-4" role="alert">
+                <div className="flex flex-col items-center gap-2.5 py-4">
                   <AlertCircle className="w-6 h-6 text-ab-statusDanger" aria-hidden="true" />
                   <p className="text-xs font-medium text-ab-statusDanger">
                     {t('pairing.codeError')}
@@ -305,7 +315,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </button>
                 </div>
               ) : !hasValidCode ? (
-                <div className="flex flex-col items-center gap-2.5 py-6" role="status">
+                <div className="flex flex-col items-center gap-2.5 py-6">
                   <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
                   <p className="text-xs text-ab-textSecondary">
                     {t('pairing.codeLoading')}

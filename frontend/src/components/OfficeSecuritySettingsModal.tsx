@@ -14,6 +14,7 @@ import { ScrollableRegion } from './ScrollableRegion';
 import { SlidingIndicator } from './SlidingIndicator';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import {
   BYTES_PER_MB,
   TRANSFER_SPEED_PRESETS_MBS,
@@ -1175,6 +1176,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const auditViewState = getAuditLogViewState(auditState);
+  useStatusAnnouncement(
+    isOpen && isHost && effectiveHostTab === 'security' && auditViewState === 'loading'
+      ? t('officeSecurity.auditLoading')
+      : null,
+    'polite'
+  );
 
   const handleCopyLink = async () => {
     if (!baseJoinUrl) return;
@@ -2233,8 +2240,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
                 {auditViewState === 'loading' ? (
                   <div
-                    role="status"
-                    aria-label={t('officeSecurity.auditLoading')}
+                    data-testid="audit-log-loading"
                     className="space-y-1.5"
                   >
                     <span className="sr-only">{t('officeSecurity.auditLoading')}</span>
