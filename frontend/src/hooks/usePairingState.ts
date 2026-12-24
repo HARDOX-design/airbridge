@@ -44,6 +44,8 @@ export interface UsePairingStateResult {
   codeRemainingSeconds: number;
   codeError: string | null;
   codeCountdownText: string;
+  codeCountdownLabel: string;
+  codeRefreshAriaLabel: string;
   codeAutoRefreshCount: number;
   codeRotatedNotice: boolean;
   hasValidCode: boolean;
@@ -205,6 +207,17 @@ export function usePairingState({
           ? t('pairing.expiresIn', { time: countdownText })
           : t('pairing.ticketRefreshing');
 
+  const codeCountdownLabel =
+    codeStatus === 'error'
+      ? t('pairing.ticketRetry')
+      : codeStatus === 'expired'
+        ? t('pairing.ticketExpired')
+        : hasValidCode
+          ? t('pairing.expiresIn', { time: codeCountdownText })
+          : t('pairing.ticketRefreshing');
+
+  const codeRefreshAriaLabel = `${codeCountdownLabel}. ${t('pairing.codeRefreshAriaLabel')}`;
+
   return {
     joinTicket,
     loadingTicket,
@@ -223,6 +236,8 @@ export function usePairingState({
     codeRemainingSeconds,
     codeError,
     codeCountdownText,
+    codeCountdownLabel,
+    codeRefreshAriaLabel,
     codeAutoRefreshCount,
     codeRotatedNotice,
     hasValidCode,

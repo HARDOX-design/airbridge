@@ -72,9 +72,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     refreshJoinTicket,
     formattedPairingCode,
     loadingCode,
-    codeStatus,
     codeError,
-    codeCountdownText,
+    codeCountdownLabel,
+    codeRefreshAriaLabel,
     codeRotatedNotice,
     hasValidCode,
     refreshPairingCode,
@@ -121,15 +121,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
       showToast?.(t('pairing.linkCopyFailed'), 'error');
     }
   };
-
-  const codeCountdownLabel =
-    codeStatus === 'error'
-      ? t('pairing.ticketRetry')
-      : codeStatus === 'expired'
-        ? t('pairing.ticketExpired')
-        : hasValidCode
-          ? t('pairing.expiresIn', { time: codeCountdownText })
-          : t('pairing.ticketRefreshing');
 
   return (
     <section
@@ -332,7 +323,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     onClick={() => void refreshPairingCode()}
                     disabled={loadingCode}
                     data-testid="first-run-code-refresh"
-                    aria-label={`${codeCountdownLabel}. ${t('pairing.codeRefreshAriaLabel')}`}
+                    aria-label={codeRefreshAriaLabel}
                     className="apple-press ab-target-min inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-medium tabular-nums mb-4 transition-colors disabled:opacity-60 text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white"
                     style={{
                       background: 'var(--surface)',
