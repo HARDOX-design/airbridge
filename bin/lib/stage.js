@@ -1,16 +1,15 @@
 'use strict';
 
-const fs = require('node:fs');
 const os = require('node:os');
 
 const { getAppDataDir } = require('../../server/lib/stateStore');
 const {
   getHostTokenFilePath,
+  isValidHostRuntimeToken,
+  readHostRuntimeTokenRecord,
 } = require('../../server/security/hostRuntimeToken');
 const { parseJsonResponse } = require('./httpHelpers');
 const { isLoopbackHost } = require('./serverControl');
-
-const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
 
 function resolveLoopbackStageUrl(baseUrl) {
   let parsed;
@@ -40,28 +39,8 @@ function readHostRuntimeToken(port, env = process.env, options = {}) {
     return null;
   }
 
-  let fd = null;
-  try {
-    fd = fs.openSync(tokenPath, 'r');
-    const raw = fs.readFileSync(fd, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed.token === 'string' &&
-      HEX_TOKEN_RE.test(parsed.token)
-    ) {
-      return parsed.token;
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-  }
+  const record = readHostRuntimeTokenRecord(tokenPath);
+  return record ? record.token : null;
 }
 
 async function stageLocalPaths(options) {
@@ -78,7 +57,7 @@ async function stageLocalPaths(options) {
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new Error('At least one file or folder path is required.');
   }
-  if (typeof hostToken !== 'string' || !HEX_TOKEN_RE.test(hostToken)) {
+  if (!isValidHostRuntimeToken(hostToken)) {
     throw new Error('Host runtime token is required for local staging.');
   }
   const stageUrl = resolveLoopbackStageUrl(baseUrl);
