@@ -383,7 +383,6 @@
   "onTheGo.backToDevices": "डिवाइस पर वापस जाएं",
   "confirmModal.defaultConfirm": "पुष्टि करें",
   "confirmModal.defaultCancel": "रद्द करें",
-  "accessibleModal.closeDialog": "डायलॉग बंद करें",
   "app.roomFullTitle": "रूम भरा हुआ है",
   "app.roomFullDesc": "यह AirBridge रूम अपनी सदस्य सीमा ({limit}) पर पहुँच गया है।",
   "app.kickedTitle": "होस्ट द्वारा डिस्कनेक्ट",
