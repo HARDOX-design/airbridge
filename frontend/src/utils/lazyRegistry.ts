@@ -90,21 +90,15 @@ export const LazyCommandPaletteModal = createLazyComponent(() =>
   }))
 );
 
-export const LazyStageTextModal = createLazyComponent(() =>
-  import('../components/StageTextModal.tsx').then((m) => ({
-    default: m.StageTextModal,
-  }))
-);
-
 export const LazyPeerRenamePopover = createLazyComponent(() =>
   import('../components/PeerRenamePopover.tsx').then((m) => ({
     default: m.PeerRenamePopover,
   }))
 );
 
-export const LazyTextSnippetModal = createLazyComponent(() =>
-  import('../components/TextSnippetModal.tsx').then((m) => ({
-    default: m.TextSnippetModal,
+export const LazyDragDropPortal = createLazyComponent(() =>
+  import('../components/DragDropPortal.tsx').then((m) => ({
+    default: m.DragDropPortal,
   }))
 );
 
@@ -131,6 +125,22 @@ export const LazyActiveLinksDrawer = createLazyComponent(() =>
 
 export const LazyHeaderQuickQr = createLazyComponent(() =>
   import('../components/HeaderQuickQr.tsx').then((m) => ({ default: m.HeaderQuickQr }))
+);
+
+export const LazyTransferTray = createLazyComponent(() =>
+  import('../components/TransferTray.tsx').then((m) => ({ default: m.TransferTray }))
+);
+
+export const LazyStageTextModal = createLazyComponent(() =>
+  import('../components/StageTextModal.tsx').then((m) => ({ default: m.StageTextModal }))
+);
+
+export const LazyTextSnippetModal = createLazyComponent(() =>
+  import('../components/TextSnippetModal.tsx').then((m) => ({ default: m.TextSnippetModal }))
+);
+
+export const LazyClipboardQrModal = createLazyComponent(() =>
+  import('../components/ClipboardQrModal.tsx').then((m) => ({ default: m.ClipboardQrModal }))
 );
 
 export function preloadTab(tab: TabType): Promise<void> {

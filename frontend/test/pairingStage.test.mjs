@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import AxeBuilder from '@axe-core/playwright';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
@@ -34,7 +35,13 @@ import { DevicePairingQR } from '/src/components/DevicePairingQR.tsx';
 const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
-const tlsEnabled = params.get('tls') !== '0';
+const tlsEnabled = params.get('tls') !== '0' && params.get('httpOnly') !== '1';
+const hostToken = params.get('hostToken') || '';
+if (hostToken) {
+  sessionStorage.setItem('airbridge_host_token', hostToken);
+} else {
+  sessionStorage.removeItem('airbridge_host_token');
+}
 if (theme === 'light') {
   document.documentElement.classList.remove('dark');
 } else {
@@ -312,17 +319,42 @@ try {
   await page.getByTestId('first-run-ticket-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
   assert.ok(ticketSeq > ticketSeqBefore, 'Expected QR ticket to rotate after pairing_credential_consumed event');
 
-  // 1b. Test FirstRunPairingStage on HTTP-only host (no tlsFingerprint) -> zero /api/office/tls-cert links
-  currentCode = '482917';
-  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=light&tls=0`, { waitUntil: 'networkidle' });
-  await page.getByTestId('first-run-tls-unavailable').waitFor({ state: 'visible' });
-  assert.equal(
-    await page.locator('a[href*="/api/office/tls-cert"]').count(),
-    0,
-    'HTTP-only host must not render any link to /api/office/tls-cert'
-  );
-  if (SCREENSHOT_DIR) {
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-http-only-light.png') });
+  // 1b. Test FirstRunPairingStage on HTTP-only host (no tlsFingerprint) in both light and dark themes:
+  // zero /api/office/tls-cert links, valid ARIA semantics, full opacity, and AA contrast
+  for (const theme of ['light', 'dark']) {
+    currentCode = '482917';
+    await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=${theme}&tls=0`, {
+      waitUntil: 'networkidle',
+    });
+    const tlsNotice = page.getByTestId('first-run-tls-unavailable');
+    await tlsNotice.waitFor({ state: 'visible' });
+    assert.equal(
+      await page.locator('a[href*="/api/office/tls-cert"]').count(),
+      0,
+      `HTTP-only host (${theme}) must not render any link to /api/office/tls-cert`
+    );
+    assert.equal(
+      await tlsNotice.getAttribute('aria-disabled'),
+      null,
+      `HTTP-only TLS notice (${theme}) must not set aria-disabled on a generic div`
+    );
+    assert.equal(
+      await tlsNotice.evaluate((el) => window.getComputedStyle(el).opacity),
+      '1',
+      `HTTP-only TLS notice (${theme}) must render at full opacity to preserve AA contrast`
+    );
+    const axeResults = await new AxeBuilder({ page })
+      .include('[data-testid="first-run-recovery-grid"]')
+      .withRules(['aria-allowed-attr', 'color-contrast'])
+      .analyze();
+    assert.deepEqual(
+      axeResults.violations,
+      [],
+      `Expected zero aria-allowed-attr/color-contrast violations in recovery grid (${theme}), got: ${JSON.stringify(axeResults.violations, null, 2)}`
+    );
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, `first-run-pairing-http-only-${theme}.png`) });
+    }
   }
 
   // 2. Capture Light Mode screenshot of FirstRunPairingStage
@@ -448,6 +480,36 @@ try {
   );
   await assertRefreshLabelInName(modalRefreshButton, /^Retry$/);
   pairingCodeHandler = null;
+
+  // 5. Test host SSE credential_consumed event automatically rotates 6-digit code and QR ticket
+  let ticketCounter = 1;
+  await page.route('**/api/office/join-ticket', async (route) => {
+    ticketCounter += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, ticket: `tkt_test_${ticketCounter}`, expiresInMs: 300000 }),
+    });
+  });
+  await page.route('**/api/office/pairing-events*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      },
+      body: 'event: credential_consumed\ndata: {"credentialType":"code"}\n\nevent: credential_consumed\ndata: {"credentialType":"ticket"}\n\n',
+    });
+  });
+  codeMintSeq = 0;
+  currentCode = '482917';
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&hostToken=test_host_secret`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('tab', { name: '6-Digit Code' }).click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="first-run-pairing-code"]');
+    return el && el.textContent.trim() === '903 154';
+  });
+  assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
 
   await context.close();
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');

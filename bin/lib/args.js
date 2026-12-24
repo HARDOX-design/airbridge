@@ -1,6 +1,7 @@
 'use strict';
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
+const { normalizeHostAlias } = require('./hostProfiles');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
@@ -9,10 +10,11 @@ const MAX_CONCURRENCY = 64;
 const DEFAULT_DISCOVER_TIMEOUT_MS = 2000;
 const MIN_DISCOVER_TIMEOUT_MS = 50;
 const MAX_DISCOVER_TIMEOUT_MS = 60000;
-const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
+const QR_EXPIRE_PRESETS = Object.freeze(['15m', '1h', '24h', '3d', '7d']);
+const VALID_QR_EXPIRE_PRESETS = new Set(QR_EXPIRE_PRESETS);
+const MAX_QR_DOWNLOADS = 1000;
 const SUPPORTED_COMPLETION_SHELLS = Object.freeze(['bash', 'zsh', 'fish']);
 const VALID_COMPLETION_SHELLS = new Set(SUPPORTED_COMPLETION_SHELLS);
-const REMEMBER_IMPLICIT_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 const CLI_SPEC = Object.freeze({
   program: 'airbridge',
@@ -41,6 +43,19 @@ const CLI_SPEC = Object.freeze({
       aliases: Object.freeze(['devices']),
       description: 'List connected peer devices',
       positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'discover',
+      aliases: Object.freeze(['scan']),
+      description: 'Discover AirBridge servers on the local network',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'hosts',
+      aliases: Object.freeze([]),
+      description: 'Manage saved AirBridge host profiles',
+      positionalType: 'enum',
+      values: Object.freeze(['list', 'add', 'remove', 'default']),
     }),
     Object.freeze({
       name: 'clipboard',
@@ -228,16 +243,77 @@ const CLI_SPEC = Object.freeze({
     Object.freeze({
       flags: Object.freeze(['--qr-expire']),
       valueType: 'enum',
-      valueHint: '<15m|1h|24h>',
-      values: Object.freeze(['15m', '1h', '24h']),
+      valueHint: `<${QR_EXPIRE_PRESETS.join('|')}>`,
+      values: QR_EXPIRE_PRESETS,
       repeatable: false,
       description: 'Expiry preset for --qr share link (default: 1h)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr-max-downloads']),
+      valueType: 'number',
+      valueHint: `<1-${MAX_QR_DOWNLOADS}>`,
+      repeatable: false,
+      description: `Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr-single-use']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Limit the --qr share link to a single download',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-progress']),
       valueType: 'boolean',
       repeatable: false,
       description: 'Disable live progress bars on stderr',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--timeout']),
+      valueType: 'number',
+      valueHint: '<ms>',
+      repeatable: false,
+      description: `Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--host-alias']),
+      valueType: 'string',
+      valueHint: '<name>',
+      repeatable: false,
+      description: 'Target a saved host profile from hosts.json',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--remember']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Save the remote host profile after a successful command (or --remember=<alias>)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--remember-as']),
+      valueType: 'string',
+      valueHint: '<alias>',
+      repeatable: false,
+      description:
+        'Save the remote host profile under an explicit alias after a successful command',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--hostname']),
+      valueType: 'string',
+      valueHint: '<name>',
+      repeatable: false,
+      description: 'Optional mDNS/LAN hostname when saving a host profile',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--default']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Mark a saved host as the default target (with "hosts add")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--clear']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Clear the default saved host (with "hosts default")',
     }),
     Object.freeze({
       flags: Object.freeze(['--host']),
@@ -323,9 +399,6 @@ for (const cmd of CLI_SPEC.commands) {
     COMMAND_ALIASES.set(alias, cmd.name);
   }
 }
-COMMAND_ALIASES.set('discover', 'discover');
-COMMAND_ALIASES.set('scan', 'discover');
-COMMAND_ALIASES.set('hosts', 'hosts');
 
 const COMMANDS = new Set(COMMAND_ALIASES.keys());
 
@@ -379,10 +452,26 @@ function parseQrExpire(value, flagName) {
   const trimmed = String(value).trim().toLowerCase();
   if (!VALID_QR_EXPIRE_PRESETS.has(trimmed)) {
     throw new Error(
-      `Invalid expiry for ${flagName}: ${value} (expected one of: 15m, 1h, 24h)`,
+      `Invalid expiry for ${flagName}: ${value} (expected one of: ${QR_EXPIRE_PRESETS.join(', ')})`,
     );
   }
   return trimmed;
+}
+
+function parseQrMaxDownloads(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid download limit for ${flagName}: ${value} (expected integer 1-${MAX_QR_DOWNLOADS})`,
+    );
+  }
+  const num = Number(trimmed);
+  if (!Number.isInteger(num) || num < 1 || num > MAX_QR_DOWNLOADS) {
+    throw new Error(
+      `Invalid download limit for ${flagName}: ${value} (expected integer 1-${MAX_QR_DOWNLOADS})`,
+    );
+  }
+  return num;
 }
 
 function parseTimeoutMs(value, flagName) {
@@ -420,7 +509,7 @@ function getHelpText() {
     '  airbridge get|pull [options] <remote-path...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
-    '  airbridge discover|scan [--timeout <ms>] [--json]',
+    '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
     '  airbridge hosts <list|add|remove|default> [options]',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
@@ -455,11 +544,15 @@ function getHelpText() {
     '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
     '  --qr                        Create a share link and print a LAN QR code after sending',
     '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
-    '  --qr-expire <15m|1h|24h>    Expiry preset for --qr share link (default: 1h)',
+    '  --qr-expire <15m|1h|24h|3d|7d>',
+    '                              Expiry preset for --qr share link (default: 1h)',
+    `  --qr-max-downloads <1-${MAX_QR_DOWNLOADS}> Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
+    '  --qr-single-use             Limit the --qr share link to a single download',
     '  --no-progress               Disable live progress bars on stderr',
     `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     '  --host-alias <name>         Target a saved host profile from hosts.json',
-    '  --remember [alias]          Save the remote host profile after a successful command',
+    '  --remember                  Save the remote host profile after a successful command (or --remember=<alias>)',
+    '  --remember-as <alias>       Save the remote host profile under an explicit alias after success',
     '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
     '  --default                   Mark a saved host as the default target (with "hosts add")',
     '  --clear                     Clear the default saved host (with "hosts default")',
@@ -550,6 +643,8 @@ function parseArgs(argv, env = process.env) {
     qr: false,
     qrPin: null,
     qrExpire: '1h',
+    qrMaxDownloads: null,
+    qrSingleUse: false,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -689,6 +784,33 @@ function parseArgs(argv, env = process.env) {
         arg.slice('--qr-expire='.length),
         '--qr-expire',
       );
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--qr-max-downloads') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --qr-max-downloads');
+      }
+      parsed.qrMaxDownloads = parseQrMaxDownloads(
+        argv[++i],
+        '--qr-max-downloads',
+      );
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg.startsWith('--qr-max-downloads=')) {
+      parsed.qrMaxDownloads = parseQrMaxDownloads(
+        arg.slice('--qr-max-downloads='.length),
+        '--qr-max-downloads',
+      );
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--qr-single-use') {
+      parsed.qrSingleUse = true;
       parsed.qr = true;
       continue;
     }
@@ -943,22 +1065,37 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg === '--remember') {
-      const next = argv[i + 1];
-      if (
-        next !== undefined &&
-        !next.startsWith('-') &&
-        REMEMBER_IMPLICIT_ALIAS_RE.test(next)
-      ) {
-        parsed.remember = argv[++i];
-      } else {
-        parsed.remember = true;
-      }
+      parsed.remember = true;
       continue;
     }
 
     if (arg.startsWith('--remember=')) {
       const aliasVal = arg.slice('--remember='.length).trim();
-      parsed.remember = aliasVal || true;
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
+      continue;
+    }
+
+    if (arg === '--remember-as') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --remember-as');
+      }
+      const aliasVal = String(argv[++i]).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember-as');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
+      continue;
+    }
+
+    if (arg.startsWith('--remember-as=')) {
+      const aliasVal = arg.slice('--remember-as='.length).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember-as');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
       continue;
     }
 
@@ -1192,6 +1329,16 @@ function parseArgs(argv, env = process.env) {
   ) {
     throw new Error(
       '--name is only valid for stdin uploads (use "airbridge send --name <filename> -" or pipe stdin without file paths).',
+    );
+  }
+
+  if (
+    parsed.qrSingleUse &&
+    parsed.qrMaxDownloads !== null &&
+    parsed.qrMaxDownloads !== 1
+  ) {
+    throw new Error(
+      `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
     );
   }
 

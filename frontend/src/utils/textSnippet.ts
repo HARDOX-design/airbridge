@@ -8,7 +8,7 @@ function pad2(n: number): string {
 }
 
 /**
- * Generates a default snippet filename in local time: snippet-YYYYMMDD-HHmm.txt
+ * Generates a default snippet filename in local time: snippet-YYYYMMDD-HHmmss.txt
  */
 export function formatDefaultSnippetFilename(date: Date = new Date()): string {
   const yyyy = date.getFullYear();
@@ -16,7 +16,8 @@ export function formatDefaultSnippetFilename(date: Date = new Date()): string {
   const dd = pad2(date.getDate());
   const hh = pad2(date.getHours());
   const min = pad2(date.getMinutes());
-  return `snippet-${yyyy}${mm}${dd}-${hh}${min}.txt`;
+  const sec = pad2(date.getSeconds());
+  return `snippet-${yyyy}${mm}${dd}-${hh}${min}${sec}.txt`;
 }
 
 export type SnippetFilenameValidation =
@@ -121,4 +122,71 @@ export function validateSnippetFilename(rawInput: string): SnippetFilenameValida
     filename: withExt,
     relPath: `${SHARED_SNIPPETS_FOLDER}/${withExt}`,
   };
+}
+
+export interface UploadSnippetFileEntry {
+  name?: string;
+  relativePath?: string;
+  size?: number;
+}
+
+export interface UploadSnippetSkippedEntry {
+  name?: string;
+  relativePath?: string;
+}
+
+export interface UploadSnippetResponse {
+  success?: boolean;
+  error?: string;
+  files?: UploadSnippetFileEntry[];
+  skippedFiles?: UploadSnippetSkippedEntry[];
+}
+
+export type ParsedSnippetUploadResult =
+  | {
+      status: 'uploaded';
+      relPath: string;
+      name: string;
+      size: number;
+    }
+  | {
+      status: 'skipped';
+      name: string;
+      relPath: string;
+    }
+  | {
+      status: 'empty';
+    };
+
+/**
+ * Classifies a `/api/upload` response payload for a single text snippet upload
+ * into `'uploaded'`, `'skipped'` (collision under `skip` policy), or `'empty'`.
+ */
+export function parseSnippetUploadResponse(
+  data: UploadSnippetResponse | null | undefined,
+  fallback: { filename: string; relPath: string; byteLength: number }
+): ParsedSnippetUploadResult {
+  const uploaded = Array.isArray(data?.files) && data.files.length > 0 ? data.files[0] : null;
+  if (uploaded && typeof uploaded === 'object') {
+    return {
+      status: 'uploaded',
+      relPath: uploaded.relativePath || fallback.relPath,
+      name: uploaded.name || fallback.filename,
+      size: typeof uploaded.size === 'number' ? uploaded.size : fallback.byteLength,
+    };
+  }
+
+  const skipped =
+    Array.isArray(data?.skippedFiles) && data.skippedFiles.length > 0
+      ? data.skippedFiles[0]
+      : null;
+  if (skipped && typeof skipped === 'object') {
+    return {
+      status: 'skipped',
+      name: skipped.name || fallback.filename,
+      relPath: skipped.relativePath || fallback.relPath,
+    };
+  }
+
+  return { status: 'empty' };
 }
