@@ -125,7 +125,11 @@ const {
   createShareLinksPublicRouter,
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
-const { createAutoUpdater, isStandaloneSea } = require('./lib/autoUpdater');
+const {
+  createAutoUpdater,
+  isAutoUpdateWorkerArgv,
+  isStandaloneSea,
+} = require('./lib/autoUpdater');
 const { createBandwidthLimiter } = require('./lib/bandwidthLimiter');
 const { normalizeNetworkSettings } = require('./lib/networkSettings');
 
@@ -149,6 +153,7 @@ const autoUpdater = createAutoUpdater({
   currentVersion: APP_VERSION,
   isStandalone: isStandaloneSea(),
 });
+let autoUpdateTimer = null;
 
 // Host OS detection
 const isWindows = process.platform === 'win32';
@@ -2626,6 +2631,13 @@ const serverLifecycle = createServerLifecycleManager({
   getTlsStatus,
   handleUpgradeRequest,
   onStop: async () => {
+    if (autoUpdateTimer) {
+      clearTimeout(autoUpdateTimer);
+      autoUpdateTimer = null;
+    }
+    try {
+      autoUpdater.stop();
+    } catch {}
     if (osClipboardPoller) {
       try {
         osClipboardPoller.stop();
@@ -3772,6 +3784,13 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
   const handleShutdownSignal = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (autoUpdateTimer) {
+      clearTimeout(autoUpdateTimer);
+      autoUpdateTimer = null;
+    }
+    try {
+      autoUpdater.stop();
+    } catch {}
     if (osClipboardPoller) {
       osClipboardPoller.stop();
     }
@@ -3914,11 +3933,12 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         }
       }
 
-      if (isStandaloneSea()) {
-        const updateTimer = setTimeout(() => {
+      if (isStandaloneSea() && !isAutoUpdateWorkerArgv(process.argv)) {
+        autoUpdateTimer = setTimeout(() => {
+          autoUpdateTimer = null;
           void autoUpdater.checkAndUpdate();
         }, 3000);
-        updateTimer.unref?.();
+        autoUpdateTimer.unref?.();
       }
     });
   } catch (err) {
