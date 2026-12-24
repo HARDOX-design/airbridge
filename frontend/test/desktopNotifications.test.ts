@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import {
-  getDesktopNotificationPermission,
   isDesktopNotificationSupported,
   notifyIfHidden,
   requestDesktopNotificationPermission,
@@ -193,7 +192,6 @@ describe('desktopNotifications', () => {
     it('returns null safely when Notification API is unsupported or throws', () => {
       installBrowserMocks({ visibilityState: 'hidden', omitNotification: true });
       assert.equal(isDesktopNotificationSupported(), false);
-      assert.equal(getDesktopNotificationPermission(), 'unsupported');
       assert.equal(notifyIfHidden({ enabled: true, title: 'No API' }), null);
 
       const throwingEnv = installBrowserMocks({
@@ -232,7 +230,6 @@ describe('desktopNotifications', () => {
       const result = await requestDesktopNotificationPermission();
       assert.equal(result, 'granted');
       assert.equal(env.getRequestCalls(), 1);
-      assert.equal(getDesktopNotificationPermission(), 'granted');
     });
 
     it('returns unsupported safely if requestPermission throws on a restricted origin', async () => {

@@ -117,6 +117,84 @@ function maybeRememberTarget(parsed, target, serverState, profileOptions) {
   return saved.redacted;
 }
 
+function resolveCommandTarget(parsed, profileOptions) {
+  const { resolveCliConnectionTarget } = require('./lib/serverControl');
+  return resolveCliConnectionTarget(parsed, {
+    ...profileOptions,
+    allowDefaultHost: true,
+  });
+}
+
+async function ensureTargetServerRunning(
+  target,
+  parsed,
+  { projectRoot, env, io },
+) {
+  const { ensureServerRunning } = require('./lib/serverControl');
+  return ensureServerRunning({
+    baseUrl: target.baseUrl,
+    host: target.host,
+    port: target.port,
+    hostAlias: target.hostAlias,
+    targetSource: target.targetSource,
+    autoStart: parsed.autoStart && !target.disableAutoStart,
+    projectRoot,
+    env,
+    probeImpl: io.probeImpl || undefined,
+  });
+}
+
+async function connectCommandTarget(
+  parsed,
+  profileOptions,
+  { projectRoot, env, io },
+) {
+  const target = resolveCommandTarget(parsed, profileOptions);
+  const serverState = await ensureTargetServerRunning(target, parsed, {
+    projectRoot,
+    env,
+    io,
+  });
+  return { target, serverState };
+}
+
+async function runWithTransferAbortSignal(externalSignal, fn) {
+  const abortController = new AbortController();
+  const onSigInt = () => {
+    abortController.abort();
+  };
+  const onExternalAbort = () => {
+    abortController.abort();
+  };
+  let attachedExternalAbort = false;
+  let attachedSigInt = false;
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      abortController.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      attachedExternalAbort = true;
+    }
+  }
+
+  if (!abortController.signal.aborted) {
+    process.on('SIGINT', onSigInt);
+    attachedSigInt = true;
+  }
+
+  try {
+    return await fn(abortController.signal);
+  } finally {
+    if (attachedSigInt) {
+      process.off('SIGINT', onSigInt);
+    }
+    if (attachedExternalAbort) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 async function runCli(argv, io = {}) {
   const stdout = io.stdout || process.stdout;
   const stderr = io.stderr || process.stderr;
@@ -798,27 +876,13 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'ls') {
-      const {
-        resolveCliConnectionTarget,
-        ensureServerRunning,
-      } = require('./lib/serverControl');
       const { listRemoteFiles } = require('./lib/receive');
       const { formatBytes } = require('./lib/progress');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: true,
-      });
-      const serverState = await ensureServerRunning({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        autoStart: parsed.autoStart && !target.disableAutoStart,
-        projectRoot,
-        env,
-        probeImpl: io.probeImpl || undefined,
-      });
+      const { target, serverState } = await connectCommandTarget(
+        parsed,
+        profileOptions,
+        { projectRoot, env, io },
+      );
 
       const { files } = await listRemoteFiles({
         baseUrl: target.baseUrl,
@@ -905,25 +969,11 @@ async function runCli(argv, io = {}) {
         };
         serverState = { started: false, info: null };
       } else {
-        const {
-          resolveCliConnectionTarget,
-          ensureServerRunning,
-        } = require('./lib/serverControl');
-        target = resolveCliConnectionTarget(parsed, {
-          ...profileOptions,
-          allowDefaultHost: true,
-        });
-        serverState = await ensureServerRunning({
-          baseUrl: target.baseUrl,
-          host: target.host,
-          port: target.port,
-          hostAlias: target.hostAlias,
-          targetSource: target.targetSource,
-          autoStart: parsed.autoStart && !target.disableAutoStart,
-          projectRoot,
-          env,
-          probeImpl: io.probeImpl || undefined,
-        });
+        ({ target, serverState } = await connectCommandTarget(
+          parsed,
+          profileOptions,
+          { projectRoot, env, io },
+        ));
       }
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
@@ -932,27 +982,8 @@ async function runCli(argv, io = {}) {
         enabled: parsed.progress && !parsed.json && !parsed.stdout,
         ...io.progressOptions,
       });
-      const downloadAbortController = new AbortController();
-      const onGetSigInt = () => {
-        downloadAbortController.abort();
-      };
-      const onGetExternalAbort = () => {
-        downloadAbortController.abort();
-      };
-      if (io.signal) {
-        if (io.signal.aborted) {
-          downloadAbortController.abort();
-        } else {
-          io.signal.addEventListener('abort', onGetExternalAbort, {
-            once: true,
-          });
-        }
-      }
-      process.on('SIGINT', onGetSigInt);
-
-      let result;
-      try {
-        result = await downloadTargets({
+      const result = await runWithTransferAbortSignal(io.signal, (signal) =>
+        downloadTargets({
           baseUrl: target.baseUrl,
           targets: parsed.paths,
           outDir,
@@ -960,6 +991,7 @@ async function runCli(argv, io = {}) {
           zip: parsed.zip,
           all: parsed.all,
           overwrite: parsed.overwrite,
+          rename: parsed.rename,
           resume: parsed.resume,
           concurrency: parsed.concurrency,
           throttleBytesPerSec: parsed.throttleBytesPerSec,
@@ -983,14 +1015,9 @@ async function runCli(argv, io = {}) {
           approvalTimeoutMs: io.approvalTimeoutMs || undefined,
           fetchImpl: io.fetchImpl || undefined,
           progress,
-          signal: downloadAbortController.signal,
-        });
-      } finally {
-        process.off('SIGINT', onGetSigInt);
-        if (io.signal) {
-          io.signal.removeEventListener('abort', onGetExternalAbort);
-        }
-      }
+          signal,
+        }),
+      );
 
       const rememberedHost = hasShareLinks
         ? null
@@ -1058,6 +1085,16 @@ async function runCli(argv, io = {}) {
           }
 
           for (const file of result.files) {
+            const relLocal =
+              parsed.rename && file.localPath
+                ? path
+                    .relative(result.outDir, file.localPath)
+                    .replace(/\\/g, '/')
+                : null;
+            const renamedLabel =
+              relLocal && relLocal !== file.remotePath
+                ? `${file.remotePath} -> ${relLocal}`
+                : file.remotePath;
             const statusSuffix = file.alreadyComplete
               ? ', already complete'
               : file.resumed
@@ -1066,7 +1103,7 @@ async function runCli(argv, io = {}) {
                   ? ', decrypted'
                   : '';
             stdout.write(
-              `  - ${file.remotePath} (${formatBytes(file.size)}${statusSuffix})\n`,
+              `  - ${renamedLabel} (${formatBytes(file.size)}${statusSuffix})\n`,
             );
           }
         }
@@ -1088,12 +1125,13 @@ async function runCli(argv, io = {}) {
       return 0;
     }
 
-    if (parsed.command === 'peers') {
+    if (parsed.command === 'watch') {
       const {
         resolveCliConnectionTarget,
         ensureServerRunning,
       } = require('./lib/serverControl');
-      const { fetchPeers } = require('./lib/wsPeers');
+      const { watchFiles } = require('./lib/watch');
+      const { formatBytes } = require('./lib/progress');
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: true,
@@ -1107,8 +1145,159 @@ async function runCli(argv, io = {}) {
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
-        probeImpl: io.probeImpl || undefined,
       });
+
+      const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
+
+      if (!parsed.json && serverState.started) {
+        stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
+      }
+
+      const abortController = new AbortController();
+      const onSigInt = () => {
+        abortController.abort();
+      };
+      const onSigTerm = () => {
+        abortController.abort();
+      };
+      const onExternalAbort = () => {
+        abortController.abort();
+      };
+      if (io.signal) {
+        if (io.signal.aborted) {
+          abortController.abort();
+        } else {
+          io.signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      process.on('SIGINT', onSigInt);
+      process.on('SIGTERM', onSigTerm);
+
+      try {
+        await watchFiles({
+          baseUrl: target.baseUrl,
+          outDir,
+          overwrite: parsed.overwrite,
+          rename: parsed.rename,
+          concurrency: parsed.concurrency,
+          pin: target.pin,
+          name: parsed.sender || 'AirBridge CLI',
+          fetchImpl: io.fetchImpl || undefined,
+          WebSocketImpl: io.WebSocketImpl || undefined,
+          signal: abortController.signal,
+          initialReconnectDelayMs: io.initialReconnectDelayMs,
+          maxReconnectDelayMs: io.maxReconnectDelayMs,
+          onConnected: ({ clientId, reconnected }) => {
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'connected',
+                  baseUrl: target.baseUrl,
+                  outDir,
+                  clientId,
+                  reconnected,
+                  serverStarted: serverState.started,
+                })}\n`,
+              );
+            } else if (reconnected) {
+              stderr.write(`Reconnected to ${target.baseUrl}\n`);
+            } else {
+              stdout.write(
+                `Watching ${target.baseUrl} -> ${outDir} (Ctrl+C to stop)\n`,
+              );
+            }
+          },
+          onFileReceived: ({
+            remotePath,
+            localPath,
+            size,
+            renamed,
+            sender,
+            senderDeviceId,
+          }) => {
+            const relLocal = path
+              .relative(outDir, localPath)
+              .replace(/\\/g, '/');
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'file_received',
+                  remotePath,
+                  localPath,
+                  size,
+                  renamed,
+                  sender,
+                  senderDeviceId,
+                })}\n`,
+              );
+            } else {
+              const namePart = renamed
+                ? `${remotePath} -> ${relLocal}`
+                : remotePath;
+              const fromPart = sender ? ` from ${sender}` : '';
+              stdout.write(
+                `Received ${namePart} (${formatBytes(size)})${fromPart}\n`,
+              );
+            }
+            if (parsed.notify) {
+              const { sendDesktopNotification } = require('./lib/notify');
+              sendDesktopNotification(
+                'AirBridge',
+                `Received ${renamed ? relLocal : remotePath} (${formatBytes(size)})`,
+              ).catch(() => {});
+            }
+          },
+          onFileError: ({ remotePath, error, sender }) => {
+            const message =
+              error && error.message ? error.message : String(error);
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'download_error',
+                  remotePath,
+                  error: message,
+                  sender,
+                })}\n`,
+              );
+            } else {
+              stderr.write(`Error downloading ${remotePath}: ${message}\n`);
+            }
+          },
+          onReconnecting: ({ attempt, delayMs, reason }) => {
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'reconnecting',
+                  attempt,
+                  delayMs,
+                  reason,
+                })}\n`,
+              );
+            } else {
+              stderr.write(
+                `Disconnected (${reason}); reconnecting in ${delayMs}ms (attempt ${attempt})...\n`,
+              );
+            }
+          },
+        });
+      } finally {
+        process.off('SIGINT', onSigInt);
+        process.off('SIGTERM', onSigTerm);
+        if (io.signal) {
+          io.signal.removeEventListener('abort', onExternalAbort);
+        }
+      }
+
+      return 0;
+    }
+
+    if (parsed.command === 'peers') {
+      const { fetchPeers } = require('./lib/wsPeers');
+      const { target, serverState } = await connectCommandTarget(
+        parsed,
+        profileOptions,
+        { projectRoot, env, io },
+      );
 
       const result = await fetchPeers({
         baseUrl: target.baseUrl,
@@ -1169,30 +1358,17 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'clipboard') {
       const {
-        resolveCliConnectionTarget,
-        ensureServerRunning,
-      } = require('./lib/serverControl');
-      const {
         readStdinText,
         pushClipboardText,
         fetchClipboardHistory,
       } = require('./lib/clipboard');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: true,
-      });
+      const target = resolveCommandTarget(parsed, profileOptions);
 
       if (parsed.get) {
-        const serverState = await ensureServerRunning({
-          baseUrl: target.baseUrl,
-          host: target.host,
-          port: target.port,
-          hostAlias: target.hostAlias,
-          targetSource: target.targetSource,
-          autoStart: parsed.autoStart && !target.disableAutoStart,
+        const serverState = await ensureTargetServerRunning(target, parsed, {
           projectRoot,
           env,
-          probeImpl: io.probeImpl || undefined,
+          io,
         });
 
         const { items, latest } = await fetchClipboardHistory({
@@ -1247,16 +1423,10 @@ async function runCli(argv, io = {}) {
         );
       }
 
-      const serverState = await ensureServerRunning({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        autoStart: parsed.autoStart && !target.disableAutoStart,
+      const serverState = await ensureTargetServerRunning(target, parsed, {
         projectRoot,
         env,
-        probeImpl: io.probeImpl || undefined,
+        io,
       });
 
       const response = await pushClipboardText({
@@ -1312,11 +1482,7 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'send') {
-      const {
-        resolveCliConnectionTarget,
-        ensureServerRunning,
-        isLoopbackHost,
-      } = require('./lib/serverControl');
+      const { isLoopbackHost } = require('./lib/serverControl');
       const {
         validateExcludePatterns,
         loadExcludePatternsFromFile,
@@ -1324,10 +1490,7 @@ async function runCli(argv, io = {}) {
       const { createProgressReporter, formatBytes } = require('./lib/progress');
       const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
       const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: true,
-      });
+      const target = resolveCommandTarget(parsed, profileOptions);
       const hasDashTarget =
         Array.isArray(parsed.paths) && parsed.paths.includes('-');
       const isImplicitStdin =
@@ -1364,16 +1527,10 @@ async function runCli(argv, io = {}) {
       }
       const excludePatterns = excludeValidation.patterns;
 
-      const serverState = await ensureServerRunning({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        autoStart: parsed.autoStart && !target.disableAutoStart,
+      const serverState = await ensureTargetServerRunning(target, parsed, {
         projectRoot,
         env,
-        probeImpl: io.probeImpl || undefined,
+        io,
       });
 
       const progress = createProgressReporter({
@@ -1382,114 +1539,98 @@ async function runCli(argv, io = {}) {
         ...io.progressOptions,
       });
 
-      const abortController = new AbortController();
-      const onSigInt = () => {
-        abortController.abort();
-      };
-      const onExternalAbort = () => {
-        abortController.abort();
-      };
-      if (io.signal) {
-        if (io.signal.aborted) {
-          abortController.abort();
-        } else {
-          io.signal.addEventListener('abort', onExternalAbort, { once: true });
-        }
-      }
-      process.on('SIGINT', onSigInt);
-
       let response = null;
       let skippedHidden = [];
 
       try {
-        if (isStdinMode) {
-          response = await uploadStdin({
-            baseUrl: target.baseUrl,
-            stdin,
-            filename: parsed.name,
-            recipients: parsed.recipients,
-            sender: parsed.sender || undefined,
-            pin: target.pin,
-            fetchImpl: io.fetchImpl || undefined,
-            signal: abortController.signal,
-            progress,
-            parallelThresholdBytes: io.parallelThresholdBytes,
-            chunkSizeBytes: io.chunkSizeBytes,
-            concurrency: parsed.concurrency,
-            throttleBytesPerSec: parsed.throttleBytesPerSec,
-          });
-        } else {
-          const resolvedPaths = parsed.paths.map((rawPath) =>
-            path.resolve(cwd, rawPath),
-          );
-          const hostToken =
-            !io.disableLocalStage &&
-            !parsed.throttleBytesPerSec &&
-            isLoopbackHost(target.host)
-              ? readHostRuntimeToken(target.port, env)
-              : null;
-
-          if (hostToken) {
-            try {
-              response = await stageLocalPaths({
-                baseUrl: target.baseUrl,
-                paths: resolvedPaths,
-                hostToken,
-                recipients: parsed.recipients,
-                excludePatterns,
-                sender: parsed.sender || undefined,
-                fetchImpl: io.fetchImpl || undefined,
-              });
-              skippedHidden = Array.isArray(response && response.skippedHidden)
-                ? response.skippedHidden
-                : [];
-            } catch (stageErr) {
-              // Fall back to CLI-filtered HTTP upload if the host token is stale
-              // or if an older server does not recognize excludePatterns.
-              if (
-                (stageErr &&
-                  stageErr.statusCode === 403 &&
-                  /verified host token/i.test(stageErr.message)) ||
-                (stageErr && stageErr.excludeUnsupported === true)
-              ) {
-                response = null;
-              } else {
-                throw stageErr;
-              }
-            }
-          }
-
-          if (!response) {
-            response = await uploadPathsStreaming({
+        await runWithTransferAbortSignal(io.signal, async (signal) => {
+          if (isStdinMode) {
+            response = await uploadStdin({
               baseUrl: target.baseUrl,
-              inputPaths: parsed.paths,
-              cwd,
-              excludePatterns,
+              stdin,
+              filename: parsed.name,
               recipients: parsed.recipients,
               sender: parsed.sender || undefined,
               pin: target.pin,
               fetchImpl: io.fetchImpl || undefined,
-              signal: abortController.signal,
+              signal,
               progress,
               parallelThresholdBytes: io.parallelThresholdBytes,
               chunkSizeBytes: io.chunkSizeBytes,
               concurrency: parsed.concurrency,
               throttleBytesPerSec: parsed.throttleBytesPerSec,
-              smallBatchMaxFiles: io.smallBatchMaxFiles,
-              smallBatchMaxBytes: io.smallBatchMaxBytes,
-              maxInflightSmallBatches: io.maxInflightSmallBatches,
-              highWaterMark: io.highWaterMark,
             });
-            skippedHidden = Array.isArray(response && response.skippedHidden)
-              ? response.skippedHidden
-              : [];
+          } else {
+            const resolvedPaths = parsed.paths.map((rawPath) =>
+              path.resolve(cwd, rawPath),
+            );
+            const hostToken =
+              !io.disableLocalStage &&
+              !parsed.throttleBytesPerSec &&
+              isLoopbackHost(target.host)
+                ? readHostRuntimeToken(target.port, env)
+                : null;
+
+            if (hostToken) {
+              try {
+                response = await stageLocalPaths({
+                  baseUrl: target.baseUrl,
+                  paths: resolvedPaths,
+                  hostToken,
+                  recipients: parsed.recipients,
+                  excludePatterns,
+                  sender: parsed.sender || undefined,
+                  fetchImpl: io.fetchImpl || undefined,
+                });
+                skippedHidden = Array.isArray(
+                  response && response.skippedHidden,
+                )
+                  ? response.skippedHidden
+                  : [];
+              } catch (stageErr) {
+                // Fall back to CLI-filtered HTTP upload if the host token is stale
+                // or if an older server does not recognize excludePatterns.
+                if (
+                  (stageErr &&
+                    stageErr.statusCode === 403 &&
+                    /verified host token/i.test(stageErr.message)) ||
+                  (stageErr && stageErr.excludeUnsupported === true)
+                ) {
+                  response = null;
+                } else {
+                  throw stageErr;
+                }
+              }
+            }
+
+            if (!response) {
+              response = await uploadPathsStreaming({
+                baseUrl: target.baseUrl,
+                inputPaths: parsed.paths,
+                cwd,
+                excludePatterns,
+                recipients: parsed.recipients,
+                sender: parsed.sender || undefined,
+                pin: target.pin,
+                fetchImpl: io.fetchImpl || undefined,
+                signal,
+                progress,
+                parallelThresholdBytes: io.parallelThresholdBytes,
+                chunkSizeBytes: io.chunkSizeBytes,
+                concurrency: parsed.concurrency,
+                throttleBytesPerSec: parsed.throttleBytesPerSec,
+                smallBatchMaxFiles: io.smallBatchMaxFiles,
+                smallBatchMaxBytes: io.smallBatchMaxBytes,
+                maxInflightSmallBatches: io.maxInflightSmallBatches,
+                highWaterMark: io.highWaterMark,
+              });
+              skippedHidden = Array.isArray(response && response.skippedHidden)
+                ? response.skippedHidden
+                : [];
+            }
           }
-        }
+        });
       } finally {
-        process.off('SIGINT', onSigInt);
-        if (io.signal) {
-          io.signal.removeEventListener('abort', onExternalAbort);
-        }
         progress.finish();
       }
 

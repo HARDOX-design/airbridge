@@ -313,7 +313,7 @@ describe('ABENC1 E2EE decryption compatibility & security', () => {
 
     // Tampered ciphertext byte
     const tamperedCipher = Buffer.from(encryptedBytes);
-    tamperedCipher[HEADER_BYTES] ^= 0xff;
+    tamperedCipher[encryptedBytes.length - 17] ^= 0xff;
     await assert.rejects(
       () => decryptBufferAesGcm(tamperedCipher, 'my-secret-pass'),
       /Incorrect passphrase or tampered encrypted file/,
