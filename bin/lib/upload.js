@@ -1397,7 +1397,7 @@ async function uploadPathsStreaming(options) {
             recipients,
             sender,
             pin,
-            chunkSizeBytes,
+            ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
             concurrency,
             bandwidthLimiter: limiter,
             fetchImpl,

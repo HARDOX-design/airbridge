@@ -460,18 +460,22 @@ describe('shareLinkSync', () => {
       name: 'photo.png',
     };
 
-    it('allows verified, auto-accepted, non-single-use, non-encrypted previewable files', () => {
+    it('allows verified, auto-accepted, unlimited-download, non-encrypted previewable files', () => {
       assert.equal(canPreviewSharedItem(baseEligible), true);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, maxDownloads: null }), true);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'clip.mp4' }), true);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'track.mp3' }), true);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'report.pdf' }), true);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'notes.md' }), true);
     });
 
-    it('blocks unverified, approval-gated, single-use, receive-mode, directory, encrypted, and unsupported files', () => {
+    it('blocks unverified, approval-gated, single-use, download-capped, receive-mode, directory, encrypted, and unsupported files', () => {
       assert.equal(canPreviewSharedItem({ ...baseEligible, verified: false }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, autoAccept: false }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, singleUse: true }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, maxDownloads: 1 }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, maxDownloads: 2 }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, maxDownloads: 3 }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, mode: 'receive' }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, isDirectory: true }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'photo.png.abenc' }), false);

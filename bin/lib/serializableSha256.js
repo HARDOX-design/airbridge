@@ -462,7 +462,14 @@ function compressBlocksJs(h, data, offset, numBlocks) {
   }
 }
 
-const compressBlocks = createWasmCompressor() || compressBlocksJs;
+let cachedCompressBlocks = null;
+
+function getCompressBlocks() {
+  if (!cachedCompressBlocks) {
+    cachedCompressBlocks = createWasmCompressor() || compressBlocksJs;
+  }
+  return cachedCompressBlocks;
+}
 
 function encodeStateWordsToHex(words) {
   const out = Buffer.allocUnsafe(32);
@@ -474,6 +481,7 @@ function encodeStateWordsToHex(words) {
 
 class SerializableSha256 {
   constructor() {
+    this._compressBlocks = getCompressBlocks();
     this._h = new Int32Array(INITIAL_H);
     this._buf = new Uint8Array(64);
     this._bufLen = 0;
@@ -518,14 +526,14 @@ class SerializableSha256 {
         return this;
       }
       buf.set(data.subarray(0, needed), this._bufLen);
-      compressBlocks(h, buf, 0, 1);
+      this._compressBlocks(h, buf, 0, 1);
       this._bufLen = 0;
       offset = needed;
     }
 
     const fullBlocks = (len - offset) >>> 6;
     if (fullBlocks > 0) {
-      compressBlocks(h, data, offset, fullBlocks);
+      this._compressBlocks(h, data, offset, fullBlocks);
       offset += fullBlocks << 6;
     }
 
@@ -563,7 +571,7 @@ class SerializableSha256 {
     padded[lenOffset + 6] = (lowBits >>> 8) & 0xff;
     padded[lenOffset + 7] = lowBits & 0xff;
 
-    compressBlocks(hCopy, padded, 0, paddedLen >>> 6);
+    this._compressBlocks(hCopy, padded, 0, paddedLen >>> 6);
 
     const digestBuf = Buffer.allocUnsafe(32);
     for (let i = 0; i < 8; i += 1) {

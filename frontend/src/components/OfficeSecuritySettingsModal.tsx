@@ -1,7 +1,7 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power, Info } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronRight, ChevronUp, Power, Info } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -14,12 +14,14 @@ import { ScrollableRegion } from './ScrollableRegion';
 import { SlidingIndicator } from './SlidingIndicator';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import {
   BYTES_PER_MB,
   TRANSFER_SPEED_PRESETS_MBS,
   evaluateAdapterPreview,
   formatRestartSummary,
   formatTransferSpeedMBs,
+  isNetworkDraftDirty,
   isPortRestartRequired,
   isValidInterfacePattern,
   parseCustomTransferSpeedMBs,
@@ -27,6 +29,7 @@ import {
   validateNetworkSettingsDraft,
   type InterfaceFilterMode,
   type NetworkAdapterEntry,
+  type NetworkDraftSnapshot,
   type NetworkRuntimeInfo,
   type TransferSpeedPresetId,
 } from '../utils/networkInterfaceFilter';
@@ -111,6 +114,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [netPatternInput, setNetPatternInput] = useState<string>('');
   const [netSpeedPreset, setNetSpeedPreset] = useState<TransferSpeedPresetId>('unlimited');
   const [netCustomSpeedMBs, setNetCustomSpeedMBs] = useState<string>('');
+  const [savedNetworkSnapshot, setSavedNetworkSnapshot] = useState<NetworkDraftSnapshot | null>(null);
+  const [speedSaveStatus, setSpeedSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [speedError, setSpeedError] = useState<string>('');
+  const lastSavedSpeedBytesRef = useRef<number>(0);
+  const speedSaveRequestIdRef = useRef<number>(0);
+  const [pendingUnsavedAction, setPendingUnsavedAction] = useState<'close' | 'tab-security' | null>(null);
+  const [aboutUpdatesExpanded, setAboutUpdatesExpanded] = useState<boolean>(false);
   const customSpeedInputRef = useRef<HTMLInputElement | null>(null);
   const [netActiveRuntime, setNetActiveRuntime] = useState<NetworkRuntimeInfo | null>(() => {
     if (!serverInfo?.port) return null;
@@ -150,6 +160,60 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   const isHost = Boolean(serverInfo?.isHost);
   const effectiveHostTab: HostSettingsTabId = isHost ? activeHostTab : 'security';
+  const networkInputsDisabled = loadingNetwork || netLoadFailed;
+
+  const isNetworkDirty = useMemo(
+    () =>
+      !networkInputsDisabled &&
+      isNetworkDraftDirty(
+        {
+          httpPort: netHttpPort,
+          httpsEnabled: netHttpsEnabled,
+          httpsPort: netHttpsPort,
+          interfaceFilterMode: netFilterMode,
+          interfacePatterns: netPatterns,
+        },
+        savedNetworkSnapshot
+      ),
+    [
+      networkInputsDisabled,
+      netHttpPort,
+      netHttpsEnabled,
+      netHttpsPort,
+      netFilterMode,
+      netPatterns,
+      savedNetworkSnapshot,
+    ]
+  );
+
+  if (!isNetworkDirty && pendingUnsavedAction !== null) {
+    setPendingUnsavedAction(null);
+  }
+
+  const handleRequestTabChange = useCallback(
+    (nextTab: HostSettingsTabId) => {
+      if (nextTab === effectiveHostTab) return;
+      if (effectiveHostTab === 'network' && nextTab !== 'network' && isNetworkDirty) {
+        setPendingUnsavedAction('tab-security');
+        return;
+      }
+      setPendingUnsavedAction(null);
+      setActiveHostTab(nextTab);
+    },
+    [effectiveHostTab, isNetworkDirty]
+  );
+
+  const handleRequestClose = useCallback(() => {
+    if (isHost && isNetworkDirty) {
+      if (effectiveHostTab !== 'network') {
+        setActiveHostTab('network');
+      }
+      setPendingUnsavedAction('close');
+      return;
+    }
+    setPendingUnsavedAction(null);
+    onClose();
+  }, [effectiveHostTab, isHost, isNetworkDirty, onClose]);
 
   const {
     getTabListProps: getHostTabListProps,
@@ -158,8 +222,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   } = useTabList<HostSettingsTabId>({
     tabs: HOST_SETTINGS_TABS,
     activeTab: effectiveHostTab,
-    onChange: setActiveHostTab,
-    label: t('hostSettings.tabsLabel'),
+    onChange: handleRequestTabChange,
+    labelKey: 'hostSettings.tabsLabel',
     panelMode: 'per-tab',
   });
   const currentDownloadsDir = serverInfo?.downloadsDir || '~/Downloads/AirBridge';
@@ -238,12 +302,24 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setConfirmingStop(false);
       setNetLoadFailed(false);
       setNetError('');
+      setUpdateCheckError('');
       setRefreshingAdapters(false);
+      setSavedNetworkSnapshot(null);
+      setSpeedSaveStatus('idle');
+      setSpeedError('');
+      setPendingUnsavedAction(null);
+      setAboutUpdatesExpanded(false);
     } else {
       setLoadingNetwork(false);
       setAutostartLoading(false);
       setConfirmingStop(false);
+      setUpdateCheckError('');
       setRefreshingAdapters(false);
+      setSavedNetworkSnapshot(null);
+      setSpeedSaveStatus('idle');
+      setSpeedError('');
+      setPendingUnsavedAction(null);
+      setAboutUpdatesExpanded(false);
     }
   }
 
@@ -334,18 +410,39 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       if (!adaptersOnly) {
         const ns = data.networkSettings;
         if (ns && typeof ns === 'object') {
-          if (typeof ns.httpPort === 'number') setNetHttpPort(String(ns.httpPort));
-          if (typeof ns.httpsEnabled === 'boolean') setNetHttpsEnabled(ns.httpsEnabled);
-          if (typeof ns.httpsPort === 'number') setNetHttpsPort(String(ns.httpsPort));
+          const nextHttpPort = typeof ns.httpPort === 'number' ? String(ns.httpPort) : '5050';
+          const nextHttpsEnabled = typeof ns.httpsEnabled === 'boolean' ? ns.httpsEnabled : false;
+          const nextHttpsPort = typeof ns.httpsPort === 'number' ? String(ns.httpsPort) : '5443';
+          const nextFilterMode: InterfaceFilterMode =
+            ns.interfaceFilterMode === 'none' || ns.interfaceFilterMode === 'allowlist' || ns.interfaceFilterMode === 'blocklist'
+              ? ns.interfaceFilterMode
+              : 'none';
+          const nextPatterns = Array.isArray(ns.interfacePatterns)
+            ? ns.interfacePatterns.filter((p: unknown): p is string => typeof p === 'string')
+            : [];
+          const nextSpeedBytes =
+            typeof ns.transferRateLimitBytesPerSec === 'number' ? ns.transferRateLimitBytesPerSec : 0;
+
+          if (typeof ns.httpPort === 'number') setNetHttpPort(nextHttpPort);
+          if (typeof ns.httpsEnabled === 'boolean') setNetHttpsEnabled(nextHttpsEnabled);
+          if (typeof ns.httpsPort === 'number') setNetHttpsPort(nextHttpsPort);
           if (ns.interfaceFilterMode === 'none' || ns.interfaceFilterMode === 'allowlist' || ns.interfaceFilterMode === 'blocklist') {
-            setNetFilterMode(ns.interfaceFilterMode);
+            setNetFilterMode(nextFilterMode);
           }
           if (Array.isArray(ns.interfacePatterns)) {
-            setNetPatterns(ns.interfacePatterns.filter((p: unknown): p is string => typeof p === 'string'));
+            setNetPatterns(nextPatterns);
           }
+          setSavedNetworkSnapshot({
+            httpPort: nextHttpPort,
+            httpsEnabled: nextHttpsEnabled,
+            httpsPort: nextHttpsPort,
+            interfaceFilterMode: nextFilterMode,
+            interfacePatterns: nextPatterns,
+          });
+          lastSavedSpeedBytesRef.current = nextSpeedBytes;
           if (typeof ns.transferRateLimitBytesPerSec === 'number') {
-            setNetSpeedPreset(resolveTransferSpeedPreset(ns.transferRateLimitBytesPerSec));
-            setNetCustomSpeedMBs(formatTransferSpeedMBs(ns.transferRateLimitBytesPerSec));
+            setNetSpeedPreset(resolveTransferSpeedPreset(nextSpeedBytes));
+            setNetCustomSpeedMBs(formatTransferSpeedMBs(nextSpeedBytes));
           }
         }
         if (typeof data.restartRequired === 'boolean') {
@@ -353,6 +450,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         }
         setNetLoadFailed(false);
         setNetError('');
+        setSpeedError('');
       }
 
       if (data.activeRuntime && typeof data.activeRuntime === 'object') {
@@ -430,15 +528,27 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (!res.ok) return;
+        if (cancelled) return;
+        if (!res.ok) {
+          if (isHost) {
+            setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+          }
+          return;
+        }
         const data = await res.json().catch(() => null);
-        if (!cancelled && data && typeof data === 'object') {
+        if (cancelled) return;
+        if (data && typeof data === 'object') {
           setUpdateStatus(data as UpdateStatusInfo);
           setUpdateCheckError('');
+        } else if (isHost) {
+          setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
         }
       })
       .catch((err) => {
         if (cancelled || isAbortError(err)) return;
+        if (isHost) {
+          setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+        }
       });
     return () => {
       cancelled = true;
@@ -447,7 +557,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         updateStatusAbortRef.current = null;
       }
     };
-  }, [isOpen]);
+  }, [isOpen, isHost]);
 
   const handleCheckForUpdates = useCallback(async () => {
     if (!isHost || isCheckingUpdates) return;
@@ -523,8 +633,6 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   const showRestartBanner = netSavedRestartRequired || draftDiffersFromRuntime;
 
-  const networkInputsDisabled = loadingNetwork || netLoadFailed;
-
   const handleAddPattern = () => {
     if (networkInputsDisabled) return;
     const trimmed = netPatternInput.trim();
@@ -557,6 +665,102 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
     const parsed = parseCustomTransferSpeedMBs(netCustomSpeedMBs);
     return parsed === null ? -1 : parsed;
+  };
+
+  const saveTransferSpeedLimit = async (bytesPerSec: number) => {
+    if (networkInputsDisabled) return;
+    const reqId = ++speedSaveRequestIdRef.current;
+    setNetSpeedPreset(resolveTransferSpeedPreset(bytesPerSec));
+    setNetCustomSpeedMBs(formatTransferSpeedMBs(bytesPerSec));
+    setSpeedSaveStatus('saving');
+    setSpeedError('');
+    if (netError) setNetError('');
+
+    try {
+      const res = await fetch(buildServerUrl('/api/network-settings'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify({ transferRateLimitBytesPerSec: bytesPerSec }),
+      });
+      const data = await res.json().catch(() => null);
+      if (speedSaveRequestIdRef.current !== reqId) return;
+
+      if (!res.ok) {
+        const prevBytes = lastSavedSpeedBytesRef.current;
+        setNetSpeedPreset(resolveTransferSpeedPreset(prevBytes));
+        setNetCustomSpeedMBs(formatTransferSpeedMBs(prevBytes));
+        setSpeedSaveStatus('error');
+        setSpeedError(data?.error || t('networkSettings.speedSaveFailed'));
+        return;
+      }
+
+      const confirmedBytes =
+        typeof data?.networkSettings?.transferRateLimitBytesPerSec === 'number'
+          ? data.networkSettings.transferRateLimitBytesPerSec
+          : bytesPerSec;
+      lastSavedSpeedBytesRef.current = confirmedBytes;
+      setNetSpeedPreset(resolveTransferSpeedPreset(confirmedBytes));
+      setNetCustomSpeedMBs(formatTransferSpeedMBs(confirmedBytes));
+      setSpeedSaveStatus('saved');
+      setSpeedError('');
+    } catch {
+      if (speedSaveRequestIdRef.current !== reqId) return;
+      const prevBytes = lastSavedSpeedBytesRef.current;
+      setNetSpeedPreset(resolveTransferSpeedPreset(prevBytes));
+      setNetCustomSpeedMBs(formatTransferSpeedMBs(prevBytes));
+      setSpeedSaveStatus('error');
+      setSpeedError(t('networkSettings.speedSaveFailed'));
+    }
+  };
+
+  const handleApplyCustomSpeed = async () => {
+    if (networkInputsDisabled || speedSaveStatus === 'saving') return;
+    const parsed = parseCustomTransferSpeedMBs(netCustomSpeedMBs);
+    if (parsed === null) {
+      setSpeedSaveStatus('error');
+      setSpeedError(t('networkSettings.errorTransferRateLimit'));
+      return;
+    }
+    await saveTransferSpeedLimit(parsed);
+  };
+
+  const handleDiscardNetworkDraft = () => {
+    if (savedNetworkSnapshot) {
+      setNetHttpPort(savedNetworkSnapshot.httpPort);
+      setNetHttpsEnabled(savedNetworkSnapshot.httpsEnabled);
+      setNetHttpsPort(savedNetworkSnapshot.httpsPort);
+      setNetFilterMode(savedNetworkSnapshot.interfaceFilterMode);
+      setNetPatterns([...savedNetworkSnapshot.interfacePatterns]);
+    }
+    setNetPatternInput('');
+    setNetError('');
+    setPendingUnsavedAction(null);
+  };
+
+  const handleConfirmDiscardAndContinue = () => {
+    const action = pendingUnsavedAction;
+    handleDiscardNetworkDraft();
+    if (action === 'close') {
+      onClose();
+    } else if (action === 'tab-security') {
+      setActiveHostTab('security');
+    }
+  };
+
+  const handleConfirmSaveAndContinue = async () => {
+    const action = pendingUnsavedAction;
+    const ok = await handleSaveNetworkSettings();
+    if (ok) {
+      setPendingUnsavedAction(null);
+      if (action === 'close') {
+        onClose();
+      } else if (action === 'tab-security') {
+        setActiveHostTab('security');
+      }
+    }
   };
 
   const handleSaveNetworkSettings = async () => {
@@ -608,15 +812,39 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         return;
       }
       if (data?.networkSettings) {
-        setNetHttpPort(String(data.networkSettings.httpPort));
-        setNetHttpsEnabled(Boolean(data.networkSettings.httpsEnabled));
-        setNetHttpsPort(String(data.networkSettings.httpsPort));
-        setNetFilterMode(data.networkSettings.interfaceFilterMode);
-        setNetPatterns(Array.isArray(data.networkSettings.interfacePatterns) ? data.networkSettings.interfacePatterns : []);
+        const nextHttpPort = String(data.networkSettings.httpPort);
+        const nextHttpsEnabled = Boolean(data.networkSettings.httpsEnabled);
+        const nextHttpsPort = String(data.networkSettings.httpsPort);
+        const nextFilterMode = data.networkSettings.interfaceFilterMode;
+        const nextPatterns = Array.isArray(data.networkSettings.interfacePatterns)
+          ? data.networkSettings.interfacePatterns
+          : [];
+        setNetHttpPort(nextHttpPort);
+        setNetHttpsEnabled(nextHttpsEnabled);
+        setNetHttpsPort(nextHttpsPort);
+        setNetFilterMode(nextFilterMode);
+        setNetPatterns(nextPatterns);
+        setSavedNetworkSnapshot({
+          httpPort: nextHttpPort,
+          httpsEnabled: nextHttpsEnabled,
+          httpsPort: nextHttpsPort,
+          interfaceFilterMode: nextFilterMode,
+          interfacePatterns: nextPatterns,
+        });
         if (typeof data.networkSettings.transferRateLimitBytesPerSec === 'number') {
+          lastSavedSpeedBytesRef.current = data.networkSettings.transferRateLimitBytesPerSec;
           setNetSpeedPreset(resolveTransferSpeedPreset(data.networkSettings.transferRateLimitBytesPerSec));
           setNetCustomSpeedMBs(formatTransferSpeedMBs(data.networkSettings.transferRateLimitBytesPerSec));
+          setSpeedError('');
         }
+      } else {
+        setSavedNetworkSnapshot({
+          httpPort: String(validation.settings.httpPort),
+          httpsEnabled: validation.settings.httpsEnabled,
+          httpsPort: String(validation.settings.httpsPort),
+          interfaceFilterMode: validation.settings.interfaceFilterMode,
+          interfacePatterns: [...validation.settings.interfacePatterns],
+        });
       }
       if (data?.activeRuntime) {
         setNetActiveRuntime(data.activeRuntime);
@@ -844,7 +1072,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalEnabled(!next);
-      showToast('Failed to toggle office security');
+      showToast(t('officeSecurity.toggleFailed'));
     }
   };
 
@@ -860,7 +1088,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalRequireApproval(!next);
-      showToast('Failed to update approval mode');
+      showToast(t('officeSecurity.approvalModeUpdateFailed'));
     }
   };
 
@@ -925,7 +1153,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     const ok = await copyToClipboard(pin);
     if (ok) {
       setCopiedPin(true);
-      showToast(`Copied PIN: ${pin}`);
+      showToast(t('officeSecurity.copiedPin', { pin }));
       setTimeout(() => setCopiedPin(false), 2000);
     }
   };
@@ -948,6 +1176,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const auditViewState = getAuditLogViewState(auditState);
+  useStatusAnnouncement(
+    isOpen && isHost && effectiveHostTab === 'security' && auditViewState === 'loading'
+      ? t('officeSecurity.auditLoading')
+      : null,
+    'polite'
+  );
 
   const handleCopyLink = async () => {
     if (!baseJoinUrl) return;
@@ -955,7 +1189,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (isHost && localEnabled) {
       const result = await mintJoinTicket();
       if (!result.ok) {
-        showToast('Could not generate single-use join link');
+        showToast(t('officeSecurity.singleUseLinkGenerateFailed'));
         return;
       }
       ticket = result.ticket;
@@ -966,8 +1200,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setCopiedLink(true);
       showToast(
         urlToCopy.includes('?ticket=')
-          ? 'Copied single-use QR join link (expires in 5m)'
-          : 'Copied room link'
+          ? t('officeSecurity.singleUseLinkCopiedToast')
+          : t('officeSecurity.roomLinkCopiedToast')
       );
       setTimeout(() => setCopiedLink(false), 2000);
     }
@@ -976,74 +1210,79 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   return (
     <AccessibleModal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleRequestClose}
       role="dialog"
       ariaLabelledBy={titleId}
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
-      className="max-w-md max-h-[90vh] overflow-y-auto p-6 sm:p-7"
+      className="max-w-md max-h-[90vh] flex flex-col overflow-hidden p-0"
     >
-      {/* Close Button */}
-      <button
-        type="button"
-        onClick={onClose}
-        className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
-        aria-label={t('common.close')}
-      >
-        <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
-      </button>
+      {/* Fixed Top Header & Tabs */}
+      <div className="shrink-0 relative px-6 pt-6 pb-3 sm:px-7 sm:pt-7">
+        {/* Close Button */}
+        <button
+          type="button"
+          onClick={handleRequestClose}
+          className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+          aria-label={t('common.close')}
+        >
+          <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
+        </button>
 
-      {/* Header */}
-      <div className="flex items-start gap-3 mb-4 pe-8">
-        <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[#059669] dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-          <ShieldCheck className="w-5 h-5" />
+        {/* Header */}
+        <div className="flex items-start gap-3 mb-4 pe-8">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[#059669] dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 id={titleId} className="font-display text-[17px] font-bold tracking-tight text-[#0F1115] dark:text-[#F3F4F6] leading-snug">
+              {isHost ? t('hostSettings.title') : t('officeSecurity.title')}
+            </h3>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5 leading-relaxed">
+              {isHost ? t('hostSettings.subtitle') : t('officeSecurity.subtitle')}
+            </p>
+          </div>
         </div>
-        <div>
-          <h3 id={titleId} className="font-display text-[17px] font-bold tracking-tight text-[#0F1115] dark:text-[#F3F4F6] leading-snug">
-            {isHost ? t('hostSettings.title') : t('officeSecurity.title')}
-          </h3>
-          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5 leading-relaxed">
-            {isHost ? t('hostSettings.subtitle') : t('officeSecurity.subtitle')}
-          </p>
-        </div>
+
+        {/* Host-only Two-Tab Segmented Switcher */}
+        {isHost && (
+          <div
+            {...getHostTabListProps()}
+            className="relative w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-2 gap-1"
+          >
+            <SlidingIndicator
+              activeKey={effectiveHostTab}
+              className="rounded-full bg-[#111827] dark:bg-white shadow-sm"
+              stiffness={500}
+              damping={36}
+            />
+            {(
+              [
+                { id: 'security' as const, label: t('hostSettings.tabSecurity') },
+                { id: 'network' as const, label: t('hostSettings.tabNetwork') },
+              ]
+            ).map((tab) => {
+              const selected = effectiveHostTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  {...getHostTabProps(tab.id)}
+                  data-sliding-active={selected ? 'true' : undefined}
+                  className={`apple-press relative z-10 py-1.5 px-3 rounded-full text-xs text-center transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                    selected
+                      ? 'text-white dark:text-zinc-950 font-semibold'
+                      : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Host-only Two-Tab Segmented Switcher */}
-      {isHost && (
-        <div
-          {...getHostTabListProps()}
-          className="relative w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-2 gap-1 mb-4"
-        >
-          <SlidingIndicator
-            activeKey={effectiveHostTab}
-            className="rounded-full bg-[#111827] dark:bg-white shadow-sm"
-            stiffness={500}
-            damping={36}
-          />
-          {(
-            [
-              { id: 'security' as const, label: t('hostSettings.tabSecurity') },
-              { id: 'network' as const, label: t('hostSettings.tabNetwork') },
-            ]
-          ).map((tab) => {
-            const selected = effectiveHostTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                {...getHostTabProps(tab.id)}
-                data-sliding-active={selected ? 'true' : undefined}
-                className={`apple-press relative z-10 py-1.5 px-3 rounded-full text-xs text-center transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
-                  selected
-                    ? 'text-white dark:text-zinc-950 font-semibold'
-                    : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
+      {/* Scrollable Modal Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-6 pb-5 sm:px-7">
       {effectiveHostTab === 'network' && isHost ? (
         <m.div
           key="host-tab-network"
@@ -1053,6 +1292,152 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           className="space-y-3"
         >
+          {/* Transfer Speed Limit Card (Instant-Save) */}
+          <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+                {t('networkSettings.transferSpeedLimitTitle')}
+              </h4>
+              <LiveStatusRegion
+                politeness="polite"
+                active={speedSaveStatus === 'saving' || speedSaveStatus === 'saved'}
+                data-testid="network-speed-status"
+              >
+                {speedSaveStatus === 'saving' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[#475569] dark:text-zinc-300 text-[11px] font-medium">
+                    <RefreshCw className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    <span>{t('networkSettings.speedSaving')}</span>
+                  </span>
+                )}
+                {speedSaveStatus === 'saved' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-[#047857] dark:text-emerald-300 text-[11px] font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#059669] dark:bg-emerald-400" aria-hidden="true" />
+                    <span>{t('networkSettings.speedSaved')}</span>
+                  </span>
+                )}
+              </LiveStatusRegion>
+            </div>
+
+            {/* Wrapping Pill Chips */}
+            <div
+              role="group"
+              aria-label={t('networkSettings.transferSpeedLimitLabel')}
+              className="flex flex-wrap gap-1.5"
+            >
+              {(
+                [
+                  { id: 'unlimited' as const, label: t('networkSettings.speedUnlimited') },
+                  ...TRANSFER_SPEED_PRESETS_MBS.map((mbs) => ({
+                    id: String(mbs) as TransferSpeedPresetId,
+                    label: `${mbs} MB/s`,
+                  })),
+                  { id: 'custom' as const, label: t('networkSettings.speedCustom') },
+                ]
+              ).map((option) => {
+                const active = netSpeedPreset === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={networkInputsDisabled}
+                    onClick={() => {
+                      if (option.id === 'unlimited') {
+                        void saveTransferSpeedLimit(0);
+                      } else if (option.id === '2' || option.id === '10' || option.id === '25') {
+                        void saveTransferSpeedLimit(Number(option.id) * BYTES_PER_MB);
+                      } else if (option.id === 'custom') {
+                        setNetSpeedPreset('custom');
+                        setSpeedSaveStatus('idle');
+                        setSpeedError('');
+                        requestAnimationFrame(() => {
+                          customSpeedInputRef.current?.focus();
+                        });
+                      }
+                    }}
+                    className={`min-h-[30px] py-1.5 px-3 rounded-full text-xs whitespace-nowrap border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                      active
+                        ? 'bg-[#111827] text-white border-[#111827] dark:bg-white dark:text-zinc-950 dark:border-white font-semibold shadow-sm'
+                        : 'bg-white/70 dark:bg-zinc-900/70 border-black/[0.1] dark:border-white/[0.12] text-[#334155] hover:text-[#0F1115] hover:bg-black/[0.04] dark:text-zinc-300 dark:hover:text-white dark:hover:bg-white/[0.08] font-medium'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Inline Custom Limit Row */}
+            <div className="flex items-center justify-between gap-3">
+              <label
+                htmlFor="airbridge-transfer-speed-limit"
+                className="text-sm font-medium text-[#0F1115] dark:text-white shrink-0"
+              >
+                {t('networkSettings.customSpeedLimit')}
+              </label>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <div className="ab-input w-28 px-2.5 py-0 flex items-center justify-end gap-1.5 focus-within:ring-2 focus-within:ring-[#0071E3]">
+                  <input
+                    ref={customSpeedInputRef}
+                    id="airbridge-transfer-speed-limit"
+                    type="text"
+                    dir="ltr"
+                    inputMode="decimal"
+                    value={netSpeedPreset === 'unlimited' ? '' : netCustomSpeedMBs}
+                    placeholder={t('networkSettings.customSpeedPlaceholder')}
+                    onChange={(e) => {
+                      const sanitized = e.target.value
+                        .replace(/[^0-9.]/g, '')
+                        .replace(/(\..*)\./g, '$1')
+                        .slice(0, 8);
+                      setNetCustomSpeedMBs(sanitized);
+                      setNetSpeedPreset('custom');
+                      if (speedSaveStatus !== 'idle') setSpeedSaveStatus('idle');
+                      if (speedError) setSpeedError('');
+                      if (netError) setNetError('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleApplyCustomSpeed();
+                      }
+                    }}
+                    disabled={networkInputsDisabled}
+                    className="w-full min-w-0 py-1.5 min-h-[24px] bg-transparent text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
+                  />
+                  <span className="text-xs font-mono text-[#475569] dark:text-zinc-400 shrink-0">
+                    MB/s
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleApplyCustomSpeed()}
+                  disabled={networkInputsDisabled || speedSaveStatus === 'saving'}
+                  className="apple-press min-h-[32px] px-3 py-1.5 rounded-xl border border-black/[0.12] dark:border-white/[0.14] bg-white dark:bg-white/[0.06] hover:bg-black/[0.04] dark:hover:bg-white/[0.12] text-[#0F1115] dark:text-white text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                >
+                  {t('networkSettings.applySpeed')}
+                </button>
+              </div>
+            </div>
+
+            <LiveStatusRegion
+              politeness="assertive"
+              active={Boolean(speedError)}
+              data-testid="network-speed-error"
+            >
+              {speedError && (
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {speedError}
+                </p>
+              )}
+            </LiveStatusRegion>
+
+            {/* Immediate Apply Helper Text */}
+            <p className="text-xs text-[#64748B] dark:text-zinc-400 leading-relaxed">
+              {t('networkSettings.transferSpeedLimitHint')}
+            </p>
+          </section>
+
           {/* Server Ports & HTTPS Card */}
           <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
@@ -1126,104 +1511,6 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 />
               </div>
             </div>
-          </section>
-
-          {/* Transfer Speed Limit Card */}
-          <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
-              {t('networkSettings.transferSpeedLimitTitle')}
-            </h4>
-
-            {/* 5-Segment Pill Selector */}
-            <div
-              role="group"
-              aria-label={t('networkSettings.transferSpeedLimitLabel')}
-              className="w-full bg-black/[0.05] dark:bg-zinc-950/80 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-5 gap-1"
-            >
-              {(
-                [
-                  { id: 'unlimited' as const, label: t('networkSettings.speedUnlimited') },
-                  ...TRANSFER_SPEED_PRESETS_MBS.map((mbs) => ({
-                    id: String(mbs) as TransferSpeedPresetId,
-                    label: `${mbs} MB/s`,
-                  })),
-                  { id: 'custom' as const, label: t('networkSettings.speedCustom') },
-                ]
-              ).map((option) => {
-                const active = netSpeedPreset === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    aria-pressed={active}
-                    disabled={networkInputsDisabled}
-                    onClick={() => {
-                      setNetSpeedPreset(option.id);
-                      if (option.id === 'unlimited') {
-                        setNetCustomSpeedMBs('');
-                      } else if (option.id === '2' || option.id === '10' || option.id === '25') {
-                        setNetCustomSpeedMBs(option.id);
-                      } else if (option.id === 'custom') {
-                        if (!netCustomSpeedMBs.trim()) {
-                          setNetCustomSpeedMBs('10');
-                        }
-                        requestAnimationFrame(() => {
-                          customSpeedInputRef.current?.focus();
-                        });
-                      }
-                      if (netError) setNetError('');
-                    }}
-                    className={`min-h-[28px] py-1.5 px-1.5 rounded-full text-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed truncate ${
-                      active
-                        ? 'bg-[#111827] text-white dark:bg-white dark:text-zinc-950 font-semibold shadow-sm'
-                        : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Inline Custom Limit Row */}
-            <div className="flex items-center justify-between gap-4">
-              <label
-                htmlFor="airbridge-transfer-speed-limit"
-                className="text-sm font-medium text-[#0F1115] dark:text-white"
-              >
-                {t('networkSettings.customSpeedLimit')}
-              </label>
-              <div className="ab-input w-28 px-2.5 py-1.5 flex items-center justify-end gap-1.5 focus-within:ring-2 focus-within:ring-[#0071E3]">
-                <input
-                  ref={customSpeedInputRef}
-                  id="airbridge-transfer-speed-limit"
-                  type="text"
-                  dir="ltr"
-                  inputMode="decimal"
-                  value={netSpeedPreset === 'unlimited' ? '' : netCustomSpeedMBs}
-                  placeholder={netSpeedPreset === 'unlimited' ? '0' : '10'}
-                  onChange={(e) => {
-                    const sanitized = e.target.value
-                      .replace(/[^0-9.]/g, '')
-                      .replace(/(\..*)\./g, '$1')
-                      .slice(0, 8);
-                    setNetCustomSpeedMBs(sanitized);
-                    setNetSpeedPreset('custom');
-                    if (netError) setNetError('');
-                  }}
-                  disabled={networkInputsDisabled}
-                  className="w-full min-w-0 bg-transparent text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
-                />
-                <span className="text-xs font-mono text-[#475569] dark:text-zinc-400 shrink-0">
-                  MB/s
-                </span>
-              </div>
-            </div>
-
-            {/* Immediate Apply Helper Text */}
-            <p className="text-xs text-[#64748B] dark:text-zinc-400 leading-relaxed">
-              {t('networkSettings.transferSpeedLimitHint')}
-            </p>
           </section>
 
           {/* Adapter Filtering Card */}
@@ -1512,153 +1799,6 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               )}
             </div>
           </section>
-
-          {/* About & Updates Card */}
-          <section
-            data-testid="about-updates-card"
-            className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3"
-          >
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
-              {t('aboutUpdates.title')}
-            </h4>
-
-            <div className="flex items-start sm:items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
-                    {t('aboutUpdates.installedVersion')}
-                  </span>
-                  {installedVersionTag && (
-                    <span
-                      dir="ltr"
-                      data-testid="about-updates-version"
-                      className="font-mono text-xs font-medium px-2 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.07] border border-black/[0.08] dark:border-white/[0.1] text-[#0F1115] dark:text-zinc-100"
-                    >
-                      {installedVersionTag}
-                    </span>
-                  )}
-                </div>
-                <p
-                  data-testid="about-updates-status"
-                  className="text-xs text-[#475569] dark:text-zinc-300 mt-1 leading-snug"
-                >
-                  {updateStatusSummary}
-                </p>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
-                  <span className="text-xs text-[#64748B] dark:text-zinc-400">
-                    {lastCheckedLabel}
-                  </span>
-                  <a
-                    href={releaseNotesUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="about-updates-release-notes"
-                    className="inline-flex items-center min-h-[24px] text-xs font-medium text-[#0071E3] dark:text-[#38BDF8] hover:underline"
-                  >
-                    {t('aboutUpdates.viewReleaseNotes')}
-                  </a>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                data-testid="about-updates-check-btn"
-                onClick={() => void handleCheckForUpdates()}
-                disabled={updateStatusBusy}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full border border-black/[0.12] dark:border-white/[0.14] bg-black/[0.03] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#0F1115] dark:text-white text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${updateStatusBusy ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>
-                  {updateStatusBusy
-                    ? t('aboutUpdates.checking')
-                    : t('aboutUpdates.checkForUpdates')}
-                </span>
-              </button>
-            </div>
-
-            <LiveStatusRegion
-              politeness="assertive"
-              active={Boolean(updateCheckError)}
-              data-testid="about-updates-error"
-            >
-              {updateCheckError && (
-                <p className="text-xs font-medium text-red-600 dark:text-red-400">
-                  {updateCheckError}
-                </p>
-              )}
-            </LiveStatusRegion>
-
-            <LiveStatusRegion
-              politeness="polite"
-              active={isUpdateReady}
-              data-testid="about-updates-ready-callout"
-            >
-              {isUpdateReady && (
-                <div className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/40 dark:border-amber-500/30 p-3 flex items-start gap-2.5">
-                  <Info
-                    className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 text-xs text-[#92400E] dark:text-amber-200 leading-relaxed">
-                    <p className="font-semibold text-[#78350F] dark:text-amber-300">
-                      {readyVersionTag
-                        ? t('aboutUpdates.readyCalloutTitle', { version: readyVersionTag })
-                        : t('aboutUpdates.readyCalloutTitleGeneric')}
-                    </p>
-                    <p className="mt-0.5">
-                      {t('aboutUpdates.readyCalloutBodyBefore')}{' '}
-                      <code
-                        dir="ltr"
-                        className="font-mono text-[11px] bg-amber-100/90 dark:bg-amber-900/50 px-1.5 py-0.5 rounded text-[#78350F] dark:text-amber-100"
-                      >
-                        airbridge restart
-                      </code>{' '}
-                      {t('aboutUpdates.readyCalloutBodyAfter')}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </LiveStatusRegion>
-          </section>
-
-          <LiveStatusRegion
-            politeness="assertive"
-            active={Boolean(netError)}
-            data-testid="network-settings-error"
-          >
-            {netError && (
-              <div className="flex items-center justify-between gap-2 px-1">
-                <p className="text-xs font-medium text-red-600 dark:text-red-400">
-                  {netError}
-                </p>
-                {netLoadFailed && (
-                  <button
-                    type="button"
-                    onClick={() => void fetchNetworkSettings()}
-                    disabled={loadingNetwork}
-                    className="min-h-[24px] px-2 py-0.5 rounded-lg text-xs font-semibold text-[#0071E3] dark:text-[#38BDF8] hover:underline shrink-0 disabled:opacity-50 cursor-pointer"
-                  >
-                    {t('common.retry')}
-                  </button>
-                )}
-              </div>
-            )}
-          </LiveStatusRegion>
-
-          {/* Modal Footer */}
-          <div className="flex items-center justify-end pt-1">
-            <button
-              type="button"
-              onClick={handleSaveNetworkSettings}
-              disabled={isSavingNetwork || networkInputsDisabled}
-              className="apple-press px-5 py-2.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              {isSavingNetwork ? t('officeSecurity.saving') : t('networkSettings.saveButton')}
-            </button>
-          </div>
         </m.div>
       ) : (
         <m.div
@@ -1900,7 +2040,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 }}
                                 disabled={approvingId === req.id}
                                 className="ab-btn-success flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 shadow-sm transition-all duration-150 disabled:opacity-60 cursor-pointer"
-                                title="Approve access"
+                                title={t('officeSecurity.approveAccessTitle')}
                               >
                                 {approvingId === req.id ? (
                                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -1976,7 +2116,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         type="button"
                         onClick={handleGenerateNewPin}
                         disabled={!isHost || isGeneratingPin}
-                        className="apple-press text-[11px] font-semibold text-ab-accent flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+                        className="apple-press ab-target-min px-1.5 text-[11px] font-semibold text-ab-accent gap-1 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
                       >
                         <RefreshCw className={`w-3 h-3 ${isGeneratingPin ? 'animate-spin' : ''}`} />
                         <span>{t('officeSecurity.regeneratePin')}</span>
@@ -1997,7 +2137,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     </div>
 
                     <p className="text-[11px] text-ab-textSecondary">
-                      Colleagues typing the host IP in their browser must enter this PIN to access the shared folder.
+                      {t('officeSecurity.pinAccessHint')}
                     </p>
                   </div>
 
@@ -2007,7 +2147,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     className="ab-btn ab-btn-ghost w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
                   >
                     {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
-                    <span>{copiedLink ? 'Single-Use Link Copied' : 'Copy Single-Use Join Link (5m)'}</span>
+                    <span>{copiedLink ? t('officeSecurity.singleUseLinkCopied') : t('officeSecurity.copySingleUseLink')}</span>
                   </button>
                 </m.div>
               ) : (
@@ -2021,10 +2161,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 >
                   <p className="font-bold flex items-center gap-1.5">
                     <ShieldAlert className="w-4 h-4 shrink-0" />
-                    <span>Public Local Network Mode</span>
+                    <span>{t('officeSecurity.publicModeTitle')}</span>
                   </p>
                   <p className="text-[11px] leading-relaxed">
-                    Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
+                    {t('officeSecurity.publicModeDesc')}
                   </p>
                 </m.div>
               )}
@@ -2068,7 +2208,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     type="button"
                     onClick={() => void fetchAuditEvents()}
                     disabled={auditState.loading}
-                    className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline disabled:opacity-60 cursor-pointer"
+                    className="ab-target-min px-1.5 text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] gap-1 hover:underline disabled:opacity-60 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${auditState.loading ? 'animate-spin' : ''}`} />
                     <span>{t('common.refresh')}</span>
@@ -2100,8 +2240,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
                 {auditViewState === 'loading' ? (
                   <div
-                    role="status"
-                    aria-label={t('officeSecurity.auditLoading')}
+                    data-testid="audit-log-loading"
                     className="space-y-1.5"
                   >
                     <span className="sr-only">{t('officeSecurity.auditLoading')}</span>
@@ -2155,7 +2294,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                               onClick={() => setExpandedAuditIds((prev) => toggleExpandedAuditId(prev, ev.id))}
                               aria-expanded={isExpanded}
                               title={ev.detail}
-                              className="w-full text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
+                              className="w-full min-h-[24px] py-1 text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
                             >
                               <span className={isExpanded ? 'whitespace-pre-wrap break-words min-w-0 flex-1' : 'truncate min-w-0 flex-1'}>
                                 {ev.detail}
@@ -2178,7 +2317,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Explanatory footer */}
             <div className="mt-5 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">
               <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
+                {t('officeSecurity.hostApprovalFooter')}
               </p>
               {!isHost && installedVersionTag && (
                 <p
@@ -2190,6 +2329,252 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               )}
             </div>
         </m.div>
+      )}
+      </div>
+
+      {/* Pinned Sticky Network Footer & Collapsible About & Updates Disclosure */}
+      {effectiveHostTab === 'network' && isHost && (
+        <div className="shrink-0 border-t border-black/[0.08] dark:border-white/[0.08] bg-white/95 dark:bg-zinc-950/95">
+          <LiveStatusRegion
+            politeness="assertive"
+            active={Boolean(netError)}
+            data-testid="network-settings-error"
+          >
+            {netError && (
+              <div className="flex items-center justify-between gap-2 px-6 pt-2.5 sm:px-7">
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {netError}
+                </p>
+                {netLoadFailed && (
+                  <button
+                    type="button"
+                    onClick={() => void fetchNetworkSettings()}
+                    disabled={loadingNetwork}
+                    className="min-h-[24px] px-2 py-0.5 rounded-lg text-xs font-semibold text-[#0071E3] dark:text-[#38BDF8] hover:underline shrink-0 disabled:opacity-50 cursor-pointer"
+                  >
+                    {t('common.retry')}
+                  </button>
+                )}
+              </div>
+            )}
+          </LiveStatusRegion>
+
+          <LiveStatusRegion
+            politeness="assertive"
+            active={pendingUnsavedAction !== null}
+            data-testid="network-unsaved-prompt"
+          >
+            {pendingUnsavedAction !== null && (
+              <div className="mx-6 mt-3 sm:mx-7 p-3 rounded-xl bg-[#FFFBEB] dark:bg-amber-950/35 border border-[#F59E0B]/40 dark:border-amber-500/30 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#78350F] dark:text-amber-300">
+                      {t('networkSettings.unsavedPromptTitle')}
+                    </p>
+                    <p className="text-xs text-[#92400E] dark:text-amber-200/90 mt-0.5 leading-snug">
+                      {t('networkSettings.unsavedPromptDesc')}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPendingUnsavedAction(null)}
+                    disabled={isSavingNetwork}
+                    className="min-h-[28px] px-3 py-1 rounded-full text-xs font-medium text-[#78350F] dark:text-amber-200 hover:bg-amber-500/10 transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                  >
+                    {t('networkSettings.keepEditing')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmDiscardAndContinue}
+                    disabled={isSavingNetwork}
+                    className="min-h-[28px] px-3 py-1 rounded-full border border-[#B45309]/30 dark:border-amber-400/30 bg-white dark:bg-zinc-900 text-[#78350F] dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/60 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                  >
+                    {t('networkSettings.discardChanges')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmSaveAndContinue()}
+                    disabled={isSavingNetwork}
+                    className="min-h-[28px] px-3.5 py-1 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                  >
+                    {isSavingNetwork ? t('officeSecurity.saving') : t('networkSettings.saveAndContinue')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </LiveStatusRegion>
+
+          {/* Sticky Save Bar */}
+          <div
+            data-testid="network-sticky-save-bar"
+            data-dirty={isNetworkDirty ? 'true' : 'false'}
+            className={`px-6 py-3 sm:px-7 flex flex-wrap items-center gap-2 ${
+              isNetworkDirty
+                ? 'justify-between bg-black/[0.025] dark:bg-white/[0.03]'
+                : 'justify-end'
+            }`}
+          >
+            {isNetworkDirty && (
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#334155] dark:text-zinc-300">
+                <span className="w-2 h-2 rounded-full bg-[#B45309] dark:bg-amber-400 shrink-0" aria-hidden="true" />
+                <span>{t('networkSettings.unsavedChanges')}</span>
+              </div>
+            )}
+            <div className="flex items-center gap-2 ms-auto">
+              {isNetworkDirty && (
+                <button
+                  type="button"
+                  onClick={handleDiscardNetworkDraft}
+                  disabled={isSavingNetwork || networkInputsDisabled}
+                  className="apple-press min-h-[34px] px-3.5 py-1.5 rounded-full border border-black/[0.14] dark:border-white/[0.16] bg-white dark:bg-zinc-900 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-[#0F1115] dark:text-white text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                >
+                  {t('networkSettings.discardChanges')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveNetworkSettings}
+                disabled={isSavingNetwork || networkInputsDisabled}
+                className="apple-press min-h-[34px] px-4 py-1.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+              >
+                {isSavingNetwork ? t('officeSecurity.saving') : t('networkSettings.saveButton')}
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible About & Updates Footer Disclosure */}
+          <div className="border-t border-black/[0.06] dark:border-white/[0.06]">
+            <button
+              type="button"
+              data-testid="about-updates-toggle"
+              aria-expanded={aboutUpdatesExpanded}
+              onClick={() => setAboutUpdatesExpanded((prev) => !prev)}
+              className="w-full min-h-[38px] px-6 py-2 sm:px-7 flex items-center justify-between gap-2 text-xs font-medium text-[#475569] dark:text-zinc-300 hover:text-[#0F1115] dark:hover:text-white hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0071E3]"
+            >
+              <span className="truncate">
+                {t('aboutUpdates.title')}
+                {installedVersionTag ? ` · ${installedVersionTag}` : ''}
+              </span>
+              <ChevronRight
+                className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
+                  aboutUpdatesExpanded ? 'rotate-90' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {aboutUpdatesExpanded && (
+              <section
+                data-testid="about-updates-card"
+                className="px-6 pb-4 pt-2 sm:px-7 space-y-3 border-t border-black/[0.05] dark:border-white/[0.05] max-h-56 overflow-y-auto"
+              >
+                <div className="flex items-start sm:items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
+                        {t('aboutUpdates.installedVersion')}
+                      </span>
+                      {installedVersionTag && (
+                        <span
+                          dir="ltr"
+                          data-testid="about-updates-version"
+                          className="font-mono text-xs font-medium px-2 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.07] border border-black/[0.08] dark:border-white/[0.1] text-[#0F1115] dark:text-zinc-100"
+                        >
+                          {installedVersionTag}
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      data-testid="about-updates-status"
+                      className="text-xs text-[#475569] dark:text-zinc-300 mt-1 leading-snug"
+                    >
+                      {updateStatusSummary}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
+                      <span className="text-xs text-[#64748B] dark:text-zinc-400">
+                        {lastCheckedLabel}
+                      </span>
+                      <a
+                        href={releaseNotesUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="about-updates-release-notes"
+                        className="inline-flex items-center min-h-[24px] text-xs font-medium text-[#0071E3] dark:text-[#38BDF8] hover:underline"
+                      >
+                        {t('aboutUpdates.viewReleaseNotes')}
+                      </a>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="about-updates-check-btn"
+                    onClick={() => void handleCheckForUpdates()}
+                    disabled={updateStatusBusy}
+                    className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full border border-black/[0.12] dark:border-white/[0.14] bg-black/[0.03] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#0F1115] dark:text-white text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${updateStatusBusy ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {updateStatusBusy
+                        ? t('aboutUpdates.checking')
+                        : t('aboutUpdates.checkForUpdates')}
+                    </span>
+                  </button>
+                </div>
+
+                <LiveStatusRegion
+                  politeness="assertive"
+                  active={Boolean(updateCheckError)}
+                  data-testid="about-updates-error"
+                >
+                  {updateCheckError && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {updateCheckError}
+                    </p>
+                  )}
+                </LiveStatusRegion>
+
+                <LiveStatusRegion
+                  politeness="polite"
+                  active={isUpdateReady}
+                  data-testid="about-updates-ready-callout"
+                >
+                  {isUpdateReady && (
+                    <div className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/40 dark:border-amber-500/30 p-3 flex items-start gap-2.5">
+                      <Info
+                        className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 text-xs text-[#92400E] dark:text-amber-200 leading-relaxed">
+                        <p className="font-semibold text-[#78350F] dark:text-amber-300">
+                          {readyVersionTag
+                            ? t('aboutUpdates.readyCalloutTitle', { version: readyVersionTag })
+                            : t('aboutUpdates.readyCalloutTitleGeneric')}
+                        </p>
+                        <p className="mt-0.5">
+                          {t('aboutUpdates.readyCalloutBodyBefore')}{' '}
+                          <code
+                            dir="ltr"
+                            className="font-mono text-[11px] bg-amber-100/90 dark:bg-amber-900/50 px-1.5 py-0.5 rounded text-[#78350F] dark:text-amber-100"
+                          >
+                            airbridge restart
+                          </code>{' '}
+                          {t('aboutUpdates.readyCalloutBodyAfter')}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </LiveStatusRegion>
+              </section>
+            )}
+          </div>
+        </div>
       )}
     </AccessibleModal>
   );
