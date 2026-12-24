@@ -27,8 +27,9 @@ const {
   loadExcludePatternsFromFile,
 } = require('../../server/lib/excludePatterns');
 const {
-  collectUploadItems,
+  walkUploadItems,
   uploadItems,
+  uploadPathsStreaming,
   sanitizeStdinFilename,
 } = require('../lib/upload');
 const { stageLocalPaths } = require('../lib/stage');
@@ -209,16 +210,33 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     assert.equal(bareErr.getText(), '');
   });
 
-  it('reports exact excluded and skipped-hidden counts when collectUploadItems finds zero transferable files', async () => {
+  it('tracks exact excluded and skipped-hidden counts in walkUploadItems and rejects empty discovery in uploadPathsStreaming', async () => {
     const emptyTestDir = fs.mkdtempSync(
       path.join(TEST_ROOT_DIR, 'empty-filter-'),
     );
+    const unexpectedFetch = async () => {
+      throw new Error('Unexpected fetch call during empty discovery');
+    };
 
     const onlyEmpty = path.join(emptyTestDir, 'empty-dir');
     fs.mkdirSync(onlyEmpty, { recursive: true });
-    await assert.rejects(
-      () => collectUploadItems([onlyEmpty], emptyTestDir),
-      /^Error: No transferable files found in the specified path\(s\)\.$/,
+    const emptyItems = [];
+    const emptyState = {};
+    for await (const item of walkUploadItems([onlyEmpty], emptyTestDir, {
+      state: emptyState,
+    })) {
+      emptyItems.push(item);
+    }
+    assert.deepEqual(emptyItems, []);
+    assert.equal(emptyState.excludedCount, 0);
+    assert.deepEqual(emptyState.skippedHidden, []);
+    await assert.rejects(() =>
+      uploadPathsStreaming({
+        baseUrl: 'http://127.0.0.1:0',
+        inputPaths: [onlyEmpty],
+        cwd: emptyTestDir,
+        fetchImpl: unexpectedFetch,
+      }),
     );
 
     const excludedAndHidden = path.join(emptyTestDir, 'filtered-dir');
@@ -227,28 +245,51 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     fs.writeFileSync(path.join(excludedAndHidden, 'b.log'), '2');
     fs.writeFileSync(path.join(excludedAndHidden, '.secret'), 'hidden');
 
-    await assert.rejects(
-      () =>
-        collectUploadItems([excludedAndHidden], emptyTestDir, {
-          excludePatterns: ['*.log'],
-        }),
-      (err) => {
-        assert.match(err.message, /2 excluded by pattern/);
-        assert.match(err.message, /1 hidden item\(s\) skipped/);
-        return true;
+    const filteredItems = [];
+    const filteredState = {};
+    for await (const item of walkUploadItems(
+      [excludedAndHidden],
+      emptyTestDir,
+      {
+        excludePatterns: ['*.log'],
+        state: filteredState,
       },
+    )) {
+      filteredItems.push(item);
+    }
+    assert.deepEqual(filteredItems, []);
+    assert.equal(filteredState.excludedCount, 2);
+    assert.deepEqual(filteredState.skippedHidden, ['filtered-dir/.secret']);
+    await assert.rejects(() =>
+      uploadPathsStreaming({
+        baseUrl: 'http://127.0.0.1:0',
+        inputPaths: [excludedAndHidden],
+        cwd: emptyTestDir,
+        excludePatterns: ['*.log'],
+        fetchImpl: unexpectedFetch,
+      }),
     );
 
     const onlyHidden = path.join(emptyTestDir, 'hidden-only-dir');
     fs.mkdirSync(onlyHidden, { recursive: true });
     fs.writeFileSync(path.join(onlyHidden, '.env'), 'secret');
-    await assert.rejects(
-      () => collectUploadItems([onlyHidden], emptyTestDir),
-      (err) => {
-        assert.match(err.message, /1 hidden item\(s\) skipped/);
-        assert.doesNotMatch(err.message, /excluded by pattern/);
-        return true;
-      },
+    const hiddenItems = [];
+    const hiddenState = {};
+    for await (const item of walkUploadItems([onlyHidden], emptyTestDir, {
+      state: hiddenState,
+    })) {
+      hiddenItems.push(item);
+    }
+    assert.deepEqual(hiddenItems, []);
+    assert.equal(hiddenState.excludedCount, 0);
+    assert.deepEqual(hiddenState.skippedHidden, ['hidden-only-dir/.env']);
+    await assert.rejects(() =>
+      uploadPathsStreaming({
+        baseUrl: 'http://127.0.0.1:0',
+        inputPaths: [onlyHidden],
+        cwd: emptyTestDir,
+        fetchImpl: unexpectedFetch,
+      }),
     );
   });
 
@@ -524,13 +565,13 @@ describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin
         }
         return fetch(url, init);
       };
-      const collectedFallback = await collectUploadItems(
-        [fallbackFile],
-        workDir,
-      );
+      const fallbackItems = [];
+      for await (const item of walkUploadItems([fallbackFile], workDir)) {
+        fallbackItems.push(item);
+      }
       const fallbackRes = await uploadItems({
         baseUrl,
-        items: collectedFallback.items,
+        items: fallbackItems,
         parallelThresholdBytes: 128 * 1024,
         chunkSizeBytes: 64 * 1024,
         fetchImpl: olderParallelFetch,

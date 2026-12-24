@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ServerInfo } from './useWebSocket';
-import { usePairingTicket } from './usePairingTicket';
-import { usePairingCode } from './usePairingCode';
+import {
+  usePairingCredential,
+  type MintPairingCredentialParams,
+  type MintPairingCredentialResult,
+} from './usePairingCredential';
 import { useTranslation } from '../i18n';
 import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
@@ -10,6 +13,8 @@ import {
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
+  mintJoinTicket,
+  mintPairingCode,
   resolveActiveIp,
   resolveDefaultAddressMode,
   resolvePairingUrl,
@@ -18,6 +23,51 @@ import {
   type PairingProtocol,
   type PairingTicketStatus,
 } from '../utils/pairing';
+
+async function mintJoinTicketCredential({
+  signal,
+}: MintPairingCredentialParams): Promise<MintPairingCredentialResult> {
+  const result = await mintJoinTicket(signal);
+  if (result.ok) {
+    return {
+      ok: true,
+      value: result.ticket,
+      expiresInMs: result.expiresInMs,
+      expiresAt: result.expiresAt,
+    };
+  }
+  return {
+    ok: false,
+    value: '',
+    expiresInMs: 0,
+    expiresAt: null,
+    error: result.error,
+    ...(result.aborted ? { aborted: true } : {}),
+  };
+}
+
+async function mintPairingCodeCredential({
+  force,
+  signal,
+}: MintPairingCredentialParams): Promise<MintPairingCredentialResult> {
+  const result = await mintPairingCode({ force, signal });
+  if (result.ok) {
+    return {
+      ok: true,
+      value: result.code,
+      expiresInMs: result.expiresInMs,
+      expiresAt: result.expiresAt,
+    };
+  }
+  return {
+    ok: false,
+    value: '',
+    expiresInMs: 0,
+    expiresAt: null,
+    error: result.error,
+    ...(result.aborted ? { aborted: true } : {}),
+  };
+}
 
 export interface UsePairingStateOptions {
   serverInfo: ServerInfo | null;
@@ -44,6 +94,8 @@ export interface UsePairingStateResult {
   codeRemainingSeconds: number;
   codeError: string | null;
   codeCountdownText: string;
+  codeCountdownLabel: string;
+  codeRefreshAriaLabel: string;
   codeAutoRefreshCount: number;
   codeRotatedNotice: boolean;
   hasValidCode: boolean;
@@ -133,33 +185,35 @@ export function usePairingState({
   }, [enabled, codeEnabled]);
 
   const {
-    joinTicket,
-    loadingTicket,
+    value: joinTicket,
+    loading: loadingTicket,
     status: ticketStatus,
     expiresAt,
     remainingSeconds,
     error: ticketError,
     autoRefreshCount,
-    refreshJoinTicket,
-  } = usePairingTicket({
+    refresh: refreshJoinTicket,
+  } = usePairingCredential({
     enabled,
     resetKey,
     consumedVersion: ticketConsumedVersion,
+    mint: mintJoinTicketCredential,
   });
 
   const {
-    pairingCode,
-    loadingCode,
+    value: pairingCode,
+    loading: loadingCode,
     status: codeStatus,
     expiresAt: codeExpiresAt,
     remainingSeconds: codeRemainingSeconds,
     error: codeError,
     autoRefreshCount: codeAutoRefreshCount,
-    refreshPairingCode,
-  } = usePairingCode({
+    refresh: refreshPairingCode,
+  } = usePairingCredential({
     enabled: codeEnabled,
     resetKey,
     consumedVersion: codeConsumedVersion,
+    mint: mintPairingCodeCredential,
   });
 
   const setAddressMode = useCallback((mode: PairingAddressMode) => {
@@ -205,6 +259,17 @@ export function usePairingState({
           ? t('pairing.expiresIn', { time: countdownText })
           : t('pairing.ticketRefreshing');
 
+  const codeCountdownLabel =
+    codeStatus === 'error'
+      ? t('pairing.ticketRetry')
+      : codeStatus === 'expired'
+        ? t('pairing.ticketExpired')
+        : hasValidCode
+          ? t('pairing.expiresIn', { time: codeCountdownText })
+          : t('pairing.ticketRefreshing');
+
+  const codeRefreshAriaLabel = `${codeCountdownLabel}. ${t('pairing.codeRefreshAriaLabel')}`;
+
   return {
     joinTicket,
     loadingTicket,
@@ -223,6 +288,8 @@ export function usePairingState({
     codeRemainingSeconds,
     codeError,
     codeCountdownText,
+    codeCountdownLabel,
+    codeRefreshAriaLabel,
     codeAutoRefreshCount,
     codeRotatedNotice,
     hasValidCode,

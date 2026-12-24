@@ -302,10 +302,59 @@ function writeWithBackpressure(res, buf, signal) {
 
 /**
  * Coalesces small ZIP headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead.
+ * When a non-zero bandwidthLimiter is active, writes are paced in bounded slices and cancelled cleanly via abortSignal.
  */
-function createCoalescedWriter(res, signal) {
+function createCoalescedWriter(
+  res,
+  signal,
+  bandwidthLimiter = null,
+  abortSignal = null,
+) {
   let pendingChunks = [];
   let pendingBytes = 0;
+
+  const writePaced = async (buf) => {
+    if (!buf || buf.length === 0) return;
+    if (!bandwidthLimiter || bandwidthLimiter.getRate() <= 0) {
+      await writeWithBackpressure(res, buf, signal);
+      return;
+    }
+    let offset = 0;
+    while (offset < buf.length) {
+      if (signal.aborted || (abortSignal && abortSignal.aborted)) {
+        return;
+      }
+      if (bandwidthLimiter.getRate() <= 0) {
+        const rest = offset === 0 ? buf : buf.subarray(offset);
+        await writeWithBackpressure(res, rest, signal);
+        return;
+      }
+      const sliceSize =
+        typeof bandwidthLimiter.getSliceSize === 'function'
+          ? bandwidthLimiter.getSliceSize()
+          : 64 * 1024;
+      const end = Math.min(buf.length, offset + sliceSize);
+      const slice =
+        offset === 0 && end === buf.length ? buf : buf.subarray(offset, end);
+      try {
+        await bandwidthLimiter.consume(slice.length, abortSignal);
+      } catch (err) {
+        if (
+          signal.aborted ||
+          (abortSignal && abortSignal.aborted) ||
+          (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
+        ) {
+          return;
+        }
+        throw err;
+      }
+      if (signal.aborted || (abortSignal && abortSignal.aborted)) {
+        return;
+      }
+      await writeWithBackpressure(res, slice, signal);
+      offset = end;
+    }
+  };
 
   const flush = async () => {
     if (pendingBytes === 0) return;
@@ -315,11 +364,16 @@ function createCoalescedWriter(res, signal) {
         : Buffer.concat(pendingChunks, pendingBytes);
     pendingChunks = [];
     pendingBytes = 0;
-    await writeWithBackpressure(res, batch, signal);
+    await writePaced(batch);
   };
 
   const write = async (buf) => {
     if (!buf || buf.length === 0) return;
+    if (bandwidthLimiter && bandwidthLimiter.getRate() > 0) {
+      await flush();
+      await writePaced(buf);
+      return;
+    }
     if (buf.length >= COALESCE_WRITE_BYTES) {
       await flush();
       await writeWithBackpressure(res, buf, signal);
@@ -907,7 +961,9 @@ function createLargeEntryHeadPrefetcher(plan, signal) {
  * Streams an uncompressed STORED ZIP with exact Content-Length, Accept-Ranges: bytes,
  * hardware-accelerated CRC-32, coalesced small-file writes, and 206 byte-range support.
  */
-async function streamStoredZipResponse(entriesOrPlan, req, res) {
+async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
+  const bandwidthLimiter =
+    options && options.bandwidthLimiter ? options.bandwidthLimiter : null;
   if (!HAS_NATIVE_CRC32) {
     throw new Error('zlib.crc32 unavailable on this Node runtime');
   }
@@ -956,9 +1012,13 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
   }
 
   const signal = { aborted: false };
+  const abortController = new AbortController();
   let activeReadStream = null;
   const onAbort = () => {
     signal.aborted = true;
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
     if (activeReadStream) {
       try {
         activeReadStream.destroy();
@@ -969,7 +1029,12 @@ async function streamStoredZipResponse(entriesOrPlan, req, res) {
   res.on('close', onAbort);
 
   const { write: writeCoalesced, flush: flushCoalesced } =
-    createCoalescedWriter(res, signal);
+    createCoalescedWriter(
+      res,
+      signal,
+      bandwidthLimiter,
+      abortController.signal,
+    );
 
   try {
     if (rangeSpec) {
@@ -1276,7 +1341,9 @@ async function preparePrefetchEntry(entry, offsetGuess = 0n, signal = null) {
  * Streams a selective lossless DEFLATE ZIP archive using multi-core libuv worker prefetching
  * for small/medium files and streaming deflate for giant (>8MB) compressible files.
  */
-async function streamCompressedZipResponse(entries, req, res) {
+async function streamCompressedZipResponse(entries, req, res, options = {}) {
+  const bandwidthLimiter =
+    options && options.bandwidthLimiter ? options.bandwidthLimiter : null;
   if (!HAS_NATIVE_CRC32) {
     throw new Error('zlib.crc32 unavailable on this Node runtime');
   }
@@ -1289,6 +1356,7 @@ async function streamCompressedZipResponse(entries, req, res) {
   }
 
   const signal = { aborted: false };
+  const abortController = new AbortController();
   let activeStreams = [];
   // Launch sliding prefetch window of small/medium files across CPU cores, bounded by entry count and bytes
   const prefetchPromises = new Map();
@@ -1302,6 +1370,9 @@ async function streamCompressedZipResponse(entries, req, res) {
 
   const onAbort = () => {
     signal.aborted = true;
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
     clearPrefetchState();
     for (const s of activeStreams) {
       try {
@@ -1317,7 +1388,12 @@ async function streamCompressedZipResponse(entries, req, res) {
 
   // Coalesce thousands of small headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead
   const { write: writeCoalesced, flush: flushCoalesced } =
-    createCoalescedWriter(res, signal);
+    createCoalescedWriter(
+      res,
+      signal,
+      bandwidthLimiter,
+      abortController.signal,
+    );
 
   const pumpPrefetch = () => {
     while (

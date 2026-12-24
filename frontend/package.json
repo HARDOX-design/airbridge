@@ -15,7 +15,7 @@
     "test:contrast": "node test/contrast.audit.mjs",
     "test:scrollable": "node test/scrollable-region.audit.mjs",
     "test:target-size": "node test/target-size.audit.mjs",
-    "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs && node test/activeLinksDrawer.test.mjs && node test/incomingTransferModalEscape.test.mjs && node test/dynamicIslandKeyboard.test.mjs && node test/clipboardLightboxA11y.test.mjs && node test/peerChatAndBadgesA11y.test.mjs && node test/joinRoom.test.mjs",
+    "test:a11y-flows": "node test/colocatedLiveRegions.test.mjs && node test/activeLinksDrawer.test.mjs && node test/incomingTransferModalEscape.test.mjs && node test/dynamicIslandKeyboard.test.mjs && node test/clipboardLightboxA11y.test.mjs && node test/peerChatAndBadgesA11y.test.mjs && node test/stackedModalAndPeerRenameA11y.test.mjs && node test/joinRoom.test.mjs",
     "test:incoming-modal": "node test/incomingTransferModal.test.mjs",
     "test:command-palette": "node test/commandPaletteFlows.test.mjs",
     "test:pairing-stage": "node test/pairingStage.test.mjs",
@@ -41,7 +41,7 @@
     "playwright": "^1.66.0",
     "postcss": "^8.5.35",
     "tailwindcss": "^3.4.17",
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vite": "^8.4.4"
   }
 }
