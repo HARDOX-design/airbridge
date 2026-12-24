@@ -26,8 +26,22 @@ function createDefaultTlsStatus() {
 }
 
 let cachedCertInfo = null;
+let cachedCertDir = null;
 let lastTlsStatus = createDefaultTlsStatus();
 let unavailableOpensslKey = null;
+
+function resolveSslDir(options = {}) {
+  if (options && typeof options.sslDir === 'string' && options.sslDir.trim()) {
+    return path.resolve(options.sslDir.trim());
+  }
+  if (
+    typeof process.env.AIRBRIDGE_SSL_DIR === 'string' &&
+    process.env.AIRBRIDGE_SSL_DIR.trim()
+  ) {
+    return path.resolve(process.env.AIRBRIDGE_SSL_DIR.trim());
+  }
+  return path.join(os.homedir(), '.airbridge_ssl');
+}
 
 function isSymlinkSafe(targetPath) {
   try {
@@ -423,7 +437,7 @@ function readCachedGenerator(certMetaPath) {
 function ensureSelfSignedCert(ips, options = {}) {
   let fallbackReason = null;
   try {
-    const sslDir = options.sslDir || path.join(os.homedir(), '.airbridge_ssl');
+    const sslDir = resolveSslDir(options);
     if (!isSymlinkSafe(sslDir)) {
       const symlinkErr = new Error('Symlink rejected');
       symlinkErr.code = 'TLS_SYMLINK_REJECTED';
@@ -568,6 +582,7 @@ function ensureSelfSignedCert(ips, options = {}) {
       }
     }
 
+    cachedCertDir = sslDir;
     cachedCertInfo = certMeta
       ? {
           fingerprint256: certMeta.fingerprint256,
@@ -612,10 +627,10 @@ function getTlsStatus() {
 /**
  * Returns public certificate metadata (SHA-256 fingerprint + PEM public cert, never key.pem).
  */
-function getLocalCertInfo() {
-  if (cachedCertInfo) return { ...cachedCertInfo };
+function getLocalCertInfo(options = {}) {
+  const sslDir = resolveSslDir(options);
+  if (cachedCertInfo && cachedCertDir === sslDir) return { ...cachedCertInfo };
   try {
-    const sslDir = path.join(os.homedir(), '.airbridge_ssl');
     const certPath = path.join(sslDir, 'cert.pem');
     if (!isSymlinkSafe(sslDir) || !isSymlinkSafe(certPath)) return null;
     const certBuf = fs.readFileSync(certPath);
