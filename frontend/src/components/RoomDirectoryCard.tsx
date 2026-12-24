@@ -1,8 +1,21 @@
-import React, { useState } from 'react';
-import { Check, MessageSquare, Pencil, Pin, Star, WifiOff, X } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import {
+  Check,
+  History,
+  MessageSquare,
+  MoreHorizontal,
+  Pencil,
+  Pin,
+  PinOff,
+  Star,
+  UserMinus,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
   MAX_ROOM_ALIAS_LENGTH,
+  ROOM_DIRECTORY_UNDO_WINDOW_MS,
   formatLastSeen,
   markRoomDirectoryOffline,
   partitionRoomDirectory,
@@ -18,9 +31,21 @@ import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { CompactButton } from './CompactButton';
-import { PeerRenamePopover } from './PeerRenamePopover';
+import { ModalLoadingShell } from './LoadingShells';
+import { LazyPeerRenamePopover } from '../utils/lazyRegistry';
 import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+
+const PeerRenamePopover = LazyPeerRenamePopover.Component;
+
+interface DirectoryRowEntry extends RoomDirectoryEntry {
+  isServerBacked: boolean;
+}
+
+type ActiveEditorState = {
+  deviceId: string;
+  mode: 'local' | 'shared';
+} | null;
 
 export interface RoomDirectoryCardProps {
   entries: RoomDirectoryEntry[];
@@ -42,6 +67,9 @@ export interface RoomDirectoryCardProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean> | void;
   onRemoveEntry?: (deviceId: string) => Promise<boolean> | void;
+  pendingRemovals?: RoomDirectoryEntry[];
+  onUndoRemoveEntry?: (deviceId: string) => boolean | void;
+  onUndoAllRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
@@ -66,6 +94,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onPeerDrop,
   onUpdateEntry,
   onRemoveEntry,
+  pendingRemovals = [],
+  onUndoRemoveEntry,
+  onUndoAllRemovals,
   peerPreferences = {},
   onToggleFavoritePeer,
   onSetPeerNickname,
@@ -73,11 +104,15 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   className = '',
 }) => {
   const { t, locale } = useTranslation();
-  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
-  const [renamingLocalDeviceId, setRenamingLocalDeviceId] = useState<string | null>(null);
+  const baseId = useId();
+  const [activeEditor, setActiveEditor] = useState<ActiveEditorState>(null);
+  const [openMenuDeviceId, setOpenMenuDeviceId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+
+  const openMenuRef = useRef<HTMLDivElement | null>(null);
+  const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useStatusAnnouncement(aliasError, 'assertive');
   useStatusAnnouncement(
@@ -85,13 +120,55 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     'polite'
   );
 
-  const normalizedEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
+  useEffect(() => {
+    if (!openMenuDeviceId) return;
 
-  // Merge offline favorites from local peerPreferences if not already in entries
-  const existingIds = new Set(normalizedEntries.map((e) => e.deviceId));
-  const mergedEntries: RoomDirectoryEntry[] = [...normalizedEntries];
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      const triggerEl = menuTriggerRefs.current[openMenuDeviceId];
+      if (
+        (openMenuRef.current && target && openMenuRef.current.contains(target)) ||
+        (triggerEl && target && triggerEl.contains(target))
+      ) {
+        return;
+      }
+      setOpenMenuDeviceId(null);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        const triggerEl = menuTriggerRefs.current[openMenuDeviceId];
+        setOpenMenuDeviceId(null);
+        triggerEl?.focus();
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuDeviceId]);
+
+  const normalizedEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
+  const serverBackedIds = new Set(normalizedEntries.map((e) => e.deviceId));
+  const pendingRemovalIds = new Set(pendingRemovals.map((e) => e.deviceId));
+
+  // Merge offline favorites from local peerPreferences if not already in server entries
+  // and not currently pending deferred removal from the room directory.
+  const mergedEntries: DirectoryRowEntry[] = normalizedEntries.map((entry) => ({
+    ...entry,
+    isServerBacked: true,
+  }));
   for (const pref of Object.values(peerPreferences)) {
-    if (pref.isFavorite && pref.deviceId !== myDeviceId && !existingIds.has(pref.deviceId)) {
+    if (
+      pref.isFavorite &&
+      pref.deviceId !== myDeviceId &&
+      !serverBackedIds.has(pref.deviceId) &&
+      !pendingRemovalIds.has(pref.deviceId)
+    ) {
       mergedEntries.push({
         deviceId: pref.deviceId,
         roomAlias: null,
@@ -101,6 +178,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         lastSeenAt: pref.lastSeenAt,
         isOnline: false,
         battery: null,
+        isServerBacked: false,
       });
     }
   }
@@ -108,31 +186,47 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const { pinned: rawPinned, others: rawOthers, onlineCount, offlineCount, totalCount } =
     partitionRoomDirectory(mergedEntries, { excludeDeviceId });
 
-  // Locally favorited peers are promoted into the pinned section and sorted first
-  const localFavOthers = rawOthers.filter((entry) => Boolean(peerPreferences[entry.deviceId]?.isFavorite));
-  const nonFavOthers = rawOthers.filter((entry) => !peerPreferences[entry.deviceId]?.isFavorite);
-  const pinned = sortPeersWithFavorites([...rawPinned, ...localFavOthers], peerPreferences);
-  const others = sortPeersWithFavorites(nonFavOthers, peerPreferences);
+  const pinnedInRoom = rawPinned as DirectoryRowEntry[];
+  const myFavorites = sortPeersWithFavorites(
+    rawOthers.filter((entry) => Boolean(peerPreferences[entry.deviceId]?.isFavorite)),
+    peerPreferences
+  ) as DirectoryRowEntry[];
+  const otherDevices = sortPeersWithFavorites(
+    rawOthers.filter((entry) => !peerPreferences[entry.deviceId]?.isFavorite),
+    peerPreferences
+  ) as DirectoryRowEntry[];
 
-  if (totalCount === 0) {
+  if (totalCount === 0 && pendingRemovals.length === 0) {
     return null;
   }
 
-  const startEditing = (entry: RoomDirectoryEntry) => {
-    if (!isConnected) return;
-    setEditingDeviceId(entry.deviceId);
+  const startSharedEditing = (entry: DirectoryRowEntry) => {
+    if (!isConnected || !entry.isServerBacked) return;
+    setOpenMenuDeviceId(null);
+    setActiveEditor({ deviceId: entry.deviceId, mode: 'shared' });
     setAliasDraft(entry.roomAlias || entry.lastKnownName || '');
     setAliasError(null);
   };
 
+  const startLocalEditing = (entry: DirectoryRowEntry) => {
+    // Move focus back to the connected More trigger before mounting PeerRenamePopover's
+    // AccessibleModal so closing the modal restores focus to the trigger rather than an
+    // unmounted menuitem.
+    menuTriggerRefs.current[entry.deviceId]?.focus();
+    setOpenMenuDeviceId(null);
+    setAliasDraft('');
+    setAliasError(null);
+    setActiveEditor({ deviceId: entry.deviceId, mode: 'local' });
+  };
+
   const cancelEditing = () => {
-    setEditingDeviceId(null);
+    setActiveEditor(null);
     setAliasDraft('');
     setAliasError(null);
   };
 
-  const submitAlias = async (entry: RoomDirectoryEntry) => {
-    if (!isConnected || !onUpdateEntry || busyDeviceId) return;
+  const submitAlias = async (entry: DirectoryRowEntry) => {
+    if (!isConnected || !entry.isServerBacked || !onUpdateEntry || busyDeviceId) return;
     const nextAlias = resolveNextRoomAlias(aliasDraft, entry.lastKnownName);
     setBusyDeviceId(entry.deviceId);
     setAliasError(null);
@@ -142,7 +236,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         setAliasError(t('roomDirectory.aliasSaveFailed'));
         return;
       }
-      setEditingDeviceId(null);
+      setActiveEditor(null);
       setAliasDraft('');
       setAliasError(null);
     } catch {
@@ -152,8 +246,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     }
   };
 
-  const handleTogglePin = async (entry: RoomDirectoryEntry) => {
-    if (!isConnected || !onUpdateEntry || busyDeviceId) return;
+  const handleTogglePin = async (entry: DirectoryRowEntry) => {
+    if (!isConnected || !entry.isServerBacked || !onUpdateEntry || busyDeviceId) return;
+    setOpenMenuDeviceId(null);
     setBusyDeviceId(entry.deviceId);
     try {
       await onUpdateEntry(entry.deviceId, { isPinned: !entry.isPinned });
@@ -162,11 +257,12 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     }
   };
 
-  const handleRemove = async (entry: RoomDirectoryEntry) => {
-    if (!isConnected || !onRemoveEntry || busyDeviceId) return;
+  const handleRemove = async (entry: DirectoryRowEntry) => {
+    if (!isConnected || !entry.isServerBacked || !onRemoveEntry || busyDeviceId) return;
+    setOpenMenuDeviceId(null);
     setBusyDeviceId(entry.deviceId);
     try {
-      if (editingDeviceId === entry.deviceId) {
+      if (activeEditor?.deviceId === entry.deviceId) {
         cancelEditing();
       }
       await onRemoveEntry(entry.deviceId);
@@ -175,7 +271,30 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     }
   };
 
-  const renderDeviceRow = (entry: RoomDirectoryEntry) => {
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+    );
+    if (items.length === 0) return;
+
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
+  const renderDeviceRow = (entry: DirectoryRowEntry) => {
+    const isServerBacked = serverBackedIds.has(entry.deviceId) && entry.isServerBacked;
     const pref = peerPreferences[entry.deviceId];
     const isFavorite = Boolean(pref?.isFavorite);
     const isRemotePeer = !myDeviceId || entry.deviceId !== myDeviceId;
@@ -184,11 +303,32 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const hasCustomAlias = resolved.isOverridden;
     const isTargeted = entry.isOnline && selectedTargetIds.includes(entry.deviceId);
     const isDropHover = entry.isOnline && hoveredTargetPeerId === entry.deviceId;
-    const isEditing = editingDeviceId === entry.deviceId;
-    const isRenamingLocal = renamingLocalDeviceId === entry.deviceId;
+    const isEditingShared =
+      activeEditor?.deviceId === entry.deviceId && activeEditor.mode === 'shared';
+    const isRenamingLocal =
+      activeEditor?.deviceId === entry.deviceId && activeEditor.mode === 'local';
+    const isMenuOpen = openMenuDeviceId === entry.deviceId;
     const isBusy = busyDeviceId === entry.deviceId;
     const hostActionDisabled = !isConnected || isBusy;
     const canTarget = Boolean(entry.isOnline && onToggleTargetDevice);
+
+    const canEditLocalNickname = Boolean(isRemotePeer && onSetPeerNickname);
+    const canRemoveLocalFavorite = Boolean(isRemotePeer && isFavorite && onToggleFavoritePeer);
+    const hasLocalMenuGroup = canEditLocalNickname || canRemoveLocalFavorite;
+
+    const canHostManage = Boolean(isHost && isServerBacked && onUpdateEntry);
+    const canHostRemove = Boolean(
+      isHost &&
+        isServerBacked &&
+        onRemoveEntry &&
+        (!entry.isOnline || entry.isPinned || Boolean(entry.roomAlias) || hasCustomAlias)
+    );
+    const hasSharedMenuGroup = canHostManage || canHostRemove;
+    const hasMenuActions = hasLocalMenuGroup || hasSharedMenuGroup;
+
+    const menuId = `${baseId}-menu-${entry.deviceId}`;
+    const localGroupId = `${baseId}-local-group-${entry.deviceId}`;
+    const sharedGroupId = `${baseId}-shared-group-${entry.deviceId}`;
 
     const statusLine = entry.isOnline
       ? isDropHover
@@ -219,18 +359,16 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
     const rowBorder = isDropHover || isTargeted
       ? 'var(--accent)'
-      : isFavorite
-        ? 'rgba(245, 158, 11, 0.4)'
-        : 'var(--border)';
+      : 'var(--border)';
 
     const mainContent = (
       <div className="flex items-center gap-3 min-w-0 flex-1">
         <div
           className="relative shrink-0 w-9 h-9 rounded-lg flex items-center justify-center"
           style={{
-            background: 'var(--surface)',
+            background: entry.isOnline ? 'var(--accent-soft)' : 'var(--surface-alt)',
             border: '1px solid var(--border)',
-            color: entry.isOnline ? 'var(--text-primary)' : 'var(--text-tertiary)',
+            color: entry.isOnline ? 'var(--accent)' : 'var(--text-tertiary)',
           }}
         >
           <DeviceOsIcon os={entry.os || entry.lastKnownName} className="w-4 h-4" active={entry.isOnline} />
@@ -243,14 +381,35 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           />
         </div>
         <div className="min-w-0 flex-1 text-start">
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
             <p
               className="text-xs font-semibold truncate"
               style={{ color: entry.isOnline ? 'var(--text-primary)' : 'var(--text-secondary)' }}
             >
               {resolvedName}
             </p>
-            {!entry.isOnline && (
+            {entry.isPinned && isServerBacked && (
+              <span
+                className="inline-flex items-center shrink-0"
+                style={{ color: 'var(--accent)' }}
+                title={t('roomDirectory.pinnedBadge')}
+                aria-label={t('roomDirectory.pinnedBadge')}
+              >
+                <Pin className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
+              </span>
+            )}
+            {!isServerBacked ? (
+              <span
+                className="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                style={{
+                  background: 'var(--surface)',
+                  color: 'var(--text-secondary)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                {t('roomDirectory.savedOnThisDevice')}
+              </span>
+            ) : !entry.isOnline ? (
               <span
                 className="px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
                 style={{
@@ -261,7 +420,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               >
                 {t('common.offline')}
               </span>
-            )}
+            ) : null}
           </div>
           <p
             className="text-[11px] truncate"
@@ -279,7 +438,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         onDragOver={entry.isOnline && onPeerDragOver ? (e) => onPeerDragOver(e, entry.deviceId) : undefined}
         onDragLeave={entry.isOnline && onPeerDragLeave ? (e) => onPeerDragLeave(e, entry.deviceId) : undefined}
         onDrop={entry.isOnline && onPeerDrop ? (e) => onPeerDrop(e, entry.deviceId) : undefined}
-        className="flex flex-col gap-2 p-3 rounded-xl transition-colors"
+        className={`relative flex flex-col gap-2 p-3 rounded-xl transition-colors ${isMenuOpen ? 'z-20' : ''}`}
         style={{
           background: rowBg,
           border: `1px ${entry.isOnline ? 'solid' : 'dashed'} ${rowBorder}`,
@@ -344,27 +503,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               </button>
             )}
 
-            {isRemotePeer && onSetPeerNickname && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingDeviceId(null);
-                  setRenamingLocalDeviceId((curr) => (curr === entry.deviceId ? null : entry.deviceId));
-                }}
-                aria-haspopup="dialog"
-                title={t('peerPrefs.renamePeerAria', { name: resolvedName })}
-                aria-label={t('peerPrefs.renamePeerAria', { name: resolvedName })}
-                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                style={{
-                  background: isRenamingLocal ? 'var(--accent-soft)' : 'var(--surface)',
-                  borderColor: isRenamingLocal ? 'var(--accent)' : 'var(--border)',
-                  color: isRenamingLocal ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
-              >
-                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            )}
-
             {onMessagePeer && (entry.isOnline || offlineDmDeviceIds?.has(entry.deviceId)) && (
               <button
                 type="button"
@@ -382,104 +520,189 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               </button>
             )}
 
-            {isHost && onUpdateEntry && (
-              <>
-                <button
-                  type="button"
-                  disabled={hostActionDisabled}
-                  onClick={() => void handleTogglePin(entry)}
-                  aria-pressed={entry.isPinned}
-                  title={
-                    entry.isPinned
-                      ? t('roomDirectory.unpinDevice', { name: resolvedName })
-                      : t('roomDirectory.pinDevice', { name: resolvedName })
-                  }
-                  aria-label={
-                    entry.isPinned
-                      ? t('roomDirectory.unpinDevice', { name: resolvedName })
-                      : t('roomDirectory.pinDevice', { name: resolvedName })
-                  }
-                  className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                  style={
-                    entry.isPinned
-                      ? {
-                          background: 'rgba(245, 158, 11, 0.14)',
-                          borderColor: 'rgba(245, 158, 11, 0.35)',
-                          color: 'var(--status-warning-text)',
-                        }
-                      : {
-                          background: 'var(--surface)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--text-secondary)',
-                        }
-                  }
-                >
-                  <Pin
-                    className="w-3.5 h-3.5"
-                    fill={entry.isPinned ? 'currentColor' : 'none'}
-                    aria-hidden="true"
-                  />
-                </button>
-
-                <button
-                  type="button"
-                  disabled={hostActionDisabled}
-                  onClick={() => (isEditing ? cancelEditing() : startEditing(entry))}
-                  title={t('roomDirectory.editAlias', { name: resolvedName })}
-                  aria-label={t('roomDirectory.editAlias', { name: resolvedName })}
-                  className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                  style={{
-                    background: isEditing ? 'var(--accent-soft)' : 'var(--surface)',
-                    borderColor: isEditing ? 'var(--accent)' : 'var(--border)',
-                    color: isEditing ? 'var(--accent)' : 'var(--text-secondary)',
-                  }}
-                >
-                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              </>
-            )}
-
-            {isHost && onRemoveEntry && (!entry.isOnline || entry.isPinned || hasCustomAlias) && (
+            {hasMenuActions && (
               <button
+                ref={(el) => {
+                  menuTriggerRefs.current[entry.deviceId] = el;
+                }}
                 type="button"
-                disabled={hostActionDisabled}
-                onClick={() => void handleRemove(entry)}
-                title={t('roomDirectory.removeDevice', { name: resolvedName })}
-                aria-label={t('roomDirectory.removeDevice', { name: resolvedName })}
-                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
+                aria-controls={isMenuOpen ? menuId : undefined}
+                aria-label={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
+                title={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
+                onClick={() =>
+                  setOpenMenuDeviceId((curr) => (curr === entry.deviceId ? null : entry.deviceId))
+                }
+                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
                 style={{
-                  background: 'var(--surface)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-secondary)',
+                  background: isMenuOpen ? 'var(--accent-soft)' : 'var(--surface)',
+                  borderColor: isMenuOpen ? 'var(--accent)' : 'var(--border)',
+                  color: isMenuOpen ? 'var(--accent)' : 'var(--text-secondary)',
                 }}
               >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
         </div>
 
-        {isRemotePeer && isRenamingLocal && onSetPeerNickname && (
-          <PeerRenamePopover
-            rawName={resolved.rawName}
-            currentNickname={pref?.nickname ?? null}
-            onSave={async (nextNickname) => {
-              await onSetPeerNickname(
-                {
-                  deviceId: entry.deviceId,
-                  name: entry.lastKnownName,
-                  os: entry.os,
-                  lastSeenAt: entry.lastSeenAt || Date.now(),
-                },
-                nextNickname
-              );
-              setRenamingLocalDeviceId(null);
+        {isMenuOpen && hasMenuActions && (
+          <div
+            ref={openMenuRef}
+            id={menuId}
+            role="menu"
+            aria-label={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
+            onKeyDown={handleMenuKeyDown}
+            className="absolute end-3 top-12 z-30 w-56 rounded-xl shadow-lg py-1.5"
+            style={{
+              background: 'var(--surface)',
+              border: '1px solid var(--border)',
             }}
-            onCancel={() => setRenamingLocalDeviceId(null)}
-          />
+          >
+            {hasLocalMenuGroup && (
+              <div role="group" aria-labelledby={localGroupId}>
+                <div
+                  id={localGroupId}
+                  className="px-3 py-1 text-[11px] font-semibold"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
+                  {t('roomDirectory.menuLocalGroup')}
+                </div>
+                {canEditLocalNickname && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="dialog"
+                    onClick={() => startLocalEditing(entry)}
+                    className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <Pencil className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                    <span>{t('roomDirectory.menuEditPersonalNickname')}</span>
+                  </button>
+                )}
+                {canRemoveLocalFavorite && onToggleFavoritePeer && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenuDeviceId(null);
+                      if (activeEditor?.deviceId === entry.deviceId) {
+                        cancelEditing();
+                      }
+                      void onToggleFavoritePeer({
+                        deviceId: entry.deviceId,
+                        name: entry.lastKnownName,
+                        os: entry.os,
+                        lastSeenAt: entry.lastSeenAt || Date.now(),
+                      });
+                    }}
+                    className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <Star className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-warning-text)' }} aria-hidden="true" />
+                    <span>{t('roomDirectory.menuRemoveFromFavorites')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {hasLocalMenuGroup && hasSharedMenuGroup && (
+              <div role="separator" className="my-1.5 border-t" style={{ borderColor: 'var(--border)' }} />
+            )}
+
+            {hasSharedMenuGroup && (
+              <div role="group" aria-labelledby={sharedGroupId}>
+                <div
+                  id={sharedGroupId}
+                  className="px-3 py-1 text-[11px] font-semibold"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
+                  {t('roomDirectory.menuSharedGroup')}
+                </div>
+                {canHostManage && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={hostActionDisabled}
+                      onClick={() => void handleTogglePin(entry)}
+                      className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {entry.isPinned ? (
+                        <PinOff className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                      ) : (
+                        <Pin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                      )}
+                      <span>
+                        {entry.isPinned
+                          ? t('roomDirectory.menuUnpinFromRoom')
+                          : t('roomDirectory.menuPinInRoom')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={hostActionDisabled}
+                      onClick={() => startSharedEditing(entry)}
+                      className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <Pencil className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                      <span>{t('roomDirectory.menuEditSharedAlias')}</span>
+                    </button>
+                  </>
+                )}
+                {canHostRemove && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={hostActionDisabled}
+                    onClick={() => void handleRemove(entry)}
+                    className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-rose-500/10 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    <UserMinus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('roomDirectory.menuRemoveFromRoom')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
-        {isHost && isEditing && (
+        {isRemotePeer && isRenamingLocal && onSetPeerNickname && (
+          <React.Suspense
+            fallback={
+              <ModalLoadingShell
+                title={t('peerPrefs.renamePeer')}
+                onClose={cancelEditing}
+              />
+            }
+          >
+            <PeerRenamePopover
+              rawName={resolved.rawName}
+              currentNickname={pref?.nickname ?? null}
+              onSave={async (nextNickname) => {
+                await onSetPeerNickname(
+                  {
+                    deviceId: entry.deviceId,
+                    name: entry.lastKnownName,
+                    os: entry.os,
+                    lastSeenAt: entry.lastSeenAt || Date.now(),
+                  },
+                  nextNickname
+                );
+                setActiveEditor(null);
+              }}
+              onCancel={cancelEditing}
+            />
+          </React.Suspense>
+        )}
+
+        {isHost && isServerBacked && isEditingShared && (
           <div className="space-y-1.5 pt-1 border-t" style={{ borderColor: 'var(--border)' }}>
             <form
               onSubmit={(e) => {
@@ -543,6 +766,13 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       </div>
     );
   };
+
+  const undoSeconds = Math.max(1, Math.round(ROOM_DIRECTORY_UNDO_WINDOW_MS / 1000));
+  const sections: Array<{ key: string; title: string; items: DirectoryRowEntry[] }> = [
+    { key: 'pinned', title: t('roomDirectory.pinnedSection'), items: pinnedInRoom },
+    { key: 'favorites', title: t('roomDirectory.favoritesSection'), items: myFavorites },
+    { key: 'others', title: t('roomDirectory.otherSection'), items: otherDevices },
+  ].filter((section) => section.items.length > 0);
 
   return (
     <section
@@ -637,40 +867,99 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         </div>
       )}
 
-      {/* Pinned Devices Section */}
-      {pinned.length > 0 && (
-        <div>
-          <h3
-            className="text-[11px] font-semibold tracking-wider uppercase mb-2.5"
-            style={{ color: 'var(--text-tertiary)' }}
-          >
-            {t('roomDirectory.pinnedSection')}
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {pinned.map(renderDeviceRow)}
+      {/* Inline Pending Removals Undo Strip */}
+      {pendingRemovals.length > 0 && (
+        <div
+          role="region"
+          aria-live="polite"
+          aria-label={t('roomDirectory.pendingRemovalsHeader', { seconds: undoSeconds })}
+          className="mb-4 rounded-xl p-3.5"
+          style={{
+            background: 'var(--accent-soft)',
+            border: '1px solid rgba(37, 99, 235, 0.28)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+              {t('roomDirectory.pendingRemovalsHeader', { seconds: undoSeconds })}
+            </span>
+            {pendingRemovals.length >= 2 && onUndoAllRemovals && (
+              <button
+                type="button"
+                onClick={() => onUndoAllRemovals()}
+                className={`apple-press text-xs font-semibold hover:underline underline-offset-2 min-h-[28px] px-2 rounded-md ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{ color: 'var(--accent)' }}
+              >
+                {t('roomDirectory.undoAll')}
+              </button>
+            )}
+          </div>
+          <div className="space-y-2">
+            {pendingRemovals.map((pendingEntry) => {
+              const pendingName = resolvePeerLabel(
+                pendingEntry,
+                peerPreferences[pendingEntry.deviceId]
+              ).displayName;
+              return (
+                <div
+                  key={pendingEntry.deviceId}
+                  className="flex items-center justify-between gap-3 rounded-lg px-3 py-2"
+                  style={{
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <History
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: 'var(--accent)' }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-xs truncate" style={{ color: 'var(--text-primary)' }}>
+                      {t('roomDirectory.toastRemovedWithUndo', { name: pendingName })}
+                    </span>
+                  </div>
+                  {onUndoRemoveEntry && (
+                    <button
+                      type="button"
+                      onClick={() => onUndoRemoveEntry(pendingEntry.deviceId)}
+                      aria-label={t('roomDirectory.undoRemovalAria', { name: pendingName })}
+                      className={`apple-press shrink-0 rounded-full px-3 py-1 min-h-[28px] text-xs font-semibold border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                      style={{
+                        background: 'var(--surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--accent)',
+                      }}
+                    >
+                      {t('common.undo')}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Divider between sections */}
-      {pinned.length > 0 && others.length > 0 && (
-        <div className="border-t my-4" style={{ borderColor: 'var(--border)' }} />
-      )}
-
-      {/* Other Room Devices Section */}
-      {others.length > 0 && (
-        <div>
-          <h3
-            className="text-[11px] font-semibold tracking-wider uppercase mb-2.5"
-            style={{ color: 'var(--text-tertiary)' }}
-          >
-            {t('roomDirectory.otherSection')}
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {others.map(renderDeviceRow)}
+      {/* Device Sections */}
+      {sections.map((section, index) => (
+        <React.Fragment key={section.key}>
+          {index > 0 && (
+            <div className="border-t my-4" style={{ borderColor: 'var(--border)' }} />
+          )}
+          <div>
+            <h3
+              className="text-[11px] font-semibold tracking-wider uppercase mb-2.5"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
+              {section.title}
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {section.items.map(renderDeviceRow)}
+            </div>
           </div>
-        </div>
-      )}
+        </React.Fragment>
+      ))}
     </section>
   );
 };

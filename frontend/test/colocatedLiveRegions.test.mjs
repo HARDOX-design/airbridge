@@ -3075,7 +3075,8 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     await dirPage.waitForSelector(assertiveSel, { state: 'attached' });
 
     // Edit alias and submit twice to verify repeated identical errors announce via 50ms clear-and-reinsert
-    await dirPage.getByRole('button', { name: /Edit alias/i }).click();
+    await dirPage.getByRole('button', { name: /More options for/i }).click();
+    await dirPage.getByRole('menuitem', { name: /Edit shared alias/i }).click();
     const aliasInput = dirPage.getByRole('textbox');
     await aliasInput.waitFor({ state: 'visible' });
     await aliasInput.fill('Desk iPad');
