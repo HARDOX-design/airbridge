@@ -16,10 +16,6 @@ export function isLocaleCatalogLoaded(locale: SupportedLocale): boolean {
   return loadedCatalogs.has(locale);
 }
 
-export function getLoadedLocaleCatalog(locale: SupportedLocale): TranslationCatalog | undefined {
-  return loadedCatalogs.get(locale);
-}
-
 export function loadLocaleCatalog(locale: SupportedLocale): Promise<TranslationCatalog> {
   const cached = loadedCatalogs.get(locale);
   if (cached) {

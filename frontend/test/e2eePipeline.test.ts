@@ -201,7 +201,7 @@ describe('E2EE zero-copy buffers and pipelined upload slots', () => {
     globalThis.fetch = originalFetch;
   });
 
-  it('maintains byte-for-byte ABENC1 wire compatibility with legacy encrypt/decrypt and zero-copy views', async () => {
+  it('maintains ABENC1 legacy decryption compatibility and exact ABENC2 wire sizing and roundtrip', async () => {
     const payload = new Uint8Array(64 * 1024);
     for (let i = 0; i < payload.length; i++) {
       payload[i] = (i * 31) & 0xff;
@@ -209,41 +209,313 @@ describe('E2EE zero-copy buffers and pipelined upload slots', () => {
     const originalFile = new File([payload], 'photo.png', { type: 'image/png' });
     const passphrase = 'correct-horse-battery-staple';
 
-    // Exact size prediction matches actual encrypted output
+    // Exact ABENC2 size prediction matches actual encrypted output
     const predictedSize = e2eeMod.getEncryptedFileSize(originalFile);
     const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, passphrase);
     assert.equal(encryptedFile.name, 'photo.png.abenc');
     assert.equal(encryptedFile.size, predictedSize);
 
     const encryptedBuf = await encryptedFile.arrayBuffer();
+    const encryptedView = new Uint8Array(encryptedBuf);
+    assert.equal(e2eeMod.detectAbencFormat(encryptedView), 'ABENC2');
+    assert.equal(new TextDecoder().decode(encryptedView.subarray(0, 6)), 'ABENC2');
+    const encodedChunkSize = new DataView(encryptedBuf).getUint32(34, false);
+    assert.equal(encodedChunkSize, e2eeMod.ABENC2_DEFAULT_CHUNK_SIZE);
 
-    // New encrypt -> new decrypt (zero-copy subarray view)
+    // Fresh random salt & base nonce on every encryption session
+    const encryptedFile2 = await e2eeMod.encryptFileAesGcm(originalFile, passphrase);
+    const encryptedView2 = new Uint8Array(await encryptedFile2.arrayBuffer());
+    assert.notDeepEqual(encryptedView.subarray(6, 22), encryptedView2.subarray(6, 22), 'Salt must be unique');
+    assert.notDeepEqual(encryptedView.subarray(22, 34), encryptedView2.subarray(22, 34), 'Base nonce must be unique');
+
+    // ABENC2 encrypt -> decrypt roundtrip
     const decryptedNew = await e2eeMod.decryptBufferAesGcm(encryptedBuf, passphrase, encryptedFile.name);
     assert.equal(decryptedNew.name, 'photo.png');
     assert.equal(decryptedNew.mimeType, 'image/png');
     assert.deepEqual(decryptedNew.bytes, payload);
-    assert.ok(decryptedNew.bytes.byteOffset > 4, 'decrypted.bytes should be a zero-copy subarray view');
-    assert.equal(
-      decryptedNew.bytes.byteOffset + decryptedNew.bytes.byteLength,
-      decryptedNew.bytes.buffer.byteLength
-    );
 
-    // New encrypt -> legacy decrypt
-    const decryptedLegacy = await legacyDecryptAbenc1(encryptedBuf, passphrase);
-    assert.equal(decryptedLegacy.name, 'photo.png');
-    assert.equal(decryptedLegacy.mimeType, 'image/png');
-    assert.deepEqual(decryptedLegacy.bytes, payload);
+    // Zero-byte file ABENC2 exact size and roundtrip
+    const emptyFile = new File([new Uint8Array(0)], 'empty.txt', { type: 'text/plain' });
+    const emptyEncrypted = await e2eeMod.encryptFileAesGcm(emptyFile, passphrase);
+    assert.equal(emptyEncrypted.size, e2eeMod.getEncryptedFileSize(emptyFile));
+    const emptyDecrypted = await e2eeMod.decryptBufferAesGcm(await emptyEncrypted.arrayBuffer(), passphrase);
+    assert.equal(emptyDecrypted.name, 'empty.txt');
+    assert.equal(emptyDecrypted.bytes.byteLength, 0);
 
-    // Legacy encrypt -> new decrypt
+    // Legacy ABENC1 encrypt -> decrypt (zero-copy subarray view preserved)
     const legacyEncrypted = await legacyEncryptAbenc1(originalFile, passphrase);
+    assert.equal(e2eeMod.detectAbencFormat(legacyEncrypted), 'ABENC1');
     const decryptedFromLegacy = await e2eeMod.decryptBufferAesGcm(legacyEncrypted, passphrase, 'photo.png.abenc');
     assert.equal(decryptedFromLegacy.name, 'photo.png');
     assert.equal(decryptedFromLegacy.mimeType, 'image/png');
     assert.deepEqual(decryptedFromLegacy.bytes, payload);
+    assert.ok(decryptedFromLegacy.bytes.byteOffset > 4, 'legacy ABENC1 decrypted.bytes should be a zero-copy subarray view');
+    assert.equal(
+      decryptedFromLegacy.bytes.byteOffset + decryptedFromLegacy.bytes.byteLength,
+      decryptedFromLegacy.bytes.buffer.byteLength
+    );
+    const decryptedLegacyDirect = await legacyDecryptAbenc1(legacyEncrypted.buffer, passphrase);
+    assert.deepEqual(decryptedLegacyDirect.bytes, payload);
 
     // Already .abenc file reports unchanged size
     const preEncrypted = new File([new Uint8Array(128)], 'already.abenc');
     assert.equal(e2eeMod.getEncryptedFileSize(preEncrypted), 128);
+  });
+
+  it('rejects tampered, swapped, duplicated, or truncated ABENC2 chunks in both buffer and TransformStream decoders', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 3 + 517);
+    for (let i = 0; i < payload.length; i++) {
+      payload[i] = (i * 17 + 13) & 0xff;
+    }
+    const file = new File([payload], 'multi-chunk.bin', { type: 'application/octet-stream' });
+    const passphrase = 'tamper-test-passphrase';
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(file, passphrase, chunkSize);
+    assert.equal(encryptedFile.size, e2eeMod.getEncryptedFileSize(file, chunkSize));
+
+    const raw = new Uint8Array(await encryptedFile.arrayBuffer());
+    const metaCipherLen = new DataView(raw.buffer).getUint32(e2eeMod.ABENC2_HEADER_BYTES, false);
+    const prefixLen = e2eeMod.ABENC2_HEADER_BYTES + 4 + metaCipherLen;
+    const encFrameSize = chunkSize + 16;
+
+    const streamDecryptAll = async (bytes: Uint8Array): Promise<Uint8Array> => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          // Deliver in irregular 777-byte network slices to exercise TransformStream framing
+          for (let off = 0; off < bytes.byteLength; off += 777) {
+            controller.enqueue(bytes.subarray(off, Math.min(bytes.byteLength, off + 777)));
+          }
+          controller.close();
+        },
+      });
+      const opened = await e2eeMod.openAbenc2DecryptStream(
+        stream.getReader(),
+        new Uint8Array(0),
+        passphrase,
+        'multi-chunk.bin.abenc',
+        bytes.byteLength
+      );
+      const reader = opened.plaintextStream.getReader();
+      const parts: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          parts.push(value);
+          total += value.byteLength;
+        }
+      }
+      const out = new Uint8Array(total);
+      let pos = 0;
+      for (const p of parts) {
+        out.set(p, pos);
+        pos += p.byteLength;
+      }
+      return out;
+    };
+
+    // Valid stream decrypt succeeds and matches original payload
+    const validPlain = await streamDecryptAll(raw);
+    assert.deepEqual(validPlain, payload);
+
+    // 1. Bit-flip in chunk 1 (second data frame)
+    const flipped = raw.slice();
+    flipped[prefixLen + encFrameSize + 10] ^= 0x01;
+    await assert.rejects(() => e2eeMod.decryptBufferAesGcm(flipped, passphrase), /Incorrect passphrase or tampered/);
+    await assert.rejects(() => streamDecryptAll(flipped), /Incorrect passphrase or tampered/);
+
+    // 2. Swapped data chunks 0 and 1
+    const swapped = raw.slice();
+    const frame0 = raw.slice(prefixLen, prefixLen + encFrameSize);
+    const frame1 = raw.slice(prefixLen + encFrameSize, prefixLen + 2 * encFrameSize);
+    swapped.set(frame1, prefixLen);
+    swapped.set(frame0, prefixLen + encFrameSize);
+    await assert.rejects(() => e2eeMod.decryptBufferAesGcm(swapped, passphrase), /Incorrect passphrase or tampered/);
+    await assert.rejects(() => streamDecryptAll(swapped), /Incorrect passphrase or tampered/);
+
+    // 3. Duplicated data chunk 0 in place of chunk 1
+    const duplicated = raw.slice();
+    duplicated.set(frame0, prefixLen + encFrameSize);
+    await assert.rejects(() => e2eeMod.decryptBufferAesGcm(duplicated, passphrase), /Incorrect passphrase or tampered/);
+    await assert.rejects(() => streamDecryptAll(duplicated), /Incorrect passphrase or tampered/);
+
+    // 4. Truncated final chunk (drop last 10 bytes)
+    const truncatedMid = raw.slice(0, raw.byteLength - 10);
+    await assert.rejects(() => e2eeMod.decryptBufferAesGcm(truncatedMid, passphrase), /Incorrect passphrase or tampered/);
+    await assert.rejects(() => streamDecryptAll(truncatedMid), /Incorrect passphrase or tampered/);
+
+    // 5. Truncated on exact chunk boundary (drop entire final chunk so previous non-final chunk is last)
+    const truncatedBoundary = raw.slice(0, prefixLen + 3 * encFrameSize);
+    await assert.rejects(() => e2eeMod.decryptBufferAesGcm(truncatedBoundary, passphrase), /Incorrect passphrase or tampered/);
+    await assert.rejects(() => streamDecryptAll(truncatedBoundary), /Incorrect passphrase or tampered/);
+  });
+
+  it('streams large-file ABENC2 uploads on the fly without full-file arrayBuffer() or preparedFilesCache, and supports pause/resume', async () => {
+    const plainSize = 17 * 1024 * 1024 + 12345; // > 16MB LARGE_FILE_THRESHOLD
+    const plainBytes = new Uint8Array(plainSize);
+    // Fill a deterministic pattern across the full buffer (sparse stride for speed + boundaries)
+    for (let i = 0; i < plainSize; i += 4093) {
+      plainBytes[i] = (i * 29) & 0xff;
+    }
+    plainBytes[0] = 0xde;
+    plainBytes[plainSize - 1] = 0xad;
+
+    const largeFile = new File([plainBytes], 'big-video.mp4', {
+      type: 'video/mp4',
+      lastModified: 1700000123456,
+    });
+
+    let fullArrayBufferCalled = false;
+    largeFile.arrayBuffer = async () => {
+      fullArrayBufferCalled = true;
+      throw new Error('Full-file arrayBuffer() must not be called for streaming ABENC2 uploads');
+    };
+
+    const passphrase = 'streaming-upload-passphrase';
+    const expectedEncryptedSize = e2eeMod.getEncryptedFileSize(largeFile);
+    const serverStoredChunks = new Map<number, Uint8Array>();
+    let serverMeta: { fileId: string; totalChunks: number; chunkSize: number; fileSize: number } | null = null;
+    let pauseAfterFirstChunk = true;
+    const uploadedIndices: number[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/upload-preflight')) {
+        return new Response(JSON.stringify({ status: 'approved' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/status')) {
+        return new Response(
+          JSON.stringify(
+            serverMeta
+              ? {
+                  exists: true,
+                  completed: false,
+                  receivedChunks: Array.from(serverStoredChunks.keys()),
+                  totalChunks: serverMeta.totalChunks,
+                  chunkSize: serverMeta.chunkSize,
+                  fileSize: serverMeta.fileSize,
+                }
+              : { exists: false, completed: false, receivedChunks: [] }
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    let managerRef: ReturnType<typeof managerMod.createTransferManager> | null = null;
+    let activeJobId = '';
+
+    class StreamingServerMockXHR {
+      upload: Record<string, any> = { addEventListener() {}, removeEventListener() {} };
+      status = 200;
+      responseText = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      addEventListener() {}
+      removeEventListener() {}
+      open() {}
+      setRequestHeader() {}
+      send(body: FormData) {
+        const fileId = String(body.get('fileId'));
+        const chunkIndex = Number(body.get('chunkIndex'));
+        const totalChunks = Number(body.get('totalChunks'));
+        const chunkSize = Number(body.get('chunkSize'));
+        const fileSize = Number(body.get('fileSize'));
+        const chunk = body.get('chunk') as Blob;
+
+        // Enforce exact /api/upload-parallel server validation rules (server/routes/files.js:L2008-L2026)
+        assert.equal(fileSize, expectedEncryptedSize);
+        assert.equal(totalChunks, Math.max(1, Math.ceil(fileSize / chunkSize)));
+        const expectedChunkSize = Math.min(chunkSize, fileSize - chunkIndex * chunkSize);
+        assert.equal(chunk.size, expectedChunkSize);
+
+        void chunk.arrayBuffer().then((buf) => {
+          if (pauseAfterFirstChunk && chunkIndex > 0) {
+            // Keep non-zero chunks pending until pauseTransfer aborts them
+            return;
+          }
+          serverMeta = { fileId, totalChunks, chunkSize, fileSize };
+          serverStoredChunks.set(chunkIndex, new Uint8Array(buf));
+          uploadedIndices.push(chunkIndex);
+
+          if (pauseAfterFirstChunk && chunkIndex === 0) {
+            pauseAfterFirstChunk = false;
+            this.status = 200;
+            this.responseText = JSON.stringify({ success: true, completed: false, chunkIndex });
+            this.onload?.();
+            setTimeout(() => managerRef?.pauseTransfer(activeJobId), 5);
+            return;
+          }
+
+          const allDone = serverStoredChunks.size === totalChunks;
+          this.status = 200;
+          this.responseText = JSON.stringify(
+            allDone
+              ? { success: true, completed: true, file: { name: 'big-video.mp4.abenc', size: fileSize } }
+              : { success: true, completed: false, chunkIndex }
+          );
+          this.onload?.();
+        });
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+    (globalThis as any).XMLHttpRequest = StreamingServerMockXHR;
+
+    const manager = managerMod.createTransferManager();
+    managerRef = manager;
+    activeJobId = manager.enqueueUpload({
+      items: [{ file: largeFile, relativePath: 'big-video.mp4' }],
+      sender: 'TestMac',
+      options: {
+        e2ee: { passphrase },
+      },
+    });
+
+    await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === activeJobId)?.status === 'paused', 8000);
+    assert.equal(fullArrayBufferCalled, false, 'Full-file arrayBuffer() must never be called');
+    assert.ok(serverStoredChunks.has(0), 'Chunk 0 should be persisted before pause');
+
+    // Resume and verify only missing chunks are sent
+    uploadedIndices.length = 0;
+    manager.resumeTransfer(activeJobId);
+    await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === activeJobId)?.status === 'completed', 8000);
+
+    assert.equal(fullArrayBufferCalled, false, 'Full-file arrayBuffer() must never be called on resume');
+    assert.ok(!uploadedIndices.includes(0), 'Resumed upload must not re-upload already-persisted chunk 0');
+    const capturedMeta = serverMeta as { fileId: string; totalChunks: number; chunkSize: number; fileSize: number } | null;
+    assert.ok(capturedMeta !== null);
+    assert.equal(serverStoredChunks.size, capturedMeta.totalChunks);
+
+    // Reassemble server file at exact cIndex * cSize offsets and decrypt to verify integrity
+    const reassembled = new Uint8Array(expectedEncryptedSize);
+    for (let i = 0; i < capturedMeta.totalChunks; i++) {
+      const part = serverStoredChunks.get(i);
+      assert.ok(part, `Missing reassembled chunk ${i}`);
+      reassembled.set(part, i * capturedMeta.chunkSize);
+    }
+
+    const decrypted = await e2eeMod.decryptBufferAesGcm(reassembled, passphrase, 'big-video.mp4.abenc');
+    assert.equal(decrypted.name, 'big-video.mp4');
+    assert.equal(decrypted.mimeType, 'video/mp4');
+    assert.equal(decrypted.bytes.byteLength, plainSize);
+    assert.equal(decrypted.bytes[0], 0xde);
+    assert.equal(decrypted.bytes[plainSize - 1], 0xad);
+    for (let i = 0; i < plainSize; i += 4093) {
+      assert.equal(decrypted.bytes[i], plainBytes[i], `Byte mismatch at offset ${i}`);
+    }
+
+    manager.destroy();
   });
 
   it('caps concurrent encryptions at 2, pipelines upload start before all files encrypt, and skips .abenc files', async () => {

@@ -1,10 +1,11 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useId, useRef } from 'react';
+import React, { useState, useCallback, useId, useRef } from 'react';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
 import { useAnnouncer } from '../hooks/useAnnouncer';
+import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
 import { useTranslation } from '../i18n';
 
 interface OfficeLockModalProps {
@@ -61,89 +62,32 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   }
 
   // Fallback polling for approval resolution only when WebSocket is disconnected
-  useEffect(() => {
-    if (!isOpen || !isWaitingApproval || isConnected) return;
-
-    let cancelled = false;
-    let resolved = false;
-    let inFlight = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let activeController: AbortController | null = null;
-
-    const clearPendingTimer = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-
-    const scheduleNext = () => {
-      if (cancelled || resolved || document.hidden) return;
-      clearPendingTimer();
-      timer = setTimeout(() => {
-        timer = null;
-        void checkApprovalStatus();
-      }, 2000);
-    };
-
-    const checkApprovalStatus = async () => {
-      if (cancelled || resolved || inFlight) return;
-      inFlight = true;
-      clearPendingTimer();
-      const controller = new AbortController();
-      activeController = controller;
-
-      try {
-        const headers = getAuthHeaders();
-        const res = await fetch(serverUrl('/api/office/approval-status'), {
-          headers,
-          signal: controller.signal,
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.approved && !cancelled && !controller.signal.aborted) {
-            resolved = true;
-            setIsWaitingApproval(false);
-            showToast(t('officeLock.hostApproved'));
-            window.location.reload();
-          }
-        }
-      } catch {
-        // Ignore transient network poll hiccups and aborts
-      } finally {
-        if (activeController === controller) {
-          activeController = null;
-        }
-        inFlight = false;
-        if (!cancelled && !resolved && !document.hidden) {
-          scheduleNext();
+  const pollApprovalStatus = useCallback(
+    async (signal: AbortSignal) => {
+      const headers = getAuthHeaders();
+      const res = await fetch(serverUrl('/api/office/approval-status'), {
+        headers,
+        signal,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.approved && !signal.aborted) {
+          setIsWaitingApproval(false);
+          showToast(t('officeLock.hostApproved'));
+          window.location.reload();
+          return true;
         }
       }
-    };
+      return false;
+    },
+    [showToast, t]
+  );
 
-    const handleVisibilityChange = () => {
-      if (cancelled || resolved) return;
-      if (document.hidden) {
-        clearPendingTimer();
-        return;
-      }
-      if (!inFlight) {
-        clearPendingTimer();
-        void checkApprovalStatus();
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    scheduleNext();
-
-    return () => {
-      cancelled = true;
-      clearPendingTimer();
-      activeController?.abort();
-      activeController = null;
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [isOpen, isWaitingApproval, isConnected, showToast, t]);
+  useVisibilityAwarePoll({
+    enabled: isOpen && isWaitingApproval && !isConnected,
+    intervalMs: 2000,
+    poll: pollApprovalStatus,
+  });
 
   const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
