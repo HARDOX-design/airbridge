@@ -23,6 +23,7 @@ import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
 import {
+  buildRoomDirectoryMap,
   canDeleteClipboardItem,
   copyToClipboard,
   copyImageToClipboard,
@@ -540,9 +541,13 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canClearClipboard = Boolean(isHost);
+  const roomDirectoryMap = useMemo(
+    () => buildRoomDirectoryMap(roomDirectory),
+    [roomDirectory],
+  );
   const filteredItems = useMemo(
-    () => filterClipboardItems(items, searchQuery, { peerPreferences, roomDirectory }),
-    [items, searchQuery, peerPreferences, roomDirectory],
+    () => filterClipboardItems(items, searchQuery, { peerPreferences, roomDirectoryMap }),
+    [items, searchQuery, peerPreferences, roomDirectoryMap],
   );
   const { pinned: pinnedItems, recent: recentItems } = useMemo(
     () => partitionClipboardItems(filteredItems),
@@ -728,7 +733,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   item={item}
                   resolvedFrom={resolveClipboardSenderName(item, {
                     peerPreferences,
-                    roomDirectory,
+                    roomDirectoryMap,
                   })}
                   isCopied={copiedId === item.id}
                   isHost={isHost}
@@ -848,7 +853,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   item={item}
                   resolvedFrom={resolveClipboardSenderName(item, {
                     peerPreferences,
-                    roomDirectory,
+                    roomDirectoryMap,
                   })}
                   isCopied={copiedId === item.id}
                   isHost={isHost}
