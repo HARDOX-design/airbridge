@@ -518,6 +518,64 @@ async function listRemoteFiles(options) {
   return { files };
 }
 
+const MAX_STAT_BATCH_SIZE = 200;
+
+async function statRemoteTargets(options) {
+  const {
+    baseUrl,
+    paths = [],
+    pin = null,
+    fetchImpl = fetch,
+    signal = null,
+  } = options;
+
+  const uniquePaths = Array.from(new Set(paths));
+  const statMap = new Map();
+  if (uniquePaths.length === 0) {
+    return statMap;
+  }
+
+  for (let i = 0; i < uniquePaths.length; i += MAX_STAT_BATCH_SIZE) {
+    const chunk = uniquePaths.slice(i, i + MAX_STAT_BATCH_SIZE);
+    const response = await fetchImpl(`${baseUrl}/api/files/stat`, {
+      method: 'POST',
+      headers: buildAuthHeaders(pin, {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      }),
+      body: JSON.stringify({ paths: chunk }),
+      ...(signal ? { signal } : {}),
+    });
+
+    if (!response.ok) {
+      throw await parseErrorResponse(response, 'Failed to stat remote targets');
+    }
+
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error('Server returned invalid JSON for target metadata.');
+    }
+
+    const entries = Array.isArray(payload && payload.entries)
+      ? payload.entries
+      : [];
+    for (const entry of entries) {
+      if (entry && typeof entry.path === 'string') {
+        statMap.set(entry.path, {
+          path: entry.path,
+          exists: Boolean(entry.exists),
+          isDirectory: Boolean(entry.isDirectory),
+          size: Number.isFinite(Number(entry.size)) ? Number(entry.size) : 0,
+        });
+      }
+    }
+  }
+
+  return statMap;
+}
+
 async function fetchFolderManifest(options) {
   const { baseUrl, remotePath, pin = null, fetchImpl = fetch } = options;
 
@@ -1506,11 +1564,47 @@ async function downloadTargets(options) {
       }
     }
 
+    const normalizedTargets = targets.map((rawTarget) =>
+      normalizeSafeRelativePath(rawTarget),
+    );
+
+    // For multi-target non-zip downloads, query targeted batch metadata once instead of scanning the vault
+    let targetStatMap = null;
+    if (!zip && normalizedTargets.length > 1) {
+      try {
+        targetStatMap = await statRemoteTargets({
+          baseUrl,
+          paths: normalizedTargets,
+          pin,
+          fetchImpl,
+          signal,
+        });
+      } catch (err) {
+        if (err && (err.statusCode === 404 || err.statusCode === 405)) {
+          targetStatMap = null;
+        } else {
+          throw err;
+        }
+      }
+
+      if (targetStatMap && activeProgress) {
+        let preseededBytes = 0;
+        for (const safeTarget of normalizedTargets) {
+          const entry = targetStatMap.get(safeTarget);
+          if (entry && entry.exists && !entry.isDirectory && entry.size > 0) {
+            preseededBytes += entry.size;
+          }
+        }
+        if (preseededBytes > 0) {
+          activeProgress.addTotalBytes(preseededBytes);
+        }
+      }
+    }
+
     const perTargetResults = await mapWithConcurrency(
-      targets,
+      normalizedTargets,
       normalizeConcurrency(concurrency),
-      async (rawTarget) => {
-        const safeTarget = normalizeSafeRelativePath(rawTarget);
+      async (safeTarget) => {
         const encodedTarget = encodeRemotePath(safeTarget);
 
         if (zip) {
@@ -1542,7 +1636,23 @@ async function downloadTargets(options) {
           ];
         }
 
-        // Target is either a file or a directory (top-level or nested)
+        const statEntry = targetStatMap ? targetStatMap.get(safeTarget) : null;
+        const isKnownDir = Boolean(
+          statEntry && statEntry.exists && statEntry.isDirectory,
+        );
+
+        if (isKnownDir) {
+          return downloadTargetFolder(safeTarget);
+        }
+
+        const hasPreseededSize = Boolean(
+          statEntry &&
+          statEntry.exists &&
+          !statEntry.isDirectory &&
+          statEntry.size > 0,
+        );
+
+        // Target is either a file or a directory (top-level or nested, resolved via HTTP 400 fallback when stat is skipped/unsupported)
         const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
         const { destPath } = resolveSafeOutputPath(outDir, safeTarget);
         try {
@@ -1558,7 +1668,7 @@ async function downloadTargets(options) {
             fetchImpl,
             progress: activeProgress,
             label: safeTarget,
-            addTotalFromHeader: true,
+            addTotalFromHeader: !hasPreseededSize,
             bandwidthLimiter: limiter,
             signal,
           });
@@ -1615,6 +1725,7 @@ module.exports = {
   encodeRemotePath,
   ensureDirCached,
   listRemoteFiles,
+  statRemoteTargets,
   downloadUrlToFile,
   downloadTargets,
 };

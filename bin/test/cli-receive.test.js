@@ -778,13 +778,15 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
 
     let inFlight = 0;
     let maxInFlight = 0;
-    const mockFetch = async (url) => {
-      if (url.endsWith('/api/files')) {
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith('/api/files/stat') && init.method === 'POST') {
+        const body = JSON.parse(init.body);
         return createFakeResponse(
           200,
           {
-            files: targets.map((name) => ({
-              name,
+            entries: body.paths.map((p) => ({
+              path: p,
+              exists: true,
               isDirectory: false,
               size: 10,
             })),
@@ -857,7 +859,22 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
       );
       let inFlight = 0;
       let maxInFlight = 0;
-      const mockFetch = async (url) => {
+      const mockFetch = async (url, init = {}) => {
+        if (url.endsWith('/api/files/stat') && init.method === 'POST') {
+          const body = JSON.parse(init.body);
+          return createFakeResponse(
+            200,
+            {
+              entries: body.paths.map((p) => ({
+                path: p,
+                exists: true,
+                isDirectory: false,
+                size: 10,
+              })),
+            },
+            { 'content-type': 'application/json' },
+          );
+        }
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -902,7 +919,22 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
     const firstError = new Error('first download error');
     const secondError = new Error('second download error');
 
-    const mockFetch = async (url) => {
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith('/api/files/stat') && init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        return createFakeResponse(
+          200,
+          {
+            entries: body.paths.map((p) => ({
+              path: p,
+              exists: true,
+              isDirectory: false,
+              size: 10,
+            })),
+          },
+          { 'content-type': 'application/json' },
+        );
+      }
       const name = decodeURIComponent(url.split('/api/files/')[1]);
       started.push(name);
       if (name === 'slow.txt') {
@@ -2217,6 +2249,11 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
         );
         return;
       }
+      if (req.url === '/api/files/bundle') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Not a file' }));
+        return;
+      }
       if (req.url.startsWith('/api/files/')) {
         const key = decodeURIComponent(req.url.slice('/api/files/'.length));
         if (key === 'bundle') {
@@ -3097,5 +3134,270 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     );
     assert.deepEqual(requestedUrls, ['http://127.0.0.1:5050/api/files/bundle']);
     assert.equal(dirStdout.getBuffer().length, 0);
+  });
+});
+
+describe('Batch target metadata endpoint and metadata-bypass behavior', () => {
+  it('completes single-file, nested-file, and --zip downloads in 1 HTTP request with 0 catalog/stat requests', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'single-bypass-'));
+
+    // 1. Single top-level file
+    const singleReqs = [];
+    const singleRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['report.pdf'],
+      outDir,
+      fetchImpl: async (url, init = {}) => {
+        singleReqs.push({ method: init.method || 'GET', url });
+        if (url.endsWith('/api/files/report.pdf')) {
+          return createFakeResponse(200, 'pdf-bytes', {
+            'content-type': 'application/pdf',
+            'content-length': '9',
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      },
+    });
+    assert.equal(singleReqs.length, 1);
+    assert.equal(
+      singleReqs[0].url,
+      'http://127.0.0.1:5050/api/files/report.pdf',
+    );
+    assert.equal(singleRes.totalBytes, 9);
+
+    // 2. Single nested file
+    const nestedReqs = [];
+    const nestedRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['docs/nested/spec.txt'],
+      outDir,
+      fetchImpl: async (url, init = {}) => {
+        nestedReqs.push({ method: init.method || 'GET', url });
+        if (url.endsWith('/api/files/docs/nested/spec.txt')) {
+          return createFakeResponse(200, 'spec-body', {
+            'content-type': 'text/plain',
+            'content-length': '9',
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      },
+    });
+    assert.equal(nestedReqs.length, 1);
+    assert.equal(
+      nestedReqs[0].url,
+      'http://127.0.0.1:5050/api/files/docs/nested/spec.txt',
+    );
+    assert.equal(nestedRes.totalBytes, 9);
+
+    // 3. Single --zip target (1 request, no metadata probe)
+    const zipReqs = [];
+    const zipRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['bundle'],
+      zip: true,
+      outDir,
+      fetchImpl: async (url, init = {}) => {
+        zipReqs.push({ method: init.method || 'GET', url });
+        if (url.endsWith('/api/download-folder/bundle')) {
+          return createFakeResponse(200, 'PKzipdata', {
+            'content-type': 'application/zip',
+            'content-length': '9',
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      },
+    });
+    assert.equal(zipReqs.length, 1);
+    assert.equal(
+      zipReqs[0].url,
+      'http://127.0.0.1:5050/api/download-folder/bundle',
+    );
+    assert.equal(zipRes.totalBytes, 9);
+
+    // 4. Multi-target --zip also bypasses /api/files/stat
+    const multiZipReqs = [];
+    await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['dirA', 'dirB'],
+      zip: true,
+      outDir,
+      fetchImpl: async (url, init = {}) => {
+        multiZipReqs.push({ method: init.method || 'GET', url });
+        if (url.includes('/api/download-folder/')) {
+          return createFakeResponse(200, 'PKzip', {
+            'content-type': 'application/zip',
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      },
+    });
+    assert.equal(multiZipReqs.length, 2);
+    assert.ok(
+      multiZipReqs.every((r) => !r.url.includes('/api/files')),
+      'Multi-target --zip must never query /api/files or /api/files/stat',
+    );
+  });
+
+  it('uses 1 POST /api/files/stat for multi-target mixed files and folders, pre-seeds progress without double-counting, and avoids 400 probes', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'batch-stat-mix-'));
+    const docsZip = buildSyntheticZip([
+      { name: 'docs/a.txt', data: 'alpha', method: 0, dataDescriptor: true },
+    ]);
+
+    const requests = [];
+    const addedTotals = [];
+    const mockProgress = {
+      start() {},
+      update() {},
+      addTotalBytes(delta) {
+        addedTotals.push(delta);
+      },
+      addBytes() {},
+      addPreexistingBytes() {},
+      incrementFiles() {},
+      finish() {},
+    };
+
+    const result = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['notes.txt', 'docs', 'assets/logo.txt'],
+      outDir,
+      progress: mockProgress,
+      fetchImpl: async (url, init = {}) => {
+        requests.push({ method: init.method || 'GET', url });
+        if (url.endsWith('/api/files/stat') && init.method === 'POST') {
+          const body = JSON.parse(init.body);
+          assert.deepEqual(body.paths, [
+            'notes.txt',
+            'docs',
+            'assets/logo.txt',
+          ]);
+          return createFakeResponse(
+            200,
+            {
+              entries: [
+                {
+                  path: 'notes.txt',
+                  exists: true,
+                  isDirectory: false,
+                  size: 10,
+                },
+                { path: 'docs', exists: true, isDirectory: true, size: 0 },
+                {
+                  path: 'assets/logo.txt',
+                  exists: true,
+                  isDirectory: false,
+                  size: 4,
+                },
+              ],
+            },
+            { 'content-type': 'application/json' },
+          );
+        }
+        if (url.endsWith('/api/files/notes.txt')) {
+          return createFakeResponse(200, '0123456789', {
+            'content-type': 'text/plain',
+            'content-length': '10',
+          });
+        }
+        if (url.endsWith('/api/files/assets/logo.txt')) {
+          return createFakeResponse(200, 'LOGO', {
+            'content-type': 'text/plain',
+            'content-length': '4',
+          });
+        }
+        if (url.endsWith('/api/download-folder/docs?compress=0')) {
+          return createFakeResponse(200, docsZip, {
+            'content-type': 'application/zip',
+            'content-length': String(docsZip.length),
+          });
+        }
+        throw new Error(`Unexpected request: ${init.method || 'GET'} ${url}`);
+      },
+    });
+
+    assert.equal(result.files.length, 3);
+    assert.equal(
+      requests.filter((r) => r.url.endsWith('/api/files')).length,
+      0,
+      'Must never call GET /api/files',
+    );
+    assert.equal(
+      requests.filter((r) => r.url.endsWith('/api/files/stat')).length,
+      1,
+      'Must issue exactly 1 POST /api/files/stat',
+    );
+    assert.equal(
+      requests.filter((r) => r.url.endsWith('/api/files/docs')).length,
+      0,
+      'Must dispatch directory directly without 400 probe on /api/files/docs',
+    );
+    // Pre-seeded total bytes for known files is 10 + 4 = 14 (not double-counted by Content-Length)
+    assert.equal(addedTotals[0], 14);
+    assert.ok(
+      !addedTotals.includes(10) && !addedTotals.includes(4),
+      `Known file sizes must not be double-counted: ${JSON.stringify(addedTotals)}`,
+    );
+  });
+
+  it('falls back to direct GET + HTTP 400 directory fallback when older server returns 404 or 405 on POST /api/files/stat', async () => {
+    for (const unsupportedStatus of [404, 405]) {
+      const outDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, `older-server-${unsupportedStatus}-`),
+      );
+      const docsZip = buildSyntheticZip([
+        { name: 'docs/a.txt', data: 'alpha', method: 0, dataDescriptor: true },
+      ]);
+      const seen = [];
+
+      const res = await downloadTargets({
+        baseUrl: 'http://127.0.0.1:5050',
+        targets: ['notes.txt', 'docs'],
+        outDir,
+        fetchImpl: async (url, init = {}) => {
+          seen.push(`${init.method || 'GET'} ${url}`);
+          if (url.endsWith('/api/files/stat') && init.method === 'POST') {
+            return createFakeResponse(
+              unsupportedStatus,
+              { error: 'Not found' },
+              { 'content-type': 'application/json' },
+            );
+          }
+          if (url.endsWith('/api/files/notes.txt')) {
+            return createFakeResponse(200, 'hello', {
+              'content-type': 'text/plain',
+              'content-length': '5',
+            });
+          }
+          if (url.endsWith('/api/files/docs')) {
+            return createFakeResponse(
+              400,
+              { error: 'Not a file' },
+              { 'content-type': 'application/json' },
+            );
+          }
+          if (url.endsWith('/api/download-folder/docs?compress=0')) {
+            return createFakeResponse(200, docsZip, {
+              'content-type': 'application/zip',
+            });
+          }
+          throw new Error(`Unexpected request: ${init.method || 'GET'} ${url}`);
+        },
+      });
+
+      assert.equal(res.files.length, 2);
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'notes.txt'), 'utf8'),
+        'hello',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'docs', 'a.txt'), 'utf8'),
+        'alpha',
+      );
+      assert.ok(
+        seen.includes('GET http://127.0.0.1:5050/api/files/docs'),
+        `Expected HTTP 400 fallback probe on status ${unsupportedStatus}`,
+      );
+    }
   });
 });
