@@ -850,7 +850,7 @@
   "clipboard.unpinItem": "Unpin clip",
   "clipboard.pinnedToast": "Clip pinned for everyone in room",
   "clipboard.unpinnedToast": "Clip unpinned",
-  "clipboard.clearConfirmUnpinned": "Clear all unpinned clipboard history? Pinned clips will be kept.",
+  "clipboard.clearConfirmUnpinned": "Clear unpinned clipboard history? Your pinned clips will be kept.",
   "clipboard.qrButton": "QR",
   "clipboard.qrModalTitle": "QR Handoff",
   "clipboard.qrModalCaption": "Scan with any phone camera to open or copy this clip without pairing",
