@@ -11,7 +11,7 @@ import {
   type UploadProgressInfo,
   type UploadResult,
 } from './chunkedUpload';
-import { getEncryptedFileSize } from './e2ee';
+import { getEncryptedFileSize, type Abenc2EncryptionSession } from './e2ee';
 import {
   canDownloadPause,
   clearDownloadCheckpoint,
@@ -228,6 +228,7 @@ interface InternalJobState {
   chunkedFileIds?: Set<string>;
   encryptionSessionNonce?: string;
   preparedFilesCache?: Map<string, TraversedFile>;
+  abenc2SessionCache?: Map<string, Abenc2EncryptionSession>;
   digestCache?: Map<string, string>;
   fileByKey?: Map<string, TraversedFile>;
   keyByItem?: WeakMap<TraversedFile, string>;
@@ -475,6 +476,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     state.fileByKey?.delete(fileKey);
     if (relativePath) {
       state.preparedFilesCache?.delete(relativePath);
+      state.abenc2SessionCache?.delete(relativePath);
     }
   };
 
@@ -502,6 +504,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
   const clearSensitiveState = (state: InternalJobState | undefined) => {
     if (!state) return;
     state.preparedFilesCache?.clear();
+    state.abenc2SessionCache?.clear();
     state.digestCache?.clear();
     state.chunkedFileIds?.clear();
     state.fileByKey?.clear();
@@ -676,6 +679,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       },
       encryptionSessionNonce: state.encryptionSessionNonce,
       preparedFilesCache: state.preparedFilesCache,
+      abenc2SessionCache: state.abenc2SessionCache,
       digestCache: state.digestCache,
       socketSemaphore,
       encryptionSemaphore,
@@ -825,6 +829,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       if (result.status === 'cancelled' || myController.signal.aborted) {
         state.chunkedFileIds?.clear();
         state.preparedFilesCache?.clear();
+        state.abenc2SessionCache?.clear();
         state.digestCache?.clear();
         state.queuedRetryKeys?.clear();
         const liveJob = jobs.find((j) => j.id === id);
@@ -1147,6 +1152,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       if (myController.signal.aborted) {
         state.chunkedFileIds?.clear();
         state.preparedFilesCache?.clear();
+        state.abenc2SessionCache?.clear();
         state.digestCache?.clear();
         state.queuedRetryKeys?.clear();
         updateJob(id, {
@@ -1597,7 +1603,8 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       pauseRequested: false,
       chunkedFileIds: new Set(),
       encryptionSessionNonce: canPause && clonedOptions?.e2ee ? generateEncryptionSessionNonce() : undefined,
-      preparedFilesCache: canPause && clonedOptions?.e2ee ? new Map() : undefined,
+      preparedFilesCache: canPause && clonedOptions?.e2ee?.encryptFile ? new Map() : undefined,
+      abenc2SessionCache: canPause && clonedOptions?.e2ee ? new Map() : undefined,
       digestCache: new Map(),
       fileByKey,
       keyByItem,
@@ -1870,6 +1877,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         state.chunkedFileIds.clear();
       }
       state.preparedFilesCache?.clear();
+      state.abenc2SessionCache?.clear();
       state.digestCache?.clear();
       if (state.downloadCheckpoint) {
         clearDownloadCheckpoint(state.downloadCheckpoint);

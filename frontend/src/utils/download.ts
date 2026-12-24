@@ -1571,6 +1571,204 @@ export async function downloadParallelViaServiceWorker(
 }
 
 /**
+ * Streams an arbitrary ReadableStream<Uint8Array> (such as decrypted ABENC2 plaintext)
+ * through the local Service Worker directly into the OS Downloads manager with
+ * backpressure and error propagation so authentication failures cancel the download.
+ * Returns `{ ok: false }` before consuming `stream` if the Service Worker channel is unavailable.
+ */
+export async function streamReadableViaServiceWorker(
+  stream: ReadableStream<Uint8Array>,
+  filename: string,
+  mimeType: string,
+  expectedSize?: number | null,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; bytesWritten: number }> {
+  if (signal?.aborted) throw createAbortError();
+  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
+  if (!controller || typeof MessageChannel === 'undefined') {
+    return { ok: false, bytesWritten: 0 };
+  }
+
+  const streamId = generateStreamId();
+  const resolvedMime = mimeType || getMimeTypeForFilename(filename);
+  const channel = new MessageChannel();
+  const port = channel.port1;
+
+  const internalAbort = new AbortController();
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const combinedSignal = internalAbort.signal;
+  let readyReceived = false;
+  let swStarted = false;
+  let swCancelled = false;
+  let swDone = false;
+  let swCredits = 0;
+  const waiters = new Set<() => void>();
+
+  const notifyWaiters = () => {
+    for (const wake of Array.from(waiters)) {
+      wake();
+    }
+  };
+
+  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
+    if (predicate()) return Promise.resolve();
+    if (combinedSignal.aborted) return Promise.reject(createAbortError());
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        combinedSignal.removeEventListener('abort', onAbort);
+        waiters.delete(check);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(createAbortError());
+      };
+      const check = () => {
+        if (settled) return;
+        if (combinedSignal.aborted) {
+          onAbort();
+          return;
+        }
+        if (predicate()) {
+          settled = true;
+          cleanup();
+          resolve();
+        }
+      };
+      if (timeoutMs) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Service worker download stream timed out'));
+        }, timeoutMs);
+      }
+      combinedSignal.addEventListener('abort', onAbort, { once: true });
+      waiters.add(check);
+    });
+  };
+
+  let cleanupStreamFrame: (() => void) | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let bytesWritten = 0;
+
+  port.onmessage = (msgEvent) => {
+    const msg = msgEvent.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'ready') {
+      readyReceived = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'start') {
+      swStarted = true;
+      swCredits += 2;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'pull') {
+      swCredits = Math.min(2, swCredits + 1);
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'done') {
+      swDone = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'cancel') {
+      swCancelled = true;
+      internalAbort.abort();
+      notifyWaiters();
+    }
+  };
+
+  try {
+    controller.postMessage(
+      {
+        type: 'AIRBRIDGE_SW_DOWNLOAD_REGISTER',
+        id: streamId,
+        filename,
+        size: typeof expectedSize === 'number' && Number.isFinite(expectedSize) && expectedSize > 0
+          ? expectedSize
+          : null,
+        mimeType: resolvedMime,
+      },
+      [channel.port2]
+    );
+
+    try {
+      await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
+    } catch {
+      return { ok: false, bytesWritten: 0 };
+    }
+
+    const swStreamUrl = `/sw-download/${streamId}/${encodeURIComponent(filename)}`;
+    cleanupStreamFrame = triggerServiceWorkerDownload(swStreamUrl);
+
+    await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+
+    reader = stream.getReader();
+    while (true) {
+      if (combinedSignal.aborted) throw createAbortError();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+      if (combinedSignal.aborted) throw createAbortError();
+
+      const transferable =
+        value.byteOffset === 0 && value.byteLength === value.buffer.byteLength
+          ? value.buffer
+          : value.slice().buffer;
+      bytesWritten += value.byteLength;
+      swCredits--;
+      port.postMessage({ type: 'chunk', data: transferable }, [transferable]);
+    }
+
+    if (combinedSignal.aborted) throw createAbortError();
+    port.postMessage({ type: 'end' });
+    await waitUntil(() => swDone, 3000).catch(() => {});
+    return { ok: true, bytesWritten };
+  } catch (err) {
+    if (reader) {
+      await reader.cancel().catch(() => {});
+    }
+    if (swStarted) {
+      try {
+        port.postMessage({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Download failed',
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      } catch {}
+    }
+    if (swCancelled || signal?.aborted || isAbortError(err)) {
+      throw createAbortError();
+    }
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+    waiters.clear();
+    try { cleanupStreamFrame?.(); } catch {}
+    try { port.onmessage = null; } catch {}
+    try { port.close(); } catch {}
+  }
+}
+
+/**
  * Navigates a hidden same-origin iframe (never `<a download>`, which Chromium
  * routes past Service Worker `fetch` interception) so the Service Worker responds
  * with `Content-Disposition: attachment` directly into the OS Download Manager.
