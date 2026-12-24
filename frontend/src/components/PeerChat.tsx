@@ -379,19 +379,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       if (!rawFiles || rawFiles.length === 0) return false;
 
       if (isOfficeLocked) {
-        showToast('Room is locked. Unlock to stage files for upload.', 'error');
+        showToast(t('chat.roomLockedAttachments'), 'error');
         return true;
       }
       if (!isConnected) {
-        showToast('Not connected to the room', 'error');
+        showToast(t('chat.notConnected'), 'error');
         return true;
       }
       if (!isHost && !allowUploads) {
-        showToast('File uploads are disabled by the room host', 'error');
+        showToast(t('chat.uploadsDisabledByHost'), 'error');
         return true;
       }
       if (!isHost && !allowChat) {
-        showToast('Peer chat is disabled by the room host', 'error');
+        showToast(t('chat.chatDisabledByHost'), 'error');
         return true;
       }
       if (isOfflineDm) {
@@ -405,15 +405,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }));
       const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
       if (shareable.length === 0) {
-        showToast(
-          'Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.',
-          'error'
-        );
+        showToast(t('chat.hiddenFilesBlocked'), 'error');
         return true;
       }
       if (skippedHidden.length > 0) {
         showToast(
-          `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+          skippedHidden.length === 1
+            ? t('chat.skippedHiddenOne')
+            : t('chat.skippedHiddenMany', { count: skippedHidden.length.toLocaleString(locale) }),
           'info'
         );
       }
@@ -436,7 +435,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       composerInputRef.current?.focus();
       return true;
     },
-    [isOfficeLocked, isConnected, isHost, allowUploads, allowChat, isOfflineDm, selectedPeerName, showToast, t]
+    [isOfficeLocked, isConnected, isHost, allowUploads, allowChat, isOfflineDm, selectedPeerName, showToast, t, locale]
   );
 
   useEffect(() => {
@@ -457,15 +456,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   const handleAttachButtonClick = () => {
     if (isOfficeLocked) {
-      showToast('Room is locked. Unlock to stage files for upload.', 'error');
+      showToast(t('chat.roomLockedAttachments'), 'error');
       return;
     }
     if (!isConnected) {
-      showToast('Not connected to the room', 'error');
+      showToast(t('chat.notConnected'), 'error');
       return;
     }
     if (!isHost && !allowUploads) {
-      showToast('File uploads are disabled by the room host', 'error');
+      showToast(t('chat.uploadsDisabledByHost'), 'error');
       return;
     }
     if (isOfflineDm) {
@@ -517,7 +516,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Could not read the dropped files.',
+        error instanceof Error ? error.message : t('chat.dropReadFailed'),
         'error'
       );
     }
@@ -542,7 +541,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           return;
         }
         if (headRes.status === 403) {
-          showToast('You do not have permission to download this file', 'error');
+          showToast(t('chat.downloadPermissionDenied'), 'error');
           return;
         }
       } catch {
@@ -706,15 +705,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         body: JSON.stringify({ url: formatted }),
       });
       if (res.ok) {
-        showToast(`Opened on ${hostLabel}`);
+        showToast(t('chat.openedOnHost', { host: hostLabel }));
       } else if (res.status === 403) {
         const data = await res.json().catch(() => null);
-        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
+        showToast(data?.error || t('chat.onlyHostCanOpenUrls', { host: hostLabel }));
       } else {
-        showToast(`Failed to open on ${hostLabel}`);
+        showToast(t('chat.openOnHostFailed', { host: hostLabel }));
       }
     } catch {
-      showToast('Network error');
+      showToast(t('chat.networkError'));
     }
   };
 

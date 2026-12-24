@@ -108,8 +108,8 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
       if (syncedCount > 0) {
         showToast(
           syncedCount === 1
-            ? 'Image synced to clipboard'
-            : `${syncedCount} images synced to clipboard`,
+            ? t('clipboard.imageSyncedOne')
+            : t('clipboard.imageSyncedMany', { count: syncedCount }),
           'success'
         );
       }
@@ -219,7 +219,7 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
                   className="ab-btn ab-btn-ghost text-xs h-9 px-3"
                 >
                   <ImagePlus className="w-3.5 h-3.5" />
-                  <span>{isUploadingImage ? 'Syncing...' : 'Add Image'}</span>
+                  <span>{isUploadingImage ? t('clipboard.syncing') : t('clipboard.addImage')}</span>
                 </button>
               </>
             )}
@@ -380,7 +380,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
             ) : (
               <>
                 <M3CopyIcon className="w-3.5 h-3.5" />
-                <span>{item.kind === 'image' ? 'Copy Image' : t('common.copy')}</span>
+                <span>{item.kind === 'image' ? t('clipboard.copyImage') : t('common.copy')}</span>
               </>
             )}
           </button>
@@ -585,15 +585,15 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           clearTimeout(copyTimeoutRef.current);
         }
         setCopiedId(item.id);
-        showToast('Image copied to clipboard', 'success');
+        showToast(t('clipboard.imageCopied'), 'success');
         copyTimeoutRef.current = setTimeout(() => {
           copyTimeoutRef.current = null;
           setCopiedId(null);
         }, 2000);
       } else if (result.method === 'unsupported') {
-        showToast('Use Download on HTTP or open HTTPS to copy images', 'warning');
+        showToast(t('clipboard.copyImageHttpWarning'), 'warning');
       } else {
-        showToast('Copy image failed', 'error');
+        showToast(t('clipboard.copyImageFailed'), 'error');
       }
       return;
     }
@@ -927,7 +927,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                 className="ab-btn ab-btn-primary h-9 px-4 text-xs"
               >
                 <M3CopyIcon className="w-3.5 h-3.5" />
-                <span>Copy Image</span>
+                <span>{t('clipboard.copyImage')}</span>
               </button>
               <a
                 href={getClipboardImageSrc(previewItem.imageUrl, true)}

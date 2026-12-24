@@ -1071,7 +1071,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalEnabled(!next);
-      showToast('Failed to toggle office security');
+      showToast(t('officeSecurity.toggleFailed'));
     }
   };
 
@@ -1087,7 +1087,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalRequireApproval(!next);
-      showToast('Failed to update approval mode');
+      showToast(t('officeSecurity.approvalModeUpdateFailed'));
     }
   };
 
@@ -1152,7 +1152,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     const ok = await copyToClipboard(pin);
     if (ok) {
       setCopiedPin(true);
-      showToast(`Copied PIN: ${pin}`);
+      showToast(t('officeSecurity.copiedPin', { pin }));
       setTimeout(() => setCopiedPin(false), 2000);
     }
   };
@@ -1182,7 +1182,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (isHost && localEnabled) {
       const result = await mintJoinTicket();
       if (!result.ok) {
-        showToast('Could not generate single-use join link');
+        showToast(t('officeSecurity.singleUseLinkGenerateFailed'));
         return;
       }
       ticket = result.ticket;
@@ -1193,8 +1193,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setCopiedLink(true);
       showToast(
         urlToCopy.includes('?ticket=')
-          ? 'Copied single-use QR join link (expires in 5m)'
-          : 'Copied room link'
+          ? t('officeSecurity.singleUseLinkCopiedToast')
+          : t('officeSecurity.roomLinkCopiedToast')
       );
       setTimeout(() => setCopiedLink(false), 2000);
     }
@@ -2130,7 +2130,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     </div>
 
                     <p className="text-[11px] text-ab-textSecondary">
-                      Colleagues typing the host IP in their browser must enter this PIN to access the shared folder.
+                      {t('officeSecurity.pinAccessHint')}
                     </p>
                   </div>
 
@@ -2140,7 +2140,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     className="ab-btn ab-btn-ghost w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
                   >
                     {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
-                    <span>{copiedLink ? 'Single-Use Link Copied' : 'Copy Single-Use Join Link (5m)'}</span>
+                    <span>{copiedLink ? t('officeSecurity.singleUseLinkCopied') : t('officeSecurity.copySingleUseLink')}</span>
                   </button>
                 </m.div>
               ) : (
@@ -2154,10 +2154,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 >
                   <p className="font-bold flex items-center gap-1.5">
                     <ShieldAlert className="w-4 h-4 shrink-0" />
-                    <span>Public Local Network Mode</span>
+                    <span>{t('officeSecurity.publicModeTitle')}</span>
                   </p>
                   <p className="text-[11px] leading-relaxed">
-                    Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
+                    {t('officeSecurity.publicModeDesc')}
                   </p>
                 </m.div>
               )}
@@ -2311,7 +2311,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Explanatory footer */}
             <div className="mt-5 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">
               <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
+                {t('officeSecurity.hostApprovalFooter')}
               </p>
               {!isHost && installedVersionTag && (
                 <p
