@@ -1,4 +1,5 @@
 import { getAuthHeaders } from './device.ts';
+import { isEmptyFileRangeResponse } from './filePreview.ts';
 
 export interface PreviewPreflightResult {
   ok: boolean;
@@ -32,10 +33,6 @@ export function formatHttpPreviewError(status: number, serverMessage?: string): 
   if (status >= 500) return `Host server error while loading preview (HTTP ${status})`;
   if (status > 0) return `Unable to load preview (HTTP ${status})`;
   return 'Network error while loading preview';
-}
-
-function isEmptyFileRangeResponse(status: number, contentRange: string | null): boolean {
-  return status === 416 && /^bytes\s+\*\/0$/i.test((contentRange || '').trim());
 }
 
 async function readOptionalJsonError(res: Response): Promise<string | undefined> {

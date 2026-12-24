@@ -58,7 +58,9 @@ import {
   filterMessagesForChannel,
   filterOutboxMessagesForChannel,
   isOwnChatMessage,
+  resolveChatSenderLabel,
 } from '../utils/chatChannels';
+import type { PeerPreference } from '../utils/peerPreferences';
 
 import { ModalLoadingShell } from './LoadingShells';
 import { LazyFilePreviewModal } from '../utils/lazyRegistry';
@@ -75,6 +77,7 @@ interface StagedChatFile {
 interface PeerChatProps {
   devices: ConnectedDevice[];
   roomDirectory?: RoomDirectoryEntry[];
+  peerPreferences?: Record<string, PeerPreference>;
   myDeviceId: string;
   deviceName: string;
   chatMessages: ChatMessage[];
@@ -114,6 +117,7 @@ interface PeerChatProps {
 export const PeerChat: React.FC<PeerChatProps> = ({
   devices,
   roomDirectory = [],
+  peerPreferences = {},
   myDeviceId,
   deviceName,
   chatMessages,
@@ -263,6 +267,22 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     [devices, myDeviceId]
   );
 
+  const devicesById = useMemo(() => {
+    const map = new Map<string, ConnectedDevice>();
+    for (const dev of devices) {
+      if (dev?.id) map.set(dev.id, dev);
+    }
+    return map;
+  }, [devices]);
+
+  const directoryById = useMemo(() => {
+    const map = new Map<string, RoomDirectoryEntry>();
+    for (const entry of roomDirectory) {
+      if (entry?.deviceId) map.set(entry.deviceId, entry);
+    }
+    return map;
+  }, [roomDirectory]);
+
   const isBroadcastChannel = !activeChannelId || activeChannelId === ROOM_BROADCAST_CHANNEL;
   const activeTabId = isBroadcastChannel ? ROOM_BROADCAST_CHANNEL : activeChannelId;
   const dmChannels = useMemo(
@@ -275,6 +295,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         myDeviceId,
         activeChannelId,
         roomDirectory,
+        peerPreferences,
         dismissedChannelIds,
       }),
     [
@@ -285,6 +306,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       myDeviceId,
       activeChannelId,
       roomDirectory,
+      peerPreferences,
       dismissedChannelIds,
     ]
   );
@@ -1049,7 +1071,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     <div className="flex flex-col max-w-[82%] sm:max-w-[70%]">
                       {!isMine && (
                         <span className="text-[10px] font-medium mb-1 ps-1" style={{ color: 'var(--text-tertiary)' }}>
-                          {msg.from}
+                          {resolveChatSenderLabel(msg, {
+                            devicesById,
+                            directoryById,
+                            peerPreferences,
+                          })}
                         </span>
                       )}
 

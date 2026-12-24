@@ -152,7 +152,7 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   return (
-    <LiveAnnouncerContext.Provider value={value}>
+    <LiveAnnouncerContext value={value}>
       {children}
       <div
         role="status"
@@ -172,6 +172,6 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
       >
         {assertiveMessage}
       </div>
-    </LiveAnnouncerContext.Provider>
+    </LiveAnnouncerContext>
   );
 };

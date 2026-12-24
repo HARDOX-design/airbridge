@@ -259,9 +259,15 @@ function createInfoRouter(options) {
     stateStore,
     getHostBattery,
     getUpdateStatus,
+    checkForUpdates,
+    updateCheckCooldownMs = 60000,
+    now = () => Date.now(),
     getDiskSpaceInfo,
     execFileImpl = execFile,
   } = options;
+
+  let updateCheckInFlight = null;
+  let lastUpdateCheckAt = 0;
 
   const requireOfficeAuth = createRequireOfficeAuth(() =>
     stateStore.getState(),
@@ -464,6 +470,62 @@ function createInfoRouter(options) {
         ? getUpdateStatus()
         : { status: 'disabled', enabled: false };
     res.json(status);
+  });
+
+  router.post('/update/check', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can check for updates' });
+    }
+
+    if (typeof checkForUpdates !== 'function') {
+      const fallback =
+        typeof getUpdateStatus === 'function'
+          ? getUpdateStatus()
+          : { status: 'disabled', enabled: false };
+      return res.json(fallback);
+    }
+
+    if (updateCheckInFlight) {
+      try {
+        const status = await updateCheckInFlight;
+        return res.json(status);
+      } catch {
+        return res.status(500).json({ error: 'Failed to check for updates' });
+      }
+    }
+
+    const currentTime = Number(now()) || Date.now();
+    const cooldownMs = Math.max(0, Number(updateCheckCooldownMs) || 0);
+    if (
+      cooldownMs > 0 &&
+      lastUpdateCheckAt > 0 &&
+      currentTime - lastUpdateCheckAt < cooldownMs
+    ) {
+      const cached =
+        typeof getUpdateStatus === 'function'
+          ? getUpdateStatus()
+          : { status: 'idle', enabled: false };
+      return res.json(cached);
+    }
+
+    const activeCheck = Promise.resolve()
+      .then(() => checkForUpdates())
+      .finally(() => {
+        lastUpdateCheckAt = Number(now()) || Date.now();
+        if (updateCheckInFlight === activeCheck) {
+          updateCheckInFlight = null;
+        }
+      });
+    updateCheckInFlight = activeCheck;
+
+    try {
+      const status = await activeCheck;
+      return res.json(status);
+    } catch {
+      return res.status(500).json({ error: 'Failed to check for updates' });
+    }
   });
 
   return router;

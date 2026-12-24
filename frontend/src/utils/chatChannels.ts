@@ -1,5 +1,10 @@
 import type { ChatMessage, ConnectedDevice } from '../hooks/useWebSocket';
 import type { RoomDirectoryEntry } from './roomDirectory';
+import {
+  resolvePeerLabel,
+  sortPeersWithFavorites,
+  type PeerPreference,
+} from './peerPreferences.ts';
 
 export const ROOM_BROADCAST_CHANNEL = 'broadcast';
 
@@ -125,7 +130,37 @@ export interface BuildDmChannelListParams {
   myDeviceId: string;
   activeChannelId?: string;
   roomDirectory?: RoomDirectoryEntry[];
+  peerPreferences?: Record<string, PeerPreference>;
   dismissedChannelIds?: ReadonlySet<string>;
+}
+
+export function resolveChatSenderLabel(
+  msg: Pick<ChatMessage, 'from' | 'fromId'>,
+  options?: {
+    devicesById?: ReadonlyMap<string, Pick<ConnectedDevice, 'id' | 'name' | 'roomAlias'>>;
+    directoryById?: ReadonlyMap<string, Pick<RoomDirectoryEntry, 'deviceId' | 'roomAlias' | 'lastKnownName'>>;
+    peerPreferences?: Record<string, PeerPreference>;
+  }
+): string {
+  const fromId = typeof msg.fromId === 'string' ? msg.fromId.trim() : '';
+  if (!fromId || !options) {
+    return msg.from;
+  }
+  const dev = options.devicesById?.get(fromId);
+  const dirEntry = options.directoryById?.get(fromId);
+  const pref = options.peerPreferences?.[fromId];
+  if (!dev && !dirEntry && !pref) {
+    return msg.from;
+  }
+  return resolvePeerLabel(
+    {
+      id: fromId,
+      name: msg.from || dev?.name || null,
+      roomAlias: dev?.roomAlias ?? dirEntry?.roomAlias ?? null,
+      lastKnownName: dirEntry?.lastKnownName ?? dev?.name ?? null,
+    },
+    pref
+  ).displayName;
 }
 
 export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelItem[] {
@@ -137,6 +172,7 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     myDeviceId,
     activeChannelId,
     roomDirectory = [],
+    peerPreferences = {},
     dismissedChannelIds,
   } = params;
 
@@ -204,12 +240,13 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     candidateIds.add(activeChannelId);
   }
 
-  const onlineChannels: DmChannelItem[] = [];
+  const onlineChannels: Array<DmChannelItem & { roomAlias?: string | null; isPinned?: boolean }> = [];
   const offlineChannels: DmChannelItem[] = [];
 
   for (const id of candidateIds) {
     const onlineDev = onlineById.get(id);
     const dirEntry = directoryById.get(id);
+    const pref = peerPreferences[id];
     const hist = historyMeta.get(id);
     const outbox = outboxMeta.get(id);
     const unreadCount = unreadByChannel[id] || 0;
@@ -220,8 +257,17 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
       continue;
     }
 
-    const dirName = dirEntry?.roomAlias?.trim() || dirEntry?.lastKnownName?.trim() || '';
-    const resolvedName = onlineDev?.name || dirName || hist?.name || outbox?.name || id;
+    const fallbackName = onlineDev?.name || dirEntry?.lastKnownName || hist?.name || outbox?.name || id;
+    const roomAlias = onlineDev?.roomAlias ?? dirEntry?.roomAlias ?? null;
+    const resolvedName = resolvePeerLabel(
+      {
+        id,
+        name: fallbackName,
+        roomAlias,
+        lastKnownName: dirEntry?.lastKnownName || hist?.name || outbox?.name || id,
+      },
+      pref
+    ).displayName;
     const resolvedOs = onlineDev?.os || dirEntry?.os;
     const lastActivityAt = Math.max(
       hist?.lastActivityAt || 0,
@@ -241,13 +287,22 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     };
 
     if (isOnline) {
-      onlineChannels.push(item);
+      onlineChannels.push({
+        ...item,
+        roomAlias,
+        isPinned: Boolean(onlineDev?.isPinned ?? dirEntry?.isPinned),
+      });
     } else {
       offlineChannels.push(item);
     }
   }
 
-  // Keep online devices in their original order; sort offline channels by most recent activity / unread / queued
+  const sortedOnlineChannels: DmChannelItem[] = sortPeersWithFavorites(
+    onlineChannels,
+    peerPreferences
+  ).map(({ roomAlias: _roomAlias, isPinned: _isPinned, ...channel }) => channel);
+
+  // Sort offline channels by active / queued / unread / most recent activity / resolved name
   offlineChannels.sort((a, b) => {
     if (a.id === activeChannelId && b.id !== activeChannelId) return -1;
     if (b.id === activeChannelId && a.id !== activeChannelId) return 1;
@@ -257,5 +312,5 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     return a.name.localeCompare(b.name);
   });
 
-  return [...onlineChannels, ...offlineChannels];
+  return [...sortedOnlineChannels, ...offlineChannels];
 }

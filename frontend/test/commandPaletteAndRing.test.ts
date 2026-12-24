@@ -7,11 +7,15 @@ import {
   shouldRingCurrentDevice,
 } from '../src/utils/ringDevice.ts';
 import {
+  buildRingPickerPeers,
   getVaultDownloadFilename,
   getVaultItemActionKinds,
   shouldOpenVaultSubmenu,
   shouldPopPaletteView,
+  shouldShowPingHostAction,
+  shouldShowRingAllMobile,
 } from '../src/utils/commandPalette.ts';
+import type { PeerPreference } from '../src/utils/peerPreferences.ts';
 
 describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
   it('classifies Android, iOS, macOS, and browser correctly', () => {
@@ -162,6 +166,63 @@ describe('Command Palette sub-action & navigation helpers', () => {
         ''
       ),
       true
+    );
+  });
+
+  it('gates ring-all-mobile on non-empty mobileDevices and gates act-ping behind !isHost', () => {
+    assert.equal(shouldShowRingAllMobile([]), false);
+    assert.equal(shouldShowRingAllMobile([{ id: 'dev-1' }]), true);
+    assert.equal(shouldShowPingHostAction(true), false);
+    assert.equal(shouldShowPingHostAction(false), true);
+  });
+
+  it('resolves local nicknames and room aliases and sorts favorited mobile peers first in ring picker', () => {
+    const mobileDevices = [
+      { id: 'peer-a', name: 'Android Phone', os: 'Android' },
+      { id: 'peer-z', name: 'Zeta iPhone', os: 'iOS' },
+      { id: 'peer-b', name: 'Beta Phone', os: 'Android' },
+    ];
+    const peerPreferences: Record<string, PeerPreference> = {
+      'peer-z': {
+        deviceId: 'peer-z',
+        isFavorite: true,
+        nickname: 'Personal iPhone',
+        lastKnownName: 'Zeta iPhone',
+        lastKnownOs: 'iOS',
+        pinnedAt: 100,
+        lastSeenAt: 1000,
+      },
+      'peer-b': {
+        deviceId: 'peer-b',
+        isFavorite: true,
+        nickname: 'QA Pixel',
+        lastKnownName: 'Beta Phone',
+        lastKnownOs: 'Android',
+        pinnedAt: 200,
+        lastSeenAt: 1000,
+      },
+    };
+    const roomDirectory = [
+      {
+        deviceId: 'peer-a',
+        roomAlias: 'Demo Android',
+        lastKnownName: 'Android Phone',
+        isPinned: false,
+      },
+    ];
+
+    const resolved = buildRingPickerPeers(mobileDevices, peerPreferences, roomDirectory);
+    assert.deepEqual(
+      resolved.map((entry) => ({
+        id: entry.device.id,
+        displayName: entry.displayName,
+        rawName: entry.rawName,
+      })),
+      [
+        { id: 'peer-z', displayName: 'Personal iPhone', rawName: 'Zeta iPhone' },
+        { id: 'peer-b', displayName: 'QA Pixel', rawName: 'Beta Phone' },
+        { id: 'peer-a', displayName: 'Demo Android', rawName: 'Android Phone' },
+      ]
     );
   });
 });

@@ -9,8 +9,10 @@ import {
   filterOutboxMessagesForChannel,
   getOfflineDmActivityIds,
   buildDmChannelList,
+  resolveChatSenderLabel,
   type PendingOutboxMessage,
 } from '../src/utils/chatChannels.ts';
+import type { PeerPreference } from '../src/utils/peerPreferences.ts';
 import {
   OUTBOX_LIMIT_PER_PEER,
   sanitizeChatMessages,
@@ -275,5 +277,134 @@ describe('chatChannels & historyStore target metadata', () => {
     assert.equal(peerBItems.length, 1);
     assert.equal(peerBItems[0].status, 'rejected');
     assert.equal(peerBItems[0].errorReason, 'peer_offline');
+  });
+
+  it('resolves local nicknames and room aliases in buildDmChannelList and sorts favorited online peers first', () => {
+    const onlineDevices: ConnectedDevice[] = [
+      { id: 'peer-z', name: 'Zeta Phone', os: 'Android', ip: '192.168.1.10', connectedAt: 100 },
+      { id: 'peer-a', name: 'Alpha Tablet', os: 'iOS', ip: '192.168.1.11', connectedAt: 200 },
+      { id: 'peer-m', name: 'Mid Laptop', os: 'macOS', ip: '192.168.1.12', connectedAt: 300 },
+      { id: 'peer-b', name: 'Beta Phone', os: 'Android', ip: '192.168.1.13', connectedAt: 400 },
+    ];
+
+    const peerPreferences: Record<string, PeerPreference> = {
+      'peer-z': {
+        deviceId: 'peer-z',
+        isFavorite: true,
+        nickname: 'Work Pixel',
+        lastKnownName: 'Zeta Phone',
+        lastKnownOs: 'Android',
+        pinnedAt: 100,
+        lastSeenAt: 1000,
+      },
+      'peer-m': {
+        deviceId: 'peer-m',
+        isFavorite: true,
+        nickname: 'Studio Mac',
+        lastKnownName: 'Mid Laptop',
+        lastKnownOs: 'macOS',
+        pinnedAt: 200,
+        lastSeenAt: 1000,
+      },
+      [peerA]: {
+        deviceId: peerA,
+        isFavorite: false,
+        nickname: 'Desk Pixel',
+        lastKnownName: 'Pixel 9 Pro',
+        lastKnownOs: 'Android',
+        pinnedAt: null,
+        lastSeenAt: 900,
+      },
+    };
+
+    const channels = buildDmChannelList({
+      otherDevices: onlineDevices,
+      chatMessages: sampleMessages,
+      unreadByChannel: {},
+      outboxMessages: [],
+      myDeviceId: myId,
+      roomDirectory: [
+        {
+          deviceId: 'peer-b',
+          lastKnownName: 'Beta Phone',
+          roomAlias: 'QA Android',
+          os: 'Android',
+          isOnline: true,
+          isPinned: false,
+          lastSeenAt: 500,
+        },
+        {
+          deviceId: peerB,
+          lastKnownName: 'MacBook',
+          roomAlias: 'Host Desk',
+          os: 'macOS',
+          isOnline: false,
+          isPinned: false,
+          lastSeenAt: 4500,
+        },
+      ],
+      peerPreferences,
+    });
+
+    const onlineResults = channels.filter((c) => c.isOnline).map((c) => ({ id: c.id, name: c.name }));
+    assert.deepEqual(onlineResults, [
+      { id: 'peer-z', name: 'Work Pixel' },
+      { id: 'peer-m', name: 'Studio Mac' },
+      { id: 'peer-a', name: 'Alpha Tablet' },
+      { id: 'peer-b', name: 'QA Android' },
+    ]);
+
+    const offlineResults = channels.filter((c) => !c.isOnline).map((c) => ({ id: c.id, name: c.name }));
+    assert.deepEqual(offlineResults, [
+      { id: peerB, name: 'Host Desk' },
+      { id: peerA, name: 'Desk Pixel' },
+    ]);
+  });
+
+  it('resolves incoming chat sender headers via fromId and falls back to raw from on legacy messages', () => {
+    const peerPreferences: Record<string, PeerPreference> = {
+      [peerA]: {
+        deviceId: peerA,
+        isFavorite: false,
+        nickname: 'My Pixel',
+        lastKnownName: 'Pixel 9 Pro',
+        lastKnownOs: 'Android',
+        pinnedAt: null,
+        lastSeenAt: 1000,
+      },
+    };
+    const directoryById = new Map([
+      [
+        peerB,
+        {
+          deviceId: peerB,
+          roomAlias: 'Design Mac',
+          lastKnownName: 'MacBook',
+        },
+      ],
+    ]);
+
+    assert.equal(
+      resolveChatSenderLabel(
+        { from: 'Pixel 9 Pro', fromId: peerA },
+        { peerPreferences, directoryById }
+      ),
+      'My Pixel'
+    );
+    assert.equal(
+      resolveChatSenderLabel(
+        { from: 'MacBook', fromId: peerB },
+        { peerPreferences, directoryById }
+      ),
+      'Design Mac'
+    );
+    // Legacy message without fromId preserves raw `from` unchanged
+    assert.equal(
+      resolveChatSenderLabel(
+        { from: 'Legacy Device', fromId: '' },
+        { peerPreferences, directoryById }
+      ),
+      'Legacy Device'
+    );
   });
 });
