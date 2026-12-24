@@ -2121,7 +2121,7 @@ function createShareLinksPublicRouter({
   router.get('/:token/download', handleScopedDownload);
   router.head('/:token/download', handleScopedDownload);
 
-  // Public sandboxed inline preview endpoint (verified, auto-accepted, non-single-use, non-encrypted files only)
+  // Public sandboxed inline preview endpoint (verified, auto-accepted, unlimited-download, non-encrypted files only)
   const handleScopedPreview = async (req, res) => {
     const onPreviewGuardError = (err) => {
       setNoStoreHeaders(res);
@@ -2153,11 +2153,21 @@ function createShareLinksPublicRouter({
       return;
     }
 
-    if (link.singleUse) {
+    const effectiveMaxDownloads =
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null;
+
+    if (effectiveMaxDownloads !== null) {
       setNoStoreHeaders(res);
       return res.status(403).json({
         status: 'preview_disabled',
-        error: 'Inline preview is disabled for single-use share links',
+        error:
+          effectiveMaxDownloads === 1
+            ? 'Inline preview is disabled for single-use share links'
+            : 'Inline preview is disabled for download-limited share links',
       });
     }
 

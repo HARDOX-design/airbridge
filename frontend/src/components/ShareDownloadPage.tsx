@@ -31,9 +31,11 @@ import {
   Check,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { AccessibleModal } from './AccessibleModal';
+import { CompactButton } from './CompactButton';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
 import { PassphraseInput } from './PassphraseInput';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -450,7 +452,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setMeta(null);
           setErrorState({
             status: 'revoked',
-            message: 'This share link has been revoked',
+            message: t('shareDownload.statusRevoked'),
             mode: resolveShareErrorMode(payload.mode, activeMetaMode),
           });
         } else if (status === 'expired') {
@@ -459,7 +461,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setMeta(null);
           setErrorState({
             status: 'expired',
-            message: 'This share link has expired',
+            message: t('shareDownload.statusExpired'),
             mode: resolveShareErrorMode(payload.mode, activeMetaMode),
           });
         } else if (status === 'unavailable') {
@@ -468,7 +470,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setMeta(null);
           setErrorState({
             status: 'unavailable',
-            message: 'The shared item is no longer available',
+            message: t('shareDownload.statusUnavailable'),
             mode: resolveShareErrorMode(payload.mode, activeMetaMode),
           });
         } else if (status === 'exhausted') {
@@ -502,8 +504,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   ? t('shareDownload.uploadExhaustedSingleUse')
                   : t('shareDownload.uploadExhaustedLimit')
                 : isSingleUseExhausted
-                  ? 'This single-use share link has already been downloaded'
-                  : 'This share link has reached its download limit';
+                  ? t('shareDownload.statusSingleUseExhausted')
+                  : t('shareDownload.statusDownloadLimitReached');
             setMeta(null);
             setErrorState({
               status: 'exhausted',
@@ -513,7 +515,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           }
         } else if (status === 'pin_updated') {
           const nextRequirePin = Boolean(payload.requirePin);
-          const previewDisallowed = payload.singleUse === true || payload.autoAccept === false;
+          const previewDisallowed =
+            payload.singleUse === true ||
+            typeof payload.maxDownloads === 'number' ||
+            payload.autoAccept === false;
           setMeta((prev) =>
             prev
               ? {
@@ -532,7 +537,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             setVerified(false);
             setAccessToken('');
             setPinInput('');
-            setPinError('The sender updated the PIN. Enter the new 4-digit PIN to continue.');
+            setPinError(t('shareDownload.pinUpdatedPrompt'));
           } else {
             if (previewDisallowed) {
               setPreviewTarget(null);
@@ -541,7 +546,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             setPinError('');
           }
         } else if (status === 'updated') {
-          const previewDisallowed = payload.singleUse === true || payload.autoAccept === false;
+          const previewDisallowed =
+            payload.singleUse === true ||
+            typeof payload.maxDownloads === 'number' ||
+            payload.autoAccept === false;
           setMeta((prev) =>
             prev
               ? {
@@ -619,6 +627,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         verified,
         autoAccept: meta.autoAccept,
         singleUse: meta.singleUse,
+        maxDownloads: meta.maxDownloads,
         isDirectory:
           previewTarget.itemIndex !== null
             ? Boolean(meta.items[previewTarget.itemIndex]?.isDirectory)
@@ -927,21 +936,48 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useEffect(() => {
     if (!pendingApproval) return;
     let cancelled = false;
+    let resolved = false;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let activeController: AbortController | null = null;
+
+    const clearPendingTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      if (cancelled || resolved || document.hidden) return;
+      clearPendingTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        void checkStatus();
+      }, 1200);
+    };
 
     const checkStatus = async () => {
+      if (cancelled || resolved || inFlight) return;
+      inFlight = true;
+      clearPendingTimer();
+      const controller = new AbortController();
+      activeController = controller;
+
       try {
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (accessToken) headers['x-airbridge-share-access'] = accessToken;
 
         const res = await fetch(
           serverUrl(`/api/share/${encodeURIComponent(token)}/request-status/${encodeURIComponent(pendingApproval.requestId)}`),
-          { headers }
+          { headers, signal: controller.signal }
         );
         const data = await res.json().catch(() => ({}));
 
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
 
         if (res.status === 410 || res.status === 404) {
+          resolved = true;
           setPendingApproval(null);
           if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
             const errorMessage = data.error || 'This share link is no longer active';
@@ -962,6 +998,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
 
         if (data.status === 'approved' && typeof data.approvalToken === 'string') {
+          resolved = true;
           const action = pendingApproval.action;
           const itemIdx = pendingApproval.itemIndex;
           setPendingApproval(null);
@@ -976,26 +1013,50 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             void triggerBrowserDownload(itemIdx, data.approvalToken);
           }
         } else if (data.status === 'declined') {
+          resolved = true;
           pendingDecryptPassphraseRef.current = '';
           setPendingApproval(null);
           setApprovalFeedback('The host declined your request.');
         } else if (data.status === 'expired') {
+          resolved = true;
           pendingDecryptPassphraseRef.current = '';
           setPendingApproval(null);
           setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
         }
       } catch {
-        // Ignore transient network poll hiccups
+        // Ignore transient network poll hiccups and aborts
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+        inFlight = false;
+        if (!cancelled && !resolved && !document.hidden) {
+          scheduleNext();
+        }
       }
     };
 
-    const timer = setInterval(() => {
-      void checkStatus();
-    }, 1200);
+    const handleVisibilityChange = () => {
+      if (cancelled || resolved) return;
+      if (document.hidden) {
+        clearPendingTimer();
+        return;
+      }
+      if (!inFlight) {
+        clearPendingTimer();
+        void checkStatus();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    scheduleNext();
 
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      clearPendingTimer();
+      activeController?.abort();
+      activeController = null;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
 
@@ -1270,6 +1331,22 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const isReceiveMode = meta?.mode === 'receive';
+  const pendingApprovalAnnouncement = pendingApproval
+    ? `${t('shareDownload.waitingApproval')}. ${
+        pendingApproval.action === 'upload'
+          ? t('shareDownload.uploadingLabel', { target: pendingApproval.label })
+          : t('shareDownload.downloadingLabel', { target: pendingApproval.label })
+      }`
+    : null;
+  const skippedHiddenAnnouncement =
+    isReceiveMode && !pendingApproval && skippedHiddenCount > 0
+      ? skippedHiddenCount === 1
+        ? t('shareDownload.skippedHiddenOne')
+        : t('shareDownload.skippedHiddenMany', { count: skippedHiddenCount })
+      : null;
+
+  useStatusAnnouncement(pendingApprovalAnnouncement, 'polite');
+  useStatusAnnouncement(skippedHiddenAnnouncement, 'polite');
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
   const effectiveMaxDownloads = meta
     ? typeof meta.maxDownloads === 'number'
@@ -1293,6 +1370,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         verified,
         autoAccept: meta.autoAccept,
         singleUse: meta.singleUse,
+        maxDownloads: meta.maxDownloads,
         isDirectory: meta.isDirectory,
         name: meta.name,
       })
@@ -1636,9 +1714,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               ) : pendingApproval ? (
                 <div className="py-4 flex flex-col items-center text-center gap-3">
                   <div
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
                     data-testid="share-pending-approval-status"
                     className="flex flex-col items-center text-center gap-3"
                   >
@@ -1770,8 +1845,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
                   {skippedHiddenCount > 0 && (
                     <div
-                      role="status"
-                      aria-live="polite"
                       data-testid="share-hidden-files-notice"
                       className="flex items-center gap-1.5 px-1 text-[11px] font-medium"
                       style={{ color: 'var(--text-secondary)' }}
@@ -1980,15 +2053,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 </span>
                               )}
                               {!isUploading && (
-                                <button
-                                  type="button"
+                                <CompactButton
+                                  variant="icon"
+                                  expandTouchTarget
                                   onClick={() => removeSelectedFile(idx)}
                                   aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
-                                  className="ab-target-min p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                                  className="p-1 hover:bg-black/5 dark:hover:bg-white/10"
                                   style={{ color: 'var(--text-tertiary)' }}
                                 >
                                   <X className="w-3.5 h-3.5" aria-hidden="true" />
-                                </button>
+                                </CompactButton>
                               )}
                             </div>
                           </div>
@@ -2498,6 +2572,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           verified,
                           autoAccept: meta.autoAccept,
                           singleUse: meta.singleUse,
+                          maxDownloads: meta.maxDownloads,
                           isDirectory: item.isDirectory,
                           name: item.name,
                         });
