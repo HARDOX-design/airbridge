@@ -900,5 +900,17 @@
   "aboutUpdates.readyCalloutBodyBefore": "Redémarrez AirBridge manuellement ou exécutez",
   "aboutUpdates.readyCalloutBodyAfter": "dans votre terminal pour appliquer la nouvelle version.",
   "aboutUpdates.checkFailed": "Échec de la vérification des mises à jour",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.draftIndicatorLabel": "Brouillon enregistré",
+  "chat.uploadChecking": "Vérification du transfert...",
+  "chat.uploadingProgressSingle": "Envoi de 1 fichier · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "Envoi de {count} fichiers · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "Progression de l'envoi des pièces jointes",
+  "chat.sendFailedRecoverySingle": "Message non envoyé · 1 fichier prêt",
+  "chat.sendFailedRecoveryPlural": "Message non envoyé · {count} fichiers prêts",
+  "chat.retrySend": "Réessayer l'envoi",
+  "chat.discardDraft": "Ignorer",
+  "chat.attachmentsLimitSkipped": "Maximum {max} pièces jointes par message. {skipped} ignorées.",
+  "chat.attachmentsLimitReached": "Limite de {max} pièces jointes atteinte. {skipped} ignorées.",
+  "chat.disabledByHost": "Le chat pair-à-pair est désactivé par l'hôte"
 }

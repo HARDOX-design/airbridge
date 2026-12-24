@@ -900,5 +900,17 @@
   "aboutUpdates.readyCalloutBodyBefore": "Reinicia AirBridge manualmente o ejecuta",
   "aboutUpdates.readyCalloutBodyAfter": "en tu terminal para aplicar la nueva versión.",
   "aboutUpdates.checkFailed": "Error al buscar actualizaciones",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.draftIndicatorLabel": "Borrador guardado",
+  "chat.uploadChecking": "Comprobando transferencia...",
+  "chat.uploadingProgressSingle": "Subiendo 1 archivo · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "Subiendo {count} archivos · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "Progreso de subida de adjuntos",
+  "chat.sendFailedRecoverySingle": "Mensaje no enviado · 1 archivo subido listo",
+  "chat.sendFailedRecoveryPlural": "Mensaje no enviado · {count} archivos subidos listos",
+  "chat.retrySend": "Reintentar envío",
+  "chat.discardDraft": "Descartar",
+  "chat.attachmentsLimitSkipped": "Máximo {max} adjuntos por mensaje. {skipped} omitidos.",
+  "chat.attachmentsLimitReached": "Límite de {max} adjuntos alcanzado. {skipped} omitidos.",
+  "chat.disabledByHost": "El chat entre pares está desactivado por el anfitrión"
 }

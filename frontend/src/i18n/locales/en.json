@@ -900,5 +900,17 @@
   "aboutUpdates.readyCalloutBodyBefore": "Restart AirBridge manually or run",
   "aboutUpdates.readyCalloutBodyAfter": "in your terminal to apply the new version.",
   "aboutUpdates.checkFailed": "Failed to check for updates",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.draftIndicatorLabel": "Saved draft",
+  "chat.uploadChecking": "Checking transfer...",
+  "chat.uploadingProgressSingle": "Uploading 1 file · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "Uploading {count} files · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "Attachment upload progress",
+  "chat.sendFailedRecoverySingle": "Message not sent · 1 uploaded file ready",
+  "chat.sendFailedRecoveryPlural": "Message not sent · {count} uploaded files ready",
+  "chat.retrySend": "Retry send",
+  "chat.discardDraft": "Discard",
+  "chat.attachmentsLimitSkipped": "Maximum {max} attachments per message. {skipped} skipped.",
+  "chat.attachmentsLimitReached": "Maximum {max} attachments reached. {skipped} skipped.",
+  "chat.disabledByHost": "Peer chat is disabled by the room host"
 }

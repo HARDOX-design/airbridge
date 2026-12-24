@@ -900,5 +900,17 @@
   "aboutUpdates.readyCalloutBodyBefore": "नया संस्करण लागू करने के लिए AirBridge को मैन्युअल रूप से पुनः आरंभ करें या टर्मिनल में",
   "aboutUpdates.readyCalloutBodyAfter": "चलाएं।",
   "aboutUpdates.checkFailed": "अपडेट जांचने में विफल",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.draftIndicatorLabel": "सहेजा गया ड्राफ़्ट",
+  "chat.uploadChecking": "ट्रांसफ़र की जांच हो रही है...",
+  "chat.uploadingProgressSingle": "1 फ़ाइल अपलोड हो रही है · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "{count} फ़ाइलें अपलोड हो रही हैं · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "अटैचमेंट अपलोड प्रगति",
+  "chat.sendFailedRecoverySingle": "संदेश नहीं भेजा गया · 1 अपलोड की गई फ़ाइल तैयार है",
+  "chat.sendFailedRecoveryPlural": "संदेश नहीं भेजा गया · {count} अपलोड की गई फ़ाइलें तैयार हैं",
+  "chat.retrySend": "पुनः भेजें",
+  "chat.discardDraft": "हटाएँ",
+  "chat.attachmentsLimitSkipped": "प्रति संदेश अधिकतम {max} अटैचमेंट। {skipped} छोड़े गए।",
+  "chat.attachmentsLimitReached": "{max} अटैचमेंट की सीमा पूरी हो गई। {skipped} छोड़े गए।",
+  "chat.disabledByHost": "होस्ट द्वारा पीयर चैट अक्षम है"
 }

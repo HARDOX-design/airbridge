@@ -900,5 +900,17 @@
   "aboutUpdates.readyCalloutBodyBefore": "Starten Sie AirBridge manuell neu oder führen Sie",
   "aboutUpdates.readyCalloutBodyAfter": "im Terminal aus, um die neue Version zu übernehmen.",
   "aboutUpdates.checkFailed": "Suche nach Updates fehlgeschlagen",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.draftIndicatorLabel": "Gespeicherter Entwurf",
+  "chat.uploadChecking": "Übertragung wird geprüft...",
+  "chat.uploadingProgressSingle": "1 Datei wird hochgeladen · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "{count} Dateien werden hochgeladen · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "Upload-Fortschritt der Anhänge",
+  "chat.sendFailedRecoverySingle": "Nachricht nicht gesendet · 1 hochgeladene Datei bereit",
+  "chat.sendFailedRecoveryPlural": "Nachricht nicht gesendet · {count} hochgeladene Dateien bereit",
+  "chat.retrySend": "Erneut senden",
+  "chat.discardDraft": "Verwerfen",
+  "chat.attachmentsLimitSkipped": "Maximal {max} Anhänge pro Nachricht. {skipped} übersprungen.",
+  "chat.attachmentsLimitReached": "Limit von {max} Anhängen erreicht. {skipped} übersprungen.",
+  "chat.disabledByHost": "Peer-Chat wurde vom Host deaktiviert"
 }
