@@ -454,6 +454,68 @@ function createOfficeRouter(options) {
     });
   }
 
+  async function redeemPairingCredential(
+    req,
+    res,
+    {
+      extractCredential,
+      validateCredential,
+      invalidInputError,
+      consumeCredential,
+      rejectedAuditDetail,
+      rejectedError,
+      kind,
+      joinFlags,
+    },
+  ) {
+    const joinContext = runPreJoinGuards(
+      req,
+      res,
+      'Too many verification attempts',
+    );
+    if (!joinContext) {
+      return;
+    }
+
+    const { ip, state, deviceId, deviceToken, deviceName, isHost } =
+      joinContext;
+    const rawCredential = extractCredential(req);
+
+    if (
+      typeof validateCredential === 'function' &&
+      !validateCredential(rawCredential)
+    ) {
+      return res.status(400).json({ error: invalidInputError });
+    }
+
+    const payload = consumeCredential(rawCredential);
+    if (!payload) {
+      recordSecurityEvent('ticket_rejected', {
+        ip,
+        detail: rejectedAuditDetail,
+      });
+      return res.status(401).json({ error: rejectedError });
+    }
+
+    if (typeof broadcast === 'function') {
+      broadcast({
+        type: 'pairing_credential_consumed',
+        kind,
+        deviceName,
+        consumedAt: Date.now(),
+      });
+    }
+
+    return completeRoomJoin(req, res, state, {
+      deviceId,
+      deviceToken,
+      deviceName,
+      isHost,
+      ip,
+      ...joinFlags,
+    });
+  }
+
   // Check approval status (polled by waiting peer devices)
   router.get('/approval-status', (req, res) => {
     const state = stateStore.getState();
@@ -579,52 +641,19 @@ function createOfficeRouter(options) {
   });
 
   // Exchange a single-use QR join ticket for an authenticated session cookie/token
-  router.post('/redeem-ticket', redeemTicketLimiter, async (req, res) => {
-    const joinContext = runPreJoinGuards(
-      req,
-      res,
-      'Too many verification attempts',
-    );
-    if (!joinContext) {
-      return;
-    }
-
-    const { ip, state, deviceId, deviceToken, deviceName, isHost } =
-      joinContext;
-    const rawTicket =
-      req.body && typeof req.body.ticket === 'string'
-        ? req.body.ticket.trim()
-        : '';
-
-    const ticketPayload = consumeJoinTicket(rawTicket);
-    if (!ticketPayload) {
-      recordSecurityEvent('ticket_rejected', {
-        ip,
-        detail: 'Invalid, expired, or already-used QR join ticket',
-      });
-      return res
-        .status(401)
-        .json({ error: 'QR join ticket is invalid, expired, or already used' });
-    }
-
-    if (typeof broadcast === 'function') {
-      broadcast({
-        type: 'pairing_credential_consumed',
-        kind: 'ticket',
-        deviceName,
-        consumedAt: Date.now(),
-      });
-    }
-
-    return completeRoomJoin(req, res, state, {
-      deviceId,
-      deviceToken,
-      deviceName,
-      isHost,
-      ip,
-      viaTicket: true,
-    });
-  });
+  router.post('/redeem-ticket', redeemTicketLimiter, (req, res) =>
+    redeemPairingCredential(req, res, {
+      extractCredential: (request) =>
+        request.body && typeof request.body.ticket === 'string'
+          ? request.body.ticket.trim()
+          : '',
+      consumeCredential: consumeJoinTicket,
+      rejectedAuditDetail: 'Invalid, expired, or already-used QR join ticket',
+      rejectedError: 'QR join ticket is invalid, expired, or already used',
+      kind: 'ticket',
+      joinFlags: { viaTicket: true },
+    }),
+  );
 
   // Mint (or reuse active) single-use 6-digit pairing code (Host-only, valid 5 minutes)
   router.post('/pairing-code', (req, res) => {
@@ -646,60 +675,26 @@ function createOfficeRouter(options) {
   });
 
   // Exchange a single-use 6-digit pairing code for an authenticated peer session
-  router.post('/redeem-code', redeemTicketLimiter, async (req, res) => {
-    const joinContext = runPreJoinGuards(
-      req,
-      res,
-      'Too many verification attempts',
-    );
-    if (!joinContext) {
-      return;
-    }
-
-    const { ip, state, deviceId, deviceToken, deviceName, isHost } =
-      joinContext;
-    const rawCode =
-      req.body && req.body.code !== undefined && req.body.code !== null
-        ? String(req.body.code)
-            .replace(/[\s-]+/g, '')
-            .trim()
-        : '';
-
-    if (!/^\d{6}$/.test(rawCode)) {
-      return res
-        .status(400)
-        .json({ error: 'Please enter a valid 6-digit pairing code' });
-    }
-
-    const codePayload = consumePairingCode(rawCode);
-    if (!codePayload) {
-      recordSecurityEvent('ticket_rejected', {
-        ip,
-        detail: 'Invalid, expired, or already-used 6-digit pairing code',
-      });
-      return res.status(401).json({
-        error: 'Pairing code is invalid, expired, or already used',
-      });
-    }
-
-    if (typeof broadcast === 'function') {
-      broadcast({
-        type: 'pairing_credential_consumed',
-        kind: 'code',
-        deviceName,
-        consumedAt: Date.now(),
-      });
-    }
-
-    return completeRoomJoin(req, res, state, {
-      deviceId,
-      deviceToken,
-      deviceName,
-      isHost,
-      ip,
-      viaPairingCode: true,
-    });
-  });
+  router.post('/redeem-code', redeemTicketLimiter, (req, res) =>
+    redeemPairingCredential(req, res, {
+      extractCredential: (request) =>
+        request.body &&
+        request.body.code !== undefined &&
+        request.body.code !== null
+          ? String(request.body.code)
+              .replace(/[\s-]+/g, '')
+              .trim()
+          : '',
+      validateCredential: (code) => /^\d{6}$/.test(code),
+      invalidInputError: 'Please enter a valid 6-digit pairing code',
+      consumeCredential: consumePairingCode,
+      rejectedAuditDetail:
+        'Invalid, expired, or already-used 6-digit pairing code',
+      rejectedError: 'Pairing code is invalid, expired, or already used',
+      kind: 'code',
+      joinFlags: { viaPairingCode: true },
+    }),
+  );
 
   // Host Endpoint: Live ring-buffered security audit log (IPs, rate limits, failed PINs, symlink blocks)
   router.get('/security-audit', (req, res) => {
