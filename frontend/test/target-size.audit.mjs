@@ -260,7 +260,7 @@ function TargetSizeHarness() {
 
   let content = null;
 
-  if (view === 'security') {
+  if (view === 'security' || view === 'security-network') {
     content = React.createElement(
       'main',
       { className: 'min-h-screen p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -499,7 +499,17 @@ async function setupMockRoutes(page, options = {}) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ events: [] }),
+      body: JSON.stringify({
+        events: [
+          {
+            id: 'audit-event-1',
+            type: 'pin_verified',
+            ip: '192.168.1.45',
+            detail: 'Pixel 9 Pro verified the Office PIN from local Wi-Fi.',
+            timestamp: Date.now() - 15000,
+          },
+        ],
+      }),
     });
   });
 
@@ -693,7 +703,22 @@ async function setupMockRoutes(page, options = {}) {
 const VIEW_SPECS = [
   {
     view: 'security',
-    name: 'OfficeSecuritySettingsModal (Host Network filter chips)',
+    name: 'OfficeSecuritySettingsModal (Host Security tab & Audit Log)',
+    async prepare(page) {
+      await page
+        .locator('[role="region"][aria-label="Security audit log"] button[aria-expanded]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button:has-text("New PIN")',
+      'button:has-text("Refresh")',
+      '[role="region"][aria-label="Security audit log"] button[aria-expanded]',
+    ],
+  },
+  {
+    view: 'security-network',
+    name: 'OfficeSecuritySettingsModal (Host Network filter chips & custom bandwidth input)',
     async prepare(page) {
       const networkTab = page.getByRole('tab', { name: /network/i });
       if (await networkTab.count()) {
@@ -703,12 +728,13 @@ const VIEW_SPECS = [
     },
     requiredSelectors: [
       'button[role="switch"]',
+      '#airbridge-transfer-speed-limit',
       'button[aria-label="Remove 172.17.*"]',
       'button[aria-label="Remove utun*"]',
       'button[aria-label="Remove docker0"]',
     ],
     async extraChecks(page, label, failures) {
-      // Verify filter chips do not overflow their wrapping container horizontally
+      // Verify filter chips and custom bandwidth input do not overflow their containers horizontally
       const overflowIssues = await page.evaluate(() => {
         const issues = [];
         const removeButtons = document.querySelectorAll('button[aria-label^="Remove "]');
@@ -721,6 +747,17 @@ const VIEW_SPECS = [
           if (chipRect.right > containerRect.right + 1.5) {
             issues.push(
               `Chip "${chip.textContent?.trim()}" overflows container (${chipRect.right.toFixed(1)} > ${containerRect.right.toFixed(1)})`
+            );
+          }
+        }
+        const speedInput = document.getElementById('airbridge-transfer-speed-limit');
+        const speedWrapper = speedInput?.parentElement;
+        if (speedInput && speedWrapper) {
+          const inputRect = speedInput.getBoundingClientRect();
+          const wrapperRect = speedWrapper.getBoundingClientRect();
+          if (inputRect.right > wrapperRect.right + 1.5 || inputRect.bottom > wrapperRect.bottom + 1.5) {
+            issues.push(
+              `#airbridge-transfer-speed-limit overflows its .ab-input wrapper (${inputRect.width.toFixed(1)}x${inputRect.height.toFixed(1)} in ${wrapperRect.width.toFixed(1)}x${wrapperRect.height.toFixed(1)})`
             );
           }
         }
@@ -1102,7 +1139,9 @@ const VIEW_SPECS = [
 
 async function measureInteractiveTargets(page) {
   return page.evaluate((minPx) => {
-    const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"], [role="switch"]'));
+    const elements = Array.from(
+      document.querySelectorAll('button, a[href], [role="button"], [role="switch"], input:not([type="hidden"])')
+    );
     const checked = [];
     const violations = [];
 
@@ -1116,13 +1155,35 @@ async function measureInteractiveTargets(page) {
         continue;
       }
 
+      // Skip visually hidden inputs (e.g., sr-only or 1x1px clip-rect file inputs delegated to visible buttons/labels)
+      if (
+        el.tagName === 'INPUT' &&
+        (el.classList.contains('sr-only') ||
+          (el.getAttribute('type') === 'file' && (rect.width <= 1 || rect.height <= 1)) ||
+          (rect.width <= 1 &&
+            rect.height <= 1 &&
+            (style.overflow === 'hidden' || style.clip === 'rect(0px, 0px, 0px, 0px)' || style.clipPath === 'inset(50%)')))
+      ) {
+        continue;
+      }
+
       // Documented WCAG 2.2 SC 2.5.8 Inline exception:
       // Inline text links inside a sentence (<p>) are constrained by line-height of surrounding non-target text.
       if (el.tagName === 'A' && style.display === 'inline' && el.closest('p')) {
         continue;
       }
 
-      const text = (el.getAttribute('aria-label') || el.textContent || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+      const text = (
+        el.getAttribute('aria-label') ||
+        el.textContent ||
+        el.getAttribute('title') ||
+        el.getAttribute('placeholder') ||
+        el.getAttribute('id') ||
+        ''
+      )
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 60);
       const entry = {
         tag: el.tagName.toLowerCase(),
         text: text || '(unlabeled)',

@@ -1355,7 +1355,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 {t('networkSettings.customSpeedLimit')}
               </label>
               <div className="flex items-center gap-1.5 min-w-0">
-                <div className="ab-input w-28 px-2.5 py-1.5 flex items-center justify-end gap-1.5 focus-within:ring-2 focus-within:ring-[#0071E3]">
+                <div className="ab-input w-28 px-2.5 py-0 flex items-center justify-end gap-1.5 focus-within:ring-2 focus-within:ring-[#0071E3]">
                   <input
                     ref={customSpeedInputRef}
                     id="airbridge-transfer-speed-limit"
@@ -1382,7 +1382,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       }
                     }}
                     disabled={networkInputsDisabled}
-                    className="w-full min-w-0 bg-transparent text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
+                    className="w-full min-w-0 py-1.5 min-h-[24px] bg-transparent text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
                   />
                   <span className="text-xs font-mono text-[#475569] dark:text-zinc-400 shrink-0">
                     MB/s
@@ -2095,7 +2095,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         type="button"
                         onClick={handleGenerateNewPin}
                         disabled={!isHost || isGeneratingPin}
-                        className="apple-press text-[11px] font-semibold text-ab-accent flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+                        className="apple-press ab-target-min px-1.5 text-[11px] font-semibold text-ab-accent gap-1 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
                       >
                         <RefreshCw className={`w-3 h-3 ${isGeneratingPin ? 'animate-spin' : ''}`} />
                         <span>{t('officeSecurity.regeneratePin')}</span>
@@ -2187,7 +2187,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     type="button"
                     onClick={() => void fetchAuditEvents()}
                     disabled={auditState.loading}
-                    className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline disabled:opacity-60 cursor-pointer"
+                    className="ab-target-min px-1.5 text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] gap-1 hover:underline disabled:opacity-60 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${auditState.loading ? 'animate-spin' : ''}`} />
                     <span>{t('common.refresh')}</span>
@@ -2274,7 +2274,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                               onClick={() => setExpandedAuditIds((prev) => toggleExpandedAuditId(prev, ev.id))}
                               aria-expanded={isExpanded}
                               title={ev.detail}
-                              className="w-full text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
+                              className="w-full min-h-[24px] py-1 text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
                             >
                               <span className={isExpanded ? 'whitespace-pre-wrap break-words min-w-0 flex-1' : 'truncate min-w-0 flex-1'}>
                                 {ev.detail}
