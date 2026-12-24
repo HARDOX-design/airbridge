@@ -1209,6 +1209,42 @@ async function measureInteractiveTargets(page) {
     const violations = [];
     const visibleItems = [];
 
+    const getClippedRect = (el, rawRect) => {
+      let left = rawRect.left;
+      let right = rawRect.right;
+      let top = rawRect.top;
+      let bottom = rawRect.bottom;
+      let curr = el;
+      while (curr && curr !== document.body && curr !== document.documentElement) {
+        if (window.getComputedStyle(curr).position === 'fixed') {
+          break;
+        }
+        const ancestor = curr.parentElement;
+        if (!ancestor || ancestor === document.body || ancestor === document.documentElement) {
+          break;
+        }
+        const aStyle = window.getComputedStyle(ancestor);
+        const clipsX = /(auto|scroll|hidden|clip)/.test(aStyle.overflowX);
+        const clipsY = /(auto|scroll|hidden|clip)/.test(aStyle.overflowY);
+        if (clipsX || clipsY) {
+          const aRect = ancestor.getBoundingClientRect();
+          if (clipsX) {
+            left = Math.max(left, aRect.left);
+            right = Math.min(right, aRect.right);
+          }
+          if (clipsY) {
+            top = Math.max(top, aRect.top);
+            bottom = Math.min(bottom, aRect.bottom);
+          }
+        }
+        curr = ancestor;
+      }
+      if (right - left <= 0 || bottom - top <= 0) {
+        return null;
+      }
+      return { left, right, top, bottom };
+    };
+
     for (const el of elements) {
       const style = window.getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
@@ -1268,17 +1304,23 @@ async function measureInteractiveTargets(page) {
       const expandX = hasCoarseAll ? 10 : 0;
       const expandY = hasCoarseAll || hasCoarseY ? 10 : 0;
 
+      const visibleRect = getClippedRect(el, rect);
+      const visibleCoarseRect = getClippedRect(el, {
+        left: rect.left - expandX,
+        right: rect.right + expandX,
+        top: rect.top - expandY,
+        bottom: rect.bottom + expandY,
+      });
+      if (!visibleRect || !visibleCoarseRect) {
+        continue;
+      }
+
       visibleItems.push({
         el,
         label: `<${entry.tag}> "${entry.text}"`,
-        rect,
+        rect: visibleRect,
         hasCoarseExpansion: hasCoarseAll || hasCoarseY,
-        coarseRect: {
-          left: rect.left - expandX,
-          right: rect.right + expandX,
-          top: rect.top - expandY,
-          bottom: rect.bottom + expandY,
-        },
+        coarseRect: visibleCoarseRect,
       });
     }
 
