@@ -333,7 +333,7 @@ function TargetSizeHarness() {
     );
   } else if (view === 'transfer-tray') {
     content = React.createElement(
-      TransferManagerContext.Provider,
+      TransferManagerContext,
       { value: MOCK_TRANSFER_CONTEXT },
       React.createElement(
         'main',

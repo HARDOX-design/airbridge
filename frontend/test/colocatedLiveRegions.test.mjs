@@ -185,7 +185,7 @@ function TransferTrayHarness() {
   }, [job]);
 
   return React.createElement(
-    TransferManagerContext.Provider,
+    TransferManagerContext,
     { value: managerValue },
     React.createElement(
       'main',
@@ -332,7 +332,7 @@ function ColocatedLiveRegionsHarness() {
 
   if (flow === 'file-transfer') {
     return React.createElement(
-      TransferManagerContext.Provider,
+      TransferManagerContext,
       { value: MOCK_TRANSFER_MANAGER },
       React.createElement(
         'main',

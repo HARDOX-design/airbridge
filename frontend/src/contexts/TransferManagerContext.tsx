@@ -64,8 +64,8 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
   };
 
   return (
-    <TransferManagerContext.Provider value={value}>
+    <TransferManagerContext value={value}>
       {children}
-    </TransferManagerContext.Provider>
+    </TransferManagerContext>
   );
 };
