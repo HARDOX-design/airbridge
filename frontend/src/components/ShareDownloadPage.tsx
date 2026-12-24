@@ -34,12 +34,14 @@ import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { AccessibleModal } from './AccessibleModal';
+import { ExpiryCountdown } from './ExpiryCountdown';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
 import { PassphraseInput } from './PassphraseInput';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
+import { scheduleExpiryTimer } from '../utils/expiryCountdown';
 import { formatByteCount } from '../utils/formatDuration';
 import { classifyVaultFile } from '../utils/fileClassification';
 import { fetchBoundedTextPreview, getPreviewKind } from '../utils/filePreview';
@@ -144,20 +146,13 @@ function renderGuestFileIcon(name: string): React.ReactNode {
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
-  const { t, formatDuration } = useTranslation();
+  const { t } = useTranslation();
   const previewTitleId = useId();
-
-  const formatExpiry = (expiresAtMs: number, currentMs: number): string => {
-    const diffMs = expiresAtMs - currentMs;
-    if (diffMs <= 0) return t('shareDownload.expired');
-    return t('shareDownload.expiresIn', { duration: formatDuration(Math.ceil(diffMs / 1000)) });
-  };
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorState, setErrorState] = useState<{ status: ShareErrorStatus; message: string } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [pinInput, setPinInput] = useState('');
   const [verifyingPin, setVerifyingPin] = useState(false);
@@ -326,7 +321,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
         setMeta(data);
         setErrorState(null);
-        setNowMs(Date.now());
 
         if (data.requirePin && !data.verified && extractedPin.pin) {
           setVerified(false);
@@ -393,23 +387,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     };
   }, [token, retryNonce]);
 
-  // Live countdown timer and automatic expiry transition
+  // One-shot automatic expiry transition (resyncs on visibilitychange)
   const expiresAt = meta?.expiresAt ?? null;
   useEffect(() => {
     if (expiresAt === null || errorState) return;
-    const interval = setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= expiresAt) {
-        setPreviewTarget(null);
-        setMeta(null);
-        setErrorState({
-          status: 'expired',
-          message: 'This share link has expired',
-        });
-      }
-    }, 1000);
-    return () => clearInterval(interval);
+    return scheduleExpiryTimer(expiresAt, () => {
+      setPreviewTarget(null);
+      setMeta(null);
+      setErrorState({
+        status: 'expired',
+        message: 'This share link has expired',
+      });
+    });
   }, [expiresAt, errorState]);
 
   // Subscribe to public SSE status events for immediate revocation, expiry, exhaustion, or PIN changes
@@ -527,7 +516,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           if (previewDisallowed) {
             setPreviewTarget(null);
           }
-          setNowMs(Date.now());
         }
       } catch {
         // Ignore malformed SSE frames
@@ -1465,7 +1453,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   }}
                 >
                   <Clock className="w-3 h-3" />
-                  <span>{formatExpiry(meta.expiresAt, nowMs)}</span>
+                  <span>
+                    <ExpiryCountdown expiresAt={meta.expiresAt} mode="localized" />
+                  </span>
                 </span>
 
                 {meta.singleUse && (
