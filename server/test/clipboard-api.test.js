@@ -373,18 +373,27 @@ describe('DELETE /api/clipboard/:id & WS delete_clipboard_item', () => {
       ]);
       const ownerInit = await ownerInitPromise;
 
-      const wsItemId = 'clip_ws_item_1';
+      const clientSuppliedWsId = 'clip_ws_item_1';
       const wsSyncPromise = waitForWsMessage(
         observerWs,
-        (msg) => msg.type === 'clipboard_sync' && msg.payload?.id === wsItemId,
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'from ws owner',
       );
       ownerWs.send(
         JSON.stringify({
           type: 'clipboard_sync',
-          payload: { id: wsItemId, text: 'from ws owner', from: 'OwnerPhone' },
+          payload: {
+            id: clientSuppliedWsId,
+            text: 'from ws owner',
+            from: 'OwnerPhone',
+          },
         }),
       );
       const wsSynced = await wsSyncPromise;
+      const wsItemId = wsSynced.payload.id;
+      assert.ok(typeof wsItemId === 'string' && wsItemId.startsWith('clip_'));
+      assert.notEqual(wsItemId, clientSuppliedWsId);
       assert.equal(wsSynced.payload.fromId, ownerInit.clientId);
 
       // Other peer WS cannot delete owner's item
@@ -435,23 +444,30 @@ describe('DELETE /api/clipboard/:id & WS delete_clipboard_item', () => {
       });
 
       // Host WS deletes another peer's item
-      const wsHostTargetId = 'clip_ws_host_target';
+      const clientSuppliedHostTargetId = 'clip_ws_host_target';
       const wsHostSyncPromise = waitForWsMessage(
         observerWs,
         (msg) =>
-          msg.type === 'clipboard_sync' && msg.payload?.id === wsHostTargetId,
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'host will delete me',
       );
       ownerWs.send(
         JSON.stringify({
           type: 'clipboard_sync',
           payload: {
-            id: wsHostTargetId,
+            id: clientSuppliedHostTargetId,
             text: 'host will delete me',
             from: 'OwnerPhone',
           },
         }),
       );
-      await wsHostSyncPromise;
+      const wsHostSynced = await wsHostSyncPromise;
+      const wsHostTargetId = wsHostSynced.payload.id;
+      assert.ok(
+        typeof wsHostTargetId === 'string' &&
+          wsHostTargetId.startsWith('clip_'),
+      );
+      assert.notEqual(wsHostTargetId, clientSuppliedHostTargetId);
 
       const wsHostDelPromise = waitForWsMessage(
         observerWs,
@@ -721,6 +737,231 @@ describe('PATCH /api/clipboard/:id/pin & pinned clip retention', () => {
       Object.assign(state.roomSettings, prevRoom);
       if (observerWs && observerWs.readyState === WebSocket.OPEN) {
         observerWs.close();
+      }
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe('Server-side clipboard ID generation & overwrite protection', () => {
+  it('ignores client-supplied IDs on HTTP POST and WS clipboard_sync, preserves host pinned clips, and blocks StateStore ID overwrites', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const prevRoom = { ...state.roomSettings };
+    state.officeSecurity.enabled = false;
+    state.roomSettings.allowClipboard = true;
+
+    let observerWs = null;
+    let peerWs = null;
+
+    try {
+      await stateStore.recordClipboardClear({ includePinned: true });
+
+      const hostDeviceId = 'host_device_owner';
+      const peerDeviceId = 'peer_attacker_beta';
+      const hostToken = issueDeviceToken(hostDeviceId);
+      const peerToken = issueDeviceToken(peerDeviceId);
+
+      observerWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=clip_overwrite_obs&name=Observer&simulatePeer=1`,
+      );
+      peerWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(peerDeviceId)}&name=PeerB&simulatePeer=1`,
+      );
+      await Promise.all([
+        new Promise((resolve, reject) => {
+          observerWs.once('open', resolve);
+          observerWs.once('error', reject);
+        }),
+        new Promise((resolve, reject) => {
+          peerWs.once('open', resolve);
+          peerWs.once('error', reject);
+        }),
+      ]);
+
+      // 1. Host creates and pins a clip for the HTTP overwrite attempt
+      const hostHttpCreateRes = await fetch(`${baseUrl}/api/clipboard`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          'X-AirBridge-Device-Token': hostToken,
+        },
+        body: JSON.stringify({
+          id: 'client_ignored_host_http_id',
+          text: 'host-pinned-http-secret',
+          from: 'MacHost',
+        }),
+      });
+      assert.equal(hostHttpCreateRes.status, 201);
+      const { item: hostHttpItem } = await hostHttpCreateRes.json();
+      assert.notEqual(hostHttpItem.id, 'client_ignored_host_http_id');
+      assert.equal(hostHttpItem.fromId, hostDeviceId);
+
+      const hostHttpPinRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(hostHttpItem.id)}/pin`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ pinned: true }),
+        },
+      );
+      assert.equal(hostHttpPinRes.status, 200);
+
+      // Non-host peer attempts to overwrite hostHttpItem.id via POST /api/clipboard
+      const peerHttpRes = await fetch(`${baseUrl}/api/clipboard`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Simulated-Peer': '1',
+          'X-AirBridge-Device-Token': peerToken,
+        },
+        body: JSON.stringify({
+          id: hostHttpItem.id,
+          text: 'peer-http-overwrite-marker',
+          from: 'PeerB',
+        }),
+      });
+      assert.equal(peerHttpRes.status, 201);
+      const { item: peerHttpItem } = await peerHttpRes.json();
+      assert.notEqual(peerHttpItem.id, hostHttpItem.id);
+      assert.equal(peerHttpItem.fromId, peerDeviceId);
+
+      const storedHostHttp = stateStore
+        .getState()
+        .clipboardHistory.find((c) => c.id === hostHttpItem.id);
+      assert.ok(storedHostHttp);
+      assert.equal(storedHostHttp.text, 'host-pinned-http-secret');
+      assert.equal(storedHostHttp.fromId, hostDeviceId);
+      assert.equal(storedHostHttp.pinned, true);
+
+      const peerDeleteHttpRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(hostHttpItem.id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-AirBridge-Simulated-Peer': '1',
+            'X-AirBridge-Device-Token': peerToken,
+          },
+        },
+      );
+      assert.equal(peerDeleteHttpRes.status, 403);
+
+      // 2. Host creates and pins a clip for the WebSocket overwrite attempt
+      const hostWsCreateRes = await fetch(`${baseUrl}/api/clipboard`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          'X-AirBridge-Device-Token': hostToken,
+        },
+        body: JSON.stringify({
+          text: 'host-pinned-ws-secret',
+          from: 'MacHost',
+        }),
+      });
+      assert.equal(hostWsCreateRes.status, 201);
+      const { item: hostWsItem } = await hostWsCreateRes.json();
+
+      const hostWsPinRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(hostWsItem.id)}/pin`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ pinned: true }),
+        },
+      );
+      assert.equal(hostWsPinRes.status, 200);
+
+      const peerWsBroadcastPromise = waitForWsMessage(
+        observerWs,
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'peer-ws-overwrite-marker',
+      );
+      peerWs.send(
+        JSON.stringify({
+          type: 'clipboard_sync',
+          payload: {
+            id: hostWsItem.id,
+            text: 'peer-ws-overwrite-marker',
+            from: 'PeerB',
+          },
+        }),
+      );
+      const peerWsBroadcast = await peerWsBroadcastPromise;
+      assert.notEqual(peerWsBroadcast.payload.id, hostWsItem.id);
+
+      const storedHostWs = stateStore
+        .getState()
+        .clipboardHistory.find((c) => c.id === hostWsItem.id);
+      assert.ok(storedHostWs);
+      assert.equal(storedHostWs.text, 'host-pinned-ws-secret');
+      assert.equal(storedHostWs.fromId, hostDeviceId);
+      assert.equal(storedHostWs.pinned, true);
+
+      const peerDeleteWsRes = await fetch(
+        `${baseUrl}/api/clipboard/${encodeURIComponent(hostWsItem.id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-AirBridge-Simulated-Peer': '1',
+            'X-AirBridge-Device-Token': peerToken,
+          },
+        },
+      );
+      assert.equal(peerDeleteWsRes.status, 403);
+
+      // 3. Defense-in-depth: StateStore.recordClipboardItem rejects colliding IDs
+      await stateStore.recordClipboardItem({
+        id: hostHttpItem.id,
+        kind: 'text',
+        text: 'direct-store-overwrite-attempt',
+        from: 'PeerB',
+        fromId: peerDeviceId,
+        pinned: false,
+        timestamp: Date.now(),
+        isUrl: false,
+        isPhone: false,
+      });
+
+      const afterDirectCollision = stateStore
+        .getState()
+        .clipboardHistory.find((c) => c.id === hostHttpItem.id);
+      assert.ok(afterDirectCollision);
+      assert.equal(afterDirectCollision.text, 'host-pinned-http-secret');
+      assert.equal(afterDirectCollision.fromId, hostDeviceId);
+      assert.equal(afterDirectCollision.pinned, true);
+
+      await stateStore.writeQueue;
+      const replayed = new StateStore(process.env.AIRBRIDGE_DATA_DIR);
+      const replayedHostHttp = replayed
+        .getState()
+        .clipboardHistory.find((c) => c.id === hostHttpItem.id);
+      assert.ok(replayedHostHttp);
+      assert.equal(replayedHostHttp.text, 'host-pinned-http-secret');
+      assert.equal(replayedHostHttp.fromId, hostDeviceId);
+      assert.equal(replayedHostHttp.pinned, true);
+    } finally {
+      Object.assign(state.officeSecurity, prevSec);
+      Object.assign(state.roomSettings, prevRoom);
+      for (const sock of [observerWs, peerWs]) {
+        if (sock && sock.readyState === WebSocket.OPEN) {
+          sock.close();
+        }
       }
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));

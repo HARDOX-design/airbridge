@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useRef, useEffect, useMemo, useCallback, Suspense } from 'react';
+import React, { useId, useState, useRef, useEffect, useMemo, useCallback, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Volume2,
@@ -33,6 +33,7 @@ import type { PreviewableFileItem } from './FilePreviewModal';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { CompactButton } from './CompactButton';
 import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
 import { LinkifiedText } from './LinkifiedText';
@@ -153,6 +154,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   unreadByChannel = {},
 }) => {
   const { t, locale } = useTranslation();
+  const composerInputId = useId();
   const [draftsByChannel, setDraftsByChannel] = useState<Record<string, ChannelChatDraft>>(
     (): Record<string, ChannelChatDraft> =>
       initialDraft
@@ -423,7 +425,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     tabs: channelTabIds,
     activeTab: activeTabId,
     onChange: handleSelectChannel,
-    label: t('chat.channelsLabel'),
+    labelKey: 'chat.channelsLabel',
     panelMode: 'shared',
   });
 
@@ -487,19 +489,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       if (!rawFiles || rawFiles.length === 0) return false;
 
       if (isOfficeLocked) {
-        showToast('Room is locked. Unlock to stage files for upload.', 'error');
+        showToast(t('chat.roomLockedAttachments'), 'error');
         return true;
       }
       if (!isConnected) {
-        showToast('Not connected to the room', 'error');
+        showToast(t('chat.notConnected'), 'error');
         return true;
       }
       if (!isHost && !allowUploads) {
-        showToast('File uploads are disabled by the room host', 'error');
+        showToast(t('chat.uploadsDisabledByHost'), 'error');
         return true;
       }
       if (!isHost && !allowChat) {
-        showToast('Peer chat is disabled by the room host', 'error');
+        showToast(t('chat.chatDisabledByHost'), 'error');
         return true;
       }
       if (isOfflineDm) {
@@ -513,15 +515,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }));
       const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
       if (shareable.length === 0) {
-        showToast(
-          'Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.',
-          'error'
-        );
+        showToast(t('chat.hiddenFilesBlocked'), 'error');
         return true;
       }
       if (skippedHidden.length > 0) {
         showToast(
-          `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+          skippedHidden.length === 1
+            ? t('chat.skippedHiddenOne')
+            : t('chat.skippedHiddenMany', { count: skippedHidden.length.toLocaleString(locale) }),
           'info'
         );
       }
@@ -581,6 +582,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       selectedPeerName,
       showToast,
       t,
+      locale,
     ]
   );
 
@@ -602,15 +604,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   const handleAttachButtonClick = () => {
     if (isOfficeLocked) {
-      showToast('Room is locked. Unlock to stage files for upload.', 'error');
+      showToast(t('chat.roomLockedAttachments'), 'error');
       return;
     }
     if (!isConnected) {
-      showToast('Not connected to the room', 'error');
+      showToast(t('chat.notConnected'), 'error');
       return;
     }
     if (!isHost && !allowUploads) {
-      showToast('File uploads are disabled by the room host', 'error');
+      showToast(t('chat.uploadsDisabledByHost'), 'error');
       return;
     }
     if (!isHost && !allowChat) {
@@ -666,7 +668,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : 'Could not read the dropped files.',
+        error instanceof Error ? error.message : t('chat.dropReadFailed'),
         'error'
       );
     }
@@ -691,7 +693,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           return;
         }
         if (headRes.status === 403) {
-          showToast('You do not have permission to download this file', 'error');
+          showToast(t('chat.downloadPermissionDenied'), 'error');
           return;
         }
       } catch {
@@ -745,6 +747,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     : isSelectedPeerOnline
       ? t('chat.privatePlaceholder', { name: selectedPeerName })
       : t('chat.queuePlaceholder', { name: selectedPeerName });
+
+  const composerLabel = isBroadcastChannel
+    ? t('chat.composerLabelBroadcast')
+    : isSelectedPeerOnline
+      ? t('chat.composerLabelPrivate', { name: selectedPeerName })
+      : t('chat.composerLabelQueue', { name: selectedPeerName });
 
   const startEditingOutbox = (item: PendingOutboxMessage) => {
     setEditingOutboxId(item.id);
@@ -910,15 +918,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         body: JSON.stringify({ url: formatted }),
       });
       if (res.ok) {
-        showToast(`Opened on ${hostLabel}`);
+        showToast(t('chat.openedOnHost', { host: hostLabel }));
       } else if (res.status === 403) {
         const data = await res.json().catch(() => null);
-        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
+        showToast(data?.error || t('chat.onlyHostCanOpenUrls', { host: hostLabel }));
       } else {
-        showToast(`Failed to open on ${hostLabel}`);
+        showToast(t('chat.openOnHostFailed', { host: hostLabel }));
       }
     } catch {
-      showToast('Network error');
+      showToast(t('chat.networkError'));
     }
   };
 
@@ -1109,13 +1117,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           {dmChannels.map((channel, index) => {
             if (channel.isOnline) return null;
             return (
-              <button
+              <CompactButton
                 key={`dismiss-${channel.id}`}
-                type="button"
+                variant="icon"
                 onClick={() => handleDismissOfflineChannel(channel.id)}
                 title={t('chat.dismissChannelAria', { name: channel.name })}
                 aria-label={t('chat.dismissChannelAria', { name: channel.name })}
-                className={`apple-press ab-target-min w-7 h-7 -ms-1 rounded-full shrink-0 transition-colors opacity-80 hover:opacity-100 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                className="apple-press w-7 h-7 -ms-1 rounded-full shrink-0 transition-colors opacity-80 hover:opacity-100"
                 style={{
                   order: (index + 1) * 2 + 1,
                   background: 'var(--surface-alt)',
@@ -1124,7 +1132,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 }}
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              </CompactButton>
             );
           })}
         </div>
@@ -1627,34 +1635,34 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
                           <div className="flex items-center gap-2">
                             {item.status === 'rejected' && isSelectedPeerOnline && onRetryOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => onRetryOutboxMessage(item.id)}
-                                className={`apple-press ab-target-min px-1.5 -my-0.5 rounded font-semibold hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-semibold hover:underline"
                                 style={{ color: 'var(--accent)' }}
                               >
                                 {t('common.retry')}
-                              </button>
+                              </CompactButton>
                             )}
                             {item.status !== 'sending' && onUpdateOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => startEditingOutbox(item)}
-                                className={`apple-press ab-target-min px-1.5 -my-0.5 rounded font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-medium hover:underline"
                                 style={{ color: 'var(--accent)' }}
                               >
                                 {t('common.edit')}
-                              </button>
+                              </CompactButton>
                             )}
                             {onCancelOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => handleCancelOutbox(item.id)}
-                                className={`apple-press ab-target-min px-1.5 -my-0.5 rounded font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-medium hover:underline"
                                 style={{ color: 'var(--text-secondary)' }}
                               >
                                 {t('common.cancel')}
-                              </button>
+                              </CompactButton>
                             )}
                           </div>
                         </div>
@@ -1675,14 +1683,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               <span className="font-medium" style={{ color: 'var(--accent)' }}>
                 {t('chat.editingQueued')}
               </span>
-              <button
-                type="button"
+              <CompactButton
+                variant="text"
                 onClick={cancelEditingOutbox}
-                className={`ab-target-min px-1.5 -my-0.5 rounded text-xs font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                className="text-xs font-medium hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 {t('common.cancel')}
-              </button>
+              </CompactButton>
             </div>
           )}
 
@@ -1876,8 +1884,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             >
               <Paperclip className="w-4 h-4" aria-hidden="true" />
             </button>
+            <label htmlFor={composerInputId} className="sr-only">
+              {composerLabel}
+            </label>
             <textarea
               ref={composerInputRef}
+              id={composerInputId}
               rows={1}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
