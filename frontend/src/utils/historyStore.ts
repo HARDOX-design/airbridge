@@ -251,7 +251,8 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
         : '';
     if (!targetId) continue;
     const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
-    if (!text) continue;
+    const attachments = sanitizeChatAttachments(candidate.attachments);
+    if (!text && attachments.length === 0) continue;
     const timestamp =
       typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
@@ -274,6 +275,7 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
       fromId: typeof candidate.fromId === 'string' ? candidate.fromId : '',
       targetId,
       ...(targetName ? { targetName } : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
       timestamp,
       status,
       ...(errorReason ? { errorReason } : {}),

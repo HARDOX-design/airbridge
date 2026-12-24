@@ -20,9 +20,12 @@ import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import { useTranslation } from '../i18n';
 import {
+  DEFAULT_CUSTOM_DOWNLOAD_LIMIT,
+  MAX_CUSTOM_DOWNLOAD_LIMIT,
   buildShareQrUrl,
   createShareLinkSyncController,
   mergeShareLinkRecord,
+  parseCustomDownloadLimit,
 } from '../utils/shareLinkSync';
 
 export interface ShareLinkTarget {
@@ -56,7 +59,6 @@ const EXPIRY_OPTIONS: Array<{ key: ExpiryOption; label: string }> = [
 ];
 
 const DOWNLOAD_LIMIT_PRESET_VALUES = [1, 3, 5] as const;
-const MAX_CUSTOM_DOWNLOAD_LIMIT = 1000;
 
 function isExpiryOption(value: unknown): value is ExpiryOption {
   return (
@@ -103,6 +105,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const { t } = useTranslation();
   const titleId = useId();
   const qrZoomTitleId = useId();
+  const customLimitErrorId = useId();
+  const customLimitHintId = useId();
   const hasHttps = Boolean(serverInfo?.httpsPort);
 
   const resolvedConfig = useMemo<ShareLinkModalConfig | null>(() => {
@@ -136,7 +140,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [requirePin, setRequirePin] = useState(false);
   const [maxDownloads, setMaxDownloads] = useState<number | null>(null);
   const [customLimitOpen, setCustomLimitOpen] = useState(false);
-  const [customLimitInput, setCustomLimitInput] = useState('10');
+  const [customLimitInput, setCustomLimitInput] = useState(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
   const [autoAccept, setAutoAccept] = useState(false);
   const [protocol, setProtocol] = useState<'http' | 'https'>(() =>
     isEncryptedTarget && hasHttps ? 'https' : 'http'
@@ -192,7 +196,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setRequirePin(false);
       setMaxDownloads(null);
       setCustomLimitOpen(false);
-      setCustomLimitInput('10');
+      setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
       setAutoAccept(false);
       setError('');
       setCopied(false);
@@ -209,7 +213,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setRequirePin(false);
       setMaxDownloads(null);
       setCustomLimitOpen(false);
-      setCustomLimitInput('10');
+      setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
       setAutoAccept(false);
       setIsLoading(true);
       setError('');
@@ -220,28 +224,33 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     }
   }
 
-  const syncFromLink = useCallback((record: ShareLinkRecord) => {
-    if (seenRequestsLinkIdRef.current !== record.id) {
-      seenRequestsLinkIdRef.current = record.id;
-      seenRequestIdsRef.current = new Set((record.pendingRequests || []).map((req) => req.id));
-    } else {
-      for (const req of record.pendingRequests || []) {
-        seenRequestIdsRef.current.add(req.id);
+  const syncFromLink = useCallback(
+    (record: ShareLinkRecord, options?: { preserveCustomLimitDraft?: boolean }) => {
+      if (seenRequestsLinkIdRef.current !== record.id) {
+        seenRequestsLinkIdRef.current = record.id;
+        seenRequestIdsRef.current = new Set((record.pendingRequests || []).map((req) => req.id));
+      } else {
+        for (const req of record.pendingRequests || []) {
+          seenRequestIdsRef.current.add(req.id);
+        }
       }
-    }
-    setLink(record);
-    setExpiresIn(isExpiryOption(record.expiresIn) ? record.expiresIn : '1h');
-    setRequirePin(Boolean(record.requirePin));
-    const resolvedMax = resolveRecordMaxDownloads(record);
-    setMaxDownloads(resolvedMax);
-    if (resolvedMax !== null && !DOWNLOAD_LIMIT_PRESET_VALUES.includes(resolvedMax as 1 | 3 | 5)) {
-      setCustomLimitOpen(true);
-      setCustomLimitInput(String(resolvedMax));
-    } else {
-      setCustomLimitOpen(false);
-    }
-    setAutoAccept(Boolean(record.autoAccept));
-  }, []);
+      setLink(record);
+      setExpiresIn(isExpiryOption(record.expiresIn) ? record.expiresIn : '1h');
+      setRequirePin(Boolean(record.requirePin));
+      const resolvedMax = resolveRecordMaxDownloads(record);
+      setMaxDownloads(resolvedMax);
+      if (!options?.preserveCustomLimitDraft) {
+        if (resolvedMax !== null && !DOWNLOAD_LIMIT_PRESET_VALUES.includes(resolvedMax as 1 | 3 | 5)) {
+          setCustomLimitOpen(true);
+          setCustomLimitInput(String(resolvedMax));
+        } else {
+          setCustomLimitOpen(false);
+        }
+      }
+      setAutoAccept(Boolean(record.autoAccept));
+    },
+    []
+  );
 
   useEffect(() => {
     if (!resolvedConfig || !configKey) {
@@ -386,8 +395,21 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     };
   }, [activeLinkId, activeLinkAutoAccept, announcePolite, hasLiveAnnouncer]);
 
+  const parsedCustomLimit = useMemo(
+    () => parseCustomDownloadLimit(customLimitInput),
+    [customLimitInput]
+  );
+  const isCustomLimitInvalid = customLimitOpen && !parsedCustomLimit.valid;
+  const canSaveCustomLimit = Boolean(
+    link && parsedCustomLimit.valid && parsedCustomLimit.value !== maxDownloads
+  );
+
   const handleCreateLink = useCallback(async () => {
     if (!resolvedConfig) return;
+    if (customLimitOpen && !parsedCustomLimit.valid) return;
+    const effectiveMaxDownloads = customLimitOpen && parsedCustomLimit.valid
+      ? parsedCustomLimit.value
+      : maxDownloads;
     setIsCreating(true);
     setError('');
     setFailedAction(null);
@@ -397,8 +419,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             mode: 'receive',
             expiresIn,
             requirePin,
-            maxDownloads,
-            singleUse: maxDownloads === 1,
+            maxDownloads: effectiveMaxDownloads,
+            singleUse: effectiveMaxDownloads === 1,
             autoAccept,
           }
         : resolvedConfig.items.length > 1
@@ -407,8 +429,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               paths: resolvedConfig.items.map((item) => item.relPath),
               expiresIn,
               requirePin,
-              maxDownloads,
-              singleUse: maxDownloads === 1,
+              maxDownloads: effectiveMaxDownloads,
+              singleUse: effectiveMaxDownloads === 1,
               autoAccept,
             }
           : {
@@ -416,8 +438,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               path: resolvedConfig.items[0].relPath,
               expiresIn,
               requirePin,
-              maxDownloads,
-              singleUse: maxDownloads === 1,
+              maxDownloads: effectiveMaxDownloads,
+              singleUse: effectiveMaxDownloads === 1,
               autoAccept,
             };
 
@@ -442,7 +464,17 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     } finally {
       setIsCreating(false);
     }
-  }, [resolvedConfig, expiresIn, requirePin, maxDownloads, autoAccept, syncFromLink, showToast]);
+  }, [
+    resolvedConfig,
+    customLimitOpen,
+    parsedCustomLimit,
+    expiresIn,
+    requirePin,
+    maxDownloads,
+    autoAccept,
+    syncFromLink,
+    showToast,
+  ]);
 
   const applySettings = useCallback(
     async (next: {
@@ -499,7 +531,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           throw new Error(errData.error || 'Could not update share link');
         }
         const updated = (await res.json()) as ShareLinkRecord;
-        syncFromLink(updated);
+        const preserveCustomLimitDraft = next.maxDownloads === previous.maxDownloads;
+        syncFromLink(updated, { preserveCustomLimitDraft });
         if (next.requirePin && updated.pin) {
           if (!previous.requirePin) {
             setPinStatusMessage(`PIN protection enabled. PIN: ${updated.pin}`);
@@ -529,21 +562,25 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     [resolvedConfig, link, expiresIn, requirePin, maxDownloads, autoAccept, syncFromLink, showToast]
   );
 
-  const handleApplyCustomLimit = () => {
-    const parsed = Number(customLimitInput.trim());
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_CUSTOM_DOWNLOAD_LIMIT) {
-      setError(t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT }));
+  const handleSaveLiveCustomLimit = () => {
+    if (!link || !parsedCustomLimit.valid || parsedCustomLimit.value === maxDownloads) {
       return;
     }
-    void applySettings({ expiresIn, requirePin, maxDownloads: parsed, autoAccept });
+    void applySettings({
+      expiresIn,
+      requirePin,
+      maxDownloads: parsedCustomLimit.value,
+      autoAccept,
+    });
   };
 
   const handleRetry = () => {
-    if (failedAction?.type === 'create') {
+    if (!failedAction) return;
+    if (failedAction.type === 'create') {
       void handleCreateLink();
-    } else if (failedAction?.type === 'update') {
+    } else if (failedAction.type === 'update') {
       void applySettings(failedAction.next);
-    } else {
+    } else if (failedAction.type === 'load') {
       setIsLoading(true);
       setError('');
       setFailedAction(null);
@@ -554,10 +591,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const handleRequestDecision = async (requestId: string, decision: 'accept' | 'decline') => {
     if (!link) return;
     setError('');
+    setFailedAction(null);
     const result = await decideShareRequest(link.id, requestId, decision, { showToast });
     if (result.ok) {
       if (result.link) {
-        syncFromLink(result.link);
+        syncFromLink(result.link, { preserveCustomLimitDraft: true });
       }
     } else if (result.error) {
       setError(result.error);
@@ -581,6 +619,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     }
     setIsRevoking(true);
     setError('');
+    setFailedAction(null);
     try {
       const result = await revokeShareLink(link.id, { showToast });
       if (!result.ok) {
@@ -847,16 +886,29 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 style={{ color: 'var(--status-danger-text)' }}
               >
                 <span className="min-w-0">{error}</span>
-                <button
-                  type="button"
-                  onClick={handleRetry}
-                  disabled={isBusy}
-                  className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold shrink-0 border border-rose-500/30 hover:bg-rose-500/15 transition-colors disabled:opacity-50"
-                  style={{ color: 'var(--status-danger-text)' }}
-                >
-                  <RotateCw className="w-3 h-3" aria-hidden="true" />
-                  <span>{t('common.retry')}</span>
-                </button>
+                {failedAction ? (
+                  <button
+                    type="button"
+                    onClick={handleRetry}
+                    disabled={isBusy}
+                    className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold shrink-0 border border-rose-500/30 hover:bg-rose-500/15 transition-colors disabled:opacity-50"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    <RotateCw className="w-3 h-3" aria-hidden="true" />
+                    <span>{t('common.retry')}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setError('')}
+                    aria-label={t('common.dismiss')}
+                    data-testid="share-link-error-dismiss"
+                    className="apple-press inline-flex items-center justify-center w-6 h-6 rounded-md shrink-0 hover:bg-rose-500/15 transition-colors"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </LiveStatusRegion>
 
               {isEncryptedTarget && (
@@ -990,8 +1042,19 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       aria-pressed={customLimitOpen}
                       onClick={() => {
                         setCustomLimitOpen(true);
-                        if (maxDownloads !== null && !DOWNLOAD_LIMIT_PRESET_VALUES.includes(maxDownloads as 1 | 3 | 5)) {
-                          setCustomLimitInput(String(maxDownloads));
+                        let nextDraft = customLimitInput;
+                        if (
+                          maxDownloads !== null &&
+                          !DOWNLOAD_LIMIT_PRESET_VALUES.includes(maxDownloads as 1 | 3 | 5)
+                        ) {
+                          nextDraft = String(maxDownloads);
+                        } else if (!parseCustomDownloadLimit(customLimitInput).valid) {
+                          nextDraft = String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT);
+                        }
+                        setCustomLimitInput(nextDraft);
+                        if (!link) {
+                          const parsed = parseCustomDownloadLimit(nextDraft);
+                          setMaxDownloads(parsed.valid ? parsed.value : DEFAULT_CUSTOM_DOWNLOAD_LIMIT);
                         }
                       }}
                       className={`py-1.5 rounded-md text-[11px] transition-colors ${
@@ -1005,39 +1068,83 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   </div>
 
                   {customLimitOpen && (
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <input
-                        type="number"
-                        min={1}
-                        max={MAX_CUSTOM_DOWNLOAD_LIMIT}
-                        step={1}
-                        inputMode="numeric"
-                        value={customLimitInput}
-                        disabled={isBusy}
-                        aria-label={t('shareLink.customLimitInputAria')}
-                        data-testid="share-link-custom-limit-input"
-                        onChange={(e) => {
-                          setCustomLimitInput(e.target.value);
-                          if (error) setError('');
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleApplyCustomLimit();
+                    <div className="flex flex-col gap-1.5 pt-0.5">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={1}
+                          max={MAX_CUSTOM_DOWNLOAD_LIMIT}
+                          step={1}
+                          inputMode="numeric"
+                          value={customLimitInput}
+                          disabled={isBusy}
+                          aria-label={t('shareLink.customLimitInputAria')}
+                          aria-invalid={isCustomLimitInvalid ? 'true' : undefined}
+                          aria-describedby={
+                            isCustomLimitInvalid
+                              ? customLimitErrorId
+                              : !link
+                                ? customLimitHintId
+                                : undefined
                           }
-                        }}
-                        className="ab-input h-8 text-xs font-mono tabular-nums flex-1"
-                        placeholder="1 - 1000"
-                      />
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={handleApplyCustomLimit}
-                        data-testid="share-link-custom-limit-apply"
-                        className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
-                      >
-                        {t('shareLink.applyLimit')}
-                      </button>
+                          data-testid="share-link-custom-limit-input"
+                          onChange={(e) => {
+                            const nextRaw = e.target.value;
+                            setCustomLimitInput(nextRaw);
+                            if (!link) {
+                              const parsed = parseCustomDownloadLimit(nextRaw);
+                              if (parsed.valid) {
+                                setMaxDownloads(parsed.value);
+                              }
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (link) {
+                                handleSaveLiveCustomLimit();
+                              }
+                            }
+                          }}
+                          className={`ab-input h-8 text-xs font-mono tabular-nums flex-1 ${
+                            isCustomLimitInvalid ? 'border-rose-500 focus:border-rose-500' : ''
+                          }`}
+                          placeholder={`1 - ${MAX_CUSTOM_DOWNLOAD_LIMIT}`}
+                        />
+                        {link && (
+                          <button
+                            type="button"
+                            disabled={isBusy || !canSaveCustomLimit}
+                            onClick={handleSaveLiveCustomLimit}
+                            data-testid="share-link-custom-limit-save"
+                            className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0 disabled:opacity-50"
+                          >
+                            {t('common.save')}
+                          </button>
+                        )}
+                      </div>
+                      {isCustomLimitInvalid ? (
+                        <p
+                          id={customLimitErrorId}
+                          role="alert"
+                          data-testid="share-link-custom-limit-error"
+                          className="text-[11px] leading-snug"
+                          style={{ color: 'var(--status-danger-text)' }}
+                        >
+                          {t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT })}
+                        </p>
+                      ) : !link ? (
+                        <p
+                          id={customLimitHintId}
+                          data-testid="share-link-custom-limit-hint"
+                          className="text-[11px] leading-snug"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {t('shareLink.customLimitAutoApplyHint', {
+                            max: MAX_CUSTOM_DOWNLOAD_LIMIT,
+                          })}
+                        </p>
+                      ) : null}
                     </div>
                   )}
                 </div>
@@ -1135,9 +1242,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 {!link && (
                   <button
                     type="button"
-                    disabled={isBusy}
+                    disabled={isBusy || isCustomLimitInvalid}
                     onClick={() => void handleCreateLink()}
-                    className="ab-btn ab-btn-primary w-full h-10 text-xs mt-1"
+                    className="ab-btn ab-btn-primary w-full h-10 text-xs mt-1 disabled:opacity-50"
                   >
                     {isCreating ? (
                       <>

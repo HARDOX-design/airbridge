@@ -123,3 +123,148 @@ test('check-version-parity supports GITHUB_REF_NAME env var and rejects invalid 
     fs.rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+const STANDALONE_RUNTIME_MANIFEST = path.join(
+  REPO_ROOT,
+  'scripts',
+  'standalone-node-runtime.json',
+);
+
+const REQUIRED_STANDALONE_ARCHIVES = [
+  'darwin-arm64.tar.xz',
+  'darwin-x64.tar.xz',
+  'linux-x64.tar.xz',
+  'win-x64.zip',
+];
+
+function validateStandaloneNodeRuntimeManifest(rawJson) {
+  const manifest = JSON.parse(rawJson);
+
+  assert.equal(
+    typeof manifest === 'object' &&
+      manifest !== null &&
+      !Array.isArray(manifest),
+    true,
+    'Manifest root must be a JSON object',
+  );
+  assert.equal(
+    typeof manifest.version,
+    'string',
+    'Manifest version must be a string',
+  );
+  assert.match(
+    manifest.version,
+    /^20\.\d+\.\d+$/,
+    `Manifest version must be a Node 20.x.y string, got ${manifest.version}`,
+  );
+
+  assert.equal(
+    typeof manifest.archives === 'object' &&
+      manifest.archives !== null &&
+      !Array.isArray(manifest.archives),
+    true,
+    'Manifest archives must be a JSON object',
+  );
+
+  for (const key of REQUIRED_STANDALONE_ARCHIVES) {
+    assert.equal(
+      Object.hasOwn(manifest.archives, key),
+      true,
+      `Missing required archive key: ${key}`,
+    );
+  }
+  assert.deepEqual(
+    Object.keys(manifest.archives).sort(),
+    [...REQUIRED_STANDALONE_ARCHIVES].sort(),
+    'Manifest archives must contain only the four required release target keys',
+  );
+
+  for (const key of REQUIRED_STANDALONE_ARCHIVES) {
+    const entry = manifest.archives[key];
+    assert.equal(
+      typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+      true,
+      `Archive entry for ${key} must be an object`,
+    );
+
+    const expectedFilename = `node-v${manifest.version}-${key}`;
+    assert.equal(
+      entry.filename,
+      expectedFilename,
+      `Archive filename for ${key} must be ${expectedFilename}, got ${entry.filename}`,
+    );
+    assert.equal(
+      typeof entry.sha256,
+      'string',
+      `Archive sha256 for ${key} must be a string`,
+    );
+    assert.match(
+      entry.sha256,
+      /^[0-9a-f]{64}$/,
+      `Archive sha256 for ${key} must be a 64-character lowercase hex digest`,
+    );
+  }
+
+  return manifest;
+}
+
+test('standalone-node-runtime.json pins a valid Node 20.x.y version and all four release archives', () => {
+  const raw = fs.readFileSync(STANDALONE_RUNTIME_MANIFEST, 'utf8');
+  const manifest = validateStandaloneNodeRuntimeManifest(raw);
+  assert.equal(Object.keys(manifest.archives).length, 4);
+});
+
+test('standalone-node-runtime manifest validation rejects malformed JSON, wrong Node major versions, missing keys, mismatched filenames, and invalid SHA-256 digests', () => {
+  const validManifest = JSON.parse(
+    fs.readFileSync(STANDALONE_RUNTIME_MANIFEST, 'utf8'),
+  );
+
+  assert.throws(
+    () => validateStandaloneNodeRuntimeManifest('{not valid json'),
+    SyntaxError,
+  );
+
+  const wrongMajor = structuredClone(validManifest);
+  wrongMajor.version = '22.1.0';
+  assert.throws(
+    () => validateStandaloneNodeRuntimeManifest(JSON.stringify(wrongMajor)),
+    /Node 20\.x\.y/,
+  );
+
+  const missingKey = structuredClone(validManifest);
+  delete missingKey.archives['win-x64.zip'];
+  assert.throws(
+    () => validateStandaloneNodeRuntimeManifest(JSON.stringify(missingKey)),
+    /Missing required archive key: win-x64\.zip/,
+  );
+
+  const mismatchedFilename = structuredClone(validManifest);
+  mismatchedFilename.archives['linux-x64.tar.xz'].filename =
+    'node-v20.0.0-linux-x64.tar.xz';
+  assert.throws(
+    () =>
+      validateStandaloneNodeRuntimeManifest(JSON.stringify(mismatchedFilename)),
+    /Archive filename for linux-x64\.tar\.xz/,
+  );
+
+  const truncatedSha = structuredClone(validManifest);
+  truncatedSha.archives['darwin-arm64.tar.xz'].sha256 = 'a'.repeat(63);
+  assert.throws(
+    () => validateStandaloneNodeRuntimeManifest(JSON.stringify(truncatedSha)),
+    /64-character lowercase hex digest/,
+  );
+
+  const uppercaseSha = structuredClone(validManifest);
+  uppercaseSha.archives['darwin-x64.tar.xz'].sha256 = 'A'.repeat(64);
+  assert.throws(
+    () => validateStandaloneNodeRuntimeManifest(JSON.stringify(uppercaseSha)),
+    /64-character lowercase hex digest/,
+  );
+
+  const nonHexSha = structuredClone(validManifest);
+  nonHexSha.archives['win-x64.zip'].sha256 = `${'a'.repeat(63)}g`;
+  assert.throws(
+    () => validateStandaloneNodeRuntimeManifest(JSON.stringify(nonHexSha)),
+    /64-character lowercase hex digest/,
+  );
+});
