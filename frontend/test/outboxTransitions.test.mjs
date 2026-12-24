@@ -29,16 +29,19 @@ import '/src/index.css';
 import { I18nProvider, loadLocaleCatalog } from '/src/i18n/index.ts';
 import { useWebSocket } from '/src/hooks/useWebSocket.ts';
 import { PeerChat } from '/src/components/PeerChat.tsx';
-import { putOutboxMessage, deleteOutboxMessage, hydrateHistory, clearChatHistory } from '/src/utils/historyStore.ts';
+import {
+  putOutboxMessage,
+  deleteOutboxMessage,
+  hydrateHistory,
+  clearChatHistory,
+} from '/src/utils/historyStore.ts';
 import { ROOM_BROADCAST_CHANNEL } from '/src/utils/chatChannels.ts';
 
 window.__historyStore = {
   putOutboxMessage,
   clearAllHistory: async () => {
     const { outboxMessages } = await hydrateHistory();
-    for (const msg of outboxMessages) {
-      await deleteOutboxMessage(msg.id);
-    }
+    await Promise.all(outboxMessages.map((msg) => deleteOutboxMessage(msg.id)));
     await clearChatHistory();
   },
 };
