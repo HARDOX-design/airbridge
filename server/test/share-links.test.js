@@ -5634,7 +5634,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         'Expected 7d expiry timestamp',
       );
 
-      // 2. Public meta exposes maxDownloads and allows inline preview for maxDownloads > 1
+      // 2. Public meta exposes maxDownloads and blocks inline preview (GET and HEAD) for download-capped links
       const metaRes = await fetch(
         `${url}/api/share/${encodeURIComponent(link.token)}/meta`,
         { headers: peerHeaders },
@@ -5649,8 +5649,69 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         `${url}/api/share/${encodeURIComponent(link.token)}/preview`,
         { headers: peerHeaders },
       );
-      assert.equal(previewRes.status, 200);
-      assert.match(await previewRes.text(), /Release checklist/);
+      assert.equal(previewRes.status, 403);
+      const previewBody = await previewRes.json();
+      assert.equal(previewBody.status, 'preview_disabled');
+
+      const previewHeadRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/preview`,
+        { method: 'HEAD', headers: peerHeaders },
+      );
+      assert.equal(previewHeadRes.status, 403);
+
+      // Verify maxDownloads: 2 cannot be bypassed via repeated /preview calls (GET or HEAD)
+      const cap2Res = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'Shared_Snippets/snippet-test.txt',
+          expiresIn: '1h',
+          requirePin: false,
+          maxDownloads: 2,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(cap2Res.status, 201);
+      const cap2Link = await cap2Res.json();
+      for (let i = 0; i < 3; i++) {
+        const cap2Preview = await fetch(
+          `${url}/api/share/${encodeURIComponent(cap2Link.token)}/preview`,
+          { headers: peerHeaders },
+        );
+        assert.equal(cap2Preview.status, 403);
+        const cap2Body = await cap2Preview.json();
+        assert.equal(cap2Body.status, 'preview_disabled');
+
+        const cap2Head = await fetch(
+          `${url}/api/share/${encodeURIComponent(cap2Link.token)}/preview`,
+          { method: 'HEAD', headers: peerHeaders },
+        );
+        assert.equal(cap2Head.status, 403);
+      }
+
+      // Bundle previews (?item=0 / ?item=99) are also rejected before item resolution when maxDownloads is set
+      const bundleCapRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          paths: ['Shared_Snippets/snippet-test.txt', 'Shared_Snippets'],
+          expiresIn: '1h',
+          requirePin: false,
+          maxDownloads: 2,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(bundleCapRes.status, 201);
+      const bundleCapLink = await bundleCapRes.json();
+      for (const query of ['?item=0', '?item=99']) {
+        const bundlePreview = await fetch(
+          `${url}/api/share/${encodeURIComponent(bundleCapLink.token)}/preview${query}`,
+          { headers: peerHeaders },
+        );
+        assert.equal(bundlePreview.status, 403);
+        const bundlePreviewBody = await bundlePreview.json();
+        assert.equal(bundlePreviewBody.status, 'preview_disabled');
+      }
 
       // 3. Enforce maxDownloads = 3, rejecting the 4th download with HTTP 410 exhausted
       for (let i = 1; i <= 3; i++) {
@@ -5719,7 +5780,14 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(patched.maxDownloads, 5);
       assert.equal(patched.singleUse, false);
 
-      // PATCH back to unlimited (null)
+      const patchedPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(clampedLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(patchedPreview.status, 403);
+      assert.equal((await patchedPreview.json()).status, 'preview_disabled');
+
+      // PATCH back to unlimited (null) -> inline preview works again
       const unlimitedRes = await fetch(
         `${url}/api/share-links/${encodeURIComponent(clampedLink.id)}`,
         {
@@ -5732,6 +5800,30 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       const unlimited = await unlimitedRes.json();
       assert.equal(unlimited.maxDownloads, null);
       assert.equal(unlimited.singleUse, false);
+
+      const unlimitedPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(clampedLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(unlimitedPreview.status, 200);
+      assert.match(await unlimitedPreview.text(), /Release checklist/);
+
+      // PATCH from unlimited (null) -> capped (2) immediately blocks preview again
+      const recappedRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(clampedLink.id)}`,
+        {
+          method: 'PATCH',
+          headers: hostJsonHeaders,
+          body: JSON.stringify({ maxDownloads: 2 }),
+        },
+      );
+      assert.equal(recappedRes.status, 200);
+      const recappedPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(clampedLink.token)}/preview`,
+        { headers: peerHeaders },
+      );
+      assert.equal(recappedPreview.status, 403);
+      assert.equal((await recappedPreview.json()).status, 'preview_disabled');
     });
   });
 });

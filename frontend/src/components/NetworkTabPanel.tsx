@@ -235,7 +235,7 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
               placeholder={t('networkSettings.speedUnlimited')}
               onChange={(e) => onCustomSpeedChange(e.target.value)}
               disabled={networkInputsDisabled}
-              className="ab-input w-28 sm:w-32 px-3 py-1.5 text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-xs placeholder:font-sans placeholder:text-[#64748B] dark:placeholder:text-zinc-500 disabled:opacity-50"
+              className="ab-input w-28 sm:w-32 px-3 py-1.5 min-h-[24px] text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-xs placeholder:font-sans placeholder:text-[#64748B] dark:placeholder:text-zinc-500 disabled:opacity-50"
             />
             <span className="text-xs font-mono text-[#475569] dark:text-zinc-400 shrink-0">
               MB/s

@@ -182,10 +182,62 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     }
   });
 
+  it('matches every documented command and option flag in getHelpText()', () => {
+    const helpText = getHelpText();
+    const lines = helpText.split('\n');
+
+    const usageStart = lines.indexOf('Usage:');
+    const optionsStart = lines.indexOf('Options:');
+    const envStart = lines.indexOf('Environment:');
+    assert.ok(usageStart >= 0 && optionsStart > usageStart);
+    assert.ok(envStart > optionsStart);
+
+    const helpCommands = new Set();
+    for (const line of lines.slice(usageStart + 1, optionsStart)) {
+      const match = line.match(/^\s{2}airbridge\s+([^\s]+)/);
+      if (!match) continue;
+      const token = match[1];
+      if (token.startsWith('-') || token.startsWith('[')) {
+        const bracketMatch = token.match(/^\[([a-z0-9|-]+)\]$/);
+        if (bracketMatch) {
+          for (const part of bracketMatch[1].split('|')) {
+            helpCommands.add(part);
+          }
+        }
+        continue;
+      }
+      for (const part of token.split('|')) {
+        helpCommands.add(part);
+      }
+    }
+
+    assert.deepEqual([...helpCommands].sort(), [...allCommandNames].sort());
+
+    const helpFlags = new Set();
+    for (const line of lines.slice(optionsStart + 1, envStart)) {
+      const match = line.match(
+        /^\s{2}(-{1,2}[a-z0-9-]+(?:,\s*-{1,2}[a-z0-9-]+)*)/i,
+      );
+      if (!match) continue;
+      for (const flag of match[1].split(',').map((item) => item.trim())) {
+        helpFlags.add(flag);
+      }
+    }
+
+    assert.deepEqual([...helpFlags].sort(), [...allOptionFlags].sort());
+
+    const rememberOpt = CLI_SPEC.options.find((opt) =>
+      opt.flags.includes('--remember'),
+    );
+    assert.ok(rememberOpt, 'CLI_SPEC.options missing --remember');
+    assert.equal(rememberOpt.valueType, 'boolean');
+  });
+
   it('includes enum presets and subcommand actions in all three shells', () => {
     const enumGroups = [
-      ['15m', '1h', '24h'],
+      ['15m', '1h', '24h', '3d', '7d'],
       ['darwin', 'win32', 'linux'],
+      ['list', 'add', 'remove', 'default'],
       ['on', 'off', 'status'],
       ['bash', 'zsh', 'fish'],
     ];
@@ -207,7 +259,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     }
   });
 
-  it('wires file and directory completion hooks for send, --out, and --exclude-file', () => {
+  it('wires file and directory completion hooks for send, implicit sends, --out, and --exclude-file', () => {
     assert.match(bashScript, /compgen -d/);
     assert.match(bashScript, /compgen -f/);
     assert.match(
@@ -225,6 +277,13 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     assert.match(fishScript, /__fish_complete_directories/);
     assert.match(fishScript, /-l exclude-file -r -F/);
     assert.match(fishScript, /__fish_seen_subcommand_from send' -F/);
+    assert.ok(
+      fishScript.includes(
+        `complete -c airbridge -n 'not __fish_seen_subcommand_from ${allCommandNames.join(' ')}' -F`,
+      ),
+      'Fish completion missing implicit-send -F rule',
+    );
+    assert.doesNotMatch(fishScript, /-l remember -r\b/);
   });
 
   it('generates valid Bash syntax and resolves completions when bash is available', (t) => {
@@ -264,6 +323,18 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
           'COMP_CWORD=2',
           '_airbridge_completions',
           'printf "AUTO:%s\\n" "${COMPREPLY[*]}"',
+          'COMP_WORDS=(airbridge hosts "")',
+          'COMP_CWORD=2',
+          '_airbridge_completions',
+          'printf "HOSTS:%s\\n" "${COMPREPLY[*]}"',
+          'COMP_WORDS=(airbridge disc)',
+          'COMP_CWORD=1',
+          '_airbridge_completions',
+          'printf "DISC:%s\\n" "${COMPREPLY[*]}"',
+          'COMP_WORDS=(airbridge --remember hosts "")',
+          'COMP_CWORD=3',
+          '_airbridge_completions',
+          'printf "REMEMBER_HOSTS:%s\\n" "${COMPREPLY[*]}"',
         ].join('\n'),
       ],
       { encoding: 'utf8' },
@@ -271,7 +342,10 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     assert.equal(probe.status, 0, probe.stderr);
     assert.match(probe.stdout, /CMD:completions/);
     assert.match(probe.stdout, /SHELLS:bash zsh fish/);
-    assert.match(probe.stdout, /EXPIRE:15m 1h 24h/);
+    assert.match(probe.stdout, /EXPIRE:15m 1h 24h 3d 7d/);
     assert.match(probe.stdout, /AUTO:on off status/);
+    assert.match(probe.stdout, /HOSTS:list add remove default/);
+    assert.match(probe.stdout, /DISC:discover/);
+    assert.match(probe.stdout, /REMEMBER_HOSTS:list add remove default/);
   });
 });

@@ -2,7 +2,7 @@ import { serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
-import type { ChatAttachment } from '../utils/chatAttachments';
+import { sanitizeChatAttachments, type ChatAttachment } from '../utils/chatAttachments';
 import {
   getDeviceId,
   setDeviceId,
@@ -660,6 +660,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     outboxMessagesRef.current = updatedOutbox;
     setOutboxMessages(updatedOutbox);
 
+    const failedIds = new Set<string>();
     for (const item of toFlush) {
       const payload: ChatMessage = {
         id: item.id,
@@ -668,6 +669,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         fromId: item.fromId || myId,
         targetId: item.targetId,
         ...(item.targetName ? { targetName: item.targetName } : {}),
+        ...(item.attachments && item.attachments.length > 0 ? { attachments: item.attachments } : {}),
         timestamp: item.timestamp,
       };
       inFlightDmRef.current.set(item.id, payload);
@@ -675,6 +677,26 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         ws.send(JSON.stringify({ type: 'send_message', payload }));
       } catch {
         inFlightDmRef.current.delete(item.id);
+        failedIds.add(item.id);
+      }
+    }
+
+    if (failedIds.size > 0) {
+      const rolledBack: PendingOutboxMessage[] = [];
+      const revertedOutbox = outboxMessagesRef.current.map((entry) => {
+        if (!failedIds.has(entry.id)) return entry;
+        const failedEntry: PendingOutboxMessage = {
+          ...entry,
+          status: 'rejected',
+          errorReason: 'send_failed',
+        };
+        rolledBack.push(failedEntry);
+        return failedEntry;
+      });
+      outboxMessagesRef.current = revertedOutbox;
+      setOutboxMessages(revertedOutbox);
+      for (const failedEntry of rolledBack) {
+        void putOutboxMessage(failedEntry);
       }
     }
   }, []);
@@ -721,23 +743,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }
 
         if (persistedOutbox.length > 0) {
-          const deliveredIds = new Set(chatMessagesRef.current.map((m) => m.id));
-          setOutboxMessages((prev) => {
-            const map = new Map<string, PendingOutboxMessage>();
-            persistedOutbox.forEach((item) => {
-              if (!deliveredIds.has(item.id)) {
-                map.set(item.id, item);
-              }
-            });
-            prev.forEach((item) => {
-              if (!deliveredIds.has(item.id)) {
-                map.set(item.id, item);
-              }
-            });
-            const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
-            outboxMessagesRef.current = merged;
-            return merged;
+          const deliveredIds = new Set<string>();
+          persistedChat.forEach((m) => deliveredIds.add(m.id));
+          chatMessagesRef.current.forEach((m) => deliveredIds.add(m.id));
+          const map = new Map<string, PendingOutboxMessage>();
+          persistedOutbox.forEach((item) => {
+            if (!deliveredIds.has(item.id)) {
+              map.set(item.id, item);
+            }
           });
+          outboxMessagesRef.current.forEach((item) => {
+            if (!deliveredIds.has(item.id)) {
+              map.set(item.id, item);
+            }
+          });
+          const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+          outboxMessagesRef.current = merged;
+          setOutboxMessages(merged);
           if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
             flushOutboxForDevices(devicesRef.current);
           }
@@ -1086,7 +1108,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 setOfficePinSession('');
               }
               if (!isEnabled) {
+                isOfficeLockedRef.current = false;
                 setIsOfficeLocked(false);
+                if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+                  flushOutboxForDevices(devicesRef.current);
+                }
               } else {
                 void ensureDownloadToken();
               }
@@ -1111,7 +1137,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 : null;
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 confirmedRoomSettingsRef.current = data.roomSettings;
+                const nextAllowChat = data.roomSettings.allowChat !== false;
                 if (inFlightRoomSettingsRef.current === 0) {
+                  allowChatRef.current = nextAllowChat;
                   setRoomSettings(data.roomSettings);
                 }
                 setServerInfo((prev) => prev ? {
@@ -1119,6 +1147,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   roomSettings: data.roomSettings,
                   ...(nextDownloadsDir ? { downloadsDir: nextDownloadsDir } : {}),
                 } : prev);
+                if (nextAllowChat && hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+                  flushOutboxForDevices(devicesRef.current);
+                }
               } else if (nextDownloadsDir) {
                 setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
               }
@@ -1601,11 +1632,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 });
                 if (data.deviceId === myDeviceIdRef.current) {
                   if (data.approved) {
+                    isOfficeLockedRef.current = false;
                     setIsOfficeLocked(false);
                     setIsAuthenticated(true);
                     void ensureDownloadToken();
+                    if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+                      flushOutboxForDevices(devicesRef.current);
+                    }
                     showToast('Host Approved Access! Workspace Unlocked');
                   } else {
+                    isOfficeLockedRef.current = true;
                     setIsOfficeLocked(true);
                     setIsAuthenticated(false);
                     setDownloadToken('');
@@ -1640,7 +1676,6 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               const reason = typeof data.reason === 'string' ? data.reason.trim() : 'peer_offline';
               if (!rejectedId) break;
 
-              handledRejectionsRef.current.add(rejectedId);
               const inFlight = inFlightDmRef.current.get(rejectedId);
               inFlightDmRef.current.delete(rejectedId);
 
@@ -1653,10 +1688,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 existingOutbox?.targetName ||
                 (typeof inFlight?.targetName === 'string' ? inFlight.targetName : undefined);
 
+              const resolvedAttachments = sanitizeChatAttachments(
+                existingOutbox?.attachments ?? inFlight?.attachments
+              );
+
               const rejectedEntry: PendingOutboxMessage = existingOutbox
                 ? {
                     ...existingOutbox,
                     ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+                    ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
                     status: 'rejected',
                     errorReason: reason,
                   }
@@ -1667,12 +1707,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     fromId: inFlight?.fromId || myDeviceIdRef.current,
                     targetId: resolvedTargetId,
                     ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+                    ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
                     timestamp: inFlight?.timestamp || Date.now(),
                     status: 'rejected',
                     errorReason: reason,
                   };
 
-              if (!rejectedEntry.text) break;
+              if (!rejectedEntry.text && !rejectedEntry.attachments?.length) break;
 
               const currentPeerCount = outboxMessagesRef.current.filter(
                 (m) => m.targetId === resolvedTargetId && m.id !== rejectedId
@@ -1682,6 +1723,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 break;
               }
 
+              handledRejectionsRef.current.add(rejectedId);
               const nextOutbox = [
                 ...outboxMessagesRef.current.filter((m) => m.id !== rejectedId),
                 rejectedEntry,
@@ -1939,7 +1981,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -2142,6 +2184,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           return { success: true, pendingApproval: true, message: data.message };
         }
 
+        isOfficeLockedRef.current = false;
         setIsOfficeLocked(false);
         setIsAuthenticated(true);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -2151,6 +2194,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             pin: cleanPin,
             deviceId: devId,
           }));
+          if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+            flushOutboxForDevices(devicesRef.current);
+          }
         } else {
           connect();
         }
@@ -2164,7 +2210,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       showToast('PIN Verification Failed');
       return { success: false, message: 'Connection error' };
     }
-  }, [connect, showToast]);
+  }, [connect, flushOutboxForDevices, showToast]);
 
   // Office Security Configuration (Enable/Disable/Change PIN & Toggle Device Approval)
   const configureOfficeSecurity = useCallback(async (enabled: boolean, newPin?: string, requireApproval?: boolean): Promise<boolean> => {
@@ -2551,10 +2597,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [deviceName, myDeviceId, roomSettings.allowChat, serverInfo?.isHost, showToast]);
 
   const updateOutboxMessage = useCallback((id: string, text: string): boolean => {
-    const trimmed = text.trim();
-    if (!id || !trimmed) return false;
+    if (!id) return false;
     const existing = outboxMessagesRef.current.find((m) => m.id === id);
     if (!existing) return false;
+    const trimmed = text.trim();
+    const hasAttachments = Boolean(existing.attachments && existing.attachments.length > 0);
+    if (!trimmed && !hasAttachments) return false;
 
     const updated: PendingOutboxMessage = {
       ...existing,
@@ -2566,8 +2614,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     outboxMessagesRef.current = nextOutbox;
     setOutboxMessages(nextOutbox);
     void putOutboxMessage(updated);
+    if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+      flushOutboxForDevices(devicesRef.current);
+    }
     return true;
-  }, []);
+  }, [flushOutboxForDevices]);
 
   const cancelOutboxMessage = useCallback((id: string): void => {
     if (!id) return;
@@ -2608,11 +2659,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         fromId: item.fromId || myDeviceIdRef.current,
         targetId: item.targetId,
         ...(item.targetName ? { targetName: item.targetName } : {}),
+        ...(item.attachments && item.attachments.length > 0 ? { attachments: item.attachments } : {}),
         timestamp: item.timestamp,
       };
       inFlightDmRef.current.set(item.id, payload);
-      ws.send(JSON.stringify({ type: 'send_message', payload }));
-      return true;
+      try {
+        ws.send(JSON.stringify({ type: 'send_message', payload }));
+        return true;
+      } catch {
+        inFlightDmRef.current.delete(item.id);
+        const failedEntry: PendingOutboxMessage = {
+          ...item,
+          status: 'rejected',
+          errorReason: 'send_failed',
+        };
+        const revertedOutbox = outboxMessagesRef.current.map((m) =>
+          m.id === id ? failedEntry : m
+        );
+        outboxMessagesRef.current = revertedOutbox;
+        setOutboxMessages(revertedOutbox);
+        void putOutboxMessage(failedEntry);
+        return false;
+      }
     }
 
     const queuedEntry: PendingOutboxMessage = {

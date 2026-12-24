@@ -21,6 +21,7 @@ import {
   translateSecurityAuditEventType,
 } from '../src/i18n/locale.ts';
 import type { SupportedLocale, TranslationCatalog, TranslationKey } from '../src/i18n/types.ts';
+import type { UseTabListOptions } from '../src/hooks/useTabList.ts';
 import { formatExternalOpenLinkLabel } from '../src/utils/urlLinks.ts';
 
 describe('i18n core locale resolution & typed catalogs', () => {
@@ -513,5 +514,77 @@ describe('i18n core locale resolution & typed catalogs', () => {
       [],
       `Found ${unreferencedKeys.length} unreferenced i18n key(s) in CATALOGS.en: ${unreferencedKeys.join(', ')}`
     );
+  });
+
+  it('enforces TranslationKey in useTabList and localizes shared hook, battery pill, live region, and tooltip copy across all 8 locales', async () => {
+    const validTabListOptions: UseTabListOptions<'a' | 'b'> = {
+      tabs: ['a', 'b'],
+      activeTab: 'a',
+      onChange: () => {},
+      labelKey: 'fileTransfer.filterTabsAria',
+    };
+    assert.equal(validTabListOptions.labelKey, 'fileTransfer.filterTabsAria');
+
+    const invalidTabListOptions: UseTabListOptions<'a' | 'b'> = {
+      tabs: ['a', 'b'],
+      activeTab: 'a',
+      onChange: () => {},
+      // @ts-expect-error raw string literals must be rejected by labelKey?: TranslationKey
+      labelKey: 'Filter shared files',
+    };
+    assert.ok(invalidTabListOptions);
+
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const requiredKeys: readonly TranslationKey[] = [
+      'battery.charging',
+      'fileTransfer.filterTabsAria',
+      'fileTransfer.hostSaveFolderTitle',
+      'fileTransfer.collisionPolicyTitle',
+      'fileTransfer.autoSaveTitle',
+      'fileTransfer.selectItem',
+      'fileTransfer.deselectItem',
+      'fileTransfer.activeShareLinkTitle',
+      'fileTransfer.shareViaLinkTitle',
+      'troubleshooter.hostOsAria',
+      'troubleshooter.copyUrlTitle',
+      'onTheGo.tabsLabel',
+      'app.liveClipToggleTitle',
+      'app.copyLatestClipboardTitle',
+      'officeSecurity.approveAccessTitle',
+    ];
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of requiredKeys) {
+        const value = translate(locale, key);
+        assert.ok(value.trim().length > 0, `${locale}.${key} must be non-empty`);
+        assert.notEqual(value, key, `${locale}.${key} must resolve to localized copy`);
+      }
+
+      assert.ok(
+        translate(locale, 'fileTransfer.hostSaveFolderTitle', { folder: '~/Downloads' }).includes('~/Downloads'),
+        `${locale}: hostSaveFolderTitle must interpolate {folder}`
+      );
+      assert.ok(
+        translate(locale, 'app.copyLatestClipboardTitle', { from: 'Pixel' }).includes('Pixel'),
+        `${locale}: copyLatestClipboardTitle must interpolate {from}`
+      );
+      assert.ok(
+        translate(locale, 'troubleshooter.copyUrlTitle', { url: 'http://192.168.1.5:5050' }).includes(
+          'http://192.168.1.5:5050'
+        ),
+        `${locale}: copyUrlTitle must interpolate {url}`
+      );
+    }
+
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const useTabListSrc = fs.readFileSync(path.resolve(testDir, '../src/hooks/useTabList.ts'), 'utf8');
+    assert.ok(useTabListSrc.includes('labelKey?: TranslationKey'));
+    assert.ok(useTabListSrc.includes('useTranslation()'));
+    assert.ok(useTabListSrc.includes('t(labelKey)'));
+
+    const iconsSrc = fs.readFileSync(path.resolve(testDir, '../src/components/M3Icons.tsx'), 'utf8');
+    assert.ok(iconsSrc.includes("t('battery.charging')"));
+    assert.ok(!iconsSrc.includes('<span className="sr-only"> (charging)</span>'));
   });
 });

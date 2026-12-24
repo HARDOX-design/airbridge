@@ -653,4 +653,111 @@ describe('autoUpdater helpers', () => {
     );
     assert.ok(typeof status.checkedAt === 'string');
   });
+
+  it('reports error and does not update checkedAt on non-OK GitHub responses', async () => {
+    const updater = createAutoUpdater({
+      currentVersion: '1.1.0',
+      isStandalone: false,
+      platform: 'linux',
+      arch: 'x64',
+      env: {},
+      fetchImpl: async () =>
+        new Response('rate limit exceeded', { status: 403 }),
+    });
+
+    const status = await updater.checkForUpdates();
+    assert.equal(status.status, 'error');
+    assert.equal(status.checkedAt, null);
+    assert.equal(status.latestVersion, null);
+  });
+
+  it('reports error and does not update checkedAt when GitHub returns an invalid semver tag', async () => {
+    const updater = createAutoUpdater({
+      currentVersion: '1.1.0',
+      isStandalone: false,
+      platform: 'linux',
+      arch: 'x64',
+      env: {},
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ tag_name: 'not-a-semver', assets: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+
+    const status = await updater.checkForUpdates();
+    assert.equal(status.status, 'error');
+    assert.equal(status.checkedAt, null);
+    assert.equal(status.latestVersion, null);
+  });
+
+  it('preserves ready status and prior checkedAt when a re-check fails with non-OK or invalid tag', async () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-test-ready-'));
+    try {
+      const execPath = path.join(workDir, 'AirBridge-linux-x64');
+      fs.writeFileSync(execPath, 'old-binary');
+      const assetName = 'AirBridge-v1.2.0-linux-x64.tar.xz';
+      const archiveBytes = Buffer.from('ready-archive-payload');
+      const expectedDigest = sha256Hex(archiveBytes);
+      let phase = 'stage';
+
+      const updater = createAutoUpdater({
+        currentVersion: '1.0.0',
+        isStandalone: true,
+        platform: 'linux',
+        arch: 'x64',
+        execPath,
+        env: {},
+        logger: { log() {}, warn() {} },
+        fetchImpl: async (url) => {
+          if (phase === 'http-error') {
+            return new Response('service unavailable', { status: 503 });
+          }
+          if (phase === 'invalid-tag') {
+            return new Response(
+              JSON.stringify({ tag_name: 'invalid-tag', assets: [] }),
+              {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              },
+            );
+          }
+          if (url.includes('/releases/latest')) {
+            return makeReleaseResponse('1.2.0', assetName);
+          }
+          if (url.endsWith('SHA256SUMS.txt')) {
+            return new Response(`${expectedDigest}  ${assetName}\n`, {
+              status: 200,
+            });
+          }
+          return new Response(archiveBytes, { status: 200 });
+        },
+        execFileImpl: (_cmd, args, _opts, cb) => {
+          const extractDir = args[args.indexOf('-C') + 1];
+          fs.writeFileSync(
+            path.join(extractDir, 'AirBridge-linux-x64'),
+            Buffer.from('new-binary-v1.2.0'),
+          );
+          cb(null);
+        },
+      });
+
+      const staged = await updater.checkAndUpdate();
+      assert.equal(staged.status, 'ready');
+      assert.ok(typeof staged.checkedAt === 'string');
+      const stagedCheckedAt = staged.checkedAt;
+
+      phase = 'http-error';
+      const afterHttpError = await updater.checkForUpdates();
+      assert.equal(afterHttpError.status, 'ready');
+      assert.equal(afterHttpError.checkedAt, stagedCheckedAt);
+
+      phase = 'invalid-tag';
+      const afterInvalidTag = await updater.checkForUpdates();
+      assert.equal(afterInvalidTag.status, 'ready');
+      assert.equal(afterInvalidTag.checkedAt, stagedCheckedAt);
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });

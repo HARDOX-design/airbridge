@@ -14,6 +14,7 @@ import { NetworkTabPanel } from './NetworkTabPanel';
 import { SystemAboutTabPanel } from './SystemAboutTabPanel';
 import { useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import {
   BYTES_PER_MB,
   evaluateAdapterPreview,
@@ -249,7 +250,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     tabs: HOST_SETTINGS_TABS,
     activeTab: effectiveHostTab,
     onChange: handleSelectHostTab,
-    label: t('hostSettings.tabsLabel'),
+    labelKey: 'hostSettings.tabsLabel',
     panelMode: 'per-tab',
   });
 
@@ -331,12 +332,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setNetError('');
       setSystemError('');
       setPendingDiscardAction(null);
+      setUpdateCheckError('');
       setRefreshingAdapters(false);
     } else {
       setLoadingNetwork(false);
       setAutostartLoading(false);
       setConfirmingStop(false);
       setPendingDiscardAction(null);
+      setUpdateCheckError('');
       setRefreshingAdapters(false);
     }
   }
@@ -552,15 +555,27 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (!res.ok) return;
+        if (cancelled) return;
+        if (!res.ok) {
+          if (isHost) {
+            setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+          }
+          return;
+        }
         const data = await res.json().catch(() => null);
-        if (!cancelled && data && typeof data === 'object') {
+        if (cancelled) return;
+        if (data && typeof data === 'object') {
           setUpdateStatus(data as UpdateStatusInfo);
           setUpdateCheckError('');
+        } else if (isHost) {
+          setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
         }
       })
       .catch((err) => {
         if (cancelled || isAbortError(err)) return;
+        if (isHost) {
+          setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+        }
       });
     return () => {
       cancelled = true;
@@ -569,7 +584,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         updateStatusAbortRef.current = null;
       }
     };
-  }, [isOpen]);
+  }, [isOpen, isHost]);
 
   const handleCheckForUpdates = useCallback(async () => {
     if (!isHost || isCheckingUpdates) return;
@@ -1010,7 +1025,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalEnabled(!next);
-      showToast('Failed to toggle office security');
+      showToast(t('officeSecurity.toggleFailed'));
     }
   };
 
@@ -1026,7 +1041,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalRequireApproval(!next);
-      showToast('Failed to update approval mode');
+      showToast(t('officeSecurity.approvalModeUpdateFailed'));
     }
   };
 
@@ -1091,7 +1106,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     const ok = await copyToClipboard(pin);
     if (ok) {
       setCopiedPin(true);
-      showToast(`Copied PIN: ${pin}`);
+      showToast(t('officeSecurity.copiedPin', { pin }));
       setTimeout(() => setCopiedPin(false), 2000);
     }
   };
@@ -1114,6 +1129,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const auditViewState = getAuditLogViewState(auditState);
+  useStatusAnnouncement(
+    isOpen && isHost && effectiveHostTab === 'security' && auditViewState === 'loading'
+      ? t('officeSecurity.auditLoading')
+      : null,
+    'polite'
+  );
 
   const handleCopyLink = async () => {
     if (!baseJoinUrl) return;
@@ -1121,7 +1142,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (isHost && localEnabled) {
       const result = await mintJoinTicket();
       if (!result.ok) {
-        showToast('Could not generate single-use join link');
+        showToast(t('officeSecurity.singleUseLinkGenerateFailed'));
         return;
       }
       ticket = result.ticket;
@@ -1132,8 +1153,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setCopiedLink(true);
       showToast(
         urlToCopy.includes('?ticket=')
-          ? 'Copied single-use QR join link (expires in 5m)'
-          : 'Copied room link'
+          ? t('officeSecurity.singleUseLinkCopiedToast')
+          : t('officeSecurity.roomLinkCopiedToast')
       );
       setTimeout(() => setCopiedLink(false), 2000);
     }

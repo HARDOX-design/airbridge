@@ -46,6 +46,9 @@ const PENDING_APPROVAL_TTL_MS = 15 * 60 * 1000;
 const DENIED_APPROVAL_TTL_MS = 15 * 60 * 1000;
 const MAX_DENIED_APPROVAL_ENTRIES = 200;
 const APPROVAL_BROADCAST_COOLDOWN_MS = 10 * 1000;
+const MAX_SSE_CLIENTS_TOTAL = 64;
+const MAX_SSE_CLIENTS_PER_IP = 6;
+const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
 
 function createOfficeRouter(options) {
   const router = express.Router();
@@ -60,37 +63,16 @@ function createOfficeRouter(options) {
     getRoomDirectoryWithStatus,
     broadcastDevicesList,
     onRoomSettingsUpdated,
+    maxSseClientsTotal = MAX_SSE_CLIENTS_TOTAL,
+    maxSseClientsPerIp = MAX_SSE_CLIENTS_PER_IP,
+    sseHeartbeatIntervalMs = SSE_HEARTBEAT_INTERVAL_MS,
   } = options;
   const lastApprovalBroadcastByDeviceId = new Map();
-  const deniedApprovalByDeviceId = new Map();
-
-  function pruneDeniedApprovals(now = Date.now()) {
-    for (const [id, deniedAt] of deniedApprovalByDeviceId.entries()) {
-      if (
-        typeof deniedAt !== 'number' ||
-        now - deniedAt >= DENIED_APPROVAL_TTL_MS
-      ) {
-        deniedApprovalByDeviceId.delete(id);
-      }
-    }
-    while (deniedApprovalByDeviceId.size > MAX_DENIED_APPROVAL_ENTRIES) {
-      const oldestKey = deniedApprovalByDeviceId.keys().next().value;
-      if (oldestKey === undefined) break;
-      deniedApprovalByDeviceId.delete(oldestKey);
-    }
-  }
-
-  function recordDeniedApproval(deviceId, now = Date.now()) {
-    if (!deviceId) return;
-    pruneDeniedApprovals(now);
-    deniedApprovalByDeviceId.delete(deviceId);
-    deniedApprovalByDeviceId.set(deviceId, now);
-    while (deniedApprovalByDeviceId.size > MAX_DENIED_APPROVAL_ENTRIES) {
-      const oldestKey = deniedApprovalByDeviceId.keys().next().value;
-      if (oldestKey === undefined) break;
-      deniedApprovalByDeviceId.delete(oldestKey);
-    }
-  }
+  const deniedApprovalRequests = new Map();
+  const hostSseClients = new Set();
+  const peerSseClientsByDeviceId = new Map();
+  const sseClientCountByIp = new Map();
+  let totalSseClients = 0;
 
   const verifyPinLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -135,6 +117,70 @@ function createOfficeRouter(options) {
       }
     }
     return state.pendingApprovalRequests;
+  }
+
+  function pruneExpiredDeniedApprovals(now = Date.now()) {
+    for (const [id, entry] of deniedApprovalRequests.entries()) {
+      if (
+        !entry ||
+        typeof entry.deniedAt !== 'number' ||
+        now - entry.deniedAt >= DENIED_APPROVAL_TTL_MS
+      ) {
+        deniedApprovalRequests.delete(id);
+      }
+    }
+  }
+
+  function recordDeniedApproval(deviceId, sessionId = null, now = Date.now()) {
+    if (!deviceId) return;
+    pruneExpiredDeniedApprovals(now);
+    deniedApprovalRequests.delete(deviceId);
+    deniedApprovalRequests.set(deviceId, { deniedAt: now, sessionId });
+    while (deniedApprovalRequests.size > MAX_DENIED_APPROVAL_ENTRIES) {
+      const oldestKey = deniedApprovalRequests.keys().next().value;
+      if (oldestKey === undefined) break;
+      deniedApprovalRequests.delete(oldestKey);
+    }
+  }
+
+  function writeSseEvent(client, eventName, payload) {
+    if (!client || client.closed || client.res.writableEnded) {
+      return;
+    }
+    try {
+      const serialized = JSON.stringify(payload);
+      client.res.write(`event: ${eventName}\ndata: ${serialized}\n\n`);
+    } catch {
+      client.cleanup();
+    }
+  }
+
+  function emitApprovalResolvedSse(deviceId, approved) {
+    if (!deviceId) return;
+    const listeners = peerSseClientsByDeviceId.get(deviceId);
+    if (!listeners || listeners.size === 0) return;
+    const payload = {
+      deviceId,
+      approved: Boolean(approved),
+      status: approved ? 'approved' : 'denied',
+      resolvedAt: Date.now(),
+    };
+    for (const client of Array.from(listeners)) {
+      writeSseEvent(client, 'approval_resolved', payload);
+    }
+  }
+
+  function emitCredentialConsumedSse(credentialType, metadata = {}) {
+    if (hostSseClients.size === 0) return;
+    const payload = {
+      credentialType,
+      consumedAt: Date.now(),
+      ...(metadata.deviceId ? { deviceId: metadata.deviceId } : {}),
+      ...(metadata.deviceName ? { deviceName: metadata.deviceName } : {}),
+    };
+    for (const client of Array.from(hostSseClients)) {
+      writeSseEvent(client, 'credential_consumed', payload);
+    }
   }
 
   function resolveDeviceJoinContext(req) {
@@ -326,7 +372,7 @@ function createOfficeRouter(options) {
       const now = Date.now();
       if (deviceId) {
         pruneExpiredPendingApprovals(state, now);
-        deniedApprovalByDeviceId.delete(deviceId);
+        deniedApprovalRequests.delete(deviceId);
         const existing = state.pendingApprovalRequests.find(
           (r) => r.id === deviceId,
         );
@@ -353,6 +399,7 @@ function createOfficeRouter(options) {
         const token = issueSession(ip, deviceId);
         const pendingSession = verifySessionToken(token);
         const sessionId = pendingSession.sessionId;
+        deniedApprovalRequests.delete(deviceId);
         res.cookie('airbridge_session', token, {
           httpOnly: true,
           sameSite: 'strict',
@@ -497,6 +544,7 @@ function createOfficeRouter(options) {
       return res.status(401).json({ error: rejectedError });
     }
 
+    emitCredentialConsumedSse(kind, { deviceId, deviceName });
     if (typeof broadcast === 'function') {
       broadcast({
         type: 'pairing_credential_consumed',
@@ -516,7 +564,7 @@ function createOfficeRouter(options) {
     });
   }
 
-  // Check approval status (polled by waiting peer devices)
+  // Check approval status (polled by waiting peer devices as SSE fallback)
   router.get('/approval-status', (req, res) => {
     const state = stateStore.getState();
     const isSimulatedPeer = Boolean(
@@ -530,12 +578,18 @@ function createOfficeRouter(options) {
       !state.officeSecurity?.requireApproval ||
       isHost
     ) {
-      return res.json({ approved: true, pending: false, status: 'approved' });
+      return res.json({
+        status: 'approved',
+        approved: true,
+        pending: false,
+        denied: false,
+        expired: false,
+      });
     }
 
     const now = Date.now();
     pruneExpiredPendingApprovals(state, now);
-    pruneDeniedApprovals(now);
+    pruneExpiredDeniedApprovals(now);
 
     const deviceId = getClientDeviceId(req);
     const approvedList = Array.isArray(state.approvedDevices)
@@ -551,35 +605,198 @@ function createOfficeRouter(options) {
 
     if (isApproved) {
       return res.json({
+        status: 'approved',
         approved: true,
         pending: false,
-        status: 'approved',
+        denied: false,
+        expired: false,
         deviceId,
       });
     }
 
     const isPending = Boolean(
       deviceId &&
-      state.pendingApprovalRequests.some((r) => r && r.id === deviceId),
+      Array.isArray(state.pendingApprovalRequests) &&
+      state.pendingApprovalRequests.some(
+        (entry) => entry && entry.id === deviceId,
+      ),
     );
     if (isPending) {
       return res.json({
+        status: 'pending',
         approved: false,
         pending: true,
-        status: 'pending',
+        denied: false,
+        expired: false,
         deviceId,
       });
     }
 
-    const isDenied = Boolean(
-      deviceId && deniedApprovalByDeviceId.has(deviceId),
-    );
+    const isDenied = Boolean(deviceId && deniedApprovalRequests.has(deviceId));
+    if (isDenied) {
+      return res.json({
+        status: 'denied',
+        approved: false,
+        pending: false,
+        denied: true,
+        expired: false,
+        deviceId,
+      });
+    }
+
     return res.json({
+      status: 'expired',
       approved: false,
       pending: false,
-      status: isDenied ? 'denied' : 'expired',
+      denied: false,
+      expired: true,
       deviceId,
     });
+  });
+
+  // Scoped Server-Sent Events stream for live pairing & approval lifecycle updates
+  router.get('/pairing-events', (req, res) => {
+    const isHost = isHostRequest(req, true);
+    const deviceId = !isHost ? getClientDeviceId(req) : null;
+
+    if (!isHost && !deviceId) {
+      return res.status(401).json({
+        error: 'Verified device identity or host authentication required',
+      });
+    }
+
+    const ip = getNormalizedRemoteAddress(req) || 'unknown';
+    const currentIpCount = sseClientCountByIp.get(ip) || 0;
+    if (
+      totalSseClients >= maxSseClientsTotal ||
+      currentIpCount >= maxSseClientsPerIp
+    ) {
+      return res.status(429).json({
+        error: 'Too many active pairing event streams',
+      });
+    }
+
+    totalSseClients += 1;
+    sseClientCountByIp.set(ip, currentIpCount + 1);
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, private',
+    );
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+
+    const client = {
+      res,
+      isHost,
+      deviceId,
+      ip,
+      closed: false,
+      heartbeatTimer: null,
+      cleanup: () => {
+        if (client.closed) return;
+        client.closed = true;
+        if (client.heartbeatTimer) {
+          clearInterval(client.heartbeatTimer);
+          client.heartbeatTimer = null;
+        }
+        if (client.isHost) {
+          hostSseClients.delete(client);
+        } else if (client.deviceId) {
+          const set = peerSseClientsByDeviceId.get(client.deviceId);
+          if (set) {
+            set.delete(client);
+            if (set.size === 0) {
+              peerSseClientsByDeviceId.delete(client.deviceId);
+            }
+          }
+        }
+        totalSseClients = Math.max(0, totalSseClients - 1);
+        const remainingForIp = (sseClientCountByIp.get(client.ip) || 1) - 1;
+        if (remainingForIp <= 0) {
+          sseClientCountByIp.delete(client.ip);
+        } else {
+          sseClientCountByIp.set(client.ip, remainingForIp);
+        }
+      },
+    };
+
+    if (isHost) {
+      hostSseClients.add(client);
+    } else {
+      let listeners = peerSseClientsByDeviceId.get(deviceId);
+      if (!listeners) {
+        listeners = new Set();
+        peerSseClientsByDeviceId.set(deviceId, listeners);
+      }
+      listeners.add(client);
+    }
+
+    req.on('close', client.cleanup);
+    res.on('close', client.cleanup);
+    res.on('error', client.cleanup);
+
+    try {
+      res.write(': connected\n\n');
+    } catch {
+      client.cleanup();
+      return;
+    }
+
+    // Immediately resolve any race where approval/denial completed before SSE connected
+    if (!isHost && deviceId) {
+      const state = stateStore.getState();
+      const now = Date.now();
+      pruneExpiredPendingApprovals(state, now);
+      pruneExpiredDeniedApprovals(now);
+      const approvedList = Array.isArray(state.approvedDevices)
+        ? state.approvedDevices
+        : [];
+      const session = extractVerifiedSession(req);
+      const isApproved =
+        !state.officeSecurity?.enabled ||
+        !state.officeSecurity?.requireApproval ||
+        Boolean(
+          approvedList.includes(deviceId) &&
+          isCurrentSession(session) &&
+          isSessionApproved(session, state),
+        );
+      if (isApproved) {
+        writeSseEvent(client, 'approval_resolved', {
+          deviceId,
+          approved: true,
+          status: 'approved',
+          resolvedAt: now,
+        });
+      } else if (deniedApprovalRequests.has(deviceId)) {
+        writeSseEvent(client, 'approval_resolved', {
+          deviceId,
+          approved: false,
+          status: 'denied',
+          resolvedAt: now,
+        });
+      }
+    }
+
+    client.heartbeatTimer = setInterval(() => {
+      if (client.closed || res.writableEnded) {
+        client.cleanup();
+        return;
+      }
+      try {
+        res.write(': heartbeat\n\n');
+      } catch {
+        client.cleanup();
+      }
+    }, sseHeartbeatIntervalMs);
+    if (typeof client.heartbeatTimer.unref === 'function') {
+      client.heartbeatTimer.unref();
+    }
   });
 
   // Strict PIN verification & Approval check
@@ -783,7 +1000,7 @@ function createOfficeRouter(options) {
     setSessionApproval(deviceId, pending?.sessionId, Boolean(approved));
 
     if (approved) {
-      deniedApprovalByDeviceId.delete(deviceId);
+      deniedApprovalRequests.delete(deviceId);
       if (!state.approvedDevices.includes(deviceId)) {
         state.approvedDevices.push(deviceId);
       }
@@ -791,7 +1008,7 @@ function createOfficeRouter(options) {
       state.approvedDevices = state.approvedDevices.filter(
         (id) => id !== deviceId,
       );
-      recordDeniedApproval(deviceId);
+      recordDeniedApproval(deviceId, pending?.sessionId || null);
     }
 
     await stateStore.save();
@@ -799,6 +1016,8 @@ function createOfficeRouter(options) {
       ip: pending?.ip || getNormalizedRemoteAddress(req),
       detail: `${approved ? 'Approved' : 'Denied'} device ${deviceId.slice(0, 24)}`,
     });
+
+    emitApprovalResolvedSse(deviceId, Boolean(approved));
 
     broadcast({
       type: 'device_approval_resolved',
@@ -827,14 +1046,14 @@ function createOfficeRouter(options) {
         state.officeSecurity.requireApproval = false;
         state.pendingApprovalRequests = [];
         lastApprovalBroadcastByDeviceId.clear();
-        deniedApprovalByDeviceId.clear();
+        deniedApprovalRequests.clear();
       }
     }
 
     if (typeof requireApproval === 'boolean') {
       state.officeSecurity.requireApproval = requireApproval;
       if (!requireApproval) {
-        deniedApprovalByDeviceId.clear();
+        deniedApprovalRequests.clear();
       }
     }
 
@@ -1133,5 +1352,9 @@ module.exports = {
   MAX_PENDING_APPROVAL_REQUESTS,
   MAX_PENDING_APPROVAL_REQUESTS_PER_IP,
   PENDING_APPROVAL_TTL_MS,
+  MAX_SSE_CLIENTS_TOTAL,
+  MAX_SSE_CLIENTS_PER_IP,
+  SSE_HEARTBEAT_INTERVAL_MS,
+  DENIED_APPROVAL_TTL_MS,
   MAX_DENIED_APPROVAL_ENTRIES,
 };
