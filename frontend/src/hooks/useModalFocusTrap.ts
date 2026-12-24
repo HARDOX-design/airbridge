@@ -25,10 +25,20 @@ interface SavedInertState {
 interface ModalStackEntry {
   id: symbol;
   portalElement: HTMLElement | null;
+  containerRef: RefObject<HTMLElement | null>;
 }
 
 const activeModalStack: ModalStackEntry[] = [];
 const savedInertStates = new Map<HTMLElement, SavedInertState>();
+
+export function hasOpenModal(): boolean {
+  return activeModalStack.length > 0;
+}
+
+function getTopModalContainer(): HTMLElement | null {
+  const topModal = activeModalStack[activeModalStack.length - 1];
+  return topModal?.containerRef.current ?? topModal?.portalElement ?? null;
+}
 
 function setElementInert(el: HTMLElement, active: boolean) {
   const inertEl = el as HTMLElement & { inert?: boolean };
@@ -150,6 +160,7 @@ export function useModalFocusTrap({
     const entry: ModalStackEntry = {
       id: modalId,
       portalElement: portalRef?.current ?? null,
+      containerRef,
     };
 
     activeModalStack.push(entry);
@@ -267,22 +278,39 @@ export function useModalFocusTrap({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('focusin', handleFocusIn);
 
+      const wasTopmost = isTopmost();
       const idx = activeModalStack.findIndex((item) => item.id === modalId);
       if (idx !== -1) {
         activeModalStack.splice(idx, 1);
       }
 
-      // Restore inert state BEFORE restoring focus so the trigger is focusable again
+      // Restore inert state BEFORE restoring focus so the trigger (or parent modal) is focusable again
       syncBodyInert();
 
-      if (restoreFocus && activeModalStack.length === 0) {
-        if (
+      if (restoreFocus && wasTopmost) {
+        const parentContainer = getTopModalContainer();
+        const canFocusPrevious = Boolean(
           previousActiveElement &&
-          previousActiveElement.isConnected &&
-          !previousActiveElement.hasAttribute('disabled') &&
-          !previousActiveElement.closest('[inert]')
-        ) {
+            previousActiveElement.isConnected &&
+            !previousActiveElement.hasAttribute('disabled') &&
+            !previousActiveElement.matches(':disabled') &&
+            !previousActiveElement.closest('[inert]') &&
+            !previousActiveElement.closest('[hidden]') &&
+            (!parentContainer || parentContainer.contains(previousActiveElement))
+        );
+
+        if (canFocusPrevious && previousActiveElement) {
           previousActiveElement.focus({ preventScroll: true });
+        } else if (parentContainer) {
+          const focusables = getFocusableElements(parentContainer);
+          if (focusables.length > 0) {
+            focusables[0].focus({ preventScroll: true });
+          } else {
+            if (!parentContainer.hasAttribute('tabindex')) {
+              parentContainer.setAttribute('tabindex', '-1');
+            }
+            parentContainer.focus({ preventScroll: true });
+          }
         } else {
           focusFallbackElement();
         }

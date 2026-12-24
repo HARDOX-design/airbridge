@@ -269,7 +269,6 @@ module.exports = {
   DEFAULT_MAX_INFLIGHT_RANGES,
   createRangeGrant,
   hasOverlappingInterval,
-  hasOverlappingInFlight,
   hasRangeOverlap,
   insertInterval,
   insertCommittedRange,

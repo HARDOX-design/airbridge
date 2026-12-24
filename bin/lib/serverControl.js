@@ -644,11 +644,98 @@ async function callHostLifecycleEndpoint(
   return { ok: response.ok, status: response.status, payload };
 }
 
+function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
+  return new Promise((resolve) => {
+    let urlObj;
+    try {
+      urlObj = new URL('/api/update/status', baseUrl);
+    } catch {
+      resolve(null);
+      return;
+    }
+
+    const client = urlObj.protocol === 'https:' ? https : http;
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const request = client.get(
+      {
+        protocol: urlObj.protocol,
+        hostname: urlObj.hostname,
+        port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
+        path: urlObj.pathname,
+        agent: false,
+        headers: { Accept: 'application/json' },
+      },
+      (response) => {
+        const chunks = [];
+        let total = 0;
+
+        response.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > MAX_INFO_BYTES) {
+            finish(null);
+            response.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+
+        response.on('end', () => {
+          if (response.statusCode !== 200) {
+            finish(null);
+            return;
+          }
+          try {
+            const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if (payload && typeof payload === 'object') {
+              finish(payload);
+            } else {
+              finish(null);
+            }
+          } catch {
+            finish(null);
+          }
+        });
+
+        response.on('error', () => finish(null));
+        response.on('close', () => {
+          if (!response.complete) finish(null);
+        });
+      },
+    );
+
+    const timer = setTimeout(
+      () => {
+        finish(null);
+        request.destroy();
+      },
+      Math.max(100, timeoutMs),
+    );
+
+    request.on('error', () => finish(null));
+  });
+}
+
 async function getServerStatus(options = {}) {
   const resolved = resolveTargetServerEndpoint(options);
   const probe = await probeAirBridge(resolved.baseUrl, 1200);
   const running = probe.status === 'ready';
   const info = running ? probe.info : null;
+  const updateStatus = running
+    ? await probeUpdateStatus(resolved.baseUrl, 1200)
+    : null;
+  const version =
+    updateStatus &&
+    typeof updateStatus.currentVersion === 'string' &&
+    updateStatus.currentVersion.trim()
+      ? updateStatus.currentVersion.trim()
+      : null;
   const httpPort =
     (info && Number(info.port)) ||
     (resolved.runtime && resolved.runtime.port) ||
@@ -678,6 +765,8 @@ async function getServerStatus(options = {}) {
     running,
     status: probe.status,
     pid: running && runtime ? runtime.pid : null,
+    version,
+    updateStatus,
     httpPort,
     httpsPort,
     httpsEnabled,
