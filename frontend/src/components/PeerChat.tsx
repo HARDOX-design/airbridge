@@ -1130,12 +1130,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         style={
                           isMine
                             ? {
-                                background: 'var(--accent-soft)',
-                                border: '1px solid color-mix(in srgb, var(--accent) 28%, transparent)',
+                                background: 'var(--surface-alt)',
+                                border: '1px solid var(--border-hover)',
                                 color: 'var(--text-primary)',
                               }
                             : {
-                                background: 'var(--surface-alt)',
+                                background: 'var(--surface)',
                                 border: '1px solid var(--border)',
                                 color: 'var(--text-primary)',
                               }
@@ -1182,9 +1182,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     className="flex items-center gap-2.5 p-2.5 rounded-xl"
                                     style={{
                                       background: 'var(--surface)',
-                                      border: isMine
-                                        ? '1px dashed color-mix(in srgb, var(--accent) 30%, transparent)'
-                                        : '1px dashed var(--border)',
+                                      border: '1px dashed var(--border)',
                                     }}
                                   >
                                     <div
@@ -1209,9 +1207,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
                               if (isImage) {
                                 const imgCardBg = 'var(--surface)';
-                                const imgCardBorder = isMine
-                                  ? '1px solid color-mix(in srgb, var(--accent) 22%, transparent)'
-                                  : '1px solid var(--border)';
+                                const imgCardBorder = '1px solid var(--border)';
                                 const imgText = 'var(--text-primary)';
                                 const imgMuted = 'var(--text-tertiary)';
                                 const { base, ext } = splitAttachmentName(att.name);
@@ -1295,9 +1291,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                   className="flex items-center justify-between gap-3 p-2.5 sm:p-3 rounded-xl"
                                   style={{
                                     background: 'var(--surface)',
-                                    border: isMine
-                                      ? '1px solid color-mix(in srgb, var(--accent) 22%, transparent)'
-                                      : '1px solid var(--border)',
+                                    border: '1px solid var(--border)',
                                     color: cardText,
                                   }}
                                 >
@@ -1305,9 +1299,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     <div
                                       className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
                                       style={{
-                                        background: 'var(--accent-soft)',
-                                        border: '1px solid color-mix(in srgb, var(--accent) 20%, transparent)',
-                                        color: 'var(--accent)',
+                                        background: 'var(--surface-alt)',
+                                        border: '1px solid var(--border)',
+                                        color: 'var(--text-secondary)',
                                       }}
                                     >
                                       {renderAttachmentTypeIcon(extLabel)}
@@ -1387,9 +1381,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                             className="mt-2 p-2 rounded-lg flex items-center justify-between gap-2 text-xs"
                             style={{
                               background: 'var(--surface)',
-                              border: isMine
-                                ? '1px solid color-mix(in srgb, var(--accent) 22%, transparent)'
-                                : '1px solid var(--border)',
+                              border: '1px solid var(--border)',
                             }}
                           >
                             <div className="flex items-center gap-1.5 min-w-0">
