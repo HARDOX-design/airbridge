@@ -630,8 +630,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 ) : (
                   <div
                     data-testid="first-run-tls-unavailable"
-                    aria-disabled="true"
-                    className="flex items-start gap-3 p-3 rounded-lg border text-start opacity-65 select-none"
+                    className="flex items-start gap-3 p-3 rounded-lg border border-dashed text-start"
                     style={{
                       background: 'var(--surface)',
                       borderColor: 'var(--border)',
