@@ -98,6 +98,7 @@ const FOLDER_CATALOG_CACHE_MAX = 64;
 const FOLDER_CATALOG_CACHE_TTL_MS = 30 * 1000;
 const FILE_SHA256_CACHE_MAX = 256;
 const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
+const DEFAULT_MAX_STAT_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
 const CATALOG_SCAN_CONCURRENCY = 8;
 
@@ -4415,6 +4416,125 @@ function createFilesRouter(options) {
       }
     }
   }
+
+  const maxStatPaths = resolvePositiveInt(
+    options.maxStatPaths,
+    'AIRBRIDGE_MAX_STAT_PATHS',
+    DEFAULT_MAX_STAT_PATHS,
+  );
+
+  // Batch stat metadata for explicit download targets (bounded, no vault/directory scan)
+  router.post('/files/stat', async (req, res) => {
+    try {
+      const rawPaths = req.body && req.body.paths;
+      if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+        return res
+          .status(400)
+          .json({ error: 'paths must be a non-empty array' });
+      }
+      if (rawPaths.length > maxStatPaths) {
+        return res.status(400).json({
+          error: `Stat request exceeds maximum of ${maxStatPaths} paths`,
+        });
+      }
+
+      const results = await mapWithConcurrency(
+        rawPaths,
+        BATCH_FS_CONCURRENCY,
+        async (rawPath) => {
+          if (typeof rawPath !== 'string' || !rawPath.trim()) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'Each requested path must be a non-empty string',
+            };
+          }
+
+          const normalizedRaw = rawPath.trim().replace(/\\/g, '/');
+          const segments = normalizedRaw.split('/');
+          if (
+            normalizedRaw.includes('\0') ||
+            normalizedRaw.startsWith('/') ||
+            /^[a-zA-Z]:/.test(normalizedRaw) ||
+            segments.some((seg) => seg === '..')
+          ) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Forbidden',
+            };
+          }
+
+          const resolved = await resolveSafeVaultEntry(req, normalizedRaw, {
+            alreadyDecoded: true,
+            invalidPathMessage: 'Forbidden',
+            notFoundMessage: 'File not found',
+            symlinkDetailPrefix: 'Stat path blocked',
+          });
+          if (!resolved.ok) {
+            if (resolved.status === 404) {
+              return {
+                ok: true,
+                entry: {
+                  path: rawPath,
+                  exists: false,
+                  isDirectory: false,
+                  size: 0,
+                },
+              };
+            }
+            return {
+              ok: false,
+              status: resolved.status,
+              error: resolved.error,
+            };
+          }
+
+          const access = isClientPermittedForFile(req, resolved.relFromUploads);
+          if (!access.permitted) {
+            return {
+              ok: false,
+              status: 403,
+              error: access.reason || 'Forbidden',
+            };
+          }
+
+          const st = resolved.stat;
+          if (st.isSymbolicLink()) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Forbidden',
+            };
+          }
+
+          const isDirectory = st.isDirectory();
+          return {
+            ok: true,
+            entry: {
+              path: rawPath,
+              exists: true,
+              isDirectory,
+              size: st.isFile() ? st.size : 0,
+            },
+          };
+        },
+      );
+
+      for (const item of results) {
+        if (!item.ok) {
+          return res.status(item.status).json({ error: item.error });
+        }
+      }
+
+      return res.json({ entries: results.map((item) => item.entry) });
+    } catch (err) {
+      console.error('[File Stat Error]:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to stat targets' });
+      }
+    }
+  });
 
   // Download single file with Range support & targeted check
   router.get(/^\/files\/(.*)/, (req, res) => handleServeFile(req, res));
