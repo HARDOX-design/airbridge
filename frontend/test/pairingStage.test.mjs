@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import AxeBuilder from '@axe-core/playwright';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
@@ -312,17 +313,42 @@ try {
   await page.getByTestId('first-run-ticket-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
   assert.ok(ticketSeq > ticketSeqBefore, 'Expected QR ticket to rotate after pairing_credential_consumed event');
 
-  // 1b. Test FirstRunPairingStage on HTTP-only host (no tlsFingerprint) -> zero /api/office/tls-cert links
-  currentCode = '482917';
-  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=light&tls=0`, { waitUntil: 'networkidle' });
-  await page.getByTestId('first-run-tls-unavailable').waitFor({ state: 'visible' });
-  assert.equal(
-    await page.locator('a[href*="/api/office/tls-cert"]').count(),
-    0,
-    'HTTP-only host must not render any link to /api/office/tls-cert'
-  );
-  if (SCREENSHOT_DIR) {
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-http-only-light.png') });
+  // 1b. Test FirstRunPairingStage on HTTP-only host (no tlsFingerprint) in both light and dark themes:
+  // zero /api/office/tls-cert links, valid ARIA semantics, full opacity, and AA contrast
+  for (const theme of ['light', 'dark']) {
+    currentCode = '482917';
+    await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=${theme}&tls=0`, {
+      waitUntil: 'networkidle',
+    });
+    const tlsNotice = page.getByTestId('first-run-tls-unavailable');
+    await tlsNotice.waitFor({ state: 'visible' });
+    assert.equal(
+      await page.locator('a[href*="/api/office/tls-cert"]').count(),
+      0,
+      `HTTP-only host (${theme}) must not render any link to /api/office/tls-cert`
+    );
+    assert.equal(
+      await tlsNotice.getAttribute('aria-disabled'),
+      null,
+      `HTTP-only TLS notice (${theme}) must not set aria-disabled on a generic div`
+    );
+    assert.equal(
+      await tlsNotice.evaluate((el) => window.getComputedStyle(el).opacity),
+      '1',
+      `HTTP-only TLS notice (${theme}) must render at full opacity to preserve AA contrast`
+    );
+    const axeResults = await new AxeBuilder({ page })
+      .include('[data-testid="first-run-recovery-grid"]')
+      .withRules(['aria-allowed-attr', 'color-contrast'])
+      .analyze();
+    assert.deepEqual(
+      axeResults.violations,
+      [],
+      `Expected zero aria-allowed-attr/color-contrast violations in recovery grid (${theme}), got: ${JSON.stringify(axeResults.violations, null, 2)}`
+    );
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, `first-run-pairing-http-only-${theme}.png`) });
+    }
   }
 
   // 2. Capture Light Mode screenshot of FirstRunPairingStage

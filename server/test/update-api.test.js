@@ -221,4 +221,172 @@ describe('Update status and manual check API', () => {
       await new Promise((resolve) => srv.close(resolve));
     }
   });
+
+  it('includes cooldownRemainingMs on cached cooldown responses after a successful check', async () => {
+    let checkCalls = 0;
+    let fakeNow = 2_000_000;
+    let state = {
+      currentVersion: '1.1.0',
+      latestVersion: '1.1.0',
+      downloadedVersion: null,
+      status: 'up_to_date',
+      enabled: false,
+      isStandalone: false,
+      releaseUrl: 'https://github.com/ursishant/airbridge/releases',
+      checkedAt: new Date(fakeNow).toISOString(),
+    };
+
+    const router = createInfoRouter(
+      makeBaseRouterOptions({
+        updateCheckCooldownMs: 60000,
+        now: () => fakeNow,
+        getUpdateStatus: () => ({ ...state }),
+        checkForUpdates: async () => {
+          checkCalls += 1;
+          state = {
+            ...state,
+            status: 'up_to_date',
+            checkedAt: new Date(fakeNow).toISOString(),
+          };
+          return { ...state };
+        },
+      }),
+    );
+
+    const srv = createTestServer(router);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = srv.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const hostHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+    };
+
+    try {
+      const first = await fetch(`${baseUrl}/api/update/check`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(first.status, 200);
+      const firstData = await first.json();
+      assert.equal(firstData.status, 'up_to_date');
+      assert.equal(firstData.cooldownRemainingMs, undefined);
+      assert.equal(checkCalls, 1);
+
+      fakeNow += 15_000;
+      const cached = await fetch(`${baseUrl}/api/update/check`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(cached.status, 200);
+      const cachedData = await cached.json();
+      assert.equal(cachedData.status, 'up_to_date');
+      assert.equal(cachedData.cooldownRemainingMs, 45_000);
+      assert.equal(checkCalls, 1);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('bypasses cooldown and allows immediate retry after an error status or rejected check', async () => {
+    let checkCalls = 0;
+    let fakeNow = 3_000_000;
+    let state = {
+      currentVersion: '1.1.0',
+      latestVersion: null,
+      downloadedVersion: null,
+      status: 'idle',
+      enabled: false,
+      isStandalone: false,
+      releaseUrl: 'https://github.com/ursishant/airbridge/releases',
+      checkedAt: null,
+    };
+
+    const router = createInfoRouter(
+      makeBaseRouterOptions({
+        updateCheckCooldownMs: 60000,
+        now: () => fakeNow,
+        getUpdateStatus: () => ({ ...state }),
+        checkForUpdates: async () => {
+          checkCalls += 1;
+          if (checkCalls === 1) {
+            state = { ...state, status: 'error' };
+            return { ...state };
+          }
+          if (checkCalls === 2) {
+            throw new Error('network failure');
+          }
+          state = {
+            ...state,
+            latestVersion: '1.2.0',
+            status: 'available',
+            checkedAt: new Date(fakeNow).toISOString(),
+          };
+          return { ...state };
+        },
+      }),
+    );
+
+    const srv = createTestServer(router);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = srv.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const hostHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+    };
+
+    try {
+      // First check returns status: 'error' -> must not start cooldown
+      const r1 = await fetch(`${baseUrl}/api/update/check`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(r1.status, 200);
+      const d1 = await r1.json();
+      assert.equal(d1.status, 'error');
+      assert.equal(checkCalls, 1);
+
+      // Immediate retry 1s later rejects with 500 -> must still not start cooldown
+      fakeNow += 1_000;
+      const r2 = await fetch(`${baseUrl}/api/update/check`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(r2.status, 500);
+      assert.equal(checkCalls, 2);
+
+      // Immediate retry 1s later succeeds -> starts cooldown
+      fakeNow += 1_000;
+      const r3 = await fetch(`${baseUrl}/api/update/check`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(r3.status, 200);
+      const d3 = await r3.json();
+      assert.equal(d3.status, 'available');
+      assert.equal(d3.latestVersion, '1.2.0');
+      assert.equal(checkCalls, 3);
+
+      // Subsequent check 10s later hits cooldown with cooldownRemainingMs
+      fakeNow += 10_000;
+      const r4 = await fetch(`${baseUrl}/api/update/check`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(r4.status, 200);
+      const d4 = await r4.json();
+      assert.equal(d4.status, 'available');
+      assert.equal(d4.cooldownRemainingMs, 50_000);
+      assert.equal(checkCalls, 3);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });
