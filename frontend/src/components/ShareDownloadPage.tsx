@@ -238,6 +238,27 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [inlineTextCopied, setInlineTextCopied] = useState(false);
   const inlineCopyTimerRef = useRef<number | null>(null);
   const [inlineImageError, setInlineImageError] = useState(false);
+  const inlineVideoRef = useRef<HTMLVideoElement | null>(null);
+  const inlineAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const pauseInlineMedia = useCallback(() => {
+    const videoEl = inlineVideoRef.current;
+    if (videoEl && !videoEl.paused) {
+      videoEl.pause();
+    }
+    const audioEl = inlineAudioRef.current;
+    if (audioEl && !audioEl.paused) {
+      audioEl.pause();
+    }
+  }, []);
+
+  const openPreviewTarget = useCallback(
+    (target: SharePreviewTarget) => {
+      pauseInlineMedia();
+      setPreviewTarget(target);
+    },
+    [pauseInlineMedia]
+  );
 
   // Receive-via-Link upload state
   const [selectedFiles, setSelectedFiles] = useState<TraversedFile[]>([]);
@@ -417,6 +438,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       const current = Date.now();
       setNowMs(current);
       if (current >= expiresAt) {
+        setPreviewTarget(null);
         setMeta(null);
         setErrorState({
           status: 'expired',
@@ -493,6 +515,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           }
         } else if (status === 'pin_updated') {
           const nextRequirePin = Boolean(payload.requirePin);
+          const previewDisallowed = payload.singleUse === true || payload.autoAccept === false;
           setMeta((prev) =>
             prev
               ? {
@@ -513,10 +536,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             setPinInput('');
             setPinError('The sender updated the PIN. Enter the new 4-digit PIN to continue.');
           } else {
+            if (previewDisallowed) {
+              setPreviewTarget(null);
+            }
             setVerified(true);
             setPinError('');
           }
         } else if (status === 'updated') {
+          const previewDisallowed = payload.singleUse === true || payload.autoAccept === false;
           setMeta((prev) =>
             prev
               ? {
@@ -534,6 +561,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 }
               : prev
           );
+          if (previewDisallowed) {
+            setPreviewTarget(null);
+          }
           setNowMs(Date.now());
         }
       } catch {
@@ -581,10 +611,33 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     [accessToken, token]
   );
 
-  const previewKind = previewTarget ? getPreviewKind(previewTarget.name) : 'unknown';
-  const previewMediaUrl = previewTarget ? buildPreviewUrl(previewTarget.itemIndex) : '';
-  const previewKey = previewTarget
-    ? `${previewTarget.itemIndex ?? 'single'}:${previewTarget.name}:${previewTarget.size}:${previewKind}:${accessToken}`
+  const canPreviewOpenTarget = Boolean(
+    previewTarget &&
+      meta &&
+      !errorState &&
+      (previewTarget.itemIndex === null || Boolean(meta.items[previewTarget.itemIndex])) &&
+      canPreviewSharedItem({
+        mode: meta.mode,
+        verified,
+        autoAccept: meta.autoAccept,
+        singleUse: meta.singleUse,
+        isDirectory:
+          previewTarget.itemIndex !== null
+            ? Boolean(meta.items[previewTarget.itemIndex]?.isDirectory)
+            : meta.isDirectory,
+        name: previewTarget.name,
+      })
+  );
+
+  if (previewTarget && !canPreviewOpenTarget) {
+    setPreviewTarget(null);
+  }
+
+  const activePreviewTarget = canPreviewOpenTarget ? previewTarget : null;
+  const previewKind = activePreviewTarget ? getPreviewKind(activePreviewTarget.name) : 'unknown';
+  const previewMediaUrl = activePreviewTarget ? buildPreviewUrl(activePreviewTarget.itemIndex) : '';
+  const previewKey = activePreviewTarget
+    ? `${activePreviewTarget.itemIndex ?? 'single'}:${activePreviewTarget.name}:${activePreviewTarget.size}:${previewKind}:${accessToken}`
     : null;
 
   const [prevPreviewKey, setPrevPreviewKey] = useState<string | null>(previewKey);
@@ -594,16 +647,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setPreviewCodeContent(null);
     setPreviewCodeError(null);
     setPreviewCodeRetryNonce(0);
-    setPreviewCodeLoading(Boolean(previewTarget && previewKind === 'code'));
+    setPreviewCodeLoading(Boolean(activePreviewTarget && previewKind === 'code'));
   }
 
   useEffect(() => {
-    if (!previewTarget || previewKind !== 'code' || !previewMediaUrl) return;
+    if (!activePreviewTarget || previewKind !== 'code' || !previewMediaUrl) return;
 
     let cancelled = false;
     const controller = new AbortController();
     const headers: Record<string, string> = {};
-    if (previewTarget.size > 0) {
+    if (activePreviewTarget.size > 0) {
       headers.Range = `bytes=0-${PREVIEW_MAX_BYTES - 1}`;
     }
 
@@ -618,7 +671,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         const buffer = await res.arrayBuffer();
         if (!cancelled) {
           setPreviewCodeContent(
-            decodeBoundedTextPreview(buffer, res.status, contentRange, previewTarget.size)
+            decodeBoundedTextPreview(buffer, res.status, contentRange, activePreviewTarget.size)
           );
         }
       })
@@ -634,7 +687,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       cancelled = true;
       controller.abort();
     };
-  }, [previewCodeRetryNonce, previewKind, previewMediaUrl, previewTarget]);
+  }, [previewCodeRetryNonce, previewKind, previewMediaUrl, activePreviewTarget]);
 
   const handleRetryPreviewCode = () => {
     setPreviewCodeError(null);
@@ -665,6 +718,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         });
 
         if (headRes.status === 401) {
+          setPreviewTarget(null);
+          setMeta((prev) => (prev ? { ...prev, requirePin: true } : prev));
           setVerified(false);
           setAccessToken('');
           setPinError('PIN verification required. Enter the 4-digit PIN to download.');
@@ -681,6 +736,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             headers: { Accept: 'application/json' },
           }).catch(() => null);
           const errBody = metaRes ? await metaRes.json().catch(() => ({})) : {};
+          setPreviewTarget(null);
           setMeta(null);
           setErrorState({
             status: (errBody.status as ShareErrorStatus) || (headRes.status === 404 ? 'not_found' : 'expired'),
@@ -1026,6 +1082,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       const data = await res.json().catch(() => ({}));
 
       if (res.status === 410 || res.status === 404) {
+        setPreviewTarget(null);
         setMeta(null);
         setErrorState({
           status: (data.status as ShareErrorStatus) || 'expired',
@@ -1050,6 +1107,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
         }
       } else if (data.requestId) {
+        setPreviewTarget(null);
         setPendingApproval({
           requestId: data.requestId,
           action: opts.action,
@@ -2231,7 +2289,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         <button
                           type="button"
                           onClick={() =>
-                            setPreviewTarget({
+                            openPreviewTarget({
                               name: meta.name,
                               size: meta.size,
                               itemIndex: null,
@@ -2256,6 +2314,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       {singlePreviewKind === 'video' && (
                         <div className="p-2.5 flex flex-col gap-2">
                           <video
+                            ref={inlineVideoRef}
                             src={singlePreviewUrl}
                             controls
                             playsInline
@@ -2265,7 +2324,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           <button
                             type="button"
                             onClick={() =>
-                              setPreviewTarget({
+                              openPreviewTarget({
                                 name: meta.name,
                                 size: meta.size,
                                 itemIndex: null,
@@ -2283,6 +2342,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       {singlePreviewKind === 'audio' && (
                         <div className="p-3 flex flex-col gap-2.5">
                           <audio
+                            ref={inlineAudioRef}
                             src={singlePreviewUrl}
                             controls
                             preload="metadata"
@@ -2291,7 +2351,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           <button
                             type="button"
                             onClick={() =>
-                              setPreviewTarget({
+                              openPreviewTarget({
                                 name: meta.name,
                                 size: meta.size,
                                 itemIndex: null,
@@ -2414,7 +2474,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         <button
                           type="button"
                           onClick={() =>
-                            setPreviewTarget({
+                            openPreviewTarget({
                               name: meta.name,
                               size: meta.size,
                               itemIndex: null,
@@ -2474,7 +2534,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setPreviewTarget({
+                                    openPreviewTarget({
                                       name: item.name,
                                       size: item.size,
                                       itemIndex: item.index,
@@ -2577,7 +2637,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
       <LazyMotion features={loadMotionFeatures} strict>
         <AccessibleModal
-          isOpen={Boolean(previewTarget)}
+          isOpen={Boolean(activePreviewTarget)}
           onClose={() => setPreviewTarget(null)}
           role="dialog"
           ariaLabelledBy={previewTitleId}
@@ -2591,69 +2651,110 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           panelTransition={{ duration: 0.18 }}
           backdropTransition={{ duration: 0.18 }}
         >
-          {previewTarget && (
+          {activePreviewTarget && (
             <>
               <m.div
                 initial={{ opacity: 0, y: -10 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -10 }}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[#121621]/90 border border-white/10 text-white shadow-2xl"
+                className="w-full max-w-5xl flex flex-col gap-2 px-4 py-3 mb-3 rounded-2xl bg-[#121621]/90 border border-white/10 text-white shadow-2xl"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0 text-[#60A5FA]">
-                    {previewKind === 'image' && <ImageIcon className="w-4 h-4" />}
-                    {previewKind === 'video' && <Film className="w-4 h-4" />}
-                    {previewKind === 'audio' && <Music className="w-4 h-4" />}
-                    {previewKind === 'code' && <FileCode2 className="w-4 h-4" />}
-                    {(previewKind === 'pdf' || previewKind === 'unknown') && <FileText className="w-4 h-4" />}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0 text-[#60A5FA]">
+                      {previewKind === 'image' && <ImageIcon className="w-4 h-4" />}
+                      {previewKind === 'video' && <Film className="w-4 h-4" />}
+                      {previewKind === 'audio' && <Music className="w-4 h-4" />}
+                      {previewKind === 'code' && <FileCode2 className="w-4 h-4" />}
+                      {(previewKind === 'pdf' || previewKind === 'unknown') && <FileText className="w-4 h-4" />}
+                    </div>
+                    <div className="min-w-0">
+                      <p id={previewTitleId} className="font-display text-xs sm:text-sm font-bold truncate text-white">
+                        {activePreviewTarget.name}
+                      </p>
+                      <p className="font-mono text-[10px] text-slate-400">
+                        {formatByteCount(activePreviewTarget.size)}
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p id={previewTitleId} className="font-display text-xs sm:text-sm font-bold truncate text-white">
-                      {previewTarget.name}
-                    </p>
-                    <p className="font-mono text-[10px] text-slate-400">
-                      {formatByteCount(previewTarget.size)}
-                    </p>
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {previewKind === 'image' && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {previewKind === 'image' && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewZoomed((z) => !z)}
+                        aria-pressed={previewZoomed}
+                        aria-label={
+                          previewZoomed
+                            ? `${t('filePreview.zoomOut')} ${activePreviewTarget.name}`
+                            : `${t('filePreview.zoomIn')} ${activePreviewTarget.name}`
+                        }
+                        className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
+                        title={previewZoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
+                      >
+                        {previewZoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={() => setPreviewZoomed((z) => !z)}
-                      aria-pressed={previewZoomed}
-                      aria-label={
-                        previewZoomed
-                          ? `${t('filePreview.zoomOut')} ${previewTarget.name}`
-                          : `${t('filePreview.zoomIn')} ${previewTarget.name}`
-                      }
-                      className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
-                      title={previewZoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
+                      disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                      aria-busy={isRequestingAccess || isPreflighting || undefined}
+                      onClick={() => handleDownloadAction(activePreviewTarget.itemIndex)}
+                      data-testid="share-preview-download-btn"
+                      className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                     >
-                      {previewZoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
+                      {isRequestingAccess || isPreflighting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : isSingleUseCompleted ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isPreflighting
+                          ? t('common.loading')
+                          : isSingleUseCompleted
+                            ? t('shareDownload.downloadStarted')
+                            : t('filePreview.download')}
+                      </span>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadAction(previewTarget.itemIndex)}
-                    className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>{t('filePreview.download')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPreviewTarget(null)}
-                    className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
-                    aria-label={t('common.close')}
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTarget(null)}
+                      className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
+                      aria-label={t('common.close')}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
+
+                <LiveStatusRegion
+                  politeness="assertive"
+                  active={Boolean(downloadError || approvalFeedback)}
+                  data-testid="share-preview-download-error"
+                  className="flex items-center gap-2 rounded-xl bg-red-500/15 border border-red-400/30 px-3 py-2 text-xs font-medium text-red-200"
+                >
+                  <XCircle className="w-3.5 h-3.5 shrink-0 text-red-300" aria-hidden="true" />
+                  <span>{downloadError || approvalFeedback}</span>
+                </LiveStatusRegion>
+
+                <LiveStatusRegion
+                  politeness="polite"
+                  active={Boolean(downloadStarted)}
+                  data-testid="share-preview-download-status"
+                  className="flex items-center gap-2 rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-3 py-2 text-xs font-medium text-emerald-200"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                  <span>
+                    {meta?.singleUse
+                      ? 'Download started · This single-use link is now used'
+                      : `Download started (${downloadStarted})`}
+                  </span>
+                </LiveStatusRegion>
               </m.div>
 
               <div
@@ -2661,7 +2762,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 className="relative w-full max-w-5xl flex-1 min-h-0 flex items-center justify-center"
               >
                 <m.div
-                  key={previewKey || previewTarget.name}
+                  key={previewKey || activePreviewTarget.name}
                   initial={{ opacity: 0, scale: 0.97 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.97 }}
@@ -2670,11 +2771,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 >
                   <MediaPreviewSurface
                     kind={previewKind}
-                    fileName={previewTarget.name}
+                    fileName={activePreviewTarget.name}
                     mediaUrl={previewMediaUrl}
                     zoomed={previewZoomed}
                     onToggleZoom={() => setPreviewZoomed((z) => !z)}
-                    onDownload={() => handleDownloadAction(previewTarget.itemIndex)}
+                    onDownload={() => handleDownloadAction(activePreviewTarget.itemIndex)}
                     codeLoading={previewCodeLoading}
                     codeError={previewCodeError}
                     codeContent={previewCodeContent}

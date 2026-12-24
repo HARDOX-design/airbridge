@@ -979,6 +979,360 @@ async function testShareDownloadPendingAndReceive(browser, baseUrl) {
   }
 }
 
+async function testShareDownloadLightboxCoordination(browser, baseUrl) {
+  console.log('Testing ShareDownloadPage lightbox playback, download feedback & SSE dismissal...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    // Part 1: Inline video/audio pause + in-modal download busy/error/approval/success/401-dismiss
+    const page = await context.newPage();
+
+    await page.addInitScript(() => {
+      HTMLAnchorElement.prototype.click = function () {};
+      window.__mediaPauseCalls = [];
+      const origPause = HTMLMediaElement.prototype.pause;
+      HTMLMediaElement.prototype.pause = function () {
+        window.__mediaPauseCalls.push({
+          tag: this.tagName,
+          inDialog: Boolean(this.closest('[role="dialog"]')),
+        });
+        Object.defineProperty(this, 'paused', { value: true, configurable: true });
+        return origPause.apply(this, arguments);
+      };
+    });
+
+    await page.route('**/api/share/tok-video/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'send',
+          name: 'demo-clip.mp4',
+          isDirectory: false,
+          isBundle: false,
+          size: 1048576,
+          fileCount: null,
+          items: [],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+          downloadCount: 0,
+          uploadCount: 0,
+          verified: true,
+        }),
+      });
+    });
+
+    await page.route('**/api/share/tok-video/events**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: ': connected\n\n',
+      });
+    });
+
+    await page.route('**/api/share/tok-video/preview**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4' },
+        body: '',
+      });
+    });
+
+    let downloadMode = '500';
+    let holdFirstDownload = true;
+    let releaseFirstDownload;
+    const firstDownloadGate = new Promise((resolve) => {
+      releaseFirstDownload = resolve;
+    });
+
+    await page.route('**/api/share/tok-video/download**', async (route) => {
+      if (holdFirstDownload) {
+        holdFirstDownload = false;
+        await firstDownloadGate;
+      }
+      if (downloadMode === '500') {
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'server error' }) });
+        return;
+      }
+      if (downloadMode === '403') {
+        await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'approval required' }) });
+        return;
+      }
+      if (downloadMode === '401') {
+        await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'pin required' }) });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4', 'Content-Length': '1048576' },
+        body: '',
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-video`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    const inlineVideo = page.locator('[data-testid="share-inline-preview"] video');
+    await inlineVideo.waitFor({ state: 'visible' });
+
+    // Opening lightbox while inline video is already paused is a safe no-op
+    const previewBtn = page.getByRole('button', { name: 'Preview demo-clip.mp4' });
+    await previewBtn.click();
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => window.__mediaPauseCalls.length), 0, 'Already paused video should not be paused again');
+
+    // Close lightbox, simulate playing inline video, and reopen
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.evaluate(() => {
+      const vid = document.querySelector('[data-testid="share-inline-preview"] video');
+      Object.defineProperty(vid, 'paused', { value: false, configurable: true });
+    });
+
+    await previewBtn.click();
+    await dialog.waitFor({ state: 'visible' });
+
+    const pauseCalls = await page.evaluate(() => window.__mediaPauseCalls);
+    assert.equal(pauseCalls.length, 1, 'Opening lightbox should pause playing inline video');
+    assert.equal(pauseCalls[0].tag, 'VIDEO');
+    assert.equal(pauseCalls[0].inDialog, false);
+
+    // Download inside lightbox: busy state -> HTTP 500 error banner inside modal
+    const modalDownloadBtn = dialog.locator('[data-testid="share-preview-download-btn"]');
+    await modalDownloadBtn.click();
+    assert.equal(await modalDownloadBtn.isDisabled(), true, 'Lightbox Download button should be disabled while preflighting');
+    assert.equal(await modalDownloadBtn.getAttribute('aria-busy'), 'true');
+
+    releaseFirstDownload();
+
+    const modalErrorSelector = '[role="dialog"] [data-testid="share-preview-download-error"][role="alert"]';
+    const errText = await waitForStatusText(page, modalErrorSelector, 'Could not start download');
+    assert.match(errText, /Could not start download/);
+    assert.equal(await dialog.isVisible(), true, 'Lightbox should remain open on transient download error');
+    await maybeScreenshot(page, 'share-lightbox-download-error.png');
+    await runAxeAudit(page, 'ShareDownloadPage (lightbox download error)');
+
+    // Download inside lightbox: HTTP 403 -> approval feedback inside modal
+    downloadMode = '403';
+    await modalDownloadBtn.click();
+    const approvalText = await waitForStatusText(page, modalErrorSelector, 'Host approval is required');
+    assert.match(approvalText, /Host approval is required/);
+    assert.equal(await dialog.isVisible(), true);
+
+    // Download inside lightbox: HTTP 200 -> download started banner inside modal
+    downloadMode = '200';
+    await modalDownloadBtn.click();
+    const modalStatusSelector = '[role="dialog"] [data-testid="share-preview-download-status"][role="status"]';
+    const startedText = await waitForStatusText(page, modalStatusSelector, 'Download started (demo-clip.mp4)');
+    assert.match(startedText, /Download started \(demo-clip\.mp4\)/);
+    await maybeScreenshot(page, 'share-lightbox-download-started.png');
+    await runAxeAudit(page, 'ShareDownloadPage (lightbox download started)');
+
+    // Download inside lightbox: HTTP 401 -> dismisses lightbox and returns to page-level PIN prompt
+    downloadMode = '401';
+    await modalDownloadBtn.click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByLabel('4-digit share PIN').waitFor({ state: 'visible' });
+
+    // Part 2: Inline audio pause
+    const audioPage = await context.newPage();
+    await audioPage.addInitScript(() => {
+      window.__mediaPauseCalls = [];
+      const origPause = HTMLMediaElement.prototype.pause;
+      HTMLMediaElement.prototype.pause = function () {
+        window.__mediaPauseCalls.push({
+          tag: this.tagName,
+          inDialog: Boolean(this.closest('[role="dialog"]')),
+        });
+        Object.defineProperty(this, 'paused', { value: true, configurable: true });
+        return origPause.apply(this, arguments);
+      };
+    });
+
+    await audioPage.route('**/api/share/tok-audio/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'send',
+          name: 'voice-memo.mp3',
+          isDirectory: false,
+          isBundle: false,
+          size: 524288,
+          fileCount: null,
+          items: [],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+          downloadCount: 0,
+          uploadCount: 0,
+          verified: true,
+        }),
+      });
+    });
+
+    await audioPage.route('**/api/share/tok-audio/events**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: ': connected\n\n',
+      });
+    });
+
+    await audioPage.route('**/api/share/tok-audio/preview**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'audio/mpeg' },
+        body: '',
+      });
+    });
+
+    await audioPage.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-audio`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    await audioPage.locator('[data-testid="share-inline-preview"] audio').waitFor({ state: 'visible' });
+    await audioPage.evaluate(() => {
+      const audioEl = document.querySelector('[data-testid="share-inline-preview"] audio');
+      Object.defineProperty(audioEl, 'paused', { value: false, configurable: true });
+    });
+
+    await audioPage.getByRole('button', { name: 'Preview voice-memo.mp3' }).click();
+    await audioPage.locator('[role="dialog"]').waitFor({ state: 'visible' });
+    const audioPauseCalls = await audioPage.evaluate(() => window.__mediaPauseCalls);
+    assert.equal(audioPauseCalls.length, 1, 'Opening lightbox should pause playing inline audio');
+    assert.equal(audioPauseCalls[0].tag, 'AUDIO');
+    assert.equal(audioPauseCalls[0].inDialog, false);
+
+    // Part 3: SSE policy updates dismiss open code preview lightbox and abort in-flight preview fetch
+    const ssePage = await context.newPage();
+    await ssePage.addInitScript(() => {
+      const instances = [];
+      class MockEventSource {
+        constructor(url) {
+          this.url = url;
+          this.listeners = new Map();
+          this.closed = false;
+          instances.push(this);
+        }
+        addEventListener(type, fn) {
+          if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+          this.listeners.get(type).add(fn);
+        }
+        removeEventListener(type, fn) {
+          this.listeners.get(type)?.delete(fn);
+        }
+        close() {
+          this.closed = true;
+        }
+        emit(type, payload) {
+          if (this.closed) return;
+          const ev = new MessageEvent(type, { data: JSON.stringify(payload) });
+          for (const fn of this.listeners.get(type) || []) {
+            fn(ev);
+          }
+        }
+      }
+      window.EventSource = MockEventSource;
+      window.__emitShareSseStatus = (payload) => {
+        for (const es of instances) {
+          es.emit('status', payload);
+        }
+      };
+
+      window.__previewFetchCount = 0;
+      window.__previewFetchAbortedCount = 0;
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === 'string' ? input : input?.url || '';
+        if (url.includes('/api/share/tok-sse/preview')) {
+          window.__previewFetchCount += 1;
+          return new Promise((_, reject) => {
+            const onAbort = () => {
+              window.__previewFetchAbortedCount += 1;
+              reject(new DOMException('The operation was aborted.', 'AbortError'));
+            };
+            if (init?.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            init?.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+        return origFetch(input, init);
+      };
+    });
+
+    await ssePage.route('**/api/share/tok-sse/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'send',
+          name: 'notes.ts',
+          isDirectory: false,
+          isBundle: false,
+          size: 4096,
+          fileCount: null,
+          items: [],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+          downloadCount: 0,
+          uploadCount: 0,
+          verified: true,
+        }),
+      });
+    });
+
+    await ssePage.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-sse`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    const ssePreviewBtn = ssePage.getByRole('button', { name: 'Preview notes.ts' });
+    await ssePreviewBtn.waitFor({ state: 'visible' });
+    await ssePreviewBtn.click();
+
+    const sseDialog = ssePage.locator('[role="dialog"]');
+    await sseDialog.waitFor({ state: 'visible' });
+    await ssePage.waitForFunction(() => window.__previewFetchCount === 1);
+
+    // Emit SSE updated with singleUse: true -> lightbox closes and in-flight code preview fetch aborts
+    await ssePage.evaluate(() => {
+      window.__emitShareSseStatus({ status: 'updated', singleUse: true, autoAccept: true });
+    });
+    await sseDialog.waitFor({ state: 'hidden' });
+    await ssePage.waitForFunction(() => window.__previewFetchAbortedCount === 1);
+    assert.equal(await ssePreviewBtn.count(), 0, 'Inline preview button should disappear when singleUse becomes true');
+
+    // Re-enable previews via SSE updated, reopen lightbox, then disable via autoAccept: false
+    await ssePage.evaluate(() => {
+      window.__emitShareSseStatus({ status: 'updated', singleUse: false, autoAccept: true });
+    });
+    await ssePreviewBtn.waitFor({ state: 'visible' });
+    await ssePreviewBtn.click();
+    await sseDialog.waitFor({ state: 'visible' });
+    await ssePage.waitForFunction(() => window.__previewFetchCount === 2);
+
+    await ssePage.evaluate(() => {
+      window.__emitShareSseStatus({ status: 'updated', singleUse: false, autoAccept: false });
+    });
+    await sseDialog.waitFor({ state: 'hidden' });
+    await ssePage.waitForFunction(() => window.__previewFetchAbortedCount === 2);
+    assert.equal(await ssePreviewBtn.count(), 0, 'Inline preview button should disappear when autoAccept becomes false');
+
+    console.log('  [PASS] ShareDownloadPage (lightbox playback, download feedback & SSE dismissal)');
+  } finally {
+    await context.close();
+  }
+}
+
 async function testShareLinkModal(browser, baseUrl) {
   console.log('Testing ShareLinkModal (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
@@ -2205,6 +2559,7 @@ async function main() {
     await testNetworkTroubleshooterModal(browser, baseUrl);
     await testShareDownloadPage(browser, baseUrl);
     await testShareDownloadPendingAndReceive(browser, baseUrl);
+    await testShareDownloadLightboxCoordination(browser, baseUrl);
     await testShareLinkModal(browser, baseUrl);
     await testShareLinkModalWithProvider(browser, baseUrl);
     await testFileTransferSaveFolderError(browser, baseUrl);
@@ -2222,7 +2577,7 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 16 colocated live region and error binding flows passed.');
+  console.log('\nAll 17 colocated live region and error binding flows passed.');
 }
 
 main().catch((err) => {
