@@ -29,7 +29,12 @@ import '/src/index.css';
 import { I18nProvider, loadLocaleCatalog } from '/src/i18n/index.ts';
 import { useWebSocket } from '/src/hooks/useWebSocket.ts';
 import { PeerChat } from '/src/components/PeerChat.tsx';
-import { putOutboxMessage, hydrateHistory, deleteOutboxMessage, clearChatHistory } from '/src/utils/historyStore.ts';
+import {
+  putOutboxMessage,
+  deleteOutboxMessage,
+  hydrateHistory,
+  clearChatHistory,
+} from '/src/utils/historyStore.ts';
 import { ROOM_BROADCAST_CHANNEL } from '/src/utils/chatChannels.ts';
 
 window.__historyStore = {

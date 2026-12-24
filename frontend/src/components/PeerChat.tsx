@@ -17,6 +17,11 @@ import {
   FileText,
   FileX2,
   Download,
+  Eye,
+  Film,
+  Music,
+  FileSpreadsheet,
+  FileArchive,
   Loader2,
   Upload,
 } from 'lucide-react';
@@ -67,6 +72,32 @@ import { ModalLoadingShell } from './LoadingShells';
 import { LazyFilePreviewModal } from '../utils/lazyRegistry';
 
 const FilePreviewModal = LazyFilePreviewModal.Component;
+
+function splitAttachmentName(filename: string): { base: string; ext: string; extLabel: string } {
+  const dotIdx = filename.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < filename.length - 1 && filename.length - dotIdx <= 10) {
+    const ext = filename.slice(dotIdx);
+    return { base: filename.slice(0, dotIdx), ext, extLabel: ext.slice(1).toUpperCase() };
+  }
+  return { base: filename, ext: '', extLabel: '' };
+}
+
+function renderAttachmentTypeIcon(extLabel: string) {
+  const lower = extLabel.toLowerCase();
+  if (['mp4', 'mov', 'webm', 'm4v', 'ogv', 'mkv'].includes(lower)) {
+    return <Film className="w-4 h-4" aria-hidden="true" />;
+  }
+  if (['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg'].includes(lower)) {
+    return <Music className="w-4 h-4" aria-hidden="true" />;
+  }
+  if (['csv', 'tsv', 'xlsx', 'xls', 'parquet'].includes(lower)) {
+    return <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />;
+  }
+  if (['zip', 'tar', 'gz', 'xz', '7z', 'rar'].includes(lower)) {
+    return <FileArchive className="w-4 h-4" aria-hidden="true" />;
+  }
+  return <FileText className="w-4 h-4" aria-hidden="true" />;
+}
 
 interface StagedChatFile {
   id: string;
@@ -1098,19 +1129,23 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         className={`rounded-2xl px-3.5 py-2.5 ${isMine ? 'rounded-ee-sm' : 'rounded-es-sm'}`}
                         style={
                           isMine
-                            ? { background: 'var(--text-primary)', color: 'var(--surface)' }
-                            : { background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-primary)' }
+                            ? {
+                                background: 'var(--surface-alt)',
+                                border: '1px solid var(--border-hover)',
+                                color: 'var(--text-primary)',
+                              }
+                            : {
+                                background: 'var(--surface)',
+                                border: '1px solid var(--border)',
+                                color: 'var(--text-primary)',
+                              }
                         }
                       >
                         {msg.text.trim().length > 0 && (
                           <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
                             <LinkifiedText
                               text={msg.text}
-                              linkClassName={
-                                isMine
-                                  ? 'underline underline-offset-2 text-current hover:opacity-80 select-text'
-                                  : 'underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text'
-                              }
+                              linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
                             />
                           </p>
                         )}
@@ -1146,16 +1181,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     key={attKey}
                                     className="flex items-center gap-2.5 p-2.5 rounded-xl"
                                     style={{
-                                      background: isMine ? 'rgba(255,255,255,0.08)' : 'var(--surface)',
-                                      border: isMine
-                                        ? '1px dashed rgba(255,255,255,0.22)'
-                                        : '1px dashed var(--border)',
+                                      background: 'var(--surface)',
+                                      border: '1px dashed var(--border)',
                                     }}
                                   >
                                     <div
                                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 opacity-75"
                                       style={{
-                                        background: isMine ? 'rgba(255,255,255,0.1)' : 'var(--surface-alt)',
+                                        background: 'var(--surface-alt)',
                                       }}
                                     >
                                       <FileX2 className="w-4 h-4" aria-hidden="true" />
@@ -1173,16 +1206,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               }
 
                               if (isImage) {
+                                const imgCardBg = 'var(--surface)';
+                                const imgCardBorder = '1px solid var(--border)';
+                                const imgText = 'var(--text-primary)';
+                                const imgMuted = 'var(--text-tertiary)';
+                                const { base, ext } = splitAttachmentName(att.name);
                                 return (
                                   <div
                                     key={attKey}
                                     className="rounded-xl overflow-hidden"
                                     style={{
-                                      background: 'var(--surface)',
-                                      border: isMine
-                                        ? '1px solid rgba(255,255,255,0.18)'
-                                        : '1px solid var(--border)',
-                                      color: 'var(--text-primary)',
+                                      background: imgCardBg,
+                                      border: imgCardBorder,
+                                      color: imgText,
                                     }}
                                   >
                                     <button
@@ -1215,20 +1251,21 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     </button>
                                     <div
                                       className="px-3 py-2 flex items-center justify-between gap-2"
-                                      style={{ borderTop: '1px solid var(--border)' }}
+                                      style={{ borderTop: imgCardBorder }}
                                     >
                                       <div className="min-w-0 flex items-center gap-2">
-                                        <span className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                                          {att.name}
+                                        <span className="min-w-0 inline-flex items-baseline text-xs font-medium" style={{ color: imgText }}>
+                                          <span className="truncate">{base}</span>
+                                          {ext && <span className="shrink-0">{ext}</span>}
                                         </span>
-                                        <span className="text-[11px] font-mono shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                                        <span className="text-[11px] font-mono shrink-0" style={{ color: imgMuted }}>
                                           {formatByteCount(att.size)}
                                         </span>
                                       </div>
                                       <button
                                         type="button"
                                         onClick={() => void handleDownloadAttachment(att, attKey)}
-                                        className={`apple-press min-h-6 px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                        className={`apple-press min-h-7 px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-opacity hover:opacity-85 ${INTERACTIVE_FOCUS_RING_CLASS}`}
                                         style={{
                                           background: 'var(--surface-alt)',
                                           border: '1px solid var(--border)',
@@ -1243,62 +1280,96 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                 );
                               }
 
+                              const { base, ext, extLabel } = splitAttachmentName(att.name);
+                              const cardText = 'var(--text-primary)';
+                              const cardMuted = 'var(--text-tertiary)';
+                              const actionBtnFocus = INTERACTIVE_FOCUS_RING_CLASS;
+
                               return (
                                 <div
                                   key={attKey}
                                   className="flex items-center justify-between gap-3 p-2.5 sm:p-3 rounded-xl"
                                   style={{
                                     background: 'var(--surface)',
-                                    border: isMine
-                                      ? '1px solid rgba(255,255,255,0.18)'
-                                      : '1px solid var(--border)',
-                                    color: 'var(--text-primary)',
+                                    border: '1px solid var(--border)',
+                                    color: cardText,
                                   }}
                                 >
-                                  <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                     <div
                                       className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
                                       style={{
-                                        background: 'var(--accent-soft)',
+                                        background: 'var(--surface-alt)',
                                         border: '1px solid var(--border)',
-                                        color: 'var(--accent)',
+                                        color: 'var(--text-secondary)',
                                       }}
                                     >
-                                      <FileText className="w-4 h-4" aria-hidden="true" />
+                                      {renderAttachmentTypeIcon(extLabel)}
                                     </div>
-                                    <div className="min-w-0">
+                                    <div className="min-w-0 flex-1">
                                       {canPreview ? (
                                         <button
                                           type="button"
                                           onClick={openPreview}
-                                          className={`block max-w-full text-start text-xs sm:text-sm font-semibold truncate hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                                          style={{ color: 'var(--text-primary)' }}
+                                          title={att.name}
+                                          className={`inline-flex max-w-full items-baseline text-start text-xs sm:text-sm font-semibold leading-snug rounded-md px-1 -mx-1 py-0.5 hover:underline ${actionBtnFocus}`}
+                                          style={{ color: cardText }}
                                         >
-                                          {att.name}
+                                          <span className="truncate">{base}</span>
+                                          {ext && <span className="shrink-0">{ext}</span>}
                                         </button>
                                       ) : (
-                                        <p className="text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                                          {att.name}
+                                        <p
+                                          title={att.name}
+                                          className="flex max-w-full items-baseline text-xs sm:text-sm font-semibold leading-snug"
+                                          style={{ color: cardText }}
+                                        >
+                                          <span className="truncate">{base}</span>
+                                          {ext && <span className="shrink-0">{ext}</span>}
                                         </p>
                                       )}
-                                      <p className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-                                        {formatByteCount(att.size)}
+                                      <p className="text-[11px] font-mono mt-0.5 flex items-center gap-1.5" style={{ color: cardMuted }}>
+                                        <span>{formatByteCount(att.size)}</span>
+                                        {extLabel && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>{extLabel}</span>
+                                          </>
+                                        )}
                                       </p>
                                     </div>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDownloadAttachment(att, attKey)}
-                                    className={`apple-press min-h-7 px-3 py-1 rounded-lg text-xs font-medium shrink-0 inline-flex items-center gap-1.5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                                    style={{
-                                      background: 'var(--surface-alt)',
-                                      border: '1px solid var(--border)',
-                                      color: 'var(--text-primary)',
-                                    }}
-                                  >
-                                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                                    <span>{t('common.download')}</span>
-                                  </button>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {canPreview && (
+                                      <button
+                                        type="button"
+                                        onClick={openPreview}
+                                        aria-label={`${t('common.preview')}: ${att.name}`}
+                                        title={t('common.preview')}
+                                        className={`apple-press min-h-7 min-w-7 px-2 py-1 rounded-lg text-xs font-medium inline-flex items-center justify-center transition-opacity hover:opacity-85 ${actionBtnFocus}`}
+                                        style={{
+                                          background: 'var(--surface-alt)',
+                                          border: '1px solid var(--border)',
+                                          color: 'var(--text-primary)',
+                                        }}
+                                      >
+                                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDownloadAttachment(att, attKey)}
+                                      className={`apple-press min-h-7 px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 inline-flex items-center gap-1.5 transition-opacity hover:opacity-85 ${actionBtnFocus}`}
+                                      style={{
+                                        background: 'var(--surface-alt)',
+                                        border: '1px solid var(--border)',
+                                        color: 'var(--text-primary)',
+                                      }}
+                                    >
+                                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>{t('common.download')}</span>
+                                    </button>
+                                  </div>
                                 </div>
                               );
                             })}
@@ -1309,8 +1380,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           <div
                             className="mt-2 p-2 rounded-lg flex items-center justify-between gap-2 text-xs"
                             style={{
-                              background: isMine ? 'rgba(255,255,255,0.12)' : 'var(--surface)',
-                              border: isMine ? '1px solid rgba(255,255,255,0.18)' : '1px solid var(--border)',
+                              background: 'var(--surface)',
+                              border: '1px solid var(--border)',
                             }}
                           >
                             <div className="flex items-center gap-1.5 min-w-0">
