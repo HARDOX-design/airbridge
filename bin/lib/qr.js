@@ -9,8 +9,6 @@ const DEFAULT_SERVER_QR_PATH = path.resolve(
   '../../server/node_modules/qrcode-terminal',
 );
 
-const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
-
 function resolveQrCodeTerminal(options = {}) {
   if (Object.prototype.hasOwnProperty.call(options, 'qrModule')) {
     return options.qrModule || null;
@@ -131,6 +129,8 @@ async function createShareLinkForUpload(options = {}) {
     pin = null,
     qrPin = null,
     qrExpire = '1h',
+    qrMaxDownloads = null,
+    qrSingleUse = false,
     fetchImpl = fetch,
     qrModule,
     requireFn,
@@ -150,6 +150,12 @@ async function createShareLinkForUpload(options = {}) {
   };
   if (qrPin) {
     body.pin = qrPin;
+  }
+  if (qrMaxDownloads !== null && qrMaxDownloads !== undefined) {
+    body.maxDownloads = qrMaxDownloads;
+  }
+  if (qrSingleUse) {
+    body.singleUse = true;
   }
 
   const response = await fetchImpl(`${baseUrl}/api/share-links`, {
@@ -188,6 +194,21 @@ async function createShareLinkForUpload(options = {}) {
 
   const qrText = renderQrString(shareUrl, qrRenderOpts);
 
+  const resolvedMaxDownloads =
+    typeof payload.maxDownloads === 'number'
+      ? payload.maxDownloads
+      : payload.maxDownloads === null
+        ? null
+        : typeof qrMaxDownloads === 'number'
+          ? qrMaxDownloads
+          : qrSingleUse
+            ? 1
+            : null;
+  const resolvedSingleUse =
+    typeof payload.singleUse === 'boolean'
+      ? payload.singleUse
+      : Boolean(qrSingleUse || resolvedMaxDownloads === 1);
+
   return {
     id: payload.id || null,
     token: payload.token || null,
@@ -197,13 +218,14 @@ async function createShareLinkForUpload(options = {}) {
     expiresAt: payload.expiresAt || null,
     requirePin: Boolean(payload.requirePin),
     pin: payload.pin || null,
+    maxDownloads: resolvedMaxDownloads,
+    singleUse: resolvedSingleUse,
     qrText,
   };
 }
 
 module.exports = {
   DEFAULT_SERVER_QR_PATH,
-  VALID_QR_EXPIRE_PRESETS,
   resolveQrCodeTerminal,
   renderQrString,
   resolveLanOrigin,

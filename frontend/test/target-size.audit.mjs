@@ -10,8 +10,8 @@ const frontendRoot = path.resolve(__dirname, '..');
 const MIN_TARGET_PX = 24;
 
 const VIEWPORTS = [
-  { name: 'desktop', width: 1280, height: 800 },
-  { name: 'mobile', width: 390, height: 844 },
+  { name: 'desktop', width: 1280, height: 800, hasTouch: false },
+  { name: 'mobile', width: 390, height: 844, hasTouch: true },
 ];
 
 const HARNESS_HTML = `<!doctype html>
@@ -260,7 +260,7 @@ function TargetSizeHarness() {
 
   let content = null;
 
-  if (view === 'security') {
+  if (view === 'security' || view === 'security-network') {
     content = React.createElement(
       'main',
       { className: 'min-h-screen p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -499,7 +499,17 @@ async function setupMockRoutes(page, options = {}) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ events: [] }),
+      body: JSON.stringify({
+        events: [
+          {
+            id: 'audit-event-1',
+            type: 'pin_verified',
+            ip: '192.168.1.45',
+            detail: 'Pixel 9 Pro verified the Office PIN from local Wi-Fi.',
+            timestamp: Date.now() - 15000,
+          },
+        ],
+      }),
     });
   });
 
@@ -688,12 +698,87 @@ async function setupMockRoutes(page, options = {}) {
       }),
     });
   });
+
+  await page.route('**/api/share/mock-upload-token/meta*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mode: 'receive',
+        name: 'Guest Drop Folder',
+        isDirectory: false,
+        isBundle: false,
+        size: 0,
+        fileCount: null,
+        items: [],
+        expiresAt: Date.now() + 3600000,
+        requirePin: false,
+        singleUse: false,
+        autoAccept: true,
+        downloadCount: 0,
+        uploadCount: 0,
+        verified: true,
+      }),
+    });
+  });
+
+  await page.route('**/api/share/mock-upload-token/events*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: ': connected\n\n',
+    });
+  });
+
+  await page.route('**/api/info', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        primaryIp: '192.168.1.42',
+        port: 5050,
+        httpsPort: 5443,
+        mdnsActive: true,
+        localHostname: 'airbridge.local',
+      }),
+    });
+  });
+
+  await page.route('**/api/diagnostics', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        httpPort: 5050,
+        httpsPort: 5443,
+        httpsEnabled: true,
+        mdnsActive: true,
+        localHostname: 'airbridge.local',
+        interfaces: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+      }),
+    });
+  });
 }
 
 const VIEW_SPECS = [
   {
     view: 'security',
-    name: 'OfficeSecuritySettingsModal (Host Network filter chips)',
+    name: 'OfficeSecuritySettingsModal (Host Security tab & Audit Log)',
+    async prepare(page) {
+      await page
+        .locator('[role="region"][aria-label="Security audit log"] button[aria-expanded]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button:has-text("New PIN")',
+      'button:has-text("Refresh")',
+      '[role="region"][aria-label="Security audit log"] button[aria-expanded]',
+    ],
+  },
+  {
+    view: 'security-network',
+    name: 'OfficeSecuritySettingsModal (Host Network filter chips & custom bandwidth input)',
     async prepare(page) {
       const networkTab = page.getByRole('tab', { name: /network/i });
       if (await networkTab.count()) {
@@ -703,12 +788,13 @@ const VIEW_SPECS = [
     },
     requiredSelectors: [
       'button[role="switch"]',
+      '#airbridge-transfer-speed-limit',
       'button[aria-label="Remove 172.17.*"]',
       'button[aria-label="Remove utun*"]',
       'button[aria-label="Remove docker0"]',
     ],
     async extraChecks(page, label, failures) {
-      // Verify filter chips do not overflow their wrapping container horizontally
+      // Verify filter chips and custom bandwidth input do not overflow their containers horizontally
       const overflowIssues = await page.evaluate(() => {
         const issues = [];
         const removeButtons = document.querySelectorAll('button[aria-label^="Remove "]');
@@ -721,6 +807,17 @@ const VIEW_SPECS = [
           if (chipRect.right > containerRect.right + 1.5) {
             issues.push(
               `Chip "${chip.textContent?.trim()}" overflows container (${chipRect.right.toFixed(1)} > ${containerRect.right.toFixed(1)})`
+            );
+          }
+        }
+        const speedInput = document.getElementById('airbridge-transfer-speed-limit');
+        const speedWrapper = speedInput?.parentElement;
+        if (speedInput && speedWrapper) {
+          const inputRect = speedInput.getBoundingClientRect();
+          const wrapperRect = speedWrapper.getBoundingClientRect();
+          if (inputRect.right > wrapperRect.right + 1.5 || inputRect.bottom > wrapperRect.bottom + 1.5) {
+            issues.push(
+              `#airbridge-transfer-speed-limit overflows its .ab-input wrapper (${inputRect.width.toFixed(1)}x${inputRect.height.toFixed(1)} in ${wrapperRect.width.toFixed(1)}x${wrapperRect.height.toFixed(1)})`
             );
           }
         }
@@ -953,8 +1050,11 @@ const VIEW_SPECS = [
         );
         const dismissBtn = document.querySelector('button[aria-label="Dismiss iPad Air channel"]');
         if (offlineTab && dismissBtn) {
-          if (offlineTab.contains(dismissBtn)) {
+          if (offlineTab.contains(dismissBtn) || dismissBtn.closest('[role="tab"]')) {
             problems.push('Offline channel dismiss button must not nest inside parent tab button');
+          }
+          if (dismissBtn.closest('[role="tablist"]')) {
+            problems.push('Offline channel dismiss button must sit outside [role="tablist"] to preserve ARIA required-children');
           }
           const tabRect = offlineTab.getBoundingClientRect();
           const dismissRect = dismissBtn.getBoundingClientRect();
@@ -1030,7 +1130,7 @@ const VIEW_SPECS = [
     view: 'network-troubleshooter',
     name: 'NetworkTroubleshooterModal (Recent Connection Logs toggle)',
     async prepare(page) {
-      const logsToggle = page.locator('button:has-text("Recent Connection Logs")');
+      const logsToggle = page.locator('button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")');
       await logsToggle.waitFor({ state: 'visible', timeout: 10000 });
       await page.waitForTimeout(200);
       await page.evaluate(() => {
@@ -1041,7 +1141,7 @@ const VIEW_SPECS = [
       });
     },
     requiredSelectors: [
-      'button:has-text("Recent Connection Logs")',
+      'button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")',
     ],
     async extraChecks(page, label, failures) {
       const issues = await page.evaluate(() => {
@@ -1050,7 +1150,7 @@ const VIEW_SPECS = [
           b.textContent?.includes('Recent Connection Logs')
         );
         const copyBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-          b.textContent?.includes('Copy Logs')
+          b.textContent?.toLowerCase().includes('copy logs')
         );
         if (toggleBtn && copyBtn) {
           const tRect = toggleBtn.getBoundingClientRect();
@@ -1102,9 +1202,48 @@ const VIEW_SPECS = [
 
 async function measureInteractiveTargets(page) {
   return page.evaluate((minPx) => {
-    const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"], [role="switch"]'));
+    const elements = Array.from(
+      document.querySelectorAll('button, a[href], [role="button"], [role="switch"], input:not([type="hidden"])')
+    );
     const checked = [];
     const violations = [];
+    const visibleItems = [];
+
+    const getClippedRect = (el, rawRect) => {
+      let left = rawRect.left;
+      let right = rawRect.right;
+      let top = rawRect.top;
+      let bottom = rawRect.bottom;
+      let curr = el;
+      while (curr && curr !== document.body && curr !== document.documentElement) {
+        if (window.getComputedStyle(curr).position === 'fixed') {
+          break;
+        }
+        const ancestor = curr.parentElement;
+        if (!ancestor || ancestor === document.body || ancestor === document.documentElement) {
+          break;
+        }
+        const aStyle = window.getComputedStyle(ancestor);
+        const clipsX = /(auto|scroll|hidden|clip)/.test(aStyle.overflowX);
+        const clipsY = /(auto|scroll|hidden|clip)/.test(aStyle.overflowY);
+        if (clipsX || clipsY) {
+          const aRect = ancestor.getBoundingClientRect();
+          if (clipsX) {
+            left = Math.max(left, aRect.left);
+            right = Math.min(right, aRect.right);
+          }
+          if (clipsY) {
+            top = Math.max(top, aRect.top);
+            bottom = Math.min(bottom, aRect.bottom);
+          }
+        }
+        curr = ancestor;
+      }
+      if (right - left <= 0 || bottom - top <= 0) {
+        return null;
+      }
+      return { left, right, top, bottom };
+    };
 
     for (const el of elements) {
       const style = window.getComputedStyle(el);
@@ -1116,13 +1255,35 @@ async function measureInteractiveTargets(page) {
         continue;
       }
 
+      // Skip visually hidden inputs (e.g., sr-only or 1x1px clip-rect file inputs delegated to visible buttons/labels)
+      if (
+        el.tagName === 'INPUT' &&
+        (el.classList.contains('sr-only') ||
+          (el.getAttribute('type') === 'file' && (rect.width <= 1 || rect.height <= 1)) ||
+          (rect.width <= 1 &&
+            rect.height <= 1 &&
+            (style.overflow === 'hidden' || style.clip === 'rect(0px, 0px, 0px, 0px)' || style.clipPath === 'inset(50%)')))
+      ) {
+        continue;
+      }
+
       // Documented WCAG 2.2 SC 2.5.8 Inline exception:
       // Inline text links inside a sentence (<p>) are constrained by line-height of surrounding non-target text.
       if (el.tagName === 'A' && style.display === 'inline' && el.closest('p')) {
         continue;
       }
 
-      const text = (el.getAttribute('aria-label') || el.textContent || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+      const text = (
+        el.getAttribute('aria-label') ||
+        el.textContent ||
+        el.getAttribute('title') ||
+        el.getAttribute('placeholder') ||
+        el.getAttribute('id') ||
+        ''
+      )
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 60);
       const entry = {
         tag: el.tagName.toLowerCase(),
         text: text || '(unlabeled)',
@@ -1134,9 +1295,69 @@ async function measureInteractiveTargets(page) {
       if (rect.width < minPx - 0.05 || rect.height < minPx - 0.05) {
         violations.push(entry);
       }
+
+      // Compute coarse-pointer expanded hit box based on utility classes
+      const hasCoarseAll = el.classList.contains('ab-compact-coarse-hit');
+      const hasCoarseY =
+        el.classList.contains('ab-compact-coarse-hit-y') ||
+        el.classList.contains('ab-switch-coarse-hit');
+      const expandX = hasCoarseAll ? 10 : 0;
+      const expandY = hasCoarseAll || hasCoarseY ? 10 : 0;
+
+      const visibleRect = getClippedRect(el, rect);
+      const visibleCoarseRect = getClippedRect(el, {
+        left: rect.left - expandX,
+        right: rect.right + expandX,
+        top: rect.top - expandY,
+        bottom: rect.bottom + expandY,
+      });
+      if (!visibleRect || !visibleCoarseRect) {
+        continue;
+      }
+
+      visibleItems.push({
+        el,
+        label: `<${entry.tag}> "${entry.text}"`,
+        rect: visibleRect,
+        hasCoarseExpansion: hasCoarseAll || hasCoarseY,
+        coarseRect: visibleCoarseRect,
+      });
     }
 
-    return { checked, violations };
+    const overlaps = [];
+    const EPSILON = 0.5;
+    for (let i = 0; i < visibleItems.length; i++) {
+      for (let j = i + 1; j < visibleItems.length; j++) {
+        const a = visibleItems[i];
+        const b = visibleItems[j];
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+
+        const baseOverlapX = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+        const baseOverlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+        if (baseOverlapX > EPSILON && baseOverlapY > EPSILON) {
+          overlaps.push(
+            `Bounding-box overlap (${baseOverlapX.toFixed(1)}x${baseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
+          );
+          continue;
+        }
+
+        if (a.hasCoarseExpansion || b.hasCoarseExpansion) {
+          const coarseOverlapX =
+            Math.min(a.coarseRect.right, b.coarseRect.right) -
+            Math.max(a.coarseRect.left, b.coarseRect.left);
+          const coarseOverlapY =
+            Math.min(a.coarseRect.bottom, b.coarseRect.bottom) -
+            Math.max(a.coarseRect.top, b.coarseRect.top);
+          if (coarseOverlapX > EPSILON && coarseOverlapY > EPSILON) {
+            overlaps.push(
+              `Coarse-pointer hit-area overlap (${coarseOverlapX.toFixed(1)}x${coarseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
+            );
+          }
+        }
+      }
+    }
+
+    return { checked, violations, overlaps };
   }, MIN_TARGET_PX);
 }
 
@@ -1148,6 +1369,7 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
     const label = `${viewport.name}/${spec.view}`;
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
+      hasTouch: Boolean(viewport.hasTouch),
       serviceWorkers: 'block',
       reducedMotion: 'reduce',
     });
@@ -1186,7 +1408,7 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
         }
       }
 
-      const { checked, violations } = await measureInteractiveTargets(page);
+      const { checked, violations, overlaps } = await measureInteractiveTargets(page);
       if (checked.length === 0) {
         failures.push({ label, reason: 'No visible interactive controls were audited.' });
       }
@@ -1195,6 +1417,9 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
           label,
           reason: `<${v.tag}> "${v.text}" measures ${v.width}x${v.height}px (< ${MIN_TARGET_PX}x${MIN_TARGET_PX}px)`,
         });
+      }
+      for (const overlap of overlaps) {
+        failures.push({ label, reason: overlap });
       }
 
       if (spec.extraChecks) {

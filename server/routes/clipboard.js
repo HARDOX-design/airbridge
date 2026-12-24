@@ -2,6 +2,7 @@ const express = require('express');
 const { isHostRequest, getClientDeviceId } = require('../middleware/auth');
 const { MAX_CLIPBOARD_IMAGE_BYTES } = require('../lib/clipboardImages');
 const {
+  generateClipboardItemId,
   deleteClipboardItem,
   clearClipboardHistory,
 } = require('../lib/clipboardMutations');
@@ -62,9 +63,7 @@ function createClipboardRouter(options) {
         : 'Host';
     const fromId = getClientDeviceId(req);
     const clipItem = {
-      id:
-        (typeof body.id === 'string' && body.id.trim().slice(0, 80)) ||
-        'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      id: generateClipboardItemId(),
       kind: 'text',
       text,
       from:

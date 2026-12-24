@@ -631,11 +631,22 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
   const modalTitle = isReceiveMode ? t('shareLink.receiveTitle') : t('shareLink.title');
   const modalSubtitle = isReceiveMode
-    ? 'Isolated guest dropbox · Uploads save into vault · Guest cannot see vault files'
+    ? t('shareLink.receiveSubtitle')
     : sendItems.length > 1
-      ? `${sendItems.length} selected files · ${formatByteCount(totalBundleSize)} · Guest sees only these files`
+      ? t('shareLink.sendManySubtitle', {
+          count: sendItems.length,
+          size: formatByteCount(totalBundleSize),
+        })
       : sendItems.length === 1
-        ? `${sendItems[0].name} · ${formatByteCount(sendItems[0].size)} · Guest sees only this ${sendItems[0].isDirectory ? 'folder' : 'file'}`
+        ? sendItems[0].isDirectory
+          ? t('shareLink.sendOneFolderSubtitle', {
+              name: sendItems[0].name,
+              size: formatByteCount(sendItems[0].size),
+            })
+          : t('shareLink.sendOneFileSubtitle', {
+              name: sendItems[0].name,
+              size: formatByteCount(sendItems[0].size),
+            })
         : '';
 
   const qrLabel = shareUrl
@@ -702,7 +713,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             <div className="py-12 flex flex-col items-center justify-center gap-3">
               <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--text-tertiary)' }} />
               <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                Checking active share link...
+                {t('shareLink.checkingActiveLink')}
               </p>
             </div>
           ) : (
@@ -819,10 +830,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Configure access before creating a link
+                      {t('shareLink.setupTitle')}
                     </p>
                     <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      Choose expiry, download limits, PIN protection, or approval mode below, then create your link. You can update settings in place later without changing the URL.
+                      {t('shareLink.setupDesc')}
                     </p>
                   </div>
                 </div>
@@ -860,8 +871,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--success)' }} />
                   <span>
                     {hasHttps
-                      ? 'Encrypted file · Share the passphrase separately so your recipient can unlock it in their browser.'
-                      : 'Encrypted file · Share the passphrase separately. Enable HTTPS on this host so recipients can unlock it in their browser.'}
+                      ? t('shareLink.encryptedNoticeHttps')
+                      : t('shareLink.encryptedNoticeHttp')}
                   </span>
                 </div>
               )}
@@ -1083,7 +1094,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                               })
                             }
                             className="ab-target-min -my-1 -me-1 rounded text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
-                            title="Regenerate PIN"
+                            title={t('shareLink.regeneratePinAria')}
                             aria-label={t('shareLink.regeneratePinAria')}
                           >
                             <RefreshCw className={`w-3 h-3 ${isUpdating ? 'animate-spin' : ''}`} />

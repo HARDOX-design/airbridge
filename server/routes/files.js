@@ -330,15 +330,19 @@ function createFilesRouter(options) {
       : 250;
 
   let currentWatcher = null;
+  let vaultWatchGeneration = 0;
   const pendingWatchedFolders = new Set();
+  const pendingRootCandidates = new Set();
   let pendingFullRefresh = false;
 
   function stopVaultWatcher() {
+    vaultWatchGeneration++;
     if (vaultWatchTimer) {
       clearTimeout(vaultWatchTimer);
       vaultWatchTimer = null;
     }
     pendingWatchedFolders.clear();
+    pendingRootCandidates.clear();
     pendingFullRefresh = false;
     if (currentWatcher) {
       try {
@@ -374,14 +378,10 @@ function createFilesRouter(options) {
             let topFolder = getTopFolderFromRelativePath(nameStr, false);
             if (!topFolder) {
               const candidatePath = path.resolve(watchedRoot, nameStr);
-              let isDir = dirStatsCache.has(candidatePath);
-              if (!isDir) {
-                try {
-                  isDir = fs.statSync(candidatePath).isDirectory();
-                } catch {}
-              }
-              if (isDir) {
+              if (dirStatsCache.has(candidatePath)) {
                 topFolder = getTopFolderFromRelativePath(nameStr, true);
+              } else {
+                pendingRootCandidates.add(nameStr);
               }
             }
             if (topFolder) {
@@ -392,15 +392,70 @@ function createFilesRouter(options) {
           }
 
           if (vaultWatchTimer) clearTimeout(vaultWatchTimer);
-          vaultWatchTimer = setTimeout(() => {
+          vaultWatchTimer = setTimeout(async () => {
             vaultWatchTimer = null;
-            const affectedFolders = Array.from(pendingWatchedFolders);
+            const generation = vaultWatchGeneration;
+            const affectedFoldersSet = new Set(pendingWatchedFolders);
+            const rootCandidates = Array.from(pendingRootCandidates);
             const fullRefresh = pendingFullRefresh;
             pendingWatchedFolders.clear();
+            pendingRootCandidates.clear();
             pendingFullRefresh = false;
 
-            if (path.resolve(resolveUploadsDir()) !== watchedRoot) return;
+            if (
+              generation !== vaultWatchGeneration ||
+              path.resolve(resolveUploadsDir()) !== watchedRoot
+            ) {
+              return;
+            }
             if (Date.now() - lastHttpMutationAt < 400) return;
+
+            if (!fullRefresh && rootCandidates.length > 0) {
+              const candidatesToStat = rootCandidates.filter((nameStr) => {
+                const candidateFolder = getTopFolderFromRelativePath(
+                  nameStr,
+                  true,
+                );
+                return Boolean(
+                  candidateFolder && !affectedFoldersSet.has(candidateFolder),
+                );
+              });
+
+              if (candidatesToStat.length > 0) {
+                await mapWithConcurrency(
+                  candidatesToStat,
+                  BATCH_FS_CONCURRENCY,
+                  async (nameStr) => {
+                    if (generation !== vaultWatchGeneration) return;
+                    const candidatePath = path.resolve(watchedRoot, nameStr);
+                    try {
+                      const st = await fs.promises.stat(candidatePath);
+                      if (st.isDirectory()) {
+                        const topFolder = getTopFolderFromRelativePath(
+                          nameStr,
+                          true,
+                        );
+                        if (topFolder) {
+                          affectedFoldersSet.add(topFolder);
+                        }
+                      }
+                    } catch {
+                      // Ignore ENOENT or transient stat errors for vanished root entries
+                    }
+                  },
+                );
+
+                if (
+                  generation !== vaultWatchGeneration ||
+                  path.resolve(resolveUploadsDir()) !== watchedRoot
+                ) {
+                  return;
+                }
+                if (Date.now() - lastHttpMutationAt < 400) return;
+              }
+            }
+
+            const affectedFolders = Array.from(affectedFoldersSet);
             cacheGeneration++;
             cachedFilesList = null;
             inflightFilesListPromise = null;
@@ -1468,6 +1523,7 @@ function createFilesRouter(options) {
           const fileUploadsRoot = path.resolve(
             fileMeta?.uploadsRoot || activeUploadsDir,
           );
+          const isActiveVault = fileUploadsRoot === activeUploadsDir;
           const rootCtx = getRootContext(fileUploadsRoot);
           const realRoot = await rootCtx.realRootPromise;
           const canonical = await canonicalizeVaultPathAsync(
@@ -1513,18 +1569,21 @@ function createFilesRouter(options) {
             file,
             fileMeta,
             topFolder,
+            isActiveVault,
           };
         },
       );
 
       const targetedRelPaths = [];
+      const inActiveVault = [];
       for (const item of processedFiles) {
         if (item.skipped) {
           skippedFiles.push(item.record);
           continue;
         }
 
-        const { file, fileMeta, relFromUploads, topFolder } = item;
+        const { file, fileMeta, relFromUploads, topFolder, isActiveVault } =
+          item;
         if (targetedMeta && stateStore.setTargetedFile) {
           const senderDeviceId = getClientDeviceId(req);
           const clonedMeta = {
@@ -1538,7 +1597,7 @@ function createFilesRouter(options) {
           targetedRelPaths.push(relFromUploads);
         }
 
-        uploadedFiles.push({
+        const record = {
           name: file.filename,
           originalName: file.originalname,
           relativePath: relFromUploads,
@@ -1553,7 +1612,11 @@ function createFilesRouter(options) {
           collisionAction: fileMeta?.suffixed
             ? 'auto_suffix'
             : fileMeta?.policy || 'none',
-        });
+        };
+        uploadedFiles.push(record);
+        if (isActiveVault) {
+          inActiveVault.push(record);
+        }
       }
 
       if (targetedRelPaths.length > 0) {
@@ -1565,27 +1628,14 @@ function createFilesRouter(options) {
       if (targetedMeta && uploadedFiles.length > 0) {
         stateStore.save();
       }
-      if (uploadedFiles.length > 0) {
-        const inActiveVault = uploadedFiles.filter((f) => {
-          const matchingFile = req.files.find((rf) => rf.filename === f.name);
-          const fMeta =
-            matchingFile && metaMap
-              ? metaMap.get(path.resolve(matchingFile.path))
-              : null;
-          return (
-            !fMeta?.uploadsRoot ||
-            path.resolve(fMeta.uploadsRoot) === activeUploadsDir
-          );
-        });
-        if (inActiveVault.length > 0) {
-          invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
-          const senderDeviceId = getClientDeviceId(req);
-          broadcastFilesUploaded(
-            inActiveVault,
-            req.body.sender || 'Unknown Device',
-            senderDeviceId,
-          );
-        }
+      if (inActiveVault.length > 0) {
+        invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
+        const senderDeviceId = getClientDeviceId(req);
+        broadcastFilesUploaded(
+          inActiveVault,
+          req.body.sender || 'Unknown Device',
+          senderDeviceId,
+        );
       }
 
       res.json({

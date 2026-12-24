@@ -618,4 +618,85 @@ describe('CLI --throttle option', () => {
       await server.close();
     }
   });
+
+  it('scales parallel chunks when uploadPathsStreaming omits chunkSizeBytes and preserves explicit overrides', async () => {
+    const filePath = path.join(TEMP_DIR, 'streaming-throttle-sample.bin');
+    const fileSize = 256 * 1024; // 256 KiB
+    fs.writeFileSync(filePath, Buffer.alloc(fileSize, 0x33));
+
+    const rate = 256 * 1024; // 256 KiB/s
+    const expectedScaledChunkSize = Math.max(64 * 1024, Math.floor(rate / 2));
+
+    const createRecorderFetch = () => {
+      const chunks = [];
+      const fetchImpl = async (url, init) => {
+        if (String(url).endsWith('/api/upload-parallel')) {
+          const chunkIndex = Number(init.body.get('chunkIndex'));
+          const totalChunks = Number(init.body.get('totalChunks'));
+          const chunkSize = Number(init.body.get('chunkSize'));
+          const blob = init.body.get('chunk');
+          chunks.push({
+            chunkIndex,
+            totalChunks,
+            chunkSize,
+            payloadSize: blob.size,
+          });
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              completed: chunks.length === totalChunks,
+              file: {
+                name: 'streaming-throttle-sample.bin',
+                relativePath: 'streaming-throttle-sample.bin',
+                size: fileSize,
+              },
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      };
+      return { chunks, fetchImpl };
+    };
+
+    // Default path (chunkSizeBytes omitted): scales down to Math.max(64 KiB, Math.floor(rate / 2))
+    const scaledRun = createRecorderFetch();
+    await uploadPathsStreaming({
+      baseUrl: 'http://127.0.0.1:5050',
+      inputPaths: [filePath],
+      cwd: TEMP_DIR,
+      parallelThresholdBytes: 128 * 1024,
+      throttleBytesPerSec: rate,
+      fetchImpl: scaledRun.fetchImpl,
+    });
+
+    assert.equal(scaledRun.chunks.length, 2);
+    for (const chunk of scaledRun.chunks) {
+      assert.equal(chunk.chunkSize, expectedScaledChunkSize);
+      assert.equal(chunk.payloadSize, expectedScaledChunkSize);
+    }
+
+    // Explicit chunkSizeBytes override: bypasses throttle downscaling
+    const explicitChunkSize = 192 * 1024;
+    const explicitRun = createRecorderFetch();
+    await uploadPathsStreaming({
+      baseUrl: 'http://127.0.0.1:5050',
+      inputPaths: [filePath],
+      cwd: TEMP_DIR,
+      parallelThresholdBytes: 128 * 1024,
+      chunkSizeBytes: explicitChunkSize,
+      throttleBytesPerSec: rate,
+      fetchImpl: explicitRun.fetchImpl,
+    });
+
+    assert.equal(explicitRun.chunks.length, 2);
+    const byIndex = explicitRun.chunks
+      .slice()
+      .sort((a, b) => a.chunkIndex - b.chunkIndex);
+    assert.equal(byIndex[0].chunkSize, explicitChunkSize);
+    assert.equal(byIndex[0].payloadSize, explicitChunkSize);
+    assert.equal(byIndex[1].chunkSize, explicitChunkSize);
+    assert.equal(byIndex[1].payloadSize, fileSize - explicitChunkSize);
+  });
 });
