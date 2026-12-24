@@ -199,6 +199,43 @@ const CLI_SPEC = Object.freeze({
       description: 'Disable streaming ZIP extraction for folder/--all pulls',
     }),
     Object.freeze({
+      flags: Object.freeze(['--decrypt']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Decrypt downloaded ABENC1 payloads (auto-enabled for .abenc files)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--keep-encrypted']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Keep downloaded .abenc files encrypted without decrypting them',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase']),
+      valueType: 'string',
+      valueHint: '<passphrase>',
+      repeatable: false,
+      description:
+        'Passphrase for decrypting .abenc files (prefer --passphrase-env or --passphrase-file)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase-env']),
+      valueType: 'string',
+      valueHint: '<var>',
+      repeatable: false,
+      description:
+        'Environment variable name containing the .abenc decryption passphrase',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase-file']),
+      valueType: 'file',
+      valueHint: '<path>',
+      repeatable: false,
+      description: 'Read .abenc decryption passphrase from a file',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--to', '--target', '--device']),
       valueType: 'string',
       valueHint: '<ids>',
@@ -506,7 +543,7 @@ function getHelpText() {
     '  airbridge [send] [options] <file-or-folder...>',
     '  airbridge send [options] -',
     '  airbridge ls [options]',
-    '  airbridge get|pull [options] <remote-path...>',
+    '  airbridge get|pull [options] <remote-path|share-url...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
     '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
@@ -537,6 +574,11 @@ function getHelpText() {
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --throttle <rate>           Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
+    '  --decrypt                   Decrypt downloaded ABENC1 payloads (auto-enabled for .abenc files)',
+    '  --keep-encrypted            Keep downloaded .abenc files encrypted without decrypting them',
+    '  --passphrase <passphrase>   Passphrase for decrypting .abenc files (prefer --passphrase-env/--passphrase-file)',
+    '  --passphrase-env <var>      Environment variable name containing the .abenc decryption passphrase',
+    '  --passphrase-file <path>    Read .abenc decryption passphrase from a file',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
     '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
@@ -636,6 +678,11 @@ function parseArgs(argv, env = process.env) {
     concurrency: DEFAULT_CONCURRENCY,
     throttleBytesPerSec: 0,
     archiveStream: true,
+    decrypt: false,
+    keepEncrypted: false,
+    passphrase: null,
+    passphraseEnv: null,
+    passphraseFile: null,
     progress: true,
     name: null,
     exclude: [],
@@ -742,6 +789,79 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-archive-stream') {
       parsed.archiveStream = false;
+      continue;
+    }
+
+    if (arg === '--decrypt') {
+      parsed.decrypt = true;
+      continue;
+    }
+
+    if (arg === '--keep-encrypted') {
+      parsed.keepEncrypted = true;
+      continue;
+    }
+
+    if (arg === '--passphrase') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase');
+      }
+      const passVal = argv[++i];
+      if (!passVal) {
+        throw new Error('Missing value for --passphrase');
+      }
+      parsed.passphrase = passVal;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase=')) {
+      const passVal = arg.slice('--passphrase='.length);
+      if (!passVal) {
+        throw new Error('Missing value for --passphrase');
+      }
+      parsed.passphrase = passVal;
+      continue;
+    }
+
+    if (arg === '--passphrase-env') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      const envVarName = String(argv[++i]).trim();
+      if (!envVarName) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      parsed.passphraseEnv = envVarName;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase-env=')) {
+      const envVarName = arg.slice('--passphrase-env='.length).trim();
+      if (!envVarName) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      parsed.passphraseEnv = envVarName;
+      continue;
+    }
+
+    if (arg === '--passphrase-file') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      const fileVal = argv[++i];
+      if (!fileVal || !fileVal.trim()) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      parsed.passphraseFile = fileVal;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase-file=')) {
+      const fileVal = arg.slice('--passphrase-file='.length);
+      if (!fileVal.trim()) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      parsed.passphraseFile = fileVal;
       continue;
     }
 
@@ -1342,6 +1462,20 @@ function parseArgs(argv, env = process.env) {
     );
   }
 
+  if (parsed.decrypt && parsed.keepEncrypted) {
+    throw new Error('Cannot combine --decrypt with --keep-encrypted.');
+  }
+
+  const passphraseSourceCount =
+    (parsed.passphrase !== null ? 1 : 0) +
+    (parsed.passphraseEnv !== null ? 1 : 0) +
+    (parsed.passphraseFile !== null ? 1 : 0);
+  if (passphraseSourceCount > 1) {
+    throw new Error(
+      'Specify at most one of --passphrase, --passphrase-env, or --passphrase-file.',
+    );
+  }
+
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {
     throw new Error('Cannot combine --stdout with --json.');
   }
@@ -1349,6 +1483,17 @@ function parseArgs(argv, env = process.env) {
   if (parsed.command === 'get' && parsed.resume && parsed.zip) {
     throw new Error(
       'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
+  }
+
+  if (
+    parsed.command === 'get' &&
+    parsed.resume &&
+    !parsed.keepEncrypted &&
+    (parsed.decrypt || passphraseSourceCount > 0)
+  ) {
+    throw new Error(
+      'Cannot combine --resume with decryption (ABENC1 authentication requires the complete ciphertext and trailing GCM tag). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.',
     );
   }
 

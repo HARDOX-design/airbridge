@@ -875,27 +875,56 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'get') {
-      const {
-        resolveCliConnectionTarget,
-        ensureServerRunning,
-      } = require('./lib/serverControl');
-      const { downloadTargets } = require('./lib/receive');
+      const { downloadTargets, parseShareLinkUrl } = require('./lib/receive');
       const { createProgressReporter, formatBytes } = require('./lib/progress');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: true,
-      });
-      const serverState = await ensureServerRunning({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        autoStart: parsed.autoStart && !target.disableAutoStart,
-        projectRoot,
-        env,
-        probeImpl: io.probeImpl || undefined,
-      });
+
+      const parsedShareLinks = parsed.paths.map((t) => parseShareLinkUrl(t));
+      const hasShareLinks = parsedShareLinks.some(Boolean);
+      const hasNonShareTargets = parsedShareLinks.some((item) => !item);
+      if (hasShareLinks && hasNonShareTargets) {
+        throw new Error(
+          'Cannot mix share-link URLs and vault paths in a single "get" command.',
+        );
+      }
+      if (hasShareLinks && parsed.all) {
+        throw new Error('Cannot specify both --all and share-link URLs.');
+      }
+
+      let target;
+      let serverState;
+      if (hasShareLinks) {
+        target = {
+          baseUrl: parsedShareLinks[0].baseUrl,
+          host: parsedShareLinks[0].host,
+          port: parsedShareLinks[0].port,
+          hostAlias: null,
+          hostname: null,
+          pin: parsed.pin,
+          targetSource: 'share-link',
+          disableAutoStart: true,
+        };
+        serverState = { started: false, info: null };
+      } else {
+        const {
+          resolveCliConnectionTarget,
+          ensureServerRunning,
+        } = require('./lib/serverControl');
+        target = resolveCliConnectionTarget(parsed, {
+          ...profileOptions,
+          allowDefaultHost: true,
+        });
+        serverState = await ensureServerRunning({
+          baseUrl: target.baseUrl,
+          host: target.host,
+          port: target.port,
+          hostAlias: target.hostAlias,
+          targetSource: target.targetSource,
+          autoStart: parsed.autoStart && !target.disableAutoStart,
+          projectRoot,
+          env,
+          probeImpl: io.probeImpl || undefined,
+        });
+      }
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
       const progress = createProgressReporter({
@@ -936,7 +965,22 @@ async function runCli(argv, io = {}) {
           throttleBytesPerSec: parsed.throttleBytesPerSec,
           archiveStream: parsed.archiveStream,
           pin: target.pin,
+          sender: parsed.sender,
+          decrypt: parsed.decrypt,
+          keepEncrypted: parsed.keepEncrypted,
+          passphrase: parsed.passphrase,
+          passphraseEnv: parsed.passphraseEnv,
+          passphraseFile: parsed.passphraseFile,
+          env,
+          cwd,
+          stdin,
+          stderr,
           stdout,
+          json: parsed.json,
+          promptPassphrase: io.promptPassphrase || undefined,
+          promptPin: io.promptPin || undefined,
+          approvalPollIntervalMs: io.approvalPollIntervalMs || undefined,
+          approvalTimeoutMs: io.approvalTimeoutMs || undefined,
           fetchImpl: io.fetchImpl || undefined,
           progress,
           signal: downloadAbortController.signal,
@@ -948,12 +992,9 @@ async function runCli(argv, io = {}) {
         }
       }
 
-      const rememberedHost = maybeRememberTarget(
-        parsed,
-        target,
-        serverState,
-        profileOptions,
-      );
+      const rememberedHost = hasShareLinks
+        ? null
+        : maybeRememberTarget(parsed, target, serverState, profileOptions);
 
       if (parsed.stdout) {
         if (rememberedHost) {
@@ -1021,7 +1062,9 @@ async function runCli(argv, io = {}) {
               ? ', already complete'
               : file.resumed
                 ? ', resumed'
-                : '';
+                : file.decrypted
+                  ? ', decrypted'
+                  : '';
             stdout.write(
               `  - ${file.remotePath} (${formatBytes(file.size)}${statusSuffix})\n`,
             );
