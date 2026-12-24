@@ -22,13 +22,21 @@ after(() => {
   } catch {}
 });
 
-function createHarness() {
+function createHarness(overrides = {}) {
   let watchCallback = null;
+  let activeUploadsDir = overrides.uploadsDir || UPLOADS_DIR;
+  let onChangeHandler = null;
   const broadcasts = [];
   const upload = multer({ dest: CHUNKS_TEMP_DIR });
 
   const router = createFilesRouter({
-    UPLOADS_DIR,
+    UPLOADS_DIR: activeUploadsDir,
+    getUploadsDir: () => activeUploadsDir,
+    storageManager: {
+      onChange: (cb) => {
+        onChangeHandler = cb;
+      },
+    },
     CHUNKS_TEMP_DIR,
     upload,
     chunkUpload: upload,
@@ -45,6 +53,7 @@ function createHarness() {
       watchCallback = cb;
       return { close() {}, unref() {} };
     },
+    ...overrides,
   });
 
   const app = express();
@@ -62,6 +71,12 @@ function createHarness() {
         emitWatch: (eventType, filename) => {
           assert.ok(watchCallback, 'watchVault callback should be registered');
           watchCallback(eventType, filename);
+        },
+        switchVaultDir: (nextDir) => {
+          activeUploadsDir = nextDir;
+          if (typeof onChangeHandler === 'function') {
+            onChangeHandler(nextDir);
+          }
         },
       });
     });
@@ -199,6 +214,190 @@ describe('Vault fs.watch scoped vault_changed broadcasts', () => {
       );
     } finally {
       fs.promises.readdir = originalReaddir;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('makes zero fs.statSync calls on root file bursts and deduplicates duplicate root events before fs.promises.stat', async () => {
+    const { server, broadcasts, emitWatch } = await createHarness();
+    const originalStatSync = fs.statSync;
+    const originalStat = fs.promises.stat;
+    const statSyncCalls = [];
+    const asyncStatCalls = [];
+
+    try {
+      const file1 = path.join(UPLOADS_DIR, 'burst_1.txt');
+      const file2 = path.join(UPLOADS_DIR, 'burst_2.txt');
+      fs.writeFileSync(file1, 'one');
+      fs.writeFileSync(file2, 'two');
+
+      fs.statSync = function instrumentedStatSync(targetPath, ...args) {
+        statSyncCalls.push(path.resolve(String(targetPath)));
+        return originalStatSync.call(this, targetPath, ...args);
+      };
+      fs.promises.stat = async function instrumentedStat(targetPath, ...args) {
+        asyncStatCalls.push(path.resolve(String(targetPath)));
+        return originalStat.call(this, targetPath, ...args);
+      };
+
+      // Emit repeated raw events for the same root files within one debounce window
+      for (let i = 0; i < 10; i++) {
+        emitWatch('change', 'burst_1.txt');
+        emitWatch('rename', 'burst_2.txt');
+      }
+
+      await wait(100);
+
+      assert.equal(
+        statSyncCalls.length,
+        0,
+        'Raw watcher callback must not invoke fs.statSync',
+      );
+      assert.equal(
+        asyncStatCalls.filter((p) => p === path.resolve(file1)).length,
+        1,
+        'Duplicate root events for burst_1.txt should deduplicate to one async stat',
+      );
+      assert.equal(
+        asyncStatCalls.filter((p) => p === path.resolve(file2)).length,
+        1,
+        'Duplicate root events for burst_2.txt should deduplicate to one async stat',
+      );
+      assert.equal(broadcasts.length, 1);
+      assert.deepEqual(broadcasts[0], {
+        type: 'vault_changed',
+        affectedFolders: [],
+        fullRefresh: false,
+      });
+    } finally {
+      fs.statSync = originalStatSync;
+      fs.promises.stat = originalStat;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('skips all stat calls and broadcasts during HTTP-suppressed bursts', async () => {
+    const { server, baseUrl, broadcasts, emitWatch } = await createHarness();
+    const originalStatSync = fs.statSync;
+    const originalStat = fs.promises.stat;
+    const statSyncCalls = [];
+    const asyncStatCalls = [];
+
+    try {
+      const targetFile = path.join(UPLOADS_DIR, 'http_deleted.txt');
+      const burstFile = path.join(UPLOADS_DIR, 'suppressed_burst.txt');
+      fs.writeFileSync(targetFile, 'bye');
+      fs.writeFileSync(burstFile, 'stay');
+
+      // Perform an HTTP mutation to set lastHttpMutationAt
+      const delRes = await fetch(`${baseUrl}/api/files/http_deleted.txt`, {
+        method: 'DELETE',
+      });
+      assert.equal(delRes.status, 200);
+      broadcasts.length = 0;
+
+      fs.statSync = function instrumentedStatSync(targetPath, ...args) {
+        statSyncCalls.push(path.resolve(String(targetPath)));
+        return originalStatSync.call(this, targetPath, ...args);
+      };
+      fs.promises.stat = async function instrumentedStat(targetPath, ...args) {
+        asyncStatCalls.push(path.resolve(String(targetPath)));
+        return originalStat.call(this, targetPath, ...args);
+      };
+
+      emitWatch('rename', 'suppressed_burst.txt');
+      emitWatch('change', 'suppressed_burst.txt');
+
+      await wait(100);
+
+      assert.equal(statSyncCalls.length, 0);
+      assert.equal(
+        asyncStatCalls.length,
+        0,
+        'HTTP-suppressed watcher burst must make zero fs.promises.stat calls',
+      );
+      assert.equal(
+        broadcasts.filter((b) => b.type === 'vault_changed').length,
+        0,
+      );
+    } finally {
+      fs.statSync = originalStatSync;
+      fs.promises.stat = originalStat;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('populates affectedFolders for new uncached root directories and ignores vanished ENOENT entries', async () => {
+    const { server, broadcasts, emitWatch } = await createHarness();
+    const originalStatSync = fs.statSync;
+    const statSyncCalls = [];
+
+    try {
+      const newDir = path.join(UPLOADS_DIR, 'fresh_root_dir');
+      fs.mkdirSync(newDir, { recursive: true });
+      fs.writeFileSync(path.join(newDir, 'item.txt'), 'data');
+
+      fs.statSync = function instrumentedStatSync(targetPath, ...args) {
+        statSyncCalls.push(path.resolve(String(targetPath)));
+        return originalStatSync.call(this, targetPath, ...args);
+      };
+
+      emitWatch('rename', 'fresh_root_dir');
+      emitWatch('rename', 'vanished_before_debounce.txt');
+
+      await wait(100);
+
+      assert.equal(statSyncCalls.length, 0);
+      assert.equal(broadcasts.length, 1);
+      assert.deepEqual(broadcasts[0], {
+        type: 'vault_changed',
+        affectedFolders: ['fresh_root_dir'],
+        fullRefresh: false,
+      });
+    } finally {
+      fs.statSync = originalStatSync;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('aborts stale async refresh if the watcher restarts while fs.promises.stat is in flight', async () => {
+    const altDir = path.join(TEST_ROOT_DIR, 'uploads_alt');
+    fs.mkdirSync(altDir, { recursive: true });
+
+    const { server, broadcasts, emitWatch, switchVaultDir } =
+      await createHarness();
+    const originalStat = fs.promises.stat;
+    let releaseStat = null;
+    const statStarted = new Promise((resolve) => {
+      fs.promises.stat = async function delayedStat(targetPath, ...args) {
+        resolve();
+        await new Promise((r) => {
+          releaseStat = r;
+        });
+        return originalStat.call(this, targetPath, ...args);
+      };
+    });
+
+    try {
+      const inFlightDir = path.join(UPLOADS_DIR, 'inflight_dir');
+      fs.mkdirSync(inFlightDir, { recursive: true });
+
+      emitWatch('rename', 'inflight_dir');
+      await statStarted;
+
+      // Restart watcher to a new destination while async stat is pending
+      switchVaultDir(altDir);
+      releaseStat();
+      await wait(80);
+
+      assert.equal(
+        broadcasts.filter((b) => b.type === 'vault_changed').length,
+        0,
+        'Stale async refresh must not broadcast after watcher restart',
+      );
+    } finally {
+      if (releaseStat) releaseStat();
+      fs.promises.stat = originalStat;
       await new Promise((resolve) => server.close(resolve));
     }
   });
