@@ -12,6 +12,7 @@ const {
   extractZipStream,
 } = require('./zipExtract');
 const { SerializableSha256 } = require('./serializableSha256');
+const { buildAuthHeaders, parseErrorResponse } = require('./httpHelpers');
 
 const DEFAULT_CONCURRENCY = 6;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -357,45 +358,6 @@ function resolveSafeOutputPath(outDir, relPath) {
 function encodeRemotePath(rawPath) {
   const safeRel = normalizeSafeRelativePath(rawPath);
   return safeRel.split('/').map(encodeURIComponent).join('/');
-}
-
-function buildAuthHeaders(pin, extraHeaders = {}) {
-  const headers = { ...extraHeaders };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
-  return headers;
-}
-
-async function parseErrorResponse(response, fallbackMessage) {
-  let payload = null;
-  try {
-    const contentType =
-      response.headers && typeof response.headers.get === 'function'
-        ? response.headers.get('content-type') || ''
-        : '';
-    if (contentType.includes('application/json')) {
-      payload = await response.json();
-    } else {
-      const text = await response.text();
-      if (text) {
-        try {
-          payload = JSON.parse(text);
-        } catch {
-          payload = { error: text.trim().slice(0, 200) };
-        }
-      }
-    }
-  } catch {
-    payload = null;
-  }
-
-  const reason =
-    (payload && payload.error) ||
-    `${fallbackMessage} (HTTP ${response.status})`;
-  const err = new Error(reason);
-  err.statusCode = response.status;
-  return err;
 }
 
 function resolveSameOriginApiUrl(baseUrl, rawUrlPath) {
