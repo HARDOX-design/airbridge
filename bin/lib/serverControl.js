@@ -13,6 +13,7 @@ const {
 } = require('../../server/lib/networkSettings');
 const {
   getHostTokenFilePath,
+  readHostRuntimeTokenRecord,
 } = require('../../server/security/hostRuntimeToken');
 const { loadHostProfiles, getHostProfile } = require('./hostProfiles');
 
@@ -20,7 +21,6 @@ const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
 const DEFAULT_STOP_TIMEOUT_MS = 6000;
 const PROBE_INTERVAL_MS = 200;
-const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
 
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
@@ -45,39 +45,6 @@ function resolveConfiguredPort(options = {}) {
   return resolveStartupNetworkConfig(env, persistedSettings).httpPort;
 }
 
-function readRuntimeTokenRecord(filePath) {
-  if (!filePath) return null;
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, 'r');
-    const raw = fs.readFileSync(fd, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
-    const port = Number(parsed.port);
-    const pid = Number.isInteger(parsed.pid) ? parsed.pid : null;
-    const token =
-      typeof parsed.token === 'string' && HEX_TOKEN_RE.test(parsed.token)
-        ? parsed.token
-        : null;
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-    return {
-      port,
-      pid,
-      token,
-      updatedAt: Number(parsed.updatedAt) || 0,
-      filePath,
-    };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-  }
-}
-
 function findRuntimeTokenMetadata(options = {}) {
   const env = options.env || process.env;
   const appDataDir =
@@ -85,12 +52,16 @@ function findRuntimeTokenMetadata(options = {}) {
 
   if (options.port) {
     const exactPath = getHostTokenFilePath(appDataDir, options.port);
-    const exact = readRuntimeTokenRecord(exactPath);
-    if (exact && (exact.pid === null || isProcessAlive(exact.pid))) {
-      return exact;
+    const exact = readHostRuntimeTokenRecord(exactPath);
+    const validExact = exact && exact.port !== null ? exact : null;
+    if (
+      validExact &&
+      (validExact.pid === null || isProcessAlive(validExact.pid))
+    ) {
+      return validExact;
     }
     if (options.portExplicit) {
-      return exact;
+      return validExact;
     }
   }
 
@@ -104,8 +75,12 @@ function findRuntimeTokenMetadata(options = {}) {
   const candidates = [];
   for (const name of entries) {
     if (!/^host-token-\d+\.json$/.test(name)) continue;
-    const record = readRuntimeTokenRecord(path.join(appDataDir, name));
-    if (record && (record.pid === null || isProcessAlive(record.pid))) {
+    const record = readHostRuntimeTokenRecord(path.join(appDataDir, name));
+    if (
+      record &&
+      record.port !== null &&
+      (record.pid === null || isProcessAlive(record.pid))
+    ) {
       candidates.push(record);
     }
   }
