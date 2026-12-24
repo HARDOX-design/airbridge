@@ -869,6 +869,7 @@
   "textSnippet.clipboardDenied": "クリップボードの読み取りが拒否されました。Ctrl/Cmd+V で貼り付けてください。",
   "textSnippet.clipboardUnavailable": "テキスト欄で Ctrl/Cmd+V を押して貼り付けてください。",
   "textSnippet.saveFailed": "テキストスニペットを Vault に保存できませんでした",
+  "textSnippet.fileExistsError": "Shared_Snippets/ に {name} というファイルが既に存在します。別のファイル名を選んでやり直してください。",
   "textSnippet.savedToast": "{name} を Shared_Snippets/ に保存しました",
   "shareLink.downloadLimit": "ダウンロード上限",
   "shareLink.uploadLimit": "アップロード上限",

@@ -869,6 +869,7 @@
   "textSnippet.clipboardDenied": "Zugriff auf die Zwischenablage verweigert. Drücke Strg/Cmd+V zum Einfügen.",
   "textSnippet.clipboardUnavailable": "Drücke Strg/Cmd+V im Textfeld zum Einfügen.",
   "textSnippet.saveFailed": "Text-Snippet konnte nicht im Tresor gespeichert werden",
+  "textSnippet.fileExistsError": "Eine Datei namens {name} existiert bereits in Shared_Snippets/. Wähle einen anderen Dateinamen und versuche es erneut.",
   "textSnippet.savedToast": "{name} in Shared_Snippets/ gespeichert",
   "shareLink.downloadLimit": "Download-Limit",
   "shareLink.uploadLimit": "Upload-Limit",

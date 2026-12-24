@@ -869,6 +869,7 @@
   "textSnippet.clipboardDenied": "剪贴板读取权限被拒绝。请按 Ctrl/Cmd+V 粘贴。",
   "textSnippet.clipboardUnavailable": "请在文本框中按 Ctrl/Cmd+V 粘贴。",
   "textSnippet.saveFailed": "无法将文本片段保存到保险库",
+  "textSnippet.fileExistsError": "Shared_Snippets/ 中已存在名为 {name} 的文件。请更换文件名后重试。",
   "textSnippet.savedToast": "已将 {name} 保存到 Shared_Snippets/",
   "shareLink.downloadLimit": "下载次数限制",
   "shareLink.uploadLimit": "上传次数限制",

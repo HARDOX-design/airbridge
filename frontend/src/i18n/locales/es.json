@@ -869,6 +869,7 @@
   "textSnippet.clipboardDenied": "Permiso del portapapeles denegado. Pulsa Ctrl/Cmd+V para pegar.",
   "textSnippet.clipboardUnavailable": "Pulsa Ctrl/Cmd+V en el cuadro de texto para pegar.",
   "textSnippet.saveFailed": "No se pudo guardar el fragmento de texto en la bóveda",
+  "textSnippet.fileExistsError": "Ya existe un archivo llamado {name} en Shared_Snippets/. Elige otro nombre e inténtalo de nuevo.",
   "textSnippet.savedToast": "{name} guardado en Shared_Snippets/",
   "shareLink.downloadLimit": "Límite de descargas",
   "shareLink.uploadLimit": "Límite de subidas",

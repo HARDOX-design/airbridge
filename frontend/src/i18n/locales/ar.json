@@ -869,6 +869,7 @@
   "textSnippet.clipboardDenied": "تم رفض إذن قراءة الحافظة. اضغط Ctrl/Cmd+V للصق.",
   "textSnippet.clipboardUnavailable": "اضغط Ctrl/Cmd+V داخل مربع النص للصق.",
   "textSnippet.saveFailed": "تعذر حفظ المقتطف النصي في الخزنة",
+  "textSnippet.fileExistsError": "يوجد بالفعل ملف باسم {name} في Shared_Snippets/. اختر اسم ملف آخر وحاول مجددًا.",
   "textSnippet.savedToast": "تم حفظ {name} في Shared_Snippets/",
   "shareLink.downloadLimit": "حد التنزيلات",
   "shareLink.uploadLimit": "حد الرفع",

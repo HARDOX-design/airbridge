@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { ClipboardPaste, Link2, Loader2, X } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -8,7 +8,9 @@ import { getAuthHeaders, getDeviceName } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import {
   formatDefaultSnippetFilename,
+  parseSnippetUploadResponse,
   validateSnippetFilename,
+  type UploadSnippetResponse,
 } from '../utils/textSnippet';
 import { useTranslation } from '../i18n';
 
@@ -17,20 +19,6 @@ interface TextSnippetModalProps {
   onClose: () => void;
   onSaved: (target: ShareLinkTarget) => void;
   showToast?: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
-}
-
-interface UploadSnippetResponse {
-  success?: boolean;
-  error?: string;
-  files?: Array<{
-    name?: string;
-    relativePath?: string;
-    size?: number;
-  }>;
-  skippedFiles?: Array<{
-    name?: string;
-    relativePath?: string;
-  }>;
 }
 
 export const TextSnippetModal: React.FC<TextSnippetModalProps> = ({
@@ -44,6 +32,8 @@ export const TextSnippetModal: React.FC<TextSnippetModalProps> = ({
   const filenameInputId = useId();
   const contentInputId = useId();
   const errorRegionId = useId();
+  const filenameInputRef = useRef<HTMLInputElement | null>(null);
+  const shouldFocusFilenameRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [filename, setFilename] = useState(() => formatDefaultSnippetFilename());
@@ -51,6 +41,13 @@ export const TextSnippetModal: React.FC<TextSnippetModalProps> = ({
   const [error, setError] = useState('');
   const [pasteHint, setPasteHint] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isSaving && shouldFocusFilenameRef.current) {
+      shouldFocusFilenameRef.current = false;
+      filenameInputRef.current?.focus();
+    }
+  }, [isSaving]);
 
   const [wasOpen, setWasOpen] = useState(isOpen);
   if (isOpen !== wasOpen) {
@@ -131,21 +128,28 @@ export const TextSnippetModal: React.FC<TextSnippetModalProps> = ({
         throw new Error(data.error || t('textSnippet.saveFailed'));
       }
 
-      const uploaded = Array.isArray(data.files) && data.files.length > 0 ? data.files[0] : null;
-      const skipped =
-        !uploaded && Array.isArray(data.skippedFiles) && data.skippedFiles.length > 0
-          ? data.skippedFiles[0]
-          : null;
+      const parsed = parseSnippetUploadResponse(data, {
+        filename: validation.filename,
+        relPath: validation.relPath,
+        byteLength: textBytes.byteLength,
+      });
 
-      const savedRelPath = uploaded?.relativePath || skipped?.relativePath || validation.relPath;
-      const savedName = uploaded?.name || skipped?.name || validation.filename;
-      const savedSize = typeof uploaded?.size === 'number' ? uploaded.size : textBytes.byteLength;
+      if (parsed.status === 'skipped') {
+        shouldFocusFilenameRef.current = true;
+        setError(t('textSnippet.fileExistsError', { name: parsed.name }));
+        return;
+      }
 
-      showToast?.(t('textSnippet.savedToast', { name: savedName }), 'success');
+      if (parsed.status === 'empty') {
+        setError(t('textSnippet.saveFailed'));
+        return;
+      }
+
+      showToast?.(t('textSnippet.savedToast', { name: parsed.name }), 'success');
       onSaved({
-        relPath: savedRelPath,
-        name: savedName,
-        size: savedSize,
+        relPath: parsed.relPath,
+        name: parsed.name,
+        size: parsed.size,
         isDirectory: false,
       });
     } catch (err) {
@@ -198,6 +202,7 @@ export const TextSnippetModal: React.FC<TextSnippetModalProps> = ({
             {t('textSnippet.filenameLabel')}
           </label>
           <input
+            ref={filenameInputRef}
             id={filenameInputId}
             data-testid="text-snippet-filename"
             type="text"
