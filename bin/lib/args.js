@@ -1,6 +1,7 @@
 'use strict';
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
+const { ALIAS_REGEX } = require('./hostProfiles');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
@@ -12,7 +13,6 @@ const MAX_DISCOVER_TIMEOUT_MS = 60000;
 const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
 const SUPPORTED_COMPLETION_SHELLS = Object.freeze(['bash', 'zsh', 'fish']);
 const VALID_COMPLETION_SHELLS = new Set(SUPPORTED_COMPLETION_SHELLS);
-const REMEMBER_IMPLICIT_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 const CLI_SPEC = Object.freeze({
   program: 'airbridge',
@@ -328,6 +328,12 @@ COMMAND_ALIASES.set('scan', 'discover');
 COMMAND_ALIASES.set('hosts', 'hosts');
 
 const COMMANDS = new Set(COMMAND_ALIASES.keys());
+const NO_POSITIONAL_REMEMBER_COMMANDS = new Set(
+  CLI_SPEC.commands
+    .filter((cmd) => cmd.positionalType === 'none')
+    .map((cmd) => cmd.name),
+);
+NO_POSITIONAL_REMEMBER_COMMANDS.add('discover');
 
 function parsePort(value, flagName) {
   const num = Number(value);
@@ -575,6 +581,7 @@ function parseArgs(argv, env = process.env) {
   };
 
   let positionalOnly = false;
+  let allowSpaceRememberAlias = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -945,9 +952,12 @@ function parseArgs(argv, env = process.env) {
     if (arg === '--remember') {
       const next = argv[i + 1];
       if (
+        allowSpaceRememberAlias &&
+        parsed.command !== null &&
         next !== undefined &&
         !next.startsWith('-') &&
-        REMEMBER_IMPLICIT_ALIAS_RE.test(next)
+        !COMMANDS.has(next) &&
+        ALIAS_REGEX.test(next)
       ) {
         parsed.remember = argv[++i];
       } else {
@@ -1041,6 +1051,8 @@ function parseArgs(argv, env = process.env) {
 
     if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
       const normalizedCommand = COMMAND_ALIASES.get(arg);
+      allowSpaceRememberAlias =
+        NO_POSITIONAL_REMEMBER_COMMANDS.has(normalizedCommand);
       if (normalizedCommand === 'paste') {
         parsed.command = 'clipboard';
         parsed.get = true;

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
+const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
@@ -14,13 +15,126 @@ const {
 const {
   getHostTokenFilePath,
 } = require('../../server/security/hostRuntimeToken');
-const { loadHostProfiles, getHostProfile } = require('./hostProfiles');
+const {
+  loadHostProfiles,
+  getHostProfile,
+  upsertHostProfile,
+} = require('./hostProfiles');
 
 const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
 const DEFAULT_STOP_TIMEOUT_MS = 6000;
+const DEFAULT_MDNS_RECOVERY_TIMEOUT_MS = 1500;
 const PROBE_INTERVAL_MS = 200;
 const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
+const SAVED_PROFILE_SOURCES = new Set([
+  'host-alias',
+  'env-host-alias',
+  'default-host',
+]);
+const RECOVERABLE_PROBE_STATUSES = new Set([
+  'timeout',
+  'dns_error',
+  'unreachable',
+]);
+const DNS_ERROR_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_NODATA',
+  'EAI_FAIL',
+  'EBADNAME',
+]);
+const TIMEOUT_ERROR_CODES = new Set(['ETIMEDOUT', 'ESOCKETTIMEDOUT']);
+
+function isInteractiveTty({ stdin, stderr, json = false } = {}) {
+  return Boolean(!json && stdin && stdin.isTTY && stderr && stderr.isTTY);
+}
+
+function promptLine(promptText, { stdin, stderr } = {}) {
+  return new Promise((resolve) => {
+    if (stderr && typeof stderr.write === 'function') {
+      stderr.write(promptText);
+    }
+    const rl = readline.createInterface({
+      input: stdin,
+      crlfDelay: Infinity,
+      terminal: false,
+    });
+    let settled = false;
+    const finish = (answer) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(answer);
+    };
+    rl.once('line', (line) => finish(String(line).trim()));
+    rl.once('close', () => finish(''));
+  });
+}
+
+function isProbeUnreachable(status) {
+  return status === 'unreachable' || status === 'absent';
+}
+
+function classifyProbeError(err) {
+  const code = err && typeof err.code === 'string' ? err.code : '';
+  if (TIMEOUT_ERROR_CODES.has(code)) {
+    return 'timeout';
+  }
+  if (DNS_ERROR_CODES.has(code) || code.startsWith('EAI_')) {
+    return 'dns_error';
+  }
+  return 'unreachable';
+}
+
+function normalizeHostnameKey(hostname) {
+  const trimmed = String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.+$/, '');
+  if (!trimmed) return '';
+  return trimmed.endsWith('.local')
+    ? trimmed.slice(0, -'.local'.length)
+    : trimmed;
+}
+
+function describeProbeStatus(status) {
+  switch (status) {
+    case 'timeout':
+      return 'connection timed out';
+    case 'dns_error':
+      return 'hostname could not be resolved';
+    case 'occupied':
+      return 'port is occupied by another service';
+    case 'unreachable':
+    case 'absent':
+      return 'host is unreachable or connection refused';
+    default:
+      return status || 'unknown error';
+  }
+}
+
+function formatLifecycleTargetLabel(resolved, options = {}) {
+  if (options.hostAlias) {
+    return `host profile "${options.hostAlias}" (${resolved.baseUrl})`;
+  }
+  return resolved.baseUrl;
+}
+
+function assertLocalLifecycleTarget(action, resolved, options = {}) {
+  if (isLoopbackHost(resolved.host)) return;
+  const verbMap = {
+    start: 'Starting',
+    stop: 'Stopping',
+    restart: 'Restarting',
+  };
+  const verb = verbMap[action] || 'Controlling';
+  const label = formatLifecycleTargetLabel(resolved, options);
+  throw new Error(
+    `${verb} a remote AirBridge server (${label}) is only supported from the host machine.`,
+  );
+}
 
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
@@ -508,20 +622,164 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
 
     const timer = setTimeout(
       () => {
-        finish({ status: 'occupied' });
+        const timeoutErr = new Error(
+          `AirBridge probe timed out after ${Math.max(100, timeoutMs)}ms`,
+        );
+        timeoutErr.code = 'ETIMEDOUT';
+        finish({ status: 'timeout', error: timeoutErr });
         request.destroy();
       },
       Math.max(100, timeoutMs),
     );
 
     request.on('error', (err) => {
-      if (err && (err.code === 'ECONNREFUSED' || err.code === 'EHOSTUNREACH')) {
-        finish({ status: 'absent', error: err });
-      } else {
-        finish({ status: 'occupied', error: err });
-      }
+      finish({ status: classifyProbeError(err), error: err });
     });
   });
+}
+
+function buildSavedProfileFailureMessage({
+  baseUrl,
+  hostAlias,
+  targetSource,
+  probeStatus,
+  recoveryNote = '',
+}) {
+  const reason = describeProbeStatus(probeStatus);
+  const noteSuffix = recoveryNote ? ` ${recoveryNote}` : '';
+  const clearHint =
+    targetSource === 'default-host'
+      ? 'or run "airbridge hosts default --clear" to fall back to local 127.0.0.1:5050.'
+      : 'or clear a stale default with "airbridge hosts default --clear".';
+  return (
+    `AirBridge server at ${baseUrl} (host profile "${hostAlias}", source: ${targetSource}) ` +
+    `failed with status "${probeStatus}" (${reason}).${noteSuffix} ` +
+    `Run "airbridge discover" to locate the server, update it with "airbridge hosts add ${hostAlias} --url <url>", ${clearHint}`
+  );
+}
+
+async function recoverStaleHostProfile({
+  baseUrl,
+  hostAlias,
+  hostname,
+  probeStatus,
+  profileOptions,
+  stdin,
+  stderr,
+  json = false,
+  probeImpl = probeAirBridge,
+  discoverHostsImpl = null,
+  promptLineImpl = null,
+  recoveryTimeoutMs = DEFAULT_MDNS_RECOVERY_TIMEOUT_MS,
+}) {
+  const interactive = isInteractiveTty({ stdin, stderr, json });
+  if (!interactive || !hostname) {
+    return {
+      recovered: false,
+      note: !interactive
+        ? 'Automatic mDNS prompt skipped in non-interactive mode.'
+        : '',
+    };
+  }
+
+  let discoverFn = discoverHostsImpl;
+  if (!discoverFn) {
+    ({ discoverAirBridgeHosts: discoverFn } = require('./mdnsDiscovery'));
+  }
+
+  const targetHostKey = normalizeHostnameKey(hostname);
+  if (!targetHostKey) {
+    return { recovered: false, note: '' };
+  }
+
+  let discovery;
+  try {
+    discovery = await discoverFn({
+      timeoutMs: recoveryTimeoutMs,
+      probe: true,
+      probeImpl,
+    });
+  } catch (err) {
+    return {
+      recovered: false,
+      note: `mDNS recovery lookup failed (${(err && err.code) || (err && err.message) || 'error'}).`,
+    };
+  }
+
+  const hosts = Array.isArray(discovery && discovery.hosts)
+    ? discovery.hosts
+    : [];
+  const matches = hosts.filter(
+    (item) =>
+      item &&
+      item.reachable === true &&
+      typeof item.baseUrl === 'string' &&
+      normalizeHostnameKey(item.hostname) === targetHostKey,
+  );
+
+  if (matches.length === 0) {
+    const warnNote =
+      discovery && discovery.warning
+        ? `mDNS lookup warning: ${discovery.warning}`
+        : `No reachable AirBridge server matching hostname "${hostname}" was found via mDNS.`;
+    return { recovered: false, note: warnNote };
+  }
+
+  if (matches.length > 1) {
+    return {
+      recovered: false,
+      note: `Multiple reachable AirBridge servers (${matches.length}) matched hostname "${hostname}" via mDNS; refusing to auto-select.`,
+    };
+  }
+
+  const matched = matches[0];
+  const promptFn = promptLineImpl || promptLine;
+  const answer = await promptFn(
+    `Host profile "${hostAlias}" (${baseUrl}) failed (${probeStatus}), but "${hostname}" was found at ${matched.baseUrl}. Update profile and retry? [y/N] `,
+    { stdin, stderr },
+  );
+
+  if (!/^(y|yes)$/i.test(String(answer || '').trim())) {
+    return {
+      recovered: false,
+      note: 'Profile update declined by user.',
+    };
+  }
+
+  upsertHostProfile(
+    {
+      alias: hostAlias,
+      baseUrl: matched.baseUrl,
+      hostname: matched.hostname || hostname,
+    },
+    profileOptions || {},
+  );
+  if (stderr && typeof stderr.write === 'function') {
+    stderr.write(
+      `Updated host profile "${hostAlias}" to ${matched.baseUrl}.\n`,
+    );
+  }
+
+  const retryProbe = await probeImpl(matched.baseUrl, 1200);
+  if (!retryProbe || retryProbe.status !== 'ready') {
+    return {
+      recovered: false,
+      note: `Updated host "${hostAlias}" to ${matched.baseUrl}, but retry probe returned "${(retryProbe && retryProbe.status) || 'unreachable'}".`,
+    };
+  }
+
+  const parts = parseUrlParts(matched.baseUrl, `host alias "${hostAlias}"`);
+  return {
+    recovered: true,
+    info: retryProbe.info,
+    target: {
+      host: parts.host,
+      port: parts.port,
+      baseUrl: parts.baseUrl,
+      url: parts.baseUrl,
+      hostname: matched.hostname || hostname,
+    },
+  };
 }
 
 async function ensureServerRunning(options) {
@@ -534,9 +792,20 @@ async function ensureServerRunning(options) {
     nodePath = process.execPath,
     timeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
     env = process.env,
+    hostAlias = null,
+    targetSource = null,
+    hostname = null,
+    profileOptions = null,
+    stdin = null,
+    stderr = null,
+    json = false,
+    probeImpl = probeAirBridge,
+    discoverHostsImpl = null,
+    promptLineImpl = null,
+    recoveryTimeoutMs = DEFAULT_MDNS_RECOVERY_TIMEOUT_MS,
   } = options;
 
-  const initial = await probeAirBridge(baseUrl, 1000);
+  const initial = await probeImpl(baseUrl, 1000);
   if (initial.status === 'ready') {
     return { started: false, info: initial.info };
   }
@@ -547,9 +816,59 @@ async function ensureServerRunning(options) {
     );
   }
 
+  const isSavedProfile = Boolean(
+    hostAlias && SAVED_PROFILE_SOURCES.has(targetSource),
+  );
+  if (isSavedProfile && RECOVERABLE_PROBE_STATUSES.has(initial.status)) {
+    const recovery = await recoverStaleHostProfile({
+      baseUrl,
+      hostAlias,
+      targetSource,
+      hostname,
+      probeStatus: initial.status,
+      profileOptions,
+      stdin,
+      stderr,
+      json,
+      probeImpl,
+      discoverHostsImpl,
+      promptLineImpl,
+      recoveryTimeoutMs,
+    });
+    if (recovery.recovered) {
+      return {
+        started: false,
+        recovered: true,
+        info: recovery.info,
+        target: recovery.target,
+      };
+    }
+    throw new Error(
+      buildSavedProfileFailureMessage({
+        baseUrl,
+        hostAlias,
+        targetSource,
+        probeStatus: initial.status,
+        recoveryNote: recovery.note,
+      }),
+    );
+  }
+
+  if (initial.status === 'timeout') {
+    throw new Error(
+      `Connection to AirBridge server at ${baseUrl} timed out (status: timeout).`,
+    );
+  }
+
+  if (initial.status === 'dns_error') {
+    throw new Error(
+      `Could not resolve AirBridge server host at ${baseUrl} (status: dns_error).`,
+    );
+  }
+
   if (!autoStart || !isLoopbackHost(host)) {
     throw new Error(
-      `AirBridge server is not reachable at ${baseUrl}. Start AirBridge or omit --no-autostart for local loopback hosts.`,
+      `AirBridge server is not reachable at ${baseUrl} (status: ${initial.status}). Start AirBridge or omit --no-autostart for local loopback hosts.`,
     );
   }
 
@@ -724,7 +1043,9 @@ function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
 
 async function getServerStatus(options = {}) {
   const resolved = resolveTargetServerEndpoint(options);
-  const probe = await probeAirBridge(resolved.baseUrl, 1200);
+  const probeFn = options.probeImpl || probeAirBridge;
+  const isRemote = !isLoopbackHost(resolved.host);
+  const probe = await probeFn(resolved.baseUrl, 1200);
   const running = probe.status === 'ready';
   const info = running ? probe.info : null;
   const updateStatus = running
@@ -744,16 +1065,20 @@ async function getServerStatus(options = {}) {
     info && typeof info.httpsPort === 'number' ? info.httpsPort : null;
   const httpsEnabled = Boolean(httpsPort);
   const primaryIp = (info && info.primaryIp) || null;
-  const localUrl = formatBaseUrl('localhost', httpPort);
+  const localUrl = isRemote ? null : formatBaseUrl('localhost', httpPort);
   const url =
     (info && info.url) ||
-    (primaryIp ? `http://${primaryIp}:${httpPort}` : localUrl);
+    (primaryIp
+      ? `http://${primaryIp}:${httpPort}`
+      : isRemote
+        ? resolved.baseUrl
+        : localUrl);
   const httpsUrl =
     (info && info.httpsUrl) ||
     (httpsPort && primaryIp ? `https://${primaryIp}:${httpsPort}` : null);
   const runtime =
     resolved.runtime ||
-    (isLoopbackHost(resolved.host)
+    (!isRemote
       ? findRuntimeTokenMetadata({
           ...options,
           port: httpPort,
@@ -764,6 +1089,10 @@ async function getServerStatus(options = {}) {
   return {
     running,
     status: probe.status,
+    isRemote,
+    targetUrl: resolved.baseUrl,
+    hostAlias: options.hostAlias || null,
+    targetSource: options.targetSource || null,
     pid: running && runtime ? runtime.pid : null,
     version,
     updateStatus,
@@ -781,6 +1110,7 @@ async function getServerStatus(options = {}) {
 
 async function startServer(options = {}) {
   const resolved = resolveTargetServerEndpoint(options);
+  assertLocalLifecycleTarget('start', resolved, options);
   const result = await ensureServerRunning({
     ...options,
     host: resolved.host,
@@ -806,20 +1136,19 @@ async function startServer(options = {}) {
 
 async function stopServer(options = {}) {
   const resolved = resolveTargetServerEndpoint(options);
+  assertLocalLifecycleTarget('stop', resolved, options);
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = options.timeoutMs || DEFAULT_STOP_TIMEOUT_MS;
   const probe = await probeAirBridge(resolved.baseUrl, 1200);
   const runtime =
     resolved.runtime ||
-    (isLoopbackHost(resolved.host)
-      ? findRuntimeTokenMetadata({
-          ...options,
-          port: resolved.port,
-          portExplicit: true,
-        })
-      : null);
+    findRuntimeTokenMetadata({
+      ...options,
+      port: resolved.port,
+      portExplicit: true,
+    });
 
-  if (probe.status === 'absent') {
+  if (isProbeUnreachable(probe.status)) {
     if (runtime && runtime.pid && isProcessAlive(runtime.pid)) {
       try {
         process.kill(runtime.pid, 'SIGTERM');
@@ -837,12 +1166,6 @@ async function stopServer(options = {}) {
       pid: null,
       httpPort: resolved.port,
     };
-  }
-
-  if (!isLoopbackHost(resolved.host)) {
-    throw new Error(
-      'Stopping a remote AirBridge server is only supported from the host machine.',
-    );
   }
 
   let stoppedViaApi = false;
@@ -865,7 +1188,7 @@ async function stopServer(options = {}) {
     while (Date.now() < deadline) {
       const check = await probeAirBridge(resolved.baseUrl, 500);
       const pidGone = !runtime?.pid || !isProcessAlive(runtime.pid);
-      if (check.status === 'absent' && pidGone) {
+      if (isProbeUnreachable(check.status) && pidGone) {
         return true;
       }
       await delay(150);
@@ -897,7 +1220,7 @@ async function stopServer(options = {}) {
   }
 
   const finalProbe = await probeAirBridge(resolved.baseUrl, 500);
-  if (finalProbe.status === 'absent') {
+  if (isProbeUnreachable(finalProbe.status)) {
     return {
       stopped: true,
       wasRunning: true,
@@ -913,23 +1236,18 @@ async function stopServer(options = {}) {
 
 async function restartServer(options = {}) {
   const resolved = resolveTargetServerEndpoint(options);
+  assertLocalLifecycleTarget('restart', resolved, options);
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = options.timeoutMs || DEFAULT_STARTUP_TIMEOUT_MS;
   const probe = await probeAirBridge(resolved.baseUrl, 1200);
 
-  if (probe.status === 'absent') {
+  if (isProbeUnreachable(probe.status)) {
     const started = await startServer(options);
     return {
       restarted: true,
       inProcess: false,
       ...started,
     };
-  }
-
-  if (!isLoopbackHost(resolved.host)) {
-    throw new Error(
-      'Restarting a remote AirBridge server is only supported from the host machine.',
-    );
   }
 
   const runtime =
@@ -995,8 +1313,12 @@ async function restartServer(options = {}) {
 }
 
 module.exports = {
+  DEFAULT_MDNS_RECOVERY_TIMEOUT_MS,
   isLoopbackHost,
+  isInteractiveTty,
+  promptLine,
   probeAirBridge,
+  recoverStaleHostProfile,
   ensureServerRunning,
   resolveConfiguredPort,
   findRuntimeTokenMetadata,
