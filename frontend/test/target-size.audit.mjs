@@ -10,8 +10,8 @@ const frontendRoot = path.resolve(__dirname, '..');
 const MIN_TARGET_PX = 24;
 
 const VIEWPORTS = [
-  { name: 'desktop', width: 1280, height: 800 },
-  { name: 'mobile', width: 390, height: 844 },
+  { name: 'desktop', width: 1280, height: 800, hasTouch: false },
+  { name: 'mobile', width: 390, height: 844, hasTouch: true },
 ];
 
 const HARNESS_HTML = `<!doctype html>
@@ -698,6 +698,66 @@ async function setupMockRoutes(page, options = {}) {
       }),
     });
   });
+
+  await page.route('**/api/share/mock-upload-token/meta*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mode: 'receive',
+        name: 'Guest Drop Folder',
+        isDirectory: false,
+        isBundle: false,
+        size: 0,
+        fileCount: null,
+        items: [],
+        expiresAt: Date.now() + 3600000,
+        requirePin: false,
+        singleUse: false,
+        autoAccept: true,
+        downloadCount: 0,
+        uploadCount: 0,
+        verified: true,
+      }),
+    });
+  });
+
+  await page.route('**/api/share/mock-upload-token/events*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: ': connected\n\n',
+    });
+  });
+
+  await page.route('**/api/info', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        primaryIp: '192.168.1.42',
+        port: 5050,
+        httpsPort: 5443,
+        mdnsActive: true,
+        localHostname: 'airbridge.local',
+      }),
+    });
+  });
+
+  await page.route('**/api/diagnostics', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        httpPort: 5050,
+        httpsPort: 5443,
+        httpsEnabled: true,
+        mdnsActive: true,
+        localHostname: 'airbridge.local',
+        interfaces: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+      }),
+    });
+  });
 }
 
 const VIEW_SPECS = [
@@ -990,8 +1050,11 @@ const VIEW_SPECS = [
         );
         const dismissBtn = document.querySelector('button[aria-label="Dismiss iPad Air channel"]');
         if (offlineTab && dismissBtn) {
-          if (offlineTab.contains(dismissBtn)) {
+          if (offlineTab.contains(dismissBtn) || dismissBtn.closest('[role="tab"]')) {
             problems.push('Offline channel dismiss button must not nest inside parent tab button');
+          }
+          if (dismissBtn.closest('[role="tablist"]')) {
+            problems.push('Offline channel dismiss button must sit outside [role="tablist"] to preserve ARIA required-children');
           }
           const tabRect = offlineTab.getBoundingClientRect();
           const dismissRect = dismissBtn.getBoundingClientRect();
@@ -1067,7 +1130,7 @@ const VIEW_SPECS = [
     view: 'network-troubleshooter',
     name: 'NetworkTroubleshooterModal (Recent Connection Logs toggle)',
     async prepare(page) {
-      const logsToggle = page.locator('button:has-text("Recent Connection Logs")');
+      const logsToggle = page.locator('button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")');
       await logsToggle.waitFor({ state: 'visible', timeout: 10000 });
       await page.waitForTimeout(200);
       await page.evaluate(() => {
@@ -1078,7 +1141,7 @@ const VIEW_SPECS = [
       });
     },
     requiredSelectors: [
-      'button:has-text("Recent Connection Logs")',
+      'button[aria-expanded][aria-controls]:has-text("Recent Connection Logs")',
     ],
     async extraChecks(page, label, failures) {
       const issues = await page.evaluate(() => {
@@ -1087,7 +1150,7 @@ const VIEW_SPECS = [
           b.textContent?.includes('Recent Connection Logs')
         );
         const copyBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-          b.textContent?.includes('Copy Logs')
+          b.textContent?.toLowerCase().includes('copy logs')
         );
         if (toggleBtn && copyBtn) {
           const tRect = toggleBtn.getBoundingClientRect();
@@ -1144,6 +1207,7 @@ async function measureInteractiveTargets(page) {
     );
     const checked = [];
     const violations = [];
+    const visibleItems = [];
 
     for (const el of elements) {
       const style = window.getComputedStyle(el);
@@ -1195,9 +1259,63 @@ async function measureInteractiveTargets(page) {
       if (rect.width < minPx - 0.05 || rect.height < minPx - 0.05) {
         violations.push(entry);
       }
+
+      // Compute coarse-pointer expanded hit box based on utility classes
+      const hasCoarseAll = el.classList.contains('ab-compact-coarse-hit');
+      const hasCoarseY =
+        el.classList.contains('ab-compact-coarse-hit-y') ||
+        el.classList.contains('ab-switch-coarse-hit');
+      const expandX = hasCoarseAll ? 10 : 0;
+      const expandY = hasCoarseAll || hasCoarseY ? 10 : 0;
+
+      visibleItems.push({
+        el,
+        label: `<${entry.tag}> "${entry.text}"`,
+        rect,
+        hasCoarseExpansion: hasCoarseAll || hasCoarseY,
+        coarseRect: {
+          left: rect.left - expandX,
+          right: rect.right + expandX,
+          top: rect.top - expandY,
+          bottom: rect.bottom + expandY,
+        },
+      });
     }
 
-    return { checked, violations };
+    const overlaps = [];
+    const EPSILON = 0.5;
+    for (let i = 0; i < visibleItems.length; i++) {
+      for (let j = i + 1; j < visibleItems.length; j++) {
+        const a = visibleItems[i];
+        const b = visibleItems[j];
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+
+        const baseOverlapX = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+        const baseOverlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+        if (baseOverlapX > EPSILON && baseOverlapY > EPSILON) {
+          overlaps.push(
+            `Bounding-box overlap (${baseOverlapX.toFixed(1)}x${baseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
+          );
+          continue;
+        }
+
+        if (a.hasCoarseExpansion || b.hasCoarseExpansion) {
+          const coarseOverlapX =
+            Math.min(a.coarseRect.right, b.coarseRect.right) -
+            Math.max(a.coarseRect.left, b.coarseRect.left);
+          const coarseOverlapY =
+            Math.min(a.coarseRect.bottom, b.coarseRect.bottom) -
+            Math.max(a.coarseRect.top, b.coarseRect.top);
+          if (coarseOverlapX > EPSILON && coarseOverlapY > EPSILON) {
+            overlaps.push(
+              `Coarse-pointer hit-area overlap (${coarseOverlapX.toFixed(1)}x${coarseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
+            );
+          }
+        }
+      }
+    }
+
+    return { checked, violations, overlaps };
   }, MIN_TARGET_PX);
 }
 
@@ -1209,6 +1327,7 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
     const label = `${viewport.name}/${spec.view}`;
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
+      hasTouch: Boolean(viewport.hasTouch),
       serviceWorkers: 'block',
       reducedMotion: 'reduce',
     });
@@ -1247,7 +1366,7 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
         }
       }
 
-      const { checked, violations } = await measureInteractiveTargets(page);
+      const { checked, violations, overlaps } = await measureInteractiveTargets(page);
       if (checked.length === 0) {
         failures.push({ label, reason: 'No visible interactive controls were audited.' });
       }
@@ -1256,6 +1375,9 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
           label,
           reason: `<${v.tag}> "${v.text}" measures ${v.width}x${v.height}px (< ${MIN_TARGET_PX}x${MIN_TARGET_PX}px)`,
         });
+      }
+      for (const overlap of overlaps) {
+        failures.push({ label, reason: overlap });
       }
 
       if (spec.extraChecks) {

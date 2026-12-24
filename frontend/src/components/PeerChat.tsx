@@ -33,6 +33,7 @@ import type { PreviewableFileItem } from './FilePreviewModal';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { CompactButton } from './CompactButton';
 import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
 import { LinkifiedText } from './LinkifiedText';
@@ -882,13 +883,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           {dmChannels.map((channel, index) => {
             if (channel.isOnline) return null;
             return (
-              <button
+              <CompactButton
                 key={`dismiss-${channel.id}`}
-                type="button"
+                variant="icon"
                 onClick={() => handleDismissOfflineChannel(channel.id)}
                 title={t('chat.dismissChannelAria', { name: channel.name })}
                 aria-label={t('chat.dismissChannelAria', { name: channel.name })}
-                className={`apple-press ab-target-min w-7 h-7 -ms-1 rounded-full shrink-0 transition-colors opacity-80 hover:opacity-100 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                className="apple-press w-7 h-7 -ms-1 rounded-full shrink-0 transition-colors opacity-80 hover:opacity-100"
                 style={{
                   order: (index + 1) * 2 + 1,
                   background: 'var(--surface-alt)',
@@ -897,7 +898,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 }}
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              </CompactButton>
             );
           })}
         </div>
@@ -1400,34 +1401,34 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
                           <div className="flex items-center gap-2">
                             {item.status === 'rejected' && isSelectedPeerOnline && onRetryOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => onRetryOutboxMessage(item.id)}
-                                className={`apple-press ab-target-min px-1.5 -my-0.5 rounded font-semibold hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-semibold hover:underline"
                                 style={{ color: 'var(--accent)' }}
                               >
                                 {t('common.retry')}
-                              </button>
+                              </CompactButton>
                             )}
                             {item.status !== 'sending' && onUpdateOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => startEditingOutbox(item)}
-                                className={`apple-press ab-target-min px-1.5 -my-0.5 rounded font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-medium hover:underline"
                                 style={{ color: 'var(--accent)' }}
                               >
                                 {t('common.edit')}
-                              </button>
+                              </CompactButton>
                             )}
                             {onCancelOutboxMessage && (
-                              <button
-                                type="button"
+                              <CompactButton
+                                variant="text"
                                 onClick={() => handleCancelOutbox(item.id)}
-                                className={`apple-press ab-target-min px-1.5 -my-0.5 rounded font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                className="apple-press font-medium hover:underline"
                                 style={{ color: 'var(--text-secondary)' }}
                               >
                                 {t('common.cancel')}
-                              </button>
+                              </CompactButton>
                             )}
                           </div>
                         </div>
@@ -1448,14 +1449,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               <span className="font-medium" style={{ color: 'var(--accent)' }}>
                 {t('chat.editingQueued')}
               </span>
-              <button
-                type="button"
+              <CompactButton
+                variant="text"
                 onClick={cancelEditingOutbox}
-                className={`ab-target-min px-1.5 -my-0.5 rounded text-xs font-medium hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                className="text-xs font-medium hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 {t('common.cancel')}
-              </button>
+              </CompactButton>
             </div>
           )}
 

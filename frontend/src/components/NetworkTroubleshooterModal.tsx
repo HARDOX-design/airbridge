@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { CompactButton } from './CompactButton';
 import { useDisclosure } from '../hooks/useDisclosure';
 import { useTabList } from '../hooks/useTabList';
 import { ScrollableRegion } from './ScrollableRegion';
@@ -790,9 +791,11 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         className="ab-card-flush p-3.5 mb-5 space-y-2.5"
       >
         <div className="flex items-center justify-between gap-2">
-          <button
+          <CompactButton
             {...getLogsTriggerProps()}
-            className="ab-target-min justify-start gap-1.5 py-0.5 rounded text-start font-display text-xs font-bold transition-opacity hover:opacity-80"
+            variant="text"
+            expandTouchTarget
+            className="justify-start gap-1.5 text-start font-display text-xs font-bold transition-opacity hover:opacity-80"
             style={{ color: 'var(--text-primary)' }}
           >
             <Terminal className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
@@ -814,7 +817,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             ) : (
               <ChevronDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
             )}
-          </button>
+          </CompactButton>
 
           <button
             type="button"

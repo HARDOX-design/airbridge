@@ -34,6 +34,7 @@ import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { AccessibleModal } from './AccessibleModal';
+import { CompactButton } from './CompactButton';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
 import { PassphraseInput } from './PassphraseInput';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -1984,15 +1985,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 </span>
                               )}
                               {!isUploading && (
-                                <button
-                                  type="button"
+                                <CompactButton
+                                  variant="icon"
+                                  expandTouchTarget
                                   onClick={() => removeSelectedFile(idx)}
                                   aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
-                                  className="ab-target-min p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                                  className="p-1 hover:bg-black/5 dark:hover:bg-white/10"
                                   style={{ color: 'var(--text-tertiary)' }}
                                 >
                                   <X className="w-3.5 h-3.5" aria-hidden="true" />
-                                </button>
+                                </CompactButton>
                               )}
                             </div>
                           </div>
