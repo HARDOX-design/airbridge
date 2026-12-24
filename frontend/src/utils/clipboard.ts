@@ -1,5 +1,7 @@
 import { serverUrl } from './serverUrl';
 import { appendAuthQueryParams, getAuthHeaders } from './device';
+import { resolvePeerLabel, type PeerPreference } from './peerPreferences.ts';
+import type { RoomDirectoryEntry } from './roomDirectory';
 
 /**
  * Universal clipboard copy utility.
@@ -220,21 +222,98 @@ export function canDeleteClipboardItem(
   return Boolean(normalizedMyId && normalizedFromId && normalizedMyId === normalizedFromId);
 }
 
+export interface ClipboardSenderResolutionOptions {
+  peerPreferences?: Record<string, PeerPreference>;
+  roomDirectory?: readonly Pick<RoomDirectoryEntry, 'deviceId' | 'roomAlias' | 'lastKnownName'>[];
+}
+
+function resolveClipboardSenderWithDirectoryMap(
+  item: Pick<ClipboardItemLike, 'from' | 'fromId'>,
+  peerPreferences?: Record<string, PeerPreference>,
+  directoryById?: ReadonlyMap<string, Pick<RoomDirectoryEntry, 'deviceId' | 'roomAlias' | 'lastKnownName'>>
+): string {
+  const fromId = typeof item.fromId === 'string' ? item.fromId.trim() : '';
+  if (!fromId) {
+    return item.from;
+  }
+  const pref = peerPreferences?.[fromId];
+  const dirEntry = directoryById?.get(fromId);
+  if (!pref && !dirEntry) {
+    return item.from;
+  }
+  return resolvePeerLabel(
+    {
+      id: fromId,
+      name: item.from,
+      roomAlias: dirEntry?.roomAlias ?? null,
+      lastKnownName: dirEntry?.lastKnownName ?? null,
+    },
+    pref
+  ).displayName;
+}
+
 /**
- * Filters clipboard items client-side by text snippet, sender name, or image filename.
+ * Resolves a clipboard item's sender label using local nicknames and room aliases when `fromId` is present.
+ * Legacy items without `fromId` return the raw `from` field unchanged.
+ */
+export function resolveClipboardSenderName(
+  item: Pick<ClipboardItemLike, 'from' | 'fromId'>,
+  options?: ClipboardSenderResolutionOptions
+): string {
+  const fromId = typeof item.fromId === 'string' ? item.fromId.trim() : '';
+  if (!fromId || !options) {
+    return item.from;
+  }
+  const pref = options.peerPreferences?.[fromId];
+  const dirEntry = options.roomDirectory?.find((entry) => entry?.deviceId === fromId);
+  if (!pref && !dirEntry) {
+    return item.from;
+  }
+  return resolvePeerLabel(
+    {
+      id: fromId,
+      name: item.from,
+      roomAlias: dirEntry?.roomAlias ?? null,
+      lastKnownName: dirEntry?.lastKnownName ?? null,
+    },
+    pref
+  ).displayName;
+}
+
+/**
+ * Filters clipboard items client-side by text snippet, sender name (raw or resolved), or image filename.
  */
 export function filterClipboardItems<T extends ClipboardItemLike>(
   items: readonly T[],
-  query: string
+  query: string,
+  options?: ClipboardSenderResolutionOptions
 ): T[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return [...items];
+
+  let directoryById:
+    | Map<string, Pick<RoomDirectoryEntry, 'deviceId' | 'roomAlias' | 'lastKnownName'>>
+    | undefined;
+  if (options?.roomDirectory && options.roomDirectory.length > 0) {
+    directoryById = new Map();
+    for (const entry of options.roomDirectory) {
+      if (entry?.deviceId) {
+        directoryById.set(entry.deviceId, entry);
+      }
+    }
+  }
+
   return items.filter((item) => {
     const textMatch = typeof item.text === 'string' && item.text.toLowerCase().includes(normalized);
     const fromMatch = typeof item.from === 'string' && item.from.toLowerCase().includes(normalized);
+    const resolvedFrom = options
+      ? resolveClipboardSenderWithDirectoryMap(item, options.peerPreferences, directoryById)
+      : '';
+    const resolvedFromMatch =
+      typeof resolvedFrom === 'string' && resolvedFrom.toLowerCase().includes(normalized);
     const filenameMatch =
       typeof item.filename === 'string' && item.filename.toLowerCase().includes(normalized);
-    return textMatch || fromMatch || filenameMatch;
+    return textMatch || fromMatch || resolvedFromMatch || filenameMatch;
   });
 }
 

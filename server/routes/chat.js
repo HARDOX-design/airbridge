@@ -128,8 +128,6 @@ function createChatRouter(options) {
 
 module.exports = {
   createChatRouter,
-  isPrivateChatMessage,
-  isChatMessageVisibleToClient,
   filterChatHistoryForClient,
   sanitizeChatAttachments,
 };

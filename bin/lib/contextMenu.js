@@ -4,54 +4,25 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const {
+  SUPPORTED_PLATFORMS,
+  escapeXml,
+  escapeVbsString,
+  escapeDesktopExecArg,
+  runExecFile,
+  pathExists,
+  removeIfExists,
+} = require('./autostart');
 
 const ACTION_NAME = 'Send with AirBridge';
-const SUPPORTED_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const WINDOWS_REGISTRY_KEYS = [
   'HKCU\\Software\\Classes\\*\\shell\\SendWithAirBridge',
   'HKCU\\Software\\Classes\\Directory\\shell\\SendWithAirBridge',
 ];
 const THUNAR_ACTION_UID = 'airbridge-send';
 
-function escapeXml(value) {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
 function escapePosixSingleQuoted(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
-}
-
-function escapeDesktopExecArg(value) {
-  const escaped = String(value).replace(/([\\"`$])/g, '\\$1');
-  return `"${escaped}"`;
-}
-
-function escapeVbsString(value) {
-  return String(value).replace(/"/g, '""');
-}
-
-function runExecFile(execFileImpl, command, args) {
-  return new Promise((resolve, reject) => {
-    execFileImpl(
-      command,
-      args,
-      { windowsHide: true, timeout: 10000 },
-      (err, stdout, stderr) => {
-        if (err) {
-          err.stdout = stdout;
-          err.stderr = stderr;
-          reject(err);
-          return;
-        }
-        resolve({ stdout, stderr });
-      },
-    );
-  });
 }
 
 function resolveTarget(options = {}) {
@@ -586,22 +557,13 @@ async function installContextMenu(options = {}) {
   };
 }
 
-async function removeIfExists(filePath) {
-  try {
-    await fs.promises.lstat(filePath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return false;
-    throw err;
-  }
-  await fs.promises.rm(filePath, { recursive: true, force: true });
-  return true;
-}
-
 async function uninstallContextMenu(options = {}) {
   const target = resolveTarget(options);
 
   if (target.platform === 'darwin') {
-    const removed = await removeIfExists(target.targetPath);
+    const removed = await removeIfExists(target.targetPath, {
+      recursive: true,
+    });
     return {
       removed,
       platform: target.platform,
@@ -611,7 +573,9 @@ async function uninstallContextMenu(options = {}) {
   }
 
   if (target.platform === 'win32') {
-    const removedLauncher = await removeIfExists(target.targetPath);
+    const removedLauncher = await removeIfExists(target.targetPath, {
+      recursive: true,
+    });
     const shouldRunRegistry =
       process.platform === 'win32' ||
       typeof options.execFileImpl === 'function';
@@ -632,9 +596,15 @@ async function uninstallContextMenu(options = {}) {
     };
   }
 
-  const removedNautilus = await removeIfExists(target.targetPath);
-  const removedDesktop = await removeIfExists(target.desktopFilePath);
-  const removedDolphin = await removeIfExists(target.dolphinServiceMenuPath);
+  const removedNautilus = await removeIfExists(target.targetPath, {
+    recursive: true,
+  });
+  const removedDesktop = await removeIfExists(target.desktopFilePath, {
+    recursive: true,
+  });
+  const removedDolphin = await removeIfExists(target.dolphinServiceMenuPath, {
+    recursive: true,
+  });
   const removedThunar = await removeLinuxThunarAction(target.thunarUcaPath);
 
   return {
@@ -649,15 +619,6 @@ async function uninstallContextMenu(options = {}) {
       target.thunarUcaPath,
     ],
   };
-}
-
-async function pathExists(filePath) {
-  try {
-    await fs.promises.lstat(filePath);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function getContextMenuStatus(options = {}) {
