@@ -1523,6 +1523,7 @@ function createFilesRouter(options) {
           const fileUploadsRoot = path.resolve(
             fileMeta?.uploadsRoot || activeUploadsDir,
           );
+          const isActiveVault = fileUploadsRoot === activeUploadsDir;
           const rootCtx = getRootContext(fileUploadsRoot);
           const realRoot = await rootCtx.realRootPromise;
           const canonical = await canonicalizeVaultPathAsync(
@@ -1568,18 +1569,21 @@ function createFilesRouter(options) {
             file,
             fileMeta,
             topFolder,
+            isActiveVault,
           };
         },
       );
 
       const targetedRelPaths = [];
+      const inActiveVault = [];
       for (const item of processedFiles) {
         if (item.skipped) {
           skippedFiles.push(item.record);
           continue;
         }
 
-        const { file, fileMeta, relFromUploads, topFolder } = item;
+        const { file, fileMeta, relFromUploads, topFolder, isActiveVault } =
+          item;
         if (targetedMeta && stateStore.setTargetedFile) {
           const senderDeviceId = getClientDeviceId(req);
           const clonedMeta = {
@@ -1593,7 +1597,7 @@ function createFilesRouter(options) {
           targetedRelPaths.push(relFromUploads);
         }
 
-        uploadedFiles.push({
+        const record = {
           name: file.filename,
           originalName: file.originalname,
           relativePath: relFromUploads,
@@ -1608,7 +1612,11 @@ function createFilesRouter(options) {
           collisionAction: fileMeta?.suffixed
             ? 'auto_suffix'
             : fileMeta?.policy || 'none',
-        });
+        };
+        uploadedFiles.push(record);
+        if (isActiveVault) {
+          inActiveVault.push(record);
+        }
       }
 
       if (targetedRelPaths.length > 0) {
@@ -1620,27 +1628,14 @@ function createFilesRouter(options) {
       if (targetedMeta && uploadedFiles.length > 0) {
         stateStore.save();
       }
-      if (uploadedFiles.length > 0) {
-        const inActiveVault = uploadedFiles.filter((f) => {
-          const matchingFile = req.files.find((rf) => rf.filename === f.name);
-          const fMeta =
-            matchingFile && metaMap
-              ? metaMap.get(path.resolve(matchingFile.path))
-              : null;
-          return (
-            !fMeta?.uploadsRoot ||
-            path.resolve(fMeta.uploadsRoot) === activeUploadsDir
-          );
-        });
-        if (inActiveVault.length > 0) {
-          invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
-          const senderDeviceId = getClientDeviceId(req);
-          broadcastFilesUploaded(
-            inActiveVault,
-            req.body.sender || 'Unknown Device',
-            senderDeviceId,
-          );
-        }
+      if (inActiveVault.length > 0) {
+        invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
+        const senderDeviceId = getClientDeviceId(req);
+        broadcastFilesUploaded(
+          inActiveVault,
+          req.body.sender || 'Unknown Device',
+          senderDeviceId,
+        );
       }
 
       res.json({
