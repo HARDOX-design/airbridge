@@ -64,25 +64,84 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   useEffect(() => {
     if (!isOpen || !isWaitingApproval || isConnected) return;
 
-    let isMounted = true;
-    const interval = setInterval(async () => {
+    let cancelled = false;
+    let resolved = false;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let activeController: AbortController | null = null;
+
+    const clearPendingTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      if (cancelled || resolved || document.hidden) return;
+      clearPendingTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        void checkApprovalStatus();
+      }, 2000);
+    };
+
+    const checkApprovalStatus = async () => {
+      if (cancelled || resolved || inFlight) return;
+      inFlight = true;
+      clearPendingTimer();
+      const controller = new AbortController();
+      activeController = controller;
+
       try {
         const headers = getAuthHeaders();
-        const res = await fetch(serverUrl('/api/office/approval-status'), { headers });
+        const res = await fetch(serverUrl('/api/office/approval-status'), {
+          headers,
+          signal: controller.signal,
+        });
         if (res.ok) {
           const data = await res.json();
-          if (data.approved && isMounted) {
+          if (data.approved && !cancelled && !controller.signal.aborted) {
+            resolved = true;
             setIsWaitingApproval(false);
             showToast(t('officeLock.hostApproved'));
             window.location.reload();
           }
         }
-      } catch {}
-    }, 2000);
+      } catch {
+        // Ignore transient network poll hiccups and aborts
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+        inFlight = false;
+        if (!cancelled && !resolved && !document.hidden) {
+          scheduleNext();
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled || resolved) return;
+      if (document.hidden) {
+        clearPendingTimer();
+        return;
+      }
+      if (!inFlight) {
+        clearPendingTimer();
+        void checkApprovalStatus();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    scheduleNext();
 
     return () => {
-      isMounted = false;
-      clearInterval(interval);
+      cancelled = true;
+      clearPendingTimer();
+      activeController?.abort();
+      activeController = null;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [isOpen, isWaitingApproval, isConnected, showToast, t]);
 
