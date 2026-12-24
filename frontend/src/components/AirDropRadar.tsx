@@ -158,9 +158,13 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           battery: dev.battery ?? null,
           ip: dev.ip,
         }));
+  const hasLocalFavoritePeers = Object.values(peerPreferences).some(
+    (pref) => pref.isFavorite && pref.deviceId !== myDeviceId
+  );
   const hasDirectoryPeers =
     effectiveDirectory.some((entry) => entry.deviceId !== myDeviceId) ||
-    pendingRoomDirectoryRemovals.length > 0;
+    pendingRoomDirectoryRemovals.length > 0 ||
+    hasLocalFavoritePeers;
 
   const handlePeerDrop = async (e: React.DragEvent, targetDeviceId: string) => {
     e.preventDefault();

@@ -62,14 +62,14 @@ async function pathExists(filePath) {
   }
 }
 
-async function removeIfExists(filePath) {
+async function removeIfExists(filePath, { recursive = false } = {}) {
   try {
     await fs.promises.lstat(filePath);
   } catch (err) {
     if (err && err.code === 'ENOENT') return false;
     throw err;
   }
-  await fs.promises.rm(filePath, { force: true });
+  await fs.promises.rm(filePath, { recursive, force: true });
   return true;
 }
 
@@ -529,6 +529,12 @@ module.exports = {
   LINUX_SYSTEMD_UNIT_NAME,
   LINUX_DESKTOP_ENTRY_NAME,
   WINDOWS_STARTUP_SCRIPT_NAME,
+  escapeXml,
+  escapeVbsString,
+  escapeDesktopExecArg,
+  runExecFile,
+  pathExists,
+  removeIfExists,
   resolveAutostartTarget,
   buildMacLaunchAgentPlist,
   buildWindowsStartupVbs,

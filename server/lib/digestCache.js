@@ -427,5 +427,4 @@ class FileDigestCache {
 module.exports = {
   FileDigestCache,
   PERSISTENT_DIGEST_CACHE_MAX,
-  normalizeSha256,
 };

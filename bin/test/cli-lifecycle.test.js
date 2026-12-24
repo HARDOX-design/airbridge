@@ -151,13 +151,27 @@ describe('CLI start, status, restart, and stop against custom persisted port', (
       startedPid = started.pid;
       assert.ok(Number.isInteger(startedPid) && startedPid > 1);
 
-      // Status reports running with PID and custom port
+      // Status reports running with PID, custom port, version, and updateStatus
       const statusIo = createCaptureIo({ env, appDataDir: dataDir });
       assert.equal(await runCli(['status', '--json'], statusIo), 0);
       const status = JSON.parse(statusIo.getOut());
       assert.equal(status.running, true);
       assert.equal(status.httpPort, customPort);
       assert.equal(status.pid, startedPid);
+      assert.equal(typeof status.version, 'string');
+      assert.ok(status.version.length > 0);
+      assert.ok(status.updateStatus && typeof status.updateStatus === 'object');
+      assert.equal(status.updateStatus.currentVersion, status.version);
+
+      // Human-readable status prints Version and Update lines
+      const humanStatusIo = createCaptureIo({ env, appDataDir: dataDir });
+      assert.equal(await runCli(['status'], humanStatusIo), 0);
+      const humanOut = humanStatusIo.getOut();
+      assert.match(humanOut, /AirBridge server: running/);
+      const versionMatch = humanOut.match(/Version:\s+v(\S+)/);
+      assert.ok(versionMatch);
+      assert.equal(versionMatch[1], status.version);
+      assert.match(humanOut, /Update:\s+\S+/);
 
       // Restart server in-process via CLI
       const restartIo = createCaptureIo({ env, appDataDir: dataDir });

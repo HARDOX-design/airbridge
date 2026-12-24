@@ -504,6 +504,4 @@ function createServerLifecycleManager(deps) {
 
 module.exports = {
   createServerLifecycleManager,
-  probeTcpPortAvailability,
-  closeHttpServer,
 };

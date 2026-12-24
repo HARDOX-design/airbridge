@@ -198,6 +198,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   };
 
   const startLocalEditing = (entry: DirectoryRowEntry) => {
+    // Move focus back to the connected More trigger before mounting PeerRenamePopover's
+    // AccessibleModal so closing the modal restores focus to the trigger rather than an
+    // unmounted menuitem.
+    menuTriggerRefs.current[entry.deviceId]?.focus();
     setOpenMenuDeviceId(null);
     setAliasDraft('');
     setAliasError(null);
@@ -558,6 +562,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                   <button
                     type="button"
                     role="menuitem"
+                    aria-haspopup="dialog"
                     onClick={() => startLocalEditing(entry)}
                     className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
                     style={{ color: 'var(--text-primary)' }}
