@@ -54,6 +54,7 @@ const {
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
 const {
+  generateClipboardItemId,
   deleteClipboardItem,
   clearClipboardHistory,
 } = require('./lib/clipboardMutations');
@@ -2029,13 +2030,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           }
           const text = msg.payload.text.slice(0, 256 * 1024);
           const clipItem = {
-            id:
-              (typeof msg.payload.id === 'string' &&
-                msg.payload.id.trim().slice(0, 80)) ||
-              'clip_' +
-                Date.now() +
-                '_' +
-                Math.random().toString(36).substring(2, 6),
+            id: generateClipboardItemId(),
             text,
             from:
               (typeof msg.payload.from === 'string' &&

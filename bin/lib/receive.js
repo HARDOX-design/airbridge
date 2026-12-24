@@ -1658,7 +1658,7 @@ async function downloadTargets(options) {
           statEntry.size > 0,
         );
 
-        // Target is either a file or a directory (resolved via HTTP 400 fallback when stat is skipped/unsupported)
+        // Target is either a file or a directory (top-level or nested, resolved via HTTP 400 fallback when stat is skipped/unsupported)
         const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
         const { destPath } = resolveSafeOutputPath(outDir, safeTarget);
         try {

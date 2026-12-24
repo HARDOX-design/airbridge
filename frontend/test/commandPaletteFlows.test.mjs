@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
+import AxeBuilder from '@axe-core/playwright';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
@@ -66,6 +67,7 @@ function HarnessApp() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') || 'palette';
   const isHost = params.get('isHost') !== 'false';
+  const mobileDevices = params.get('mobileDevices') === 'empty' ? [] : MOCK_MOBILE_DEVICES;
   const [isOpen, setIsOpen] = useState(true);
 
   useEffect(() => {
@@ -133,7 +135,7 @@ function HarnessApp() {
         theme: 'dark',
         isHost,
         files: MOCK_FILES,
-        mobileDevices: MOCK_MOBILE_DEVICES,
+        mobileDevices,
         onNavigate: (tab) => record({ type: 'navigate', tab }),
         onToggleTheme: () => record({ type: 'toggle-theme' }),
         onOpenQR: () => record({ type: 'open-qr' }),
@@ -326,11 +328,99 @@ async function main() {
       targetLabel: 'iPhone 16 Pro',
     });
 
-    // 4. Non-host peer: Office Security command is hidden in Command Palette
+    // 4. Non-host peer: Office Security command is hidden in Command Palette (empty-state a11y & keyboard checks)
     await page.goto(`${baseUrl}?mode=palette&isHost=false`, { waitUntil: 'networkidle' });
     await combobox.waitFor({ state: 'visible' });
+    const listbox = page.locator('[role="listbox"]');
+    const emptyState = page.getByTestId('command-palette-empty-state');
+
+    // Verify persistent LiveStatusRegion is mounted and sr-only when results exist
+    assert.equal(await listbox.count(), 1);
+    assert.equal(await combobox.getAttribute('aria-expanded'), 'true');
+    const populatedListboxId = await listbox.getAttribute('id');
+    assert.ok(populatedListboxId);
+    assert.equal(await combobox.getAttribute('aria-controls'), populatedListboxId);
+    assert.equal(await emptyState.getAttribute('role'), 'status');
+    assert.equal(await emptyState.getAttribute('aria-live'), 'polite');
+    assert.equal(await emptyState.getAttribute('class'), 'sr-only');
+    assert.equal((await emptyState.textContent())?.trim(), '');
+
+    // Trigger empty search state
     await combobox.fill('Office Security');
     assert.equal(await options.count(), 0);
+    assert.equal(await listbox.count(), 0, 'role="listbox" must not be rendered when there are no results');
+    assert.equal(await combobox.getAttribute('aria-expanded'), 'false');
+    assert.equal(await combobox.getAttribute('aria-controls'), null);
+    assert.equal(await combobox.getAttribute('aria-activedescendant'), null);
+    await emptyState.waitFor({ state: 'visible' });
+    assert.equal(await emptyState.getAttribute('role'), 'status');
+    assert.equal(await emptyState.getAttribute('aria-live'), 'polite');
+    assert.ok((await emptyState.textContent())?.includes('No matching commands'));
+    await saveScreenshot(page, 'command-palette-empty-search.png');
+
+    // Run axe-core audit on empty search state
+    const emptySearchAxe = await new AxeBuilder({ page })
+      .withRules(['aria-required-children', 'aria-valid-attr', 'aria-valid-attr-value', 'aria-roles'])
+      .analyze();
+    assert.equal(
+      emptySearchAxe.violations.length,
+      0,
+      `Expected 0 axe violations on empty command palette search, got: ${JSON.stringify(emptySearchAxe.violations, null, 2)}`
+    );
+
+    // ArrowDown, ArrowUp, Enter while empty must be safe no-ops
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Enter');
+    assert.equal(await combobox.isVisible(), true, 'Modal must remain open after Enter on empty state');
+    assert.deepEqual(await page.evaluate(() => window.__EVENTS__), []);
+
+    // Clearing the query restores role="listbox", aria-expanded, aria-controls, and collapses LiveStatusRegion
+    await combobox.fill('');
+    assert.equal(await listbox.count(), 1);
+    assert.ok((await options.count()) > 0);
+    assert.equal(await combobox.getAttribute('aria-expanded'), 'true');
+    assert.equal(await combobox.getAttribute('aria-controls'), populatedListboxId);
+    assert.ok(await combobox.getAttribute('aria-activedescendant'));
+    assert.equal(await emptyState.getAttribute('class'), 'sr-only');
+    assert.equal((await emptyState.textContent())?.trim(), '');
+
+    // 4b. Empty ring-picker sub-view: no listbox, visible role="status", axe clean, Backspace returns to root
+    await page.goto(`${baseUrl}?mode=palette&isHost=true&mobileDevices=empty`, { waitUntil: 'networkidle' });
+    await combobox.waitFor({ state: 'visible' });
+    await combobox.fill('Find My Phone');
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'visible' });
+    assert.equal(await options.count(), 0);
+    assert.equal(await listbox.count(), 0, 'role="listbox" must not be rendered in empty ring-picker sub-view');
+    assert.equal(await combobox.getAttribute('aria-expanded'), 'false');
+    assert.equal(await combobox.getAttribute('aria-controls'), null);
+    assert.equal(await combobox.getAttribute('aria-activedescendant'), null);
+    await emptyState.waitFor({ state: 'visible' });
+    assert.ok((await emptyState.textContent())?.includes('No matching commands'));
+    await saveScreenshot(page, 'command-palette-empty-ring-picker.png');
+
+    const emptyRingPickerAxe = await new AxeBuilder({ page })
+      .withRules(['aria-required-children', 'aria-valid-attr', 'aria-valid-attr-value', 'aria-roles'])
+      .analyze();
+    assert.equal(
+      emptyRingPickerAxe.violations.length,
+      0,
+      `Expected 0 axe violations on empty ring-picker sub-view, got: ${JSON.stringify(emptyRingPickerAxe.violations, null, 2)}`
+    );
+
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Enter');
+    assert.equal(await breadcrumb.isVisible(), true);
+    assert.deepEqual(await page.evaluate(() => window.__EVENTS__), []);
+
+    await page.keyboard.press('Backspace');
+    await breadcrumb.waitFor({ state: 'hidden' });
+    assert.equal(await listbox.count(), 1);
+    assert.equal(await combobox.getAttribute('aria-expanded'), 'true');
+    assert.ok(await combobox.getAttribute('aria-controls'));
+    assert.equal(await emptyState.getAttribute('class'), 'sr-only');
 
     // 5. Non-host peer: OfficeSecuritySettingsModal has disabled controls + host-only notice
     await page.goto(`${baseUrl}?mode=security&isHost=false`, { waitUntil: 'networkidle' });

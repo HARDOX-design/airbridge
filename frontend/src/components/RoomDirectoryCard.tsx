@@ -17,8 +17,10 @@ import {
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { CompactButton } from './CompactButton';
 import { PeerRenamePopover } from './PeerRenamePopover';
 import { useTranslation } from '../i18n';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 
 export interface RoomDirectoryCardProps {
   entries: RoomDirectoryEntry[];
@@ -76,6 +78,12 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [aliasDraft, setAliasDraft] = useState('');
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+
+  useStatusAnnouncement(aliasError, 'assertive');
+  useStatusAnnouncement(
+    !isConnected ? `${t('roomDirectory.offlineBannerTitle')}. ${t('roomDirectory.offlineBannerDesc')}` : null,
+    'polite'
+  );
 
   const normalizedEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
 
@@ -524,7 +532,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             </form>
             {aliasError && (
               <p
-                role="alert"
                 className="text-[11px] font-medium"
                 style={{ color: 'var(--status-danger-text)' }}
               >
@@ -573,14 +580,15 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
         <div className="flex items-center gap-2">
           {selectedTargetIds.length > 0 && onClearTargetDevices && (
-            <button
-              type="button"
+            <CompactButton
+              variant="text"
+              expandTouchTarget
               onClick={onClearTargetDevices}
               className="ab-target-min px-1.5 rounded text-xs font-medium underline-offset-2 hover:underline shrink-0"
               style={{ color: 'var(--accent)' }}
             >
               {t('roomDirectory.clearTarget')}
-            </button>
+            </CompactButton>
           )}
           <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
             {t('roomDirectory.subtitle')}
@@ -591,7 +599,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       {/* Inline Offline Status Banner */}
       {!isConnected && (
         <div
-          role="status"
           className="mb-4 px-3.5 py-2.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
           style={{
             background: 'var(--surface-alt)',

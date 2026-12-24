@@ -21,6 +21,7 @@ export interface ShareItemPreviewEligibility {
   verified: boolean;
   autoAccept: boolean;
   singleUse: boolean;
+  maxDownloads?: number | null;
   isDirectory: boolean;
   name: string;
 }
@@ -77,17 +78,25 @@ export function extractAndStripSharePinFromUrl(urlOrPath: string): ExtractedShar
 /**
  * Returns true only when a shared item can be safely previewed inline via
  * `/api/share/:token/preview` without bypassing PIN, approval, E2EE, or
- * single-use protections.
+ * download-limit protections.
  */
 export function canPreviewSharedItem({
   mode,
   verified,
   autoAccept,
   singleUse,
+  maxDownloads,
   isDirectory,
   name,
 }: ShareItemPreviewEligibility): boolean {
-  if (mode !== 'send' || !verified || !autoAccept || singleUse || isDirectory) {
+  if (
+    mode !== 'send' ||
+    !verified ||
+    !autoAccept ||
+    singleUse ||
+    typeof maxDownloads === 'number' ||
+    isDirectory
+  ) {
     return false;
   }
   if (isEncryptedPayloadFilename(name)) {
