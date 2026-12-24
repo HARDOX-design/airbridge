@@ -344,7 +344,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                   setEditingDeviceId(null);
                   setRenamingLocalDeviceId((curr) => (curr === entry.deviceId ? null : entry.deviceId));
                 }}
-                aria-expanded={isRenamingLocal}
+                aria-haspopup="dialog"
                 title={t('peerPrefs.renamePeerAria', { name: resolvedName })}
                 aria-label={t('peerPrefs.renamePeerAria', { name: resolvedName })}
                 className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
