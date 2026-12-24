@@ -1,10 +1,12 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import {
-  createTransferManager,
-  type TransferJob,
-  type TransferManager,
-  type TransferManagerCallbacks,
+import type {
+  TransferJob,
+  TransferManagerCallbacks,
 } from '../utils/transferManager';
+import {
+  createLazyTransferManager,
+  type LazyTransferManager,
+} from '../utils/lazyTransferManager';
 import {
   TransferManagerContext,
   type TransferManagerContextValue,
@@ -19,7 +21,9 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
   callbacks,
   children,
 }) => {
-  const [manager] = useState<TransferManager>(() => createTransferManager({ callbacks }));
+  const [manager] = useState<LazyTransferManager>(() =>
+    createLazyTransferManager({ callbacks })
+  );
 
   useEffect(() => {
     if (callbacks) {
@@ -27,11 +31,7 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
     }
   }, [manager, callbacks]);
 
-  useEffect(() => {
-    return () => {
-      manager.destroy();
-    };
-  }, [manager]);
+  useEffect(() => manager.attach(), [manager]);
 
   const snapshot = useSyncExternalStore(manager.subscribe, manager.getSnapshot, manager.getSnapshot);
 
