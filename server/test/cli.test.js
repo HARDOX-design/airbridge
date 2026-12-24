@@ -662,6 +662,150 @@ describe('Native OS shell handlers & CLI toggle', () => {
     assert.equal(statusOff.code, 0, statusOff.err);
     assert.equal(JSON.parse(statusOff.out).installed, false);
   });
+
+  it('routes install-context-menu and uninstall-context-menu aliases through shared dispatch with injected homeDir (JSON and text)', async () => {
+    const fakeHome = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'alias-home-'));
+    const expectedPath = path.join(
+      fakeHome,
+      '.local',
+      'share',
+      'nautilus',
+      'scripts',
+      'Send with AirBridge',
+    );
+    const runAlias = async (args) => {
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(args, {
+        stdout: out,
+        stderr: err,
+        homeDir: fakeHome,
+      });
+      return { code, out: out.getText(), err: err.getText() };
+    };
+
+    const installJson = await runAlias([
+      'install-context-menu',
+      '--platform',
+      'linux',
+      '--json',
+    ]);
+    assert.equal(installJson.code, 0, installJson.err);
+    const installPayload = JSON.parse(installJson.out);
+    assert.equal(installPayload.installed, true);
+    assert.equal(installPayload.path, expectedPath);
+    assert.equal(fs.existsSync(expectedPath), true);
+
+    const uninstallJson = await runAlias([
+      'uninstall-context-menu',
+      '--platform',
+      'linux',
+      '--json',
+    ]);
+    assert.equal(uninstallJson.code, 0, uninstallJson.err);
+    const uninstallPayload = JSON.parse(uninstallJson.out);
+    assert.equal(uninstallPayload.removed, true);
+    assert.equal(uninstallPayload.path, expectedPath);
+    assert.equal(fs.existsSync(expectedPath), false);
+
+    const installText = await runAlias([
+      'install-context-menu',
+      '--platform',
+      'linux',
+    ]);
+    assert.equal(installText.code, 0, installText.err);
+    assert.ok(installText.out.includes('Installed '));
+    assert.ok(installText.out.includes(expectedPath));
+    assert.equal(fs.existsSync(expectedPath), true);
+
+    const uninstallText = await runAlias([
+      'uninstall-context-menu',
+      '--platform',
+      'linux',
+    ]);
+    assert.equal(uninstallText.code, 0, uninstallText.err);
+    assert.equal(
+      uninstallText.out,
+      `Removed context menu action:\n  ${expectedPath}\n`,
+    );
+    assert.equal(fs.existsSync(expectedPath), false);
+
+    const uninstallMissingText = await runAlias([
+      'uninstall-context-menu',
+      '--platform',
+      'linux',
+    ]);
+    assert.equal(uninstallMissingText.code, 0, uninstallMissingText.err);
+    assert.equal(
+      uninstallMissingText.out,
+      `No context menu action found at:\n  ${expectedPath}\n`,
+    );
+  });
+
+  it('forwards appDataDir and execFileImpl for install-context-menu and uninstall-context-menu aliases', async () => {
+    const fakeHome = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'alias-win-home-'),
+    );
+    const fakeAppData = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'alias-win-appdata-'),
+    );
+    const calls = [];
+    const execFileImpl = (cmd, args, _opts, cb) => {
+      calls.push({ cmd, args });
+      cb(null, '', '');
+    };
+    const runWinAlias = async (args) => {
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(args, {
+        stdout: out,
+        stderr: err,
+        homeDir: fakeHome,
+        appDataDir: fakeAppData,
+        execFileImpl,
+      });
+      return { code, out: out.getText(), err: err.getText() };
+    };
+
+    const expectedLauncher = path.join(
+      fakeAppData,
+      'Microsoft',
+      'Windows',
+      'SendTo',
+      'Send with AirBridge.vbs',
+    );
+
+    const installRes = await runWinAlias([
+      'install-context-menu',
+      '--platform',
+      'win32',
+      '--json',
+    ]);
+    assert.equal(installRes.code, 0, installRes.err);
+    const installed = JSON.parse(installRes.out);
+    assert.equal(installed.installed, true);
+    assert.equal(installed.path, expectedLauncher);
+    assert.equal(installed.registryApplied, true);
+    assert.equal(calls.length, 4);
+    assert.ok(calls.every((c) => c.cmd === 'reg.exe' && c.args[0] === 'add'));
+
+    calls.length = 0;
+    const uninstallRes = await runWinAlias([
+      'uninstall-context-menu',
+      '--platform',
+      'win32',
+      '--json',
+    ]);
+    assert.equal(uninstallRes.code, 0, uninstallRes.err);
+    const removed = JSON.parse(uninstallRes.out);
+    assert.equal(removed.removed, true);
+    assert.equal(removed.path, expectedLauncher);
+    assert.equal(removed.registryRemoved, true);
+    assert.equal(calls.length, 2);
+    assert.ok(
+      calls.every((c) => c.cmd === 'reg.exe' && c.args[0] === 'delete'),
+    );
+  });
 });
 
 describe('CLI app-data and host-token helper reuse', () => {
