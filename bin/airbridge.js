@@ -91,6 +91,8 @@ function hasSendOnlyFlags(parsed) {
   return Boolean(
     parsed.qr ||
     parsed.qrPin !== null ||
+    parsed.qrMaxDownloads !== null ||
+    parsed.qrSingleUse ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
     (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
@@ -1331,6 +1333,8 @@ async function runCli(argv, io = {}) {
           pin: target.pin,
           qrPin: parsed.qrPin,
           qrExpire: parsed.qrExpire,
+          qrMaxDownloads: parsed.qrMaxDownloads,
+          qrSingleUse: parsed.qrSingleUse,
           fetchImpl: io.fetchImpl || undefined,
         };
         if (Object.prototype.hasOwnProperty.call(io, 'qrModule')) {
@@ -1365,6 +1369,8 @@ async function runCli(argv, io = {}) {
                       expiresAt: shareLink.expiresAt,
                       requirePin: shareLink.requirePin,
                       pin: shareLink.pin,
+                      maxDownloads: shareLink.maxDownloads,
+                      singleUse: shareLink.singleUse,
                     },
                   }
                 : {}),
@@ -1393,6 +1399,14 @@ async function runCli(argv, io = {}) {
         }
         if (shareLink) {
           stdout.write(`\nShare link: ${shareLink.shareUrl}\n`);
+          if (shareLink.expiresIn) {
+            stdout.write(`Expires in: ${shareLink.expiresIn}\n`);
+          }
+          if (shareLink.singleUse || shareLink.maxDownloads === 1) {
+            stdout.write('Downloads:  1 (single-use)\n');
+          } else if (typeof shareLink.maxDownloads === 'number') {
+            stdout.write(`Downloads:  max ${shareLink.maxDownloads}\n`);
+          }
           if (shareLink.requirePin && shareLink.pin) {
             stdout.write(`Share PIN:  ${shareLink.pin}\n`);
           }
