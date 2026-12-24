@@ -35,6 +35,7 @@ import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { AccessibleModal } from './AccessibleModal';
+import { ExpiryCountdown } from './ExpiryCountdown';
 import { CompactButton } from './CompactButton';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
 import { PassphraseInput } from './PassphraseInput';
@@ -42,12 +43,15 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
+import { scheduleExpiryTimer } from '../utils/expiryCountdown';
 import { formatByteCount } from '../utils/formatDuration';
 import { classifyVaultFile } from '../utils/fileClassification';
 import { fetchBoundedTextPreview, getPreviewKind } from '../utils/filePreview';
 import {
   canPreviewSharedItem,
   extractAndStripSharePinFromUrl,
+  resolveShareErrorMode,
+  type ShareLinkMode,
 } from '../utils/shareLinkSync';
 import {
   extractFilesFromList,
@@ -146,20 +150,17 @@ function renderGuestFileIcon(name: string): React.ReactNode {
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
-  const { t, formatDuration } = useTranslation();
+  const { t } = useTranslation();
   const previewTitleId = useId();
-
-  const formatExpiry = (expiresAtMs: number, currentMs: number): string => {
-    const diffMs = expiresAtMs - currentMs;
-    if (diffMs <= 0) return t('shareDownload.expired');
-    return t('shareDownload.expiresIn', { duration: formatDuration(Math.ceil(diffMs / 1000)) });
-  };
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
-  const [errorState, setErrorState] = useState<{ status: ShareErrorStatus; message: string } | null>(null);
+  const [errorState, setErrorState] = useState<{
+    status: ShareErrorStatus;
+    message: string;
+    mode?: ShareLinkMode;
+  } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [pinInput, setPinInput] = useState('');
   const [verifyingPin, setVerifyingPin] = useState(false);
@@ -315,10 +316,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           const errBody = await res.json().catch(() => ({}));
           const status = (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired');
           if (!cancelled) {
+            const errorMessage =
+              errBody.error || (res.status === 404 ? 'Share link not found' : 'This share link is no longer active');
             setMeta(null);
             setErrorState({
               status,
-              message: errBody.error || (res.status === 404 ? 'Share link not found' : 'This share link is no longer active'),
+              message: errorMessage,
+              mode: resolveShareErrorMode(errBody.mode, null, errorMessage),
             });
           }
           return;
@@ -328,7 +332,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
         setMeta(data);
         setErrorState(null);
-        setNowMs(Date.now());
 
         if (data.requirePin && !data.verified && extractedPin.pin) {
           setVerified(false);
@@ -344,10 +347,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             if (cancelled) return;
 
             if (verifyRes.status === 410 || verifyRes.status === 404) {
+              const errorMessage = verifyData.error || 'This share link is no longer active';
               setMeta(null);
               setErrorState({
                 status: (verifyData.status as ShareErrorStatus) || 'expired',
-                message: verifyData.error || 'This share link is no longer active',
+                message: errorMessage,
+                mode: resolveShareErrorMode(verifyData.mode, data.mode, errorMessage),
               });
               return;
             }
@@ -395,27 +400,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     };
   }, [token, retryNonce]);
 
-  // Live countdown timer and automatic expiry transition
+  // One-shot automatic expiry transition (resyncs on visibilitychange)
   const expiresAt = meta?.expiresAt ?? null;
   useEffect(() => {
     if (expiresAt === null || errorState) return;
-    const interval = setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= expiresAt) {
-        setPreviewTarget(null);
-        setMeta(null);
-        setErrorState({
-          status: 'expired',
-          message: 'This share link has expired',
-        });
-      }
-    }, 1000);
-    return () => clearInterval(interval);
+    return scheduleExpiryTimer(expiresAt, () => {
+      setPreviewTarget(null);
+      setMeta(null);
+      setErrorState({
+        status: 'expired',
+        message: 'This share link has expired',
+      });
+    });
   }, [expiresAt, errorState]);
 
   // Subscribe to public SSE status events for immediate revocation, expiry, exhaustion, or PIN changes
   const isActiveMeta = Boolean(meta) && !errorState;
+  const activeMetaMode: ShareLinkMode | null = meta?.mode ?? null;
   useEffect(() => {
     if (!isActiveMeta || typeof EventSource === 'undefined') return;
     const es = new EventSource(serverUrl(`/api/share/${encodeURIComponent(token)}/events`));
@@ -424,6 +425,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       try {
         const payload = JSON.parse(String(ev.data || '{}')) as {
           status?: string;
+          mode?: ShareLinkMode;
           requirePin?: boolean;
           expiresAt?: number;
           maxDownloads?: number | null;
@@ -437,17 +439,29 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'revoked', message: t('shareDownload.statusRevoked') });
+          setErrorState({
+            status: 'revoked',
+            message: t('shareDownload.statusRevoked'),
+            mode: resolveShareErrorMode(payload.mode, activeMetaMode),
+          });
         } else if (status === 'expired') {
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'expired', message: t('shareDownload.statusExpired') });
+          setErrorState({
+            status: 'expired',
+            message: t('shareDownload.statusExpired'),
+            mode: resolveShareErrorMode(payload.mode, activeMetaMode),
+          });
         } else if (status === 'unavailable') {
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'unavailable', message: t('shareDownload.statusUnavailable') });
+          setErrorState({
+            status: 'unavailable',
+            message: t('shareDownload.statusUnavailable'),
+            mode: resolveShareErrorMode(payload.mode, activeMetaMode),
+          });
         } else if (status === 'exhausted') {
           es.close();
           setPreviewTarget(null);
@@ -469,13 +483,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 : prev
             );
           } else {
+            const resolvedMode = resolveShareErrorMode(payload.mode, activeMetaMode) ?? 'send';
+            const isSingleUseExhausted =
+              payload.maxDownloads === 1 ||
+              (payload.maxDownloads === undefined && payload.singleUse === true);
+            const message =
+              resolvedMode === 'receive'
+                ? isSingleUseExhausted
+                  ? t('shareDownload.uploadExhaustedSingleUse')
+                  : t('shareDownload.uploadExhaustedLimit')
+                : isSingleUseExhausted
+                  ? t('shareDownload.statusSingleUseExhausted')
+                  : t('shareDownload.statusDownloadLimitReached');
             setMeta(null);
             setErrorState({
               status: 'exhausted',
-              message:
-                payload.maxDownloads === 1
-                  ? t('shareDownload.statusSingleUseExhausted')
-                  : t('shareDownload.statusDownloadLimitReached'),
+              message,
+              mode: resolvedMode,
             });
           }
         } else if (status === 'pin_updated') {
@@ -535,7 +559,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           if (previewDisallowed) {
             setPreviewTarget(null);
           }
-          setNowMs(Date.now());
         }
       } catch {
         // Ignore malformed SSE frames
@@ -547,7 +570,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       es.removeEventListener('status', handleStatus as EventListener);
       es.close();
     };
-  }, [token, isActiveMeta, t]);
+  }, [token, isActiveMeta, activeMetaMode, t]);
 
   const handleRetryLoad = () => {
     setLoading(true);
@@ -696,11 +719,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             headers: { Accept: 'application/json' },
           }).catch(() => null);
           const errBody = metaRes ? await metaRes.json().catch(() => ({})) : {};
+          const errorMessage = errBody.error || 'This share link is no longer active';
           setPreviewTarget(null);
           setMeta(null);
           setErrorState({
             status: (errBody.status as ShareErrorStatus) || (headRes.status === 404 ? 'not_found' : 'expired'),
-            message: errBody.error || 'This share link is no longer active',
+            message: errorMessage,
+            mode: resolveShareErrorMode(errBody.mode, meta.mode, errorMessage),
           });
           return;
         }
@@ -756,10 +781,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
           if (res.status === 410 || res.status === 404) {
             const errBody = await res.json().catch(() => ({}));
+            const errorMessage = errBody.error || 'This share link is no longer active';
             setMeta(null);
             setErrorState({
               status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
-              message: errBody.error || 'This share link is no longer active',
+              message: errorMessage,
+              mode: resolveShareErrorMode(errBody.mode, meta.mode, errorMessage),
             });
             return DECRYPT_FETCH_ABORT;
           }
@@ -856,6 +883,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setErrorState({
             status: outcome.errorStatus,
             message: outcome.message,
+            mode: 'receive',
           });
           return;
         }
@@ -940,10 +968,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           resolved = true;
           setPendingApproval(null);
           if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
+            const errorMessage = data.error || 'This share link is no longer active';
             setMeta(null);
             setErrorState({
               status: data.status as ShareErrorStatus,
-              message: data.error || 'This share link is no longer active',
+              message: errorMessage,
+              mode: resolveShareErrorMode(
+                data.mode,
+                pendingApproval.action === 'upload' ? 'receive' : 'send',
+                errorMessage
+              ),
             });
           } else {
             setApprovalFeedback(data.error || 'Approval request expired. Please try again.');
@@ -1033,10 +1067,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       const data = await res.json().catch(() => ({}));
 
       if (res.status === 410 || res.status === 404) {
+        const errorMessage = data.error || 'This share link is no longer active';
         setMeta(null);
         setErrorState({
           status: (data.status as ShareErrorStatus) || 'expired',
-          message: data.error || 'This share link is no longer active',
+          message: errorMessage,
+          mode: resolveShareErrorMode(data.mode, meta?.mode, errorMessage),
         });
         return;
       }
@@ -1094,11 +1130,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       const data = await res.json().catch(() => ({}));
 
       if (res.status === 410 || res.status === 404) {
+        const errorMessage = data.error || 'This share link is no longer active';
         setPreviewTarget(null);
         setMeta(null);
         setErrorState({
           status: (data.status as ShareErrorStatus) || 'expired',
-          message: data.error || 'This share link is no longer active',
+          message: errorMessage,
+          mode: resolveShareErrorMode(
+            data.mode,
+            opts.action === 'upload' ? 'receive' : meta?.mode,
+            errorMessage
+          ),
         });
         return;
       }
@@ -1257,14 +1299,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     }
   };
 
-  const getErrorHeading = (status: ShareErrorStatus) => {
+  const getErrorHeading = (status: ShareErrorStatus, mode?: ShareLinkMode) => {
     switch (status) {
       case 'revoked':
         return t('shareDownload.revokedTitle');
       case 'expired':
         return t('shareDownload.expiredTitle');
       case 'exhausted':
-        return t('shareDownload.exhaustedTitle');
+        return mode === 'receive'
+          ? t('shareDownload.uploadExhaustedTitle')
+          : t('shareDownload.exhaustedTitle');
       case 'unavailable':
         return t('shareDownload.unavailableTitle');
       case 'not_found':
@@ -1453,7 +1497,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               <ShieldAlert className="w-6 h-6" />
             </div>
             <h1 className="font-display text-lg font-semibold tracking-tight">
-              {getErrorHeading(errorState.status)}
+              {getErrorHeading(errorState.status, errorState.mode)}
             </h1>
             <p className="text-xs leading-relaxed max-w-xs" style={{ color: 'var(--text-secondary)' }}>
               {errorState.status === 'error'
@@ -1543,7 +1587,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   }}
                 >
                   <Clock className="w-3 h-3" />
-                  <span>{formatExpiry(meta.expiresAt, nowMs)}</span>
+                  <span>
+                    <ExpiryCountdown expiresAt={meta.expiresAt} mode="localized" />
+                  </span>
                 </span>
 
                 {meta.singleUse && (

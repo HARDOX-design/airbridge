@@ -258,7 +258,11 @@ describe('CLI lifecycle --host-alias remote guard and remote status output', () 
       await runCli(['status', '--host-alias', 'studio'], runningIo),
       0,
     );
-    assert.match(runningIo.getOut(), /remote profile "studio"/);
+    assert.match(runningIo.getOut(), /Host Alias:\s+studio/);
+    assert.match(
+      runningIo.getOut(),
+      /Target URL:\s+http:\/\/192\.168\.1\.20:5050/,
+    );
     assert.match(
       runningIo.getOut(),
       /LAN URL:\s+http:\/\/192\.168\.1\.20:5050/,

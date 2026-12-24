@@ -35,7 +35,13 @@ import { DevicePairingQR } from '/src/components/DevicePairingQR.tsx';
 const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
-const tlsEnabled = params.get('tls') !== '0';
+const tlsEnabled = params.get('tls') !== '0' && params.get('httpOnly') !== '1';
+const hostToken = params.get('hostToken') || '';
+if (hostToken) {
+  sessionStorage.setItem('airbridge_host_token', hostToken);
+} else {
+  sessionStorage.removeItem('airbridge_host_token');
+}
 if (theme === 'light') {
   document.documentElement.classList.remove('dark');
 } else {
@@ -474,6 +480,36 @@ try {
   );
   await assertRefreshLabelInName(modalRefreshButton, /^Retry$/);
   pairingCodeHandler = null;
+
+  // 5. Test host SSE credential_consumed event automatically rotates 6-digit code and QR ticket
+  let ticketCounter = 1;
+  await page.route('**/api/office/join-ticket', async (route) => {
+    ticketCounter += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, ticket: `tkt_test_${ticketCounter}`, expiresInMs: 300000 }),
+    });
+  });
+  await page.route('**/api/office/pairing-events*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      },
+      body: 'event: credential_consumed\ndata: {"credentialType":"code"}\n\nevent: credential_consumed\ndata: {"credentialType":"ticket"}\n\n',
+    });
+  });
+  codeMintSeq = 0;
+  currentCode = '482917';
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&hostToken=test_host_secret`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('tab', { name: '6-Digit Code' }).click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="first-run-pairing-code"]');
+    return el && el.textContent.trim() === '903 154';
+  });
+  assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
 
   await context.close();
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');

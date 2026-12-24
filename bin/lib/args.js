@@ -1,7 +1,7 @@
 'use strict';
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
-const { ALIAS_REGEX } = require('./hostProfiles');
+const { ALIAS_REGEX, normalizeHostAlias } = require('./hostProfiles');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
@@ -285,7 +285,16 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--remember']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Save the remote host profile after a successful command',
+      description:
+        'Save the remote host profile after a successful command (or --remember=<alias>)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--remember-as']),
+      valueType: 'string',
+      valueHint: '<alias>',
+      repeatable: false,
+      description:
+        'Save the remote host profile under an explicit alias after a successful command',
     }),
     Object.freeze({
       flags: Object.freeze(['--hostname']),
@@ -506,7 +515,7 @@ function getHelpText() {
     '  airbridge get|pull [options] <remote-path...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
-    '  airbridge discover|scan [--timeout <ms>] [--json]',
+    '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
     '  airbridge hosts <list|add|remove|default> [options]',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
@@ -548,7 +557,8 @@ function getHelpText() {
     '  --no-progress               Disable live progress bars on stderr',
     `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     '  --host-alias <name>         Target a saved host profile from hosts.json',
-    '  --remember [alias]          Save the remote host profile after a successful command',
+    '  --remember                  Save the remote host profile after a successful command (or --remember=<alias>)',
+    '  --remember-as <alias>       Save the remote host profile under an explicit alias after success',
     '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
     '  --default                   Mark a saved host as the default target (with "hosts add")',
     '  --clear                     Clear the default saved host (with "hosts default")',
@@ -1071,7 +1081,7 @@ function parseArgs(argv, env = process.env) {
         !COMMANDS.has(next) &&
         ALIAS_REGEX.test(next)
       ) {
-        parsed.remember = argv[++i];
+        parsed.remember = normalizeHostAlias(argv[++i]);
       } else {
         parsed.remember = true;
       }
@@ -1080,7 +1090,31 @@ function parseArgs(argv, env = process.env) {
 
     if (arg.startsWith('--remember=')) {
       const aliasVal = arg.slice('--remember='.length).trim();
-      parsed.remember = aliasVal || true;
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
+      continue;
+    }
+
+    if (arg === '--remember-as') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --remember-as');
+      }
+      const aliasVal = String(argv[++i]).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember-as');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
+      continue;
+    }
+
+    if (arg.startsWith('--remember-as=')) {
+      const aliasVal = arg.slice('--remember-as='.length).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember-as');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
       continue;
     }
 
