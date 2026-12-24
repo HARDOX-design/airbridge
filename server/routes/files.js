@@ -330,15 +330,19 @@ function createFilesRouter(options) {
       : 250;
 
   let currentWatcher = null;
+  let vaultWatchGeneration = 0;
   const pendingWatchedFolders = new Set();
+  const pendingRootCandidates = new Set();
   let pendingFullRefresh = false;
 
   function stopVaultWatcher() {
+    vaultWatchGeneration++;
     if (vaultWatchTimer) {
       clearTimeout(vaultWatchTimer);
       vaultWatchTimer = null;
     }
     pendingWatchedFolders.clear();
+    pendingRootCandidates.clear();
     pendingFullRefresh = false;
     if (currentWatcher) {
       try {
@@ -374,14 +378,10 @@ function createFilesRouter(options) {
             let topFolder = getTopFolderFromRelativePath(nameStr, false);
             if (!topFolder) {
               const candidatePath = path.resolve(watchedRoot, nameStr);
-              let isDir = dirStatsCache.has(candidatePath);
-              if (!isDir) {
-                try {
-                  isDir = fs.statSync(candidatePath).isDirectory();
-                } catch {}
-              }
-              if (isDir) {
+              if (dirStatsCache.has(candidatePath)) {
                 topFolder = getTopFolderFromRelativePath(nameStr, true);
+              } else {
+                pendingRootCandidates.add(nameStr);
               }
             }
             if (topFolder) {
@@ -392,15 +392,70 @@ function createFilesRouter(options) {
           }
 
           if (vaultWatchTimer) clearTimeout(vaultWatchTimer);
-          vaultWatchTimer = setTimeout(() => {
+          vaultWatchTimer = setTimeout(async () => {
             vaultWatchTimer = null;
-            const affectedFolders = Array.from(pendingWatchedFolders);
+            const generation = vaultWatchGeneration;
+            const affectedFoldersSet = new Set(pendingWatchedFolders);
+            const rootCandidates = Array.from(pendingRootCandidates);
             const fullRefresh = pendingFullRefresh;
             pendingWatchedFolders.clear();
+            pendingRootCandidates.clear();
             pendingFullRefresh = false;
 
-            if (path.resolve(resolveUploadsDir()) !== watchedRoot) return;
+            if (
+              generation !== vaultWatchGeneration ||
+              path.resolve(resolveUploadsDir()) !== watchedRoot
+            ) {
+              return;
+            }
             if (Date.now() - lastHttpMutationAt < 400) return;
+
+            if (!fullRefresh && rootCandidates.length > 0) {
+              const candidatesToStat = rootCandidates.filter((nameStr) => {
+                const candidateFolder = getTopFolderFromRelativePath(
+                  nameStr,
+                  true,
+                );
+                return Boolean(
+                  candidateFolder && !affectedFoldersSet.has(candidateFolder),
+                );
+              });
+
+              if (candidatesToStat.length > 0) {
+                await mapWithConcurrency(
+                  candidatesToStat,
+                  BATCH_FS_CONCURRENCY,
+                  async (nameStr) => {
+                    if (generation !== vaultWatchGeneration) return;
+                    const candidatePath = path.resolve(watchedRoot, nameStr);
+                    try {
+                      const st = await fs.promises.stat(candidatePath);
+                      if (st.isDirectory()) {
+                        const topFolder = getTopFolderFromRelativePath(
+                          nameStr,
+                          true,
+                        );
+                        if (topFolder) {
+                          affectedFoldersSet.add(topFolder);
+                        }
+                      }
+                    } catch {
+                      // Ignore ENOENT or transient stat errors for vanished root entries
+                    }
+                  },
+                );
+
+                if (
+                  generation !== vaultWatchGeneration ||
+                  path.resolve(resolveUploadsDir()) !== watchedRoot
+                ) {
+                  return;
+                }
+                if (Date.now() - lastHttpMutationAt < 400) return;
+              }
+            }
+
+            const affectedFolders = Array.from(affectedFoldersSet);
             cacheGeneration++;
             cachedFilesList = null;
             inflightFilesListPromise = null;
