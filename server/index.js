@@ -95,6 +95,7 @@ const {
 const {
   ensureSelfSignedCert,
   getLocalCertInfo,
+  getTlsStatus,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,
@@ -2564,6 +2565,7 @@ const sharedInfoOptions = {
   getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getCertInfo: getLocalCertInfo,
+  getTlsStatus,
   getMdnsInfo: () => mdnsResponder.getStatus(),
   getSanitizedHostname,
   isWindows,
@@ -2621,6 +2623,7 @@ const serverLifecycle = createServerLifecycleManager({
   BOOT_HOST_SECRET,
   getNetworkIps,
   ensureSelfSignedCert,
+  getTlsStatus,
   handleUpgradeRequest,
   onStop: async () => {
     if (osClipboardPoller) {
@@ -3800,6 +3803,16 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         ...(net.allIps || []).map((a) => a.address),
       ].filter(Boolean);
       const creds = !HTTPS_ENABLED ? null : ensureSelfSignedCert(allIpAddrs);
+      const tlsStatus = HTTPS_ENABLED ? getTlsStatus() : null;
+      if (creds && tlsStatus?.generator === 'in_process_fallback') {
+        console.log(
+          `  TLS Certificate:         Generated via in-process Node.js fallback (${tlsStatus.fallbackReason || 'openssl unavailable'})`,
+        );
+      } else if (HTTPS_ENABLED && !creds) {
+        console.warn(
+          `[TLS] HTTPS could not start: ${tlsStatus?.errorCode || 'TLS_CERT_GENERATION_FAILED'} - ${tlsStatus?.errorMessage || 'Failed to initialize self-signed TLS certificate'}. Continuing on HTTP only.`,
+        );
+      }
       if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
         try {
           httpsServer = https.createServer(
@@ -3818,7 +3831,10 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
           httpsServer.maxRequestsPerSocket = 0;
           httpsServer.timeout = 0;
           httpsServer.on('upgrade', handleUpgradeRequest);
-          httpsServer.on('error', () => {
+          httpsServer.on('error', (httpsErr) => {
+            console.warn(
+              `[TLS] HTTPS listener failed on port ${REQUESTED_HTTPS_PORT}: ${httpsErr && httpsErr.code ? httpsErr.code : 'UNKNOWN'} - ${httpsErr && httpsErr.message ? httpsErr.message : String(httpsErr)}`,
+            );
             activeHttpsPort = null;
             setAllowedOriginPorts({
               httpPort: activeHttpPort,
@@ -3845,7 +3861,10 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
               );
             }
           });
-        } catch {
+        } catch (httpsErr) {
+          console.warn(
+            `[TLS] HTTPS could not start on port ${REQUESTED_HTTPS_PORT}: ${httpsErr && httpsErr.code ? httpsErr.code : 'UNKNOWN'} - ${httpsErr && httpsErr.message ? httpsErr.message : String(httpsErr)}`,
+          );
           activeHttpsPort = null;
           setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
         }
