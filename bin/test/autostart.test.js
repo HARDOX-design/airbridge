@@ -53,6 +53,7 @@ describe('cross-platform autostart module', () => {
     const plist = fs.readFileSync(enabled.path, 'utf8');
     assert.match(plist, /com\.airbridge\.server/);
     assert.match(plist, /<key>AUTO_OPEN<\/key>/);
+    assert.match(plist, /<string>--hidden<\/string>/);
     assert.doesNotMatch(plist, /<key>PORT<\/key>/);
     assert.doesNotMatch(plist, /5050/);
 
@@ -99,6 +100,7 @@ describe('cross-platform autostart module', () => {
 
     const vbs = fs.readFileSync(enabled.path, 'utf8');
     assert.match(vbs, /AUTO_OPEN/);
+    assert.match(vbs, /--hidden/);
     assert.doesNotMatch(vbs, /5050/);
     assert.doesNotMatch(vbs, /\bPORT\b/);
 
@@ -145,6 +147,7 @@ describe('cross-platform autostart module', () => {
 
     const unit = fs.readFileSync(enabled.path, 'utf8');
     assert.match(unit, /Environment=AUTO_OPEN=false/);
+    assert.match(unit, /ExecStart=.*--hidden/);
     assert.doesNotMatch(unit, /PORT=5050/);
 
     const status = await getAutostartStatus({ platform: 'linux', homeDir });
@@ -189,6 +192,7 @@ describe('cross-platform autostart module', () => {
     const desktop = fs.readFileSync(enabled.path, 'utf8');
     assert.match(desktop, /\[Desktop Entry\]/);
     assert.match(desktop, /AUTO_OPEN=false/);
+    assert.match(desktop, /Exec=.*--hidden/);
     assert.doesNotMatch(desktop, /PORT=5050/);
 
     const status = await getAutostartStatus({ platform: 'linux', homeDir });

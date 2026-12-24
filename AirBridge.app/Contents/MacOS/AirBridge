@@ -38,13 +38,27 @@ if [ -z "$TARGET_PORT" ]; then
 fi
 TARGET_PORT=${TARGET_PORT:-5050}
 
+HIDDEN_MODE=0
+SERVER_ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        --hidden)
+            HIDDEN_MODE=1
+            SERVER_ARGS+=("--hidden")
+            ;;
+        --no-tray)
+            SERVER_ARGS+=("--no-tray")
+            ;;
+    esac
+done
+
 # Check if server is already running
 if ! curl -s "http://localhost:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
     # Start server in background
     LOG_DIR="$HOME/Library/Logs/AirBridge"
     mkdir -p "$LOG_DIR"
     chmod 700 "$LOG_DIR"
-    AUTO_OPEN=false "$NODE_BIN" server/index.js > "$LOG_DIR/airbridge.log" 2>&1 &
+    AUTO_OPEN=false "$NODE_BIN" server/index.js "${SERVER_ARGS[@]}" > "$LOG_DIR/airbridge.log" 2>&1 &
     
     # Wait up to 5s for server to start
     for _ in {1..20}; do
@@ -53,6 +67,10 @@ if ! curl -s "http://localhost:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
         fi
         sleep 0.25
     done
+fi
+
+if [ "$HIDDEN_MODE" -eq 1 ]; then
+    exit 0
 fi
 
 URL="http://localhost:${TARGET_PORT}"

@@ -63,6 +63,10 @@ const { createMdnsResponder } = require('./lib/mdnsResponder');
 const { createServerLifecycleManager } = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
+  createTrayController,
+  parseServerCliFlags,
+} = require('./lib/trayController');
+const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
   setDeviceIdentitySecret,
@@ -2591,6 +2595,13 @@ app.use(
 );
 
 let writtenRuntimeTokenPort = null;
+const serverCliFlags = parseServerCliFlags(process.argv.slice(2), process.env);
+const trayController = createTrayController({
+  getPort: () => activeHttpPort,
+  appDataDir: stateStore.appDataDir,
+  env: process.env,
+  argv: process.argv.slice(2),
+});
 
 const serverLifecycle = createServerLifecycleManager({
   app,
@@ -2622,7 +2633,15 @@ const serverLifecycle = createServerLifecycleManager({
   getNetworkIps,
   ensureSelfSignedCert,
   handleUpgradeRequest,
+  onRebind: (nextRuntime) => {
+    try {
+      trayController.updatePort(nextRuntime?.httpPort);
+    } catch {}
+  },
   onStop: async () => {
+    try {
+      trayController.stop();
+    } catch {}
     if (osClipboardPoller) {
       try {
         osClipboardPoller.stop();
@@ -2633,7 +2652,7 @@ const serverLifecycle = createServerLifecycleManager({
         await filesRouter.flushDigestCache();
       }
     } catch {}
-    if (require.main === module) {
+    if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       setImmediate(() => process.exit(0));
     }
   },
@@ -3589,6 +3608,9 @@ function gracefulShutdown(exitCode = 1) {
   if (isShuttingDown) return;
   isShuttingDown = true;
   console.log('[AirBridge Server] Initiating clean shutdown...');
+  try {
+    trayController.stop();
+  } catch {}
   // Force exit if close or flush hangs
   setTimeout(() => {
     process.exit(exitCode);
@@ -3683,21 +3705,25 @@ function failToStart(err) {
           console.log(
             `  Save Directory:          ${info.downloadsDir || '~/Downloads/AirBridge'}\n`,
           );
-          console.log('  Opening AirBridge in your browser now...\n');
+          if (!serverCliFlags.hidden) {
+            console.log('  Opening AirBridge in your browser now...\n');
+          }
           console.log(
             '============================================================\n',
           );
 
-          if (isMac) {
-            execFile('open', ['--', defaultUrl], () => {});
-          } else if (isWindows) {
-            execFile(
-              'rundll32.exe',
-              ['url.dll,FileProtocolHandler', defaultUrl],
-              () => {},
-            );
-          } else if (isLinux) {
-            execFile('xdg-open', [defaultUrl], () => {});
+          if (!serverCliFlags.hidden) {
+            if (isMac) {
+              execFile('open', ['--', defaultUrl], () => {});
+            } else if (isWindows) {
+              execFile(
+                'rundll32.exe',
+                ['url.dll,FileProtocolHandler', defaultUrl],
+                () => {},
+              );
+            } else if (isLinux) {
+              execFile('xdg-open', [defaultUrl], () => {});
+            }
           }
           process.exit(0);
         } catch {
@@ -3769,6 +3795,9 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
   const handleShutdownSignal = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    try {
+      trayController.stop();
+    } catch {}
     if (osClipboardPoller) {
       osClipboardPoller.stop();
     }
@@ -3881,7 +3910,9 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         '\n============================================================\n',
       );
 
-      if (process.env.AUTO_OPEN !== 'false') {
+      trayController.start();
+
+      if (!serverCliFlags.autoOpenDisabled) {
         if (isWindows) {
           execFile(
             'rundll32.exe',

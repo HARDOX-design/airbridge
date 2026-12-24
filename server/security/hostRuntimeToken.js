@@ -111,8 +111,43 @@ function removeHostRuntimeToken({ appDataDir, port, pid = process.pid }) {
   }
 }
 
+function readHostRuntimeToken({ appDataDir, port }) {
+  const filePath = getHostTokenFilePath(appDataDir, port);
+  if (!filePath) return null;
+
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const raw = fs.readFileSync(fd, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      typeof parsed.token !== 'string' ||
+      parsed.token.length === 0
+    ) {
+      return null;
+    }
+    return {
+      token: parsed.token,
+      port: normalizePortNumber(parsed.port) || normalizePortNumber(port),
+      pid: typeof parsed.pid === 'number' ? parsed.pid : null,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
+      filePath,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 module.exports = {
   getHostTokenFilePath,
   writeHostRuntimeToken,
+  readHostRuntimeToken,
   removeHostRuntimeToken,
 };

@@ -170,6 +170,7 @@ function buildMacLaunchAgentPlist(target) {
     '  <array>',
     `    <string>${escapeXml(target.nodePath)}</string>`,
     `    <string>${escapeXml(target.serverPath)}</string>`,
+    '    <string>--hidden</string>',
     '  </array>',
     '  <key>WorkingDirectory</key>',
     `  <string>${escapeXml(target.projectRoot)}</string>`,
@@ -205,14 +206,14 @@ function buildWindowsStartupVbs(target) {
     `WshShell.CurrentDirectory = "${escapedRoot}"`,
     'Set procEnv = WshShell.Environment("Process")',
     'procEnv("AUTO_OPEN") = "false"',
-    `cmd = """${escapedNode}"" ""${escapedServer}"""`,
+    `cmd = """${escapedNode}"" ""${escapedServer}"" --hidden"`,
     'WshShell.Run cmd, 0, False',
     '',
   ].join('\r\n');
 }
 
 function buildLinuxSystemdUnit(target) {
-  const execStart = `${escapeSystemdArg(target.nodePath)} ${escapeSystemdArg(target.serverPath)}`;
+  const execStart = `${escapeSystemdArg(target.nodePath)} ${escapeSystemdArg(target.serverPath)} --hidden`;
   return [
     '[Unit]',
     'Description=AirBridge Local Network File Transfer Server',
@@ -233,7 +234,7 @@ function buildLinuxSystemdUnit(target) {
 }
 
 function buildLinuxAutostartDesktop(target) {
-  const execLine = `env AUTO_OPEN=false ${escapeDesktopExecArg(target.nodePath)} ${escapeDesktopExecArg(target.serverPath)}`;
+  const execLine = `env AUTO_OPEN=false ${escapeDesktopExecArg(target.nodePath)} ${escapeDesktopExecArg(target.serverPath)} --hidden`;
   return [
     '[Desktop Entry]',
     'Type=Application',
