@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { Readable, Transform, pipeline } = require('node:stream');
 const { compileExcludeMatcher } = require('../../server/lib/excludePatterns');
 const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
 const {
@@ -19,6 +20,7 @@ const DEFAULT_PARALLEL_CONCURRENCY = 4;
 const DEFAULT_FS_CONCURRENCY = 16;
 const DEFAULT_SMALL_BATCH_MAX_FILES = 64;
 const DEFAULT_SMALL_BATCH_MAX_BYTES = 16 * 1024 * 1024; // 16 MiB
+const MIN_THROTTLED_SMALL_BATCH_BYTES = 256 * 1024; // 256 KiB
 const DEFAULT_MAX_INFLIGHT_SMALL_BATCHES = 2;
 const DEFAULT_STREAM_HIGH_WATER_MARK = 128;
 
@@ -26,6 +28,19 @@ function resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec) {
   if (bandwidthLimiter) return bandwidthLimiter;
   const rate = Number(throttleBytesPerSec) || 0;
   return rate > 0 ? createBandwidthLimiter(rate) : null;
+}
+
+function resolveThrottledSmallBatchMaxBytes(baseMaxBytes, limiter) {
+  if (!limiter || limiter.getRate() <= 0) {
+    return baseMaxBytes;
+  }
+  return Math.min(
+    baseMaxBytes,
+    Math.max(
+      MIN_THROTTLED_SMALL_BATCH_BYTES,
+      Math.floor(limiter.getRate() * 2),
+    ),
+  );
 }
 
 function createAbortError(message = 'Upload cancelled.') {
@@ -847,23 +862,76 @@ async function uploadSmallBatch(options) {
     progress.update({ label: items[0].relativePath }, false);
   }
 
-  if (limiter && limiter.getRate() > 0 && batchBytes > 0) {
-    try {
-      await limiter.consume(batchBytes, signal);
-    } catch (err) {
-      if (isAbortError(err, signal)) {
-        throw createAbortError('Upload cancelled.');
-      }
-      throw err;
-    }
-  }
+  const shouldThrottleStream = Boolean(
+    limiter && limiter.getRate() > 0 && batchBytes > 0,
+  );
+  let reportedBytes = 0;
+  let sourceStream = null;
+  let throttleTransform = null;
+  let progressStream = null;
+  let onAbort = null;
 
   let response;
   try {
+    let requestBody = form;
+    let useDuplexHalf = false;
+
+    if (shouldThrottleStream) {
+      const formResponse = new Response(form);
+      if (formResponse.body) {
+        const contentType = formResponse.headers.get('content-type');
+        if (contentType) {
+          headers['Content-Type'] = contentType;
+        }
+        sourceStream = Readable.fromWeb(formResponse.body);
+        throttleTransform = limiter.createThrottleTransform({ signal });
+        let pacedStream = throttleTransform;
+
+        if (progress) {
+          progressStream = new Transform({
+            transform(chunk, _encoding, callback) {
+              if (chunk && chunk.length > 0 && reportedBytes < batchBytes) {
+                const delta = Math.min(
+                  chunk.length,
+                  batchBytes - reportedBytes,
+                );
+                if (delta > 0) {
+                  reportedBytes += delta;
+                  progress.addBytes(delta);
+                }
+              }
+              callback(null, chunk);
+            },
+          });
+          pacedStream = progressStream;
+          pipeline(sourceStream, throttleTransform, progressStream, () => {});
+        } else {
+          pipeline(sourceStream, throttleTransform, () => {});
+        }
+
+        if (signal) {
+          onAbort = () => {
+            if (!pacedStream.destroyed) {
+              pacedStream.destroy(createAbortError('Upload cancelled.'));
+            }
+          };
+          if (signal.aborted) {
+            onAbort();
+            throw createAbortError('Upload cancelled.');
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        requestBody = Readable.toWeb(pacedStream);
+        useDuplexHalf = true;
+      }
+    }
+
     response = await fetchImpl(`${baseUrl}/api/upload`, {
       method: 'POST',
       headers,
-      body: form,
+      body: requestBody,
+      ...(useDuplexHalf ? { duplex: 'half' } : {}),
       ...(signal ? { signal } : {}),
     });
   } catch (err) {
@@ -871,13 +939,27 @@ async function uploadSmallBatch(options) {
       throw createAbortError('Upload cancelled.');
     }
     throw err;
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+    if (progressStream && !progressStream.destroyed) {
+      progressStream.destroy();
+    }
+    if (throttleTransform && !throttleTransform.destroyed) {
+      throttleTransform.destroy();
+    }
+    if (sourceStream && !sourceStream.destroyed) {
+      sourceStream.destroy();
+    }
   }
 
   const payload = await parseJsonResponse(response, 'Upload failed');
 
   if (progress) {
-    if (batchBytes > 0) {
-      progress.addBytes(batchBytes);
+    const remainingBytes = batchBytes - reportedBytes;
+    if (remainingBytes > 0) {
+      progress.addBytes(remainingBytes);
     }
     for (const item of items) {
       progress.incrementFiles(item.relativePath);
@@ -981,20 +1063,59 @@ async function uploadItems(options) {
     }
 
     if (smallItems.length > 0) {
-      const batchRes = await uploadSmallBatch({
-        baseUrl,
-        items: smallItems,
-        recipients,
-        sender,
-        pin,
-        fetchImpl,
-        signal,
-        progress,
-        bandwidthLimiter: limiter,
-      });
-      lastPayload = batchRes;
-      if (Array.isArray(batchRes && batchRes.files)) {
-        uploadedFiles.push(...batchRes.files);
+      const batches = [];
+      if (limiter && limiter.getRate() > 0) {
+        const batchMaxBytes = resolveThrottledSmallBatchMaxBytes(
+          DEFAULT_SMALL_BATCH_MAX_BYTES,
+          limiter,
+        );
+        let currentBatch = [];
+        let currentBytes = 0;
+        for (const item of smallItems) {
+          const itemBytes = Math.max(0, Number(item.size) || 0);
+          if (
+            currentBatch.length > 0 &&
+            (currentBatch.length >= DEFAULT_SMALL_BATCH_MAX_FILES ||
+              currentBytes + itemBytes > batchMaxBytes)
+          ) {
+            batches.push(currentBatch);
+            currentBatch = [];
+            currentBytes = 0;
+          }
+          currentBatch.push(item);
+          currentBytes += itemBytes;
+          if (
+            currentBatch.length >= DEFAULT_SMALL_BATCH_MAX_FILES ||
+            currentBytes >= batchMaxBytes
+          ) {
+            batches.push(currentBatch);
+            currentBatch = [];
+            currentBytes = 0;
+          }
+        }
+        if (currentBatch.length > 0) {
+          batches.push(currentBatch);
+        }
+      } else {
+        batches.push(smallItems);
+      }
+
+      for (const batch of batches) {
+        const batchRes = await uploadSmallBatch({
+          baseUrl,
+          items: batch,
+          recipients,
+          sender,
+          pin,
+          fetchImpl,
+          signal,
+          progress,
+          bandwidthLimiter: limiter,
+        });
+        lastPayload = batchRes;
+        if (Array.isArray(batchRes && batchRes.files)) {
+          uploadedFiles.push(...batchRes.files);
+        }
       }
     }
   } finally {
@@ -1211,10 +1332,17 @@ async function uploadPathsStreaming(options) {
     smallBatchMaxFiles,
     DEFAULT_SMALL_BATCH_MAX_FILES,
   );
-  const batchMaxBytes = normalizePositiveInt(
+  let batchMaxBytes = normalizePositiveInt(
     smallBatchMaxBytes,
     DEFAULT_SMALL_BATCH_MAX_BYTES,
   );
+  if (
+    limiter &&
+    limiter.getRate() > 0 &&
+    options.smallBatchMaxBytes === undefined
+  ) {
+    batchMaxBytes = resolveThrottledSmallBatchMaxBytes(batchMaxBytes, limiter);
+  }
   // Cap active HTTP small-batch requests at 1 or 2 to avoid overwhelming the server or FDs
   const maxInflight = normalizePositiveInt(
     maxInflightSmallBatches,
