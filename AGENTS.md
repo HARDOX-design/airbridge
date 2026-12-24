@@ -81,7 +81,7 @@ node --test scripts/check-syntax.test.mjs
 node --test scripts/release-scripts.test.mjs
 ```
 
-- Runs in the `cli` CI job to verify CLI and script syntax, syntax checker unit tests, and release version-parity tests.
+- Runs in the `cli` CI job to verify CLI and script syntax, syntax checker unit tests, release version-parity tests, and `scripts/standalone-node-runtime.json` manifest validation. The `cli` CI job also runs the `Standalone Toolchain` checks below.
 
 ### Workflow Lint
 
@@ -105,8 +105,8 @@ npm --prefix tools/standalone audit --audit-level=high
 node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
 ```
 
-- Verifies the locked `esbuild` and `postject` toolchain installs cleanly under `--ignore-scripts`, passes `npm audit`, and resolves the platform `esbuild` binary without lifecycle scripts.
-- Keep `scripts/standalone-node-runtime.json` pinned to a single Node 20.x patch version with official SHA-256 digests for `darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-x64.tar.xz`, and `win-x64.zip`.
+- Runs in the `cli` CI job to verify the locked `esbuild` and `postject` toolchain installs cleanly under `--ignore-scripts`, passes `npm audit`, and resolves the platform `esbuild` binary without lifecycle scripts.
+- Keep `scripts/standalone-node-runtime.json` pinned to a single Node 20.x patch version with official SHA-256 digests for `darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-x64.tar.xz`, and `win-x64.zip` (validated by `node --test scripts/release-scripts.test.mjs` in the `cli` CI job).
 
 ### Shell Scripts
 
