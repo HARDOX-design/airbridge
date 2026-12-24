@@ -35,7 +35,6 @@ import { ProgressBar } from './ProgressBar';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
 import { PassphraseInput } from './PassphraseInput';
-import { TextSnippetModal } from './TextSnippetModal';
 import { isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
@@ -56,6 +55,7 @@ import {
   LazyFilePreviewModal,
   LazyFolderBrowser,
   LazyShareLinkModal,
+  LazyTextSnippetModal,
   createPrefetchHandlers,
 } from '../utils/lazyRegistry';
 
@@ -63,6 +63,7 @@ const FilePreviewModal = LazyFilePreviewModal.Component;
 const FolderBrowser = LazyFolderBrowser.Component;
 const ShareLinkModal = LazyShareLinkModal.Component;
 const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
+const TextSnippetModal = LazyTextSnippetModal.Component;
 import { InteractiveSurface } from './InteractiveSurface';
 import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
 import {
@@ -80,7 +81,7 @@ import {
   isIosDevice,
   isMobileDevice,
   supportsServiceWorkerStream,
-} from '../utils/download';
+} from '../utils/downloadCapabilities';
 import type { TransferEncryptedSource } from '../utils/transferManager';
 import { useTransferManager } from '../hooks/useTransferManager';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -869,7 +870,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             type="button"
             onClick={() => setShowSnippetModal(true)}
             disabled={!canCreateSnippet}
-            {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+            {...createPrefetchHandlers(() =>
+              Promise.all([
+                LazyTextSnippetModal.preload(),
+                LazyShareLinkModal.preload(),
+              ]).then(() => undefined)
+            )}
             data-testid="new-text-snippet-btn"
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
             style={
@@ -1869,16 +1875,27 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       </AccessibleModal>
 
-      <TextSnippetModal
-        isOpen={showSnippetModal}
-        onClose={() => setShowSnippetModal(false)}
-        onSaved={(savedTarget) => {
-          setShowSnippetModal(false);
-          onRefreshFiles();
-          openSingleShareModal(savedTarget);
-        }}
-        showToast={showToast}
-      />
+      {showSnippetModal && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('textSnippet.title')}
+              onClose={() => setShowSnippetModal(false)}
+            />
+          }
+        >
+          <TextSnippetModal
+            isOpen={showSnippetModal}
+            onClose={() => setShowSnippetModal(false)}
+            onSaved={(savedTarget) => {
+              setShowSnippetModal(false);
+              onRefreshFiles();
+              openSingleShareModal(savedTarget);
+            }}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       <AccessibleModal
         isOpen={showFolderModal}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   ExternalLink,
@@ -18,7 +18,8 @@ import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons'
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
-import { ClipboardQrModal } from './ClipboardQrModal';
+import { ModalLoadingShell } from './LoadingShells';
+import { LazyClipboardQrModal, createPrefetchHandlers } from '../utils/lazyRegistry';
 import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
@@ -38,6 +39,8 @@ import { requestHostAction } from '../utils/hostActions';
 import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
+
+const ClipboardQrModal = LazyClipboardQrModal.Component;
 
 interface ClipboardComposerProps {
   onSendClipboard: (text: string) => boolean;
@@ -423,6 +426,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => onOpenQr(item)}
+                {...createPrefetchHandlers(LazyClipboardQrModal.preload)}
                 className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
                 style={
                   isQrActive
@@ -885,11 +889,22 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         onClose={() => setIsConfirmOpen(false)}
       />
 
-      <ClipboardQrModal
-        item={qrItem}
-        onClose={() => setQrItem(null)}
-        showToast={showToast}
-      />
+      {qrItem && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('clipboard.qrModalTitle')}
+              onClose={() => setQrItem(null)}
+            />
+          }
+        >
+          <ClipboardQrModal
+            item={qrItem}
+            onClose={() => setQrItem(null)}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       <AccessibleModal
         isOpen={Boolean(previewItem?.imageUrl)}
