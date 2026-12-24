@@ -119,6 +119,22 @@ export const LazyHeaderQuickQr = createLazyComponent(() =>
   import('../components/HeaderQuickQr.tsx').then((m) => ({ default: m.HeaderQuickQr }))
 );
 
+export const LazyTransferTray = createLazyComponent(() =>
+  import('../components/TransferTray.tsx').then((m) => ({ default: m.TransferTray }))
+);
+
+export const LazyStageTextModal = createLazyComponent(() =>
+  import('../components/StageTextModal.tsx').then((m) => ({ default: m.StageTextModal }))
+);
+
+export const LazyTextSnippetModal = createLazyComponent(() =>
+  import('../components/TextSnippetModal.tsx').then((m) => ({ default: m.TextSnippetModal }))
+);
+
+export const LazyClipboardQrModal = createLazyComponent(() =>
+  import('../components/ClipboardQrModal.tsx').then((m) => ({ default: m.ClipboardQrModal }))
+);
+
 export function preloadTab(tab: TabType): Promise<void> {
   switch (tab) {
     case 'clipboard':
