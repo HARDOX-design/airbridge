@@ -2,6 +2,7 @@
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
 const { normalizeHostAlias } = require('./hostProfiles');
+const { normalizeSha256Fingerprint } = require('./tlsClient');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
@@ -344,6 +345,27 @@ const CLI_SPEC = Object.freeze({
       description: 'Office Security Room PIN for remote hosts',
     }),
     Object.freeze({
+      flags: Object.freeze(['--ca-cert']),
+      valueType: 'file',
+      valueHint: '<path>',
+      repeatable: false,
+      description: 'Custom CA or server PEM certificate file for HTTPS hosts',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--fingerprint']),
+      valueType: 'string',
+      valueHint: '<sha256>',
+      repeatable: false,
+      description:
+        'Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--insecure']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Skip TLS certificate verification for HTTPS hosts (unsafe)',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--sender']),
       valueType: 'string',
       valueHint: '<name>',
@@ -560,6 +582,9 @@ function getHelpText() {
     '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
     '  --pin <pin>                 Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
+    '  --ca-cert <path>            Custom CA or server PEM certificate file for HTTPS hosts',
+    '  --fingerprint <sha256>      Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
+    '  --insecure                  Skip TLS certificate verification for HTTPS hosts (unsafe)',
     '  --sender <name>             Sender display name (default: machine hostname)',
     '  --notify                    Show a native desktop notification when done',
     '  --no-autostart              Do not auto-start the local AirBridge server',
@@ -574,6 +599,8 @@ function getHelpText() {
     '  AIRBRIDGE_PORT              AirBridge server HTTP port (falls back to PORT)',
     '  AIRBRIDGE_PIN               Office Security Room PIN (avoids exposing PIN in process lists)',
     '  AIRBRIDGE_HOST_ALIAS        Saved host profile alias from hosts.json',
+    '  AIRBRIDGE_CA_CERT           Path to custom CA or server PEM certificate file for HTTPS hosts',
+    '  AIRBRIDGE_TLS_FINGERPRINT   Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
     '',
     'Notes:',
     '  Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
@@ -597,6 +624,11 @@ function parseArgs(argv, env = process.env) {
     : null;
   const envPin = readEnvString(env, 'AIRBRIDGE_PIN');
   const envHostAlias = readEnvString(env, 'AIRBRIDGE_HOST_ALIAS');
+  const envCaCert = readEnvString(env, 'AIRBRIDGE_CA_CERT');
+  const rawEnvFingerprint = readEnvString(env, 'AIRBRIDGE_TLS_FINGERPRINT');
+  const envFingerprint = rawEnvFingerprint
+    ? normalizeSha256Fingerprint(rawEnvFingerprint, 'AIRBRIDGE_TLS_FINGERPRINT')
+    : null;
 
   const envConfig = {
     url: envUrl,
@@ -605,6 +637,8 @@ function parseArgs(argv, env = process.env) {
     legacyPort,
     pin: envPin,
     hostAlias: envHostAlias,
+    caCert: envCaCert,
+    fingerprint: envFingerprint,
   };
 
   const cliFlags = {
@@ -613,6 +647,9 @@ function parseArgs(argv, env = process.env) {
     port: null,
     pin: null,
     hostAlias: null,
+    caCert: null,
+    fingerprint: null,
+    insecure: false,
   };
 
   const defaultPort = envPort ?? legacyPort ?? DEFAULT_PORT;
@@ -651,6 +688,9 @@ function parseArgs(argv, env = process.env) {
     portExplicit: envPort !== null || hasLegacyPort,
     url: envUrl,
     pin: envPin,
+    caCert: envCaCert,
+    fingerprint: envFingerprint,
+    insecure: false,
     hostAlias: envHostAlias,
     hostAliasExplicit: false,
     remember: null,
@@ -1036,6 +1076,55 @@ function parseArgs(argv, env = process.env) {
     if (arg.startsWith('--pin=')) {
       cliFlags.pin = arg.slice('--pin='.length);
       parsed.pin = cliFlags.pin;
+      continue;
+    }
+
+    if (arg === '--ca-cert') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --ca-cert');
+      }
+      const caVal = String(argv[++i]).trim();
+      if (!caVal) {
+        throw new Error('Missing value for --ca-cert');
+      }
+      cliFlags.caCert = caVal;
+      parsed.caCert = caVal;
+      continue;
+    }
+
+    if (arg.startsWith('--ca-cert=')) {
+      const caVal = arg.slice('--ca-cert='.length).trim();
+      if (!caVal) {
+        throw new Error('Missing value for --ca-cert');
+      }
+      cliFlags.caCert = caVal;
+      parsed.caCert = caVal;
+      continue;
+    }
+
+    if (arg === '--fingerprint') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --fingerprint');
+      }
+      const fpVal = normalizeSha256Fingerprint(argv[++i], '--fingerprint');
+      cliFlags.fingerprint = fpVal;
+      parsed.fingerprint = fpVal;
+      continue;
+    }
+
+    if (arg.startsWith('--fingerprint=')) {
+      const fpVal = normalizeSha256Fingerprint(
+        arg.slice('--fingerprint='.length),
+        '--fingerprint',
+      );
+      cliFlags.fingerprint = fpVal;
+      parsed.fingerprint = fpVal;
+      continue;
+    }
+
+    if (arg === '--insecure') {
+      cliFlags.insecure = true;
+      parsed.insecure = true;
       continue;
     }
 
