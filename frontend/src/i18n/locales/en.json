@@ -854,6 +854,7 @@
   "textSnippet.clipboardDenied": "Clipboard read permission was denied. Press Ctrl/Cmd+V to paste.",
   "textSnippet.clipboardUnavailable": "Press Ctrl/Cmd+V inside the text box to paste.",
   "textSnippet.saveFailed": "Could not save text snippet to Vault",
+  "textSnippet.fileExistsError": "A file named {name} already exists in Shared_Snippets/. Choose a different filename and try again.",
   "textSnippet.savedToast": "Saved {name} to Shared_Snippets/",
   "shareLink.downloadLimit": "Download Limit",
   "shareLink.uploadLimit": "Upload Limit",

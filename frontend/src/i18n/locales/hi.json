@@ -854,6 +854,7 @@
   "textSnippet.clipboardDenied": "क्लिपबोर्ड अनुमति अस्वीकार की गई। पेस्ट करने के लिए Ctrl/Cmd+V दबाएं।",
   "textSnippet.clipboardUnavailable": "पेस्ट करने के लिए टेक्स्ट बॉक्स में Ctrl/Cmd+V दबाएं।",
   "textSnippet.saveFailed": "वॉल्ट में टेक्स्ट स्निपेट सहेजा नहीं जा सका",
+  "textSnippet.fileExistsError": "Shared_Snippets/ में {name} नाम की फ़ाइल पहले से मौजूद है। कोई दूसरा फ़ाइल नाम चुनें और फिर से प्रयास करें।",
   "textSnippet.savedToast": "{name} को Shared_Snippets/ में सहेजा गया",
   "shareLink.downloadLimit": "डाउनलोड सीमा",
   "shareLink.uploadLimit": "अपलोड सीमा",

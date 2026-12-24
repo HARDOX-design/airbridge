@@ -854,6 +854,7 @@
   "textSnippet.clipboardDenied": "Accès au presse-papiers refusé. Appuyez sur Ctrl/Cmd+V pour coller.",
   "textSnippet.clipboardUnavailable": "Appuyez sur Ctrl/Cmd+V dans la zone de texte pour coller.",
   "textSnippet.saveFailed": "Impossible d’enregistrer l’extrait texte dans le coffre",
+  "textSnippet.fileExistsError": "Un fichier nommé {name} existe déjà dans Shared_Snippets/. Choisissez un autre nom de fichier et réessayez.",
   "textSnippet.savedToast": "{name} enregistré dans Shared_Snippets/",
   "shareLink.downloadLimit": "Limite de téléchargements",
   "shareLink.uploadLimit": "Limite d’envois",
