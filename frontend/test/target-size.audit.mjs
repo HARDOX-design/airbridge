@@ -1209,6 +1209,54 @@ async function measureInteractiveTargets(page) {
     const violations = [];
     const visibleItems = [];
 
+    const CLIPPING_OVERFLOW = new Set(['hidden', 'clip', 'auto', 'scroll']);
+
+    function getClippingAncestors(el, elStyle) {
+      if (elStyle.position === 'fixed') return [];
+      const clippers = [];
+      let parent = el.parentElement;
+      while (parent && parent !== document.body && parent !== document.documentElement) {
+        const ps = window.getComputedStyle(parent);
+        const clipX = CLIPPING_OVERFLOW.has(ps.overflowX);
+        const clipY = CLIPPING_OVERFLOW.has(ps.overflowY);
+        if (clipX || clipY) {
+          clippers.push({
+            el: parent,
+            rect: parent.getBoundingClientRect(),
+            clipX,
+            clipY,
+          });
+        }
+        if (ps.position === 'fixed') break;
+        parent = parent.parentElement;
+      }
+      return clippers;
+    }
+
+    function clipRectRelativeToOther(rect, clippers, otherEl) {
+      let left = rect.left;
+      let right = rect.right;
+      let top = rect.top;
+      let bottom = rect.bottom;
+      for (const clipper of clippers) {
+        // Shared clipping ancestors scroll/clip both elements together; only clip against
+        // ancestors that contain this element without containing the other element.
+        if (clipper.el.contains(otherEl)) continue;
+        if (clipper.clipX) {
+          left = Math.max(left, clipper.rect.left);
+          right = Math.min(right, clipper.rect.right);
+        }
+        if (clipper.clipY) {
+          top = Math.max(top, clipper.rect.top);
+          bottom = Math.min(bottom, clipper.rect.bottom);
+        }
+      }
+      if (right <= left || bottom <= top) {
+        return null;
+      }
+      return { left, right, top, bottom };
+    }
+
     for (const el of elements) {
       const style = window.getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
@@ -1272,6 +1320,7 @@ async function measureInteractiveTargets(page) {
         el,
         label: `<${entry.tag}> "${entry.text}"`,
         rect,
+        clippers: getClippingAncestors(el, style),
         hasCoarseExpansion: hasCoarseAll || hasCoarseY,
         coarseRect: {
           left: rect.left - expandX,
@@ -1290,26 +1339,34 @@ async function measureInteractiveTargets(page) {
         const b = visibleItems[j];
         if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
 
-        const baseOverlapX = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
-        const baseOverlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
-        if (baseOverlapX > EPSILON && baseOverlapY > EPSILON) {
-          overlaps.push(
-            `Bounding-box overlap (${baseOverlapX.toFixed(1)}x${baseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
-          );
-          continue;
+        const aRect = clipRectRelativeToOther(a.rect, a.clippers, b.el);
+        const bRect = clipRectRelativeToOther(b.rect, b.clippers, a.el);
+        if (aRect && bRect) {
+          const baseOverlapX = Math.min(aRect.right, bRect.right) - Math.max(aRect.left, bRect.left);
+          const baseOverlapY = Math.min(aRect.bottom, bRect.bottom) - Math.max(aRect.top, bRect.top);
+          if (baseOverlapX > EPSILON && baseOverlapY > EPSILON) {
+            overlaps.push(
+              `Bounding-box overlap (${baseOverlapX.toFixed(1)}x${baseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
+            );
+            continue;
+          }
         }
 
         if (a.hasCoarseExpansion || b.hasCoarseExpansion) {
-          const coarseOverlapX =
-            Math.min(a.coarseRect.right, b.coarseRect.right) -
-            Math.max(a.coarseRect.left, b.coarseRect.left);
-          const coarseOverlapY =
-            Math.min(a.coarseRect.bottom, b.coarseRect.bottom) -
-            Math.max(a.coarseRect.top, b.coarseRect.top);
-          if (coarseOverlapX > EPSILON && coarseOverlapY > EPSILON) {
-            overlaps.push(
-              `Coarse-pointer hit-area overlap (${coarseOverlapX.toFixed(1)}x${coarseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
-            );
+          const aCoarse = clipRectRelativeToOther(a.coarseRect, a.clippers, b.el);
+          const bCoarse = clipRectRelativeToOther(b.coarseRect, b.clippers, a.el);
+          if (aCoarse && bCoarse) {
+            const coarseOverlapX =
+              Math.min(aCoarse.right, bCoarse.right) -
+              Math.max(aCoarse.left, bCoarse.left);
+            const coarseOverlapY =
+              Math.min(aCoarse.bottom, bCoarse.bottom) -
+              Math.max(aCoarse.top, bCoarse.top);
+            if (coarseOverlapX > EPSILON && coarseOverlapY > EPSILON) {
+              overlaps.push(
+                `Coarse-pointer hit-area overlap (${coarseOverlapX.toFixed(1)}x${coarseOverlapY.toFixed(1)}px) between ${a.label} and ${b.label}`
+              );
+            }
           }
         }
       }
