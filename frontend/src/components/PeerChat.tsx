@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useRef, useEffect, useMemo, useCallback, Suspense } from 'react';
+import React, { useId, useState, useRef, useEffect, useMemo, useCallback, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Volume2,
@@ -149,6 +149,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   unreadByChannel = {},
 }) => {
   const { t, locale } = useTranslation();
+  const composerInputId = useId();
   const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
@@ -595,6 +596,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     : isSelectedPeerOnline
       ? t('chat.privatePlaceholder', { name: selectedPeerName })
       : t('chat.queuePlaceholder', { name: selectedPeerName });
+
+  const composerLabel = isBroadcastChannel
+    ? t('chat.composerLabelBroadcast')
+    : isSelectedPeerOnline
+      ? t('chat.composerLabelPrivate', { name: selectedPeerName })
+      : t('chat.composerLabelQueue', { name: selectedPeerName });
 
   const startEditingOutbox = (item: PendingOutboxMessage) => {
     setEditingOutboxId(item.id);
@@ -1534,8 +1541,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             >
               <Paperclip className="w-4 h-4" aria-hidden="true" />
             </button>
+            <label htmlFor={composerInputId} className="sr-only">
+              {composerLabel}
+            </label>
             <textarea
               ref={composerInputRef}
+              id={composerInputId}
               rows={1}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
