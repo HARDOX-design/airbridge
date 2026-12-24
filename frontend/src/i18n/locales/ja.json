@@ -807,6 +807,7 @@
   "chat.composerLabelQueue": "{name} 宛のキュー済みプライベートメッセージ",
   "chat.queueMessageAria": "{name} 宛のメッセージをキューに追加",
   "chat.dismissChannelAria": "{name} チャンネルを閉じる",
+  "chat.dismissChannelBlocked": "このタブを閉じる前に送信待ちのメッセージをキャンセルしてください",
   "chat.outboxQueued": "キュー済み · 再接続を待機中",
   "chat.outboxSending": "送信中...",
   "chat.outboxRejected": "相手がオフラインになりました · 再試行可能",

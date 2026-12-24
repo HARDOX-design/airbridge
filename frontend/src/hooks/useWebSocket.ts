@@ -682,24 +682,30 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
 
     if (failedIds.size > 0) {
-      const rolledBack: PendingOutboxMessage[] = [];
-      const revertedOutbox = outboxMessagesRef.current.map((entry) => {
-        if (!failedIds.has(entry.id)) return entry;
-        const failedEntry: PendingOutboxMessage = {
-          ...entry,
-          status: 'rejected',
-          errorReason: 'send_failed',
-        };
-        rolledBack.push(failedEntry);
-        return failedEntry;
-      });
+      const revertedOutbox = outboxMessagesRef.current.map((item) =>
+        failedIds.has(item.id)
+          ? { ...item, status: 'queued' as const, errorReason: undefined }
+          : item
+      );
       outboxMessagesRef.current = revertedOutbox;
       setOutboxMessages(revertedOutbox);
-      for (const failedEntry of rolledBack) {
-        void putOutboxMessage(failedEntry);
+      for (const item of revertedOutbox) {
+        if (failedIds.has(item.id)) {
+          void putOutboxMessage(item);
+        }
       }
     }
   }, []);
+
+  const prevIsOfficeLockedRef = useRef(isOfficeLocked);
+  useEffect(() => {
+    const wasLocked = prevIsOfficeLockedRef.current;
+    prevIsOfficeLockedRef.current = isOfficeLocked;
+    if (wasLocked && !isOfficeLocked && devicesRef.current.length > 0) {
+      isOfficeLockedRef.current = false;
+      flushOutboxForDevices(devicesRef.current);
+    }
+  }, [isOfficeLocked, flushOutboxForDevices]);
 
   // Hydrate persisted chat, clipboard, cached devices, and DM outbox asynchronously from IndexedDB
   useEffect(() => {
@@ -1136,8 +1142,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ? data.downloadsDir.trim()
                 : null;
               if (data.roomSettings && typeof data.roomSettings === 'object') {
-                confirmedRoomSettingsRef.current = data.roomSettings;
+                const prevAllowChat = allowChatRef.current;
                 const nextAllowChat = data.roomSettings.allowChat !== false;
+                confirmedRoomSettingsRef.current = data.roomSettings;
                 if (inFlightRoomSettingsRef.current === 0) {
                   allowChatRef.current = nextAllowChat;
                   setRoomSettings(data.roomSettings);
@@ -1147,7 +1154,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   roomSettings: data.roomSettings,
                   ...(nextDownloadsDir ? { downloadsDir: nextDownloadsDir } : {}),
                 } : prev);
-                if (nextAllowChat && hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+                if (!prevAllowChat && nextAllowChat && hasLiveDevicesRef.current && devicesRef.current.length > 0) {
                   flushOutboxForDevices(devicesRef.current);
                 }
               } else if (nextDownloadsDir) {
@@ -2614,7 +2621,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     outboxMessagesRef.current = nextOutbox;
     setOutboxMessages(nextOutbox);
     void putOutboxMessage(updated);
-    if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+    if ((existing.status === 'rejected' || existing.status === 'queued') && hasLiveDevicesRef.current && devicesRef.current.length > 0) {
       flushOutboxForDevices(devicesRef.current);
     }
     return true;
@@ -2668,17 +2675,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return true;
       } catch {
         inFlightDmRef.current.delete(item.id);
-        const failedEntry: PendingOutboxMessage = {
+        const revertedEntry: PendingOutboxMessage = {
           ...item,
-          status: 'rejected',
-          errorReason: 'send_failed',
+          status: 'queued',
+          errorReason: undefined,
         };
-        const revertedOutbox = outboxMessagesRef.current.map((m) =>
-          m.id === id ? failedEntry : m
-        );
+        const revertedOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? revertedEntry : m));
         outboxMessagesRef.current = revertedOutbox;
         setOutboxMessages(revertedOutbox);
-        void putOutboxMessage(failedEntry);
+        void putOutboxMessage(revertedEntry);
         return false;
       }
     }

@@ -807,6 +807,7 @@
   "chat.composerLabelQueue": "رسالة خاصة في قائمة الانتظار لـ {name}",
   "chat.queueMessageAria": "إضافة رسالة إلى قائمة الانتظار لـ {name}",
   "chat.dismissChannelAria": "إغلاق قناة {name}",
+  "chat.dismissChannelBlocked": "ألغِ الرسائل المنتظرة قبل إغلاق هذا التبويب",
   "chat.outboxQueued": "في الانتظار · بانتظار إعادة الاتصال",
   "chat.outboxSending": "جارٍ الإرسال...",
   "chat.outboxRejected": "انقطع اتصال الجهاز · جاهز لإعادة المحاولة",
