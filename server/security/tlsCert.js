@@ -6,6 +6,20 @@ const { execFileSync } = require('child_process');
 const { sanitizeMdnsLabel, isValidDnsName } = require('../lib/mdnsResponder');
 
 let cachedCertInfo = null;
+let cachedCertDir = null;
+
+function resolveSslDir(options = {}) {
+  if (options && typeof options.sslDir === 'string' && options.sslDir.trim()) {
+    return path.resolve(options.sslDir.trim());
+  }
+  if (
+    typeof process.env.AIRBRIDGE_SSL_DIR === 'string' &&
+    process.env.AIRBRIDGE_SSL_DIR.trim()
+  ) {
+    return path.resolve(process.env.AIRBRIDGE_SSL_DIR.trim());
+  }
+  return path.join(os.homedir(), '.airbridge_ssl');
+}
 
 function isSymlinkSafe(targetPath) {
   try {
@@ -72,7 +86,7 @@ function buildCertSanList(ips, rawHostname = os.hostname()) {
  */
 function ensureSelfSignedCert(ips, options = {}) {
   try {
-    const sslDir = options.sslDir || path.join(os.homedir(), '.airbridge_ssl');
+    const sslDir = resolveSslDir(options);
     if (!isSymlinkSafe(sslDir)) return null;
 
     fs.mkdirSync(sslDir, { recursive: true, mode: 0o700 });
@@ -161,6 +175,7 @@ function ensureSelfSignedCert(ips, options = {}) {
       certMeta = extractCertMetadata(certBuf);
     }
 
+    cachedCertDir = sslDir;
     cachedCertInfo = certMeta
       ? {
           fingerprint256: certMeta.fingerprint256,
@@ -182,10 +197,10 @@ function ensureSelfSignedCert(ips, options = {}) {
 /**
  * Returns public certificate metadata (SHA-256 fingerprint + PEM public cert, never key.pem).
  */
-function getLocalCertInfo() {
-  if (cachedCertInfo) return { ...cachedCertInfo };
+function getLocalCertInfo(options = {}) {
+  const sslDir = resolveSslDir(options);
+  if (cachedCertInfo && cachedCertDir === sslDir) return { ...cachedCertInfo };
   try {
-    const sslDir = path.join(os.homedir(), '.airbridge_ssl');
     const certPath = path.join(sslDir, 'cert.pem');
     if (!isSymlinkSafe(sslDir) || !isSymlinkSafe(certPath)) return null;
     const certBuf = fs.readFileSync(certPath);

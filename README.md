@@ -199,6 +199,58 @@ npm start
 
 ---
 
+### Option 3: Docker Compose (Self-Hosted Linux / NAS / Homelab)
+
+Run AirBridge in an isolated, non-root container without installing Node.js on the host OS.
+
+#### Build & Start Locally
+
+```bash
+# Clone the repository
+git clone https://github.com/ursishant/airbridge.git
+cd airbridge
+
+# Build the image locally and start AirBridge in the background
+docker compose up -d --build
+```
+
+AirBridge listens on `http://<HOST-IP>:5050` (HTTP) and `https://<HOST-IP>:5443` (self-signed HTTPS). Check container health with `docker compose ps`.
+
+#### Persistent Volumes
+
+`docker-compose.yml` mounts three persistent volumes so uploads, room configuration, and self-signed TLS certificates survive container restarts and upgrades:
+
+| Container Path | Environment Variable | Purpose |
+|:---|:---|:---|
+| `/data/uploads` | `AIRBRIDGE_UPLOADS_DIR` | Uploaded files and folders |
+| `/data/config` | `AIRBRIDGE_DATA_DIR` | Room settings, device directory, and clipboard state |
+| `/data/ssl` | `AIRBRIDGE_SSL_DIR` | Generated self-signed TLS certificate (`cert.pem`, `key.pem`) |
+
+By default, Docker named volumes (`airbridge_uploads`, `airbridge_config`, `airbridge_ssl`) are used. If you switch to host bind mounts in `docker-compose.yml` (for example `./data/uploads:/data/uploads`), ensure the host directories are writable by UID/GID `1000` (the container's `node` user).
+
+#### Upgrading
+
+Pull the latest changes and rebuild without losing your stored files, settings, or TLS certificate:
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+#### Optional: Host Networking for mDNS (`.local`) Discovery on Linux
+
+Docker bridge networking isolates multicast UDP traffic (`5353/udp`) and displays the container's bridge IP instead of your LAN IP. On Linux hosts, you can enable `.local` mDNS discovery and automatic LAN IP detection by editing `docker-compose.yml`:
+
+1. Uncomment `network_mode: host`.
+2. Comment out `hostname:` and the `ports:` section.
+3. Restart with `docker compose up -d`.
+
+#### Optional: Reverse Proxy
+
+If you run AirBridge behind Nginx, Caddy, or Traefik, uncomment `AIRBRIDGE_TRUST_PROXY=1` (and optionally `DISABLE_HTTPS=1` if your proxy terminates TLS) in `docker-compose.yml`.
+
+---
+
 #### Step 3: Pairing Devices in the Office
 
 1. On your host computer, open `http://localhost:5050` and view the pairing QR code.

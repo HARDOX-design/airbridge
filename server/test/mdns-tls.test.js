@@ -23,6 +23,7 @@ const {
 const {
   buildCertSanList,
   ensureSelfSignedCert,
+  getLocalCertInfo,
 } = require('../security/tlsCert');
 const { server, stateStore } = require('../index');
 
@@ -448,6 +449,62 @@ describe('TLS certificate .local SANs', () => {
       san.includes('IP Address:192.168.1.42'),
       `Expected IP:192.168.1.42 in SAN: ${san}`,
     );
+  });
+
+  it('respects AIRBRIDGE_SSL_DIR for certificate creation and getLocalCertInfo lookup', () => {
+    const prevSslDir = process.env.AIRBRIDGE_SSL_DIR;
+    const envSslDir = path.join(TEST_ROOT_DIR, 'env-ssl-dir');
+    const otherEnvSslDir = path.join(TEST_ROOT_DIR, 'other-env-ssl-dir');
+    const explicitSslDir = path.join(TEST_ROOT_DIR, 'explicit-ssl-dir');
+
+    try {
+      process.env.AIRBRIDGE_SSL_DIR = envSslDir;
+
+      const creds = ensureSelfSignedCert(['192.168.1.55'], {
+        hostname: 'Docker-Host.local',
+      });
+      assert.ok(
+        creds && creds.cert && creds.key && creds.fingerprint256,
+        'Expected certificate generation in AIRBRIDGE_SSL_DIR',
+      );
+      assert.equal(fs.existsSync(path.join(envSslDir, 'key.pem')), true);
+      assert.equal(fs.existsSync(path.join(envSslDir, 'cert.pem')), true);
+      assert.equal(fs.existsSync(path.join(envSslDir, 'ips.txt')), true);
+
+      const info = getLocalCertInfo();
+      assert.ok(info, 'Expected getLocalCertInfo to return cert metadata');
+      assert.equal(info.fingerprint256, creds.fingerprint256);
+      assert.equal(info.certPem, creds.cert.toString('utf8'));
+
+      // Switching AIRBRIDGE_SSL_DIR to an empty directory must not return stale cached metadata
+      fs.mkdirSync(otherEnvSslDir, { recursive: true });
+      process.env.AIRBRIDGE_SSL_DIR = otherEnvSslDir;
+      assert.equal(getLocalCertInfo(), null);
+
+      // Explicit options.sslDir takes precedence over AIRBRIDGE_SSL_DIR
+      const explicitCreds = ensureSelfSignedCert(['192.168.1.56'], {
+        sslDir: explicitSslDir,
+        hostname: 'Explicit-Host.local',
+      });
+      assert.ok(explicitCreds && explicitCreds.cert && explicitCreds.key);
+      assert.equal(fs.existsSync(path.join(explicitSslDir, 'cert.pem')), true);
+      assert.equal(fs.existsSync(path.join(otherEnvSslDir, 'cert.pem')), false);
+
+      // Switching AIRBRIDGE_SSL_DIR back to envSslDir reads the persisted certificate from disk
+      process.env.AIRBRIDGE_SSL_DIR = envSslDir;
+      const reloadedInfo = getLocalCertInfo();
+      assert.ok(
+        reloadedInfo,
+        'Expected uncached lookup from AIRBRIDGE_SSL_DIR',
+      );
+      assert.equal(reloadedInfo.fingerprint256, creds.fingerprint256);
+    } finally {
+      if (prevSslDir === undefined) {
+        delete process.env.AIRBRIDGE_SSL_DIR;
+      } else {
+        process.env.AIRBRIDGE_SSL_DIR = prevSslDir;
+      }
+    }
   });
 });
 
