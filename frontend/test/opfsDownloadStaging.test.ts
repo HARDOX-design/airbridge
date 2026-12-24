@@ -695,7 +695,8 @@ describe('OPFS staging for resumable Service Worker downloads', () => {
     const fileSize = 64 * 1024 * 1024;
     // Case 1: OPFS completely unavailable
     setupBrowserEnv({ storage: undefined });
-    assert.equal(downloadMod.canDownloadUseParallelRanges('/api/files/big.bin', fileSize), false);
+    assert.equal(downloadMod.canDownloadUseParallelRanges('/api/files/big.bin', fileSize), true);
+    assert.equal(downloadMod.canDownloadPause('/api/files/big.bin', fileSize), false);
 
     // Case 2: OPFS exists, but quota has insufficient headroom (65 MiB remaining < 64 MiB + 32 MiB min headroom)
     const lowQuotaOpfs = createMockOpfsEnv({ quota: 65 * 1024 * 1024, usage: 0 });

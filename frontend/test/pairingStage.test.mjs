@@ -167,6 +167,7 @@ try {
   const page = await context.newPage();
 
   let currentCode = '482917';
+  let pairingCodeHandler = null;
   let ticketSeq = 0;
   let codeMintSeq = 0;
   await page.route('**/api/office/join-ticket', async (route) => {
@@ -178,6 +179,10 @@ try {
     });
   });
   await page.route('**/api/office/pairing-code', async (route) => {
+    if (pairingCodeHandler) {
+      await pairingCodeHandler(route);
+      return;
+    }
     const body = route.request().postDataJSON?.() || {};
     if (body.force) {
       codeMintSeq += 1;
@@ -195,6 +200,18 @@ try {
     });
   });
 
+  async function assertRefreshLabelInName(buttonLocator, expectedPattern) {
+    const visibleText = (await buttonLocator.locator('span').textContent())?.trim() || '';
+    const ariaLabel = await buttonLocator.getAttribute('aria-label');
+    assert.match(visibleText, expectedPattern, `Unexpected visible refresh button text: ${visibleText}`);
+    assert.ok(ariaLabel, 'Expected refresh button to define an aria-label');
+    assert.ok(
+      ariaLabel.startsWith(visibleText),
+      `Expected aria-label "${ariaLabel}" to start with visible text "${visibleText}" (WCAG 2.5.3)`
+    );
+    assert.equal(ariaLabel, `${visibleText}. Refresh pairing code`);
+  }
+
   // 1. Test FirstRunPairingStage (dark mode)
   await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`, { waitUntil: 'networkidle' });
 
@@ -202,6 +219,7 @@ try {
   await page.getByRole('tab', { name: '6-Digit Code' }).click();
   await page.getByTestId('first-run-pairing-code').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('first-run-pairing-code').textContent())?.trim(), '482 917');
+  await assertRefreshLabelInName(page.getByTestId('first-run-code-refresh'), /^Expires in \d+:\d{2}$/);
 
   // Switch protocol to HTTPS (PWA) and verify TLS SHA-256 fingerprint + cert download
   await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
@@ -227,11 +245,35 @@ try {
   const events = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(events, ['diagnostics', 'onthego:hotspot', 'onthego:usb']);
 
-  // Collapse and re-expand Connection Trouble? drawer
-  await page.getByTestId('first-run-recovery-toggle').click();
-  assert.equal(await page.getByTestId('first-run-recovery-grid').count(), 0);
-  await page.getByTestId('first-run-recovery-toggle').click();
-  assert.equal(await page.getByTestId('first-run-recovery-grid').count(), 1);
+  // Collapse and re-expand Connection Trouble? drawer and verify aria-controls lifecycle
+  const recoveryToggle = page.getByTestId('first-run-recovery-toggle');
+  const recoveryGrid = page.getByTestId('first-run-recovery-grid');
+  assert.equal(await recoveryToggle.getAttribute('aria-expanded'), 'true');
+  const openRecoveryControls = await recoveryToggle.getAttribute('aria-controls');
+  assert.ok(openRecoveryControls, 'Expanded recovery toggle must expose aria-controls');
+  assert.equal(
+    await recoveryGrid.getAttribute('id'),
+    openRecoveryControls,
+    'Expanded recovery toggle aria-controls must match the mounted recovery panel ID'
+  );
+
+  await recoveryToggle.click();
+  assert.equal(await recoveryGrid.count(), 0);
+  assert.equal(await recoveryToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(
+    await recoveryToggle.getAttribute('aria-controls'),
+    null,
+    'Collapsed recovery toggle must omit aria-controls while panel is unmounted'
+  );
+
+  await recoveryToggle.click();
+  assert.equal(await recoveryGrid.count(), 1);
+  assert.equal(await recoveryToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(
+    await recoveryToggle.getAttribute('aria-controls'),
+    await recoveryGrid.getAttribute('id'),
+    'Re-expanded recovery toggle aria-controls must match the mounted recovery panel ID'
+  );
 
   // Dispatch pairing_credential_consumed for 6-digit code -> auto-rotates within 1s and shows confirmation note
   await page.evaluate(() => {
@@ -256,7 +298,7 @@ try {
   await page.locator('svg[aria-label*="QR code"]').waitFor({ state: 'visible' });
   const ticketSeqBefore = ticketSeq;
   const ticketRotationResponse = page.waitForResponse(
-    (res) => res.url().includes('/api/office/join-ticket') && res.status() === 200,
+    (response) => response.url().includes('/api/office/join-ticket') && response.status() === 200,
     { timeout: 1000 }
   );
   await page.evaluate(() => {
@@ -266,10 +308,8 @@ try {
       })
     );
   });
-  await Promise.all([
-    ticketRotationResponse,
-    page.getByTestId('first-run-ticket-rotated-notice').waitFor({ state: 'visible', timeout: 1000 }),
-  ]);
+  await ticketRotationResponse;
+  await page.getByTestId('first-run-ticket-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
   assert.ok(ticketSeq > ticketSeqBefore, 'Expected QR ticket to rotate after pairing_credential_consumed event');
 
   // 1b. Test FirstRunPairingStage on HTTP-only host (no tlsFingerprint) -> zero /api/office/tls-cert links
@@ -294,11 +334,45 @@ try {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-light.png') });
   }
 
-  // 3. Test DevicePairingQR modal displays the same live 6-digit code, rotates on event, & recovery link
+  // 3. Test DevicePairingQR modal displays the same live 6-digit code, rotates on event, recovery link,
+  // and satisfies WCAG 2.5.3 Label in Name across refreshing, active, expired, and retry states
   currentCode = '482917';
-  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`, { waitUntil: 'networkidle' });
+  let releaseInitialModalCode;
+  const initialModalCodeGate = new Promise((resolve) => {
+    releaseInitialModalCode = resolve;
+  });
+  pairingCodeHandler = async (route) => {
+    await initialModalCodeGate;
+    pairingCodeHandler = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true,
+        code: currentCode,
+        expiresInMs: 272000,
+        expiresAt: Date.now() + 272000,
+      }),
+    });
+  };
+
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`, { waitUntil: 'domcontentloaded' });
+  const modalRefreshButton = page.getByTestId('pairing-modal-code-refresh');
+  await modalRefreshButton.waitFor({ state: 'visible' });
+
+  // 3a. Refreshing state
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-testid="pairing-modal-code-refresh"]');
+    return btn && btn.textContent?.trim() === 'Refreshing...';
+  });
+  await assertRefreshLabelInName(modalRefreshButton, /^Refreshing\.\.\.$/);
+
+  // Release initial code -> 3b. Active countdown state
+  releaseInitialModalCode();
   await page.getByTestId('pairing-modal-code-value').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('pairing-modal-code-value').textContent())?.trim(), '482 917');
+  await assertRefreshLabelInName(modalRefreshButton, /^Expires in \d+:\d{2}$/);
+
   await page.evaluate(() => {
     window.dispatchEvent(
       new CustomEvent('airbridge_pairing_credential_consumed', {
@@ -322,6 +396,58 @@ try {
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'device-pairing-modal-dark.png') });
   }
+
+  // 3c. Expired state -> 3d. Retry (error) state
+  let releaseAutoRefreshAsError;
+  const autoRefreshErrorGate = new Promise((resolve) => {
+    releaseAutoRefreshAsError = resolve;
+  });
+  let expiryFlowRequests = 0;
+  pairingCodeHandler = async (route) => {
+    expiryFlowRequests += 1;
+    if (expiryFlowRequests === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          code: '551209',
+          expiresInMs: 1100,
+          expiresAt: Date.now() + 1100,
+        }),
+      });
+      return;
+    }
+    await autoRefreshErrorGate;
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Host unavailable' }),
+    });
+  };
+
+  await modalRefreshButton.click();
+  await page.waitForFunction(
+    () => {
+      const btn = document.querySelector('[data-testid="pairing-modal-code-refresh"]');
+      return btn && btn.textContent?.trim() === 'Expired';
+    },
+    null,
+    { timeout: 5000 }
+  );
+  await assertRefreshLabelInName(modalRefreshButton, /^Expired$/);
+
+  releaseAutoRefreshAsError();
+  await page.waitForFunction(
+    () => {
+      const btn = document.querySelector('[data-testid="pairing-modal-code-refresh"]');
+      return btn && btn.textContent?.trim() === 'Retry';
+    },
+    null,
+    { timeout: 5000 }
+  );
+  await assertRefreshLabelInName(modalRefreshButton, /^Retry$/);
+  pairingCodeHandler = null;
 
   await context.close();
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');

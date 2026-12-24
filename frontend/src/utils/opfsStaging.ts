@@ -476,3 +476,397 @@ export async function openOpfsStagingWriter(options: {
     throw err;
   }
 }
+
+const OPFS_EXPORT_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MiB bounded slices when streaming staged OPFS file to SW
+const SW_STREAM_REGISTER_TIMEOUT_MS = 500;
+const SW_STREAM_START_TIMEOUT_MS = 6000;
+
+function createOpfsAbortError(): Error {
+  try {
+    return new DOMException('Download aborted', 'AbortError');
+  } catch {
+    const err = new Error('Download aborted');
+    err.name = 'AbortError';
+    return err;
+  }
+}
+
+function isOpfsAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError');
+}
+
+function generateOpfsStreamId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '');
+  }
+  return `sw_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function concatPartsToBuffer(parts: Uint8Array[], totalLength: number): ArrayBuffer {
+  if (parts.length === 1 && parts[0].byteOffset === 0 && parts[0].byteLength === parts[0].buffer.byteLength) {
+    return parts[0].buffer as ArrayBuffer;
+  }
+  const merged = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.byteLength;
+  }
+  return merged.buffer;
+}
+
+/**
+ * Streams a finished OPFS-backed File/Blob once through the local Service Worker
+ * `/sw-download/` endpoint in bounded chunks so peak JS heap stays low.
+ */
+export async function streamBlobViaServiceWorker(
+  blob: Blob,
+  filename: string,
+  fileSize: number,
+  mimeType: string,
+  triggerDownload: (url: string) => () => void,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; mimeType?: string }> {
+  if (signal?.aborted) throw createOpfsAbortError();
+  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
+  if (!controller || typeof MessageChannel === 'undefined') {
+    return { ok: false };
+  }
+
+  const streamId = generateOpfsStreamId();
+  const channel = new MessageChannel();
+  const port = channel.port1;
+
+  const internalAbort = new AbortController();
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const combinedSignal = internalAbort.signal;
+
+  let readyReceived = false;
+  let swStarted = false;
+  let swCancelled = false;
+  let swDone = false;
+  let swCredits = 0;
+  let cleanupStreamFrame: (() => void) | null = null;
+  const waiters = new Set<() => void>();
+
+  const notifyWaiters = () => {
+    for (const wake of Array.from(waiters)) {
+      wake();
+    }
+  };
+
+  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
+    if (predicate()) return Promise.resolve();
+    if (combinedSignal.aborted) return Promise.reject(createOpfsAbortError());
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        combinedSignal.removeEventListener('abort', onAbort);
+        waiters.delete(check);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(createOpfsAbortError());
+      };
+      const check = () => {
+        if (settled) return;
+        if (combinedSignal.aborted) {
+          onAbort();
+          return;
+        }
+        if (predicate()) {
+          settled = true;
+          cleanup();
+          resolve();
+        }
+      };
+      if (timeoutMs) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Service worker download stream timed out'));
+        }, timeoutMs);
+      }
+      combinedSignal.addEventListener('abort', onAbort, { once: true });
+      waiters.add(check);
+    });
+  };
+
+  port.onmessage = (msgEvent) => {
+    const msg = msgEvent.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'ready') {
+      readyReceived = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'start') {
+      swStarted = true;
+      swCredits += 2;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'pull') {
+      swCredits = Math.min(2, swCredits + 1);
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'done') {
+      swDone = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'cancel') {
+      swCancelled = true;
+      internalAbort.abort();
+      notifyWaiters();
+    }
+  };
+
+  try {
+    controller.postMessage(
+      {
+        type: 'AIRBRIDGE_SW_DOWNLOAD_REGISTER',
+        id: streamId,
+        filename,
+        size: fileSize,
+        mimeType,
+      },
+      [channel.port2]
+    );
+
+    try {
+      await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
+    } catch {
+      return { ok: false };
+    }
+
+    const swStreamUrl = `/sw-download/${streamId}/${encodeURIComponent(filename)}`;
+    cleanupStreamFrame = triggerDownload(swStreamUrl);
+
+    for (let offset = 0; offset < fileSize; offset += OPFS_EXPORT_CHUNK_SIZE) {
+      await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+      if (combinedSignal.aborted) throw createOpfsAbortError();
+      const end = Math.min(fileSize, offset + OPFS_EXPORT_CHUNK_SIZE);
+      const chunkBuf = await blob.slice(offset, end).arrayBuffer();
+      if (combinedSignal.aborted) throw createOpfsAbortError();
+      swCredits--;
+      port.postMessage({ type: 'chunk', data: chunkBuf }, [chunkBuf]);
+      notifyWaiters();
+    }
+
+    if (combinedSignal.aborted) throw createOpfsAbortError();
+    port.postMessage({ type: 'end' });
+    await waitUntil(() => swDone, 3000).catch(() => {});
+    return { ok: true, mimeType };
+  } catch (err) {
+    if (swCancelled || signal?.aborted || isOpfsAbortError(err)) {
+      throw createOpfsAbortError();
+    }
+    if (swStarted) {
+      try {
+        port.postMessage({ type: 'error', message: err instanceof Error ? err.message : 'Download failed' });
+      } catch {}
+    }
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+    waiters.clear();
+    try { cleanupStreamFrame?.(); } catch {}
+    try { port.onmessage = null; } catch {}
+    try { port.close(); } catch {}
+  }
+}
+
+export interface OpfsSwDownloadCheckpointLike {
+  mode: 'disk' | 'parallel' | 'opfs' | null;
+  opfsFileName?: string;
+  completedRanges: Set<number>;
+  expectedSha256?: string | null;
+}
+
+export async function executeOpfsServiceWorkerDownload(
+  filename: string,
+  fileSize: number,
+  mimeType: string,
+  checkpoint: OpfsSwDownloadCheckpointLike | undefined,
+  signal: AbortSignal | undefined,
+  isPauseAbort: (() => boolean) | undefined,
+  onProgress: ((info: { percent: number; loadedBytes: number }) => void) | undefined,
+  writeSemaphore: { acquire: (sig?: AbortSignal) => Promise<void>; release: () => void },
+  runRanges: (
+    onRange: (range: { start: number }, parts: Uint8Array[], totalLength: number) => Promise<void>,
+    sig: AbortSignal
+  ) => Promise<string | null>,
+  createChecksumError: (message: string, expected: string, actual: string) => Error,
+  isFatalNonResumableError: (err: unknown) => boolean,
+  clearCheckpoint: () => void,
+  triggerDownload: (url: string) => () => void,
+  computeSha256: (file: Blob, opts?: { signal?: AbortSignal }) => Promise<string>
+): Promise<{ ok: boolean; mimeType?: string }> {
+  if (signal?.aborted) throw createOpfsAbortError();
+  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
+  if (!controller || typeof MessageChannel === 'undefined') {
+    return { ok: false };
+  }
+
+  const internalAbort = new AbortController();
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const combinedSignal = internalAbort.signal;
+
+  const wasResumed = Boolean(
+    checkpoint && checkpoint.completedRanges.size > 0 && checkpoint.opfsFileName
+  );
+  let writer: OpfsStagingWriter | null = null;
+  let stagingFileName = wasResumed ? checkpoint?.opfsFileName : undefined;
+
+  try {
+    if (wasResumed && stagingFileName) {
+      try {
+        writer = await openOpfsStagingWriter({
+          fileName: stagingFileName,
+          keepExistingData: true,
+        });
+      } catch {
+        stagingFileName = undefined;
+        clearCheckpoint();
+      }
+    }
+
+    if (!writer) {
+      writer = await openOpfsStagingWriter({
+        keepExistingData: false,
+      });
+      stagingFileName = writer.fileName;
+    }
+
+    if (checkpoint) {
+      checkpoint.mode = 'opfs';
+      checkpoint.opfsFileName = stagingFileName;
+    }
+
+    let writeChain: Promise<void> = Promise.resolve();
+    let writeError: unknown = null;
+
+    const queueOpfsWrite = async (position: number, data: ArrayBuffer): Promise<{ writeDone: Promise<void> }> => {
+      if (combinedSignal.aborted) throw createOpfsAbortError();
+      if (writeError) throw writeError;
+      await writeSemaphore.acquire(combinedSignal);
+      if (combinedSignal.aborted) {
+        writeSemaphore.release();
+        throw createOpfsAbortError();
+      }
+      if (writeError) {
+        writeSemaphore.release();
+        throw writeError;
+      }
+      const activeWriter = writer!;
+      const p = (writeChain = writeChain.then(
+        async () => {
+          try {
+            if (combinedSignal.aborted) {
+              const abortErr = createOpfsAbortError();
+              writeError = abortErr;
+              throw abortErr;
+            }
+            await activeWriter.write(position, data);
+          } catch (err) {
+            writeError = err;
+            throw err;
+          } finally {
+            writeSemaphore.release();
+          }
+        },
+        (prevErr) => {
+          writeSemaphore.release();
+          throw prevErr;
+        }
+      ));
+      p.catch(() => {});
+      return { writeDone: p };
+    };
+
+    const resolvedExpectedSha256 = await runRanges(async (range, parts, totalLength) => {
+      const buf = concatPartsToBuffer(parts, totalLength);
+      const { writeDone } = await queueOpfsWrite(range.start, buf);
+      await writeDone;
+    }, combinedSignal);
+
+    await writeChain;
+    if (combinedSignal.aborted) throw createOpfsAbortError();
+
+    const stagedFile = await writer.getFile();
+    if (combinedSignal.aborted) throw createOpfsAbortError();
+
+    const expectedSha256 = resolvedExpectedSha256 ?? checkpoint?.expectedSha256 ?? null;
+    if (expectedSha256) {
+      const actualSha256 = await computeSha256(stagedFile, { signal: combinedSignal });
+      if (combinedSignal.aborted) throw createOpfsAbortError();
+      if (actualSha256 !== expectedSha256) {
+        throw createChecksumError(
+          `Download integrity check failed for ${filename}: checksum mismatch`,
+          expectedSha256,
+          actualSha256
+        );
+      }
+    }
+
+    const swResult = await streamBlobViaServiceWorker(
+      stagedFile,
+      filename,
+      fileSize,
+      mimeType,
+      triggerDownload,
+      combinedSignal
+    );
+    if (!swResult.ok) {
+      throw new Error('Service worker export stream unavailable');
+    }
+
+    await writer.deleteFile();
+    writer = null;
+    stagingFileName = undefined;
+    clearCheckpoint();
+    if (onProgress) onProgress({ percent: 100, loadedBytes: fileSize });
+    return { ok: true, mimeType };
+  } catch (err) {
+    internalAbort.abort();
+    const isExplicitCancel = Boolean(signal?.aborted && !isPauseAbort?.());
+    const shouldKeepPartial = Boolean(
+      checkpoint &&
+        !isExplicitCancel &&
+        !isFatalNonResumableError(err) &&
+        (isPauseAbort?.() || checkpoint.completedRanges.size > 0)
+    );
+
+    if (shouldKeepPartial) {
+      if (writer) {
+        await writer.close().catch(() => {});
+      }
+    } else {
+      if (writer) {
+        await writer.deleteFile().catch(() => {});
+      } else if (stagingFileName) {
+        await deleteOpfsStagingFile(stagingFileName).catch(() => {});
+      }
+      clearCheckpoint();
+    }
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+}

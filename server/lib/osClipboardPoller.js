@@ -419,8 +419,6 @@ function createOsClipboardPoller({
     stop,
     pollOnce,
     refresh: syncWatcherState,
-    syncWatcherState,
-    isStopped: () => stopped,
     isWatching: () => watcherActive,
     isUsingFallbackPolling: () => fallbackToPolling,
   };

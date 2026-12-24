@@ -371,7 +371,6 @@ function createClipboardImageStore({
 
 module.exports = {
   MAX_CLIPBOARD_IMAGE_BYTES,
-  MAX_CLIPBOARD_IMAGES,
   detectImageFormat,
   isValidImageId,
   createClipboardImageStore,

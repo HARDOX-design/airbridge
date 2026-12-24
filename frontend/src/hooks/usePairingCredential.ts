@@ -4,39 +4,66 @@ import {
   computeAutoRefreshDelayMs,
   computeRemainingSeconds,
   derivePairingTicketStatus,
-  mintJoinTicket,
   type PairingTicketStatus,
 } from '../utils/pairing';
 
-export interface UsePairingTicketOptions {
+export interface MintPairingCredentialParams {
+  force: boolean;
+  signal: AbortSignal;
+}
+
+export interface MintPairingCredentialSuccess {
+  ok: true;
+  value: string;
+  expiresInMs: number;
+  expiresAt: number;
+  error?: null;
+}
+
+export interface MintPairingCredentialFailure {
+  ok: false;
+  value: '';
+  expiresInMs: 0;
+  expiresAt: null;
+  error: string;
+  aborted?: boolean;
+}
+
+export type MintPairingCredentialResult =
+  | MintPairingCredentialSuccess
+  | MintPairingCredentialFailure;
+
+export interface UsePairingCredentialOptions {
   enabled: boolean;
   resetKey?: string;
   consumedVersion?: number;
+  mint: (params: MintPairingCredentialParams) => Promise<MintPairingCredentialResult>;
 }
 
-export interface UsePairingTicketResult {
-  joinTicket: string;
-  loadingTicket: boolean;
+export interface UsePairingCredentialResult {
+  value: string;
+  loading: boolean;
   status: PairingTicketStatus;
   expiresAt: number | null;
   remainingSeconds: number;
   error: string | null;
   autoRefreshCount: number;
-  refreshJoinTicket: () => Promise<void>;
+  refresh: () => Promise<void>;
 }
 
 function isDocumentHidden(): boolean {
   return typeof document !== 'undefined' && document.visibilityState === 'hidden';
 }
 
-export function usePairingTicket({
+export function usePairingCredential({
   enabled,
   resetKey = '',
   consumedVersion = 0,
-}: UsePairingTicketOptions): UsePairingTicketResult {
+  mint,
+}: UsePairingCredentialOptions): UsePairingCredentialResult {
   const syncKey = enabled ? resetKey : null;
-  const [joinTicket, setJoinTicket] = useState('');
-  const [loadingTicket, setLoadingTicket] = useState(enabled);
+  const [value, setValue] = useState('');
+  const [loading, setLoading] = useState(enabled);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [ttlMs, setTtlMs] = useState<number | undefined>(undefined);
   const [remainingSeconds, setRemainingSeconds] = useState(0);
@@ -46,35 +73,35 @@ export function usePairingTicket({
 
   const controllerRef = useRef<AbortController | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
-  const ticketRef = useRef<string>('');
+  const valueRef = useRef<string>('');
   const lastConsumedVersionRef = useRef<number>(consumedVersion);
   const expiresAtRef = useRef<number | null>(null);
   const ttlMsRef = useRef<number | undefined>(undefined);
   const errorRef = useRef<string | null>(null);
   const loadingRef = useRef<boolean>(enabled);
 
-  const resetTicketState = useCallback((loading: boolean) => {
-    setJoinTicket('');
+  const resetCredentialState = useCallback((nextLoading: boolean) => {
+    setValue('');
     setExpiresAt(null);
     setTtlMs(undefined);
     setRemainingSeconds(0);
     setError(null);
     setAutoRefreshCount(0);
-    setLoadingTicket(loading);
+    setLoading(nextLoading);
   }, []);
 
   if (syncKey !== prevSyncKey) {
     setPrevSyncKey(syncKey);
-    resetTicketState(syncKey !== null);
+    resetCredentialState(syncKey !== null);
   }
 
   useEffect(() => {
-    ticketRef.current = joinTicket;
+    valueRef.current = value;
     expiresAtRef.current = expiresAt;
     ttlMsRef.current = ttlMs;
     errorRef.current = error;
-    loadingRef.current = loadingTicket;
-  }, [joinTicket, expiresAt, ttlMs, error, loadingTicket]);
+    loadingRef.current = loading;
+  }, [value, expiresAt, ttlMs, error, loading]);
 
   const clearRefreshTimer = useCallback(() => {
     if (refreshTimerRef.current !== null) {
@@ -83,71 +110,80 @@ export function usePairingTicket({
     }
   }, []);
 
-  const startTicketMint = useCallback((source: 'manual' | 'auto' = 'manual'): {
-    controller: AbortController;
-    promise: Promise<void>;
-  } => {
-    const hadActiveTicket = Boolean(ticketRef.current);
-    clearRefreshTimer();
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    loadingRef.current = true;
+  const startCredentialMint = useCallback(
+    (
+      force: boolean = false,
+      source: 'manual' | 'auto' = 'manual'
+    ): {
+      controller: AbortController;
+      promise: Promise<void>;
+    } => {
+      const hadActiveValue = Boolean(valueRef.current);
+      clearRefreshTimer();
+      controllerRef.current?.abort();
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      loadingRef.current = true;
 
-    const promise = mintJoinTicket(controller.signal).then((result) => {
-      if (controller.signal.aborted || controllerRef.current !== controller) {
+      const promise = mint({ force, signal: controller.signal }).then((result) => {
+        if (controller.signal.aborted || controllerRef.current !== controller) {
+          return;
+        }
+
+        loadingRef.current = false;
+        setLoading(false);
+
+        if (result.ok) {
+          valueRef.current = result.value;
+          expiresAtRef.current = result.expiresAt;
+          ttlMsRef.current = result.expiresInMs;
+          errorRef.current = null;
+          setValue(result.value);
+          setExpiresAt(result.expiresAt);
+          setTtlMs(result.expiresInMs);
+          setRemainingSeconds(computeRemainingSeconds(result.expiresAt));
+          setError(null);
+          if (source === 'auto' && hadActiveValue) {
+            setAutoRefreshCount((count) => count + 1);
+          }
+        } else {
+          valueRef.current = '';
+          expiresAtRef.current = null;
+          ttlMsRef.current = undefined;
+          errorRef.current = result.error;
+          setValue('');
+          setExpiresAt(null);
+          setTtlMs(undefined);
+          setRemainingSeconds(0);
+          setError(result.error);
+        }
+      });
+
+      return { controller, promise };
+    },
+    [clearRefreshTimer, mint]
+  );
+
+  const fetchCredential = useCallback(
+    async (force: boolean = false, source: 'manual' | 'auto' = 'manual') => {
+      if (!enabled) {
+        clearRefreshTimer();
+        controllerRef.current?.abort();
+        controllerRef.current = null;
+        valueRef.current = '';
+        resetCredentialState(false);
         return;
       }
 
-      loadingRef.current = false;
-      setLoadingTicket(false);
+      setLoading(true);
+      setError(null);
+      const { promise } = startCredentialMint(force, source);
+      await promise;
+    },
+    [clearRefreshTimer, enabled, resetCredentialState, startCredentialMint]
+  );
 
-      if (result.ok) {
-        ticketRef.current = result.ticket;
-        expiresAtRef.current = result.expiresAt;
-        ttlMsRef.current = result.expiresInMs;
-        errorRef.current = null;
-        setJoinTicket(result.ticket);
-        setExpiresAt(result.expiresAt);
-        setTtlMs(result.expiresInMs);
-        setRemainingSeconds(computeRemainingSeconds(result.expiresAt));
-        setError(null);
-        if (source === 'auto' && hadActiveTicket) {
-          setAutoRefreshCount((count) => count + 1);
-        }
-      } else {
-        ticketRef.current = '';
-        expiresAtRef.current = null;
-        ttlMsRef.current = undefined;
-        errorRef.current = result.error;
-        setJoinTicket('');
-        setExpiresAt(null);
-        setTtlMs(undefined);
-        setRemainingSeconds(0);
-        setError(result.error);
-      }
-    });
-
-    return { controller, promise };
-  }, [clearRefreshTimer]);
-
-  const fetchTicket = useCallback(async (source: 'manual' | 'auto' = 'manual') => {
-    if (!enabled) {
-      clearRefreshTimer();
-      controllerRef.current?.abort();
-      controllerRef.current = null;
-      ticketRef.current = '';
-      resetTicketState(false);
-      return;
-    }
-
-    setLoadingTicket(true);
-    setError(null);
-    const { promise } = startTicketMint(source);
-    await promise;
-  }, [clearRefreshTimer, enabled, resetTicketState, startTicketMint]);
-
-  const refreshJoinTicket = useCallback(() => fetchTicket('manual'), [fetchTicket]);
+  const refresh = useCallback(() => fetchCredential(true, 'manual'), [fetchCredential]);
 
   // Initial fetch and resetKey-triggered fetch
   useEffect(() => {
@@ -158,7 +194,7 @@ export function usePairingTicket({
       return;
     }
 
-    const { controller } = startTicketMint();
+    const { controller } = startCredentialMint(false, 'manual');
 
     return () => {
       clearRefreshTimer();
@@ -168,9 +204,9 @@ export function usePairingTicket({
       }
       controllerRef.current = null;
     };
-  }, [clearRefreshTimer, enabled, resetKey, startTicketMint]);
+  }, [clearRefreshTimer, enabled, resetKey, startCredentialMint]);
 
-  // Immediate rotation when host receives pairing_credential_consumed for a QR ticket
+  // Immediate rotation when host receives pairing_credential_consumed
   useEffect(() => {
     if (consumedVersion === lastConsumedVersionRef.current) {
       return;
@@ -179,8 +215,8 @@ export function usePairingTicket({
     if (!enabled || consumedVersion <= 0) {
       return;
     }
-    startTicketMint('auto');
-  }, [consumedVersion, enabled, startTicketMint]);
+    startCredentialMint(true, 'auto');
+  }, [consumedVersion, enabled, startCredentialMint]);
 
   // Live 1-second countdown ticker while a valid expiry timestamp is active
   useEffect(() => {
@@ -188,13 +224,8 @@ export function usePairingTicket({
       return;
     }
 
-    const tick = () => {
-      const next = computeRemainingSeconds(expiresAt);
-      setRemainingSeconds(next);
-    };
-
     const intervalId = globalThis.setInterval(() => {
-      tick();
+      setRemainingSeconds(computeRemainingSeconds(expiresAt));
     }, 1000);
 
     return () => {
@@ -225,7 +256,7 @@ export function usePairingTicket({
       refreshTimerRef.current = globalThis.setTimeout(() => {
         refreshTimerRef.current = null;
         if (!isDocumentHidden() && !errorRef.current) {
-          void fetchTicket('auto');
+          void fetchCredential(true, 'auto');
         }
       }, delay);
     };
@@ -250,8 +281,13 @@ export function usePairingTicket({
         ttlMsRef.current
       );
 
-      if (errorRef.current || (currentExpiresAt === null && !loadingRef.current) || (delay !== null && delay <= 0)) {
-        void fetchTicket(delay !== null && delay <= 0 && currentExpiresAt !== null ? 'auto' : 'manual');
+      if (
+        errorRef.current ||
+        (currentExpiresAt === null && !loadingRef.current) ||
+        (delay !== null && delay <= 0)
+      ) {
+        const isExpiryAutoRefresh = delay !== null && delay <= 0 && currentExpiresAt !== null;
+        void fetchCredential(isExpiryAutoRefresh, isExpiryAutoRefresh ? 'auto' : 'manual');
       } else {
         scheduleAutoRefresh();
       }
@@ -267,25 +303,25 @@ export function usePairingTicket({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [clearRefreshTimer, enabled, error, expiresAt, fetchTicket, ttlMs]);
+  }, [clearRefreshTimer, enabled, error, expiresAt, fetchCredential, ttlMs]);
 
   const status = derivePairingTicketStatus({
     enabled,
-    loading: loadingTicket,
-    ticket: joinTicket,
+    loading,
+    ticket: value,
     expiresAt,
     remainingSeconds,
     error,
   });
 
   return {
-    joinTicket,
-    loadingTicket,
+    value,
+    loading,
     status,
     expiresAt,
     remainingSeconds,
     error,
     autoRefreshCount,
-    refreshJoinTicket,
+    refresh,
   };
 }

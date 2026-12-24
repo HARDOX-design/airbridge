@@ -13,7 +13,7 @@ import {
 } from './chunkedUpload';
 import { getEncryptedFileSize } from './e2ee';
 import {
-  canDownloadUseParallelRanges,
+  canDownloadPause,
   clearDownloadCheckpoint,
   createDownloadCheckpoint,
   downloadBatchZipSafely,
@@ -1398,8 +1398,8 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       isPauseAbort: () =>
         myController.signal.reason === 'pause' ||
         (state.controller === myController && Boolean(state.pauseRequested)),
-      onCanPauseChange: (canPause) => {
-        if (state.controller !== myController) return;
+      onCanPauseChange: (canPause: boolean) => {
+        if (state.controller !== myController || myController.signal.aborted) return;
         if (!canPause) {
           if (state.downloadCheckpoint) {
             clearDownloadCheckpoint(state.downloadCheckpoint);
@@ -1410,6 +1410,33 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           updateJob(id, { canPause: true });
         }
       },
+    };
+
+    const applyPausedDownloadState = () => {
+      const pauseReason = state.pauseReason || 'manual';
+      const hasCheckpoint = Boolean(
+        state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
+      );
+      const preservedLoaded = hasCheckpoint ? (state.downloadCheckpoint?.loadedBytes ?? 0) : 0;
+      const preservedPercent =
+        hasCheckpoint && preservedLoaded > 0 && meta.fileSize && meta.fileSize > 0
+          ? Math.min(99, Math.round((preservedLoaded / meta.fileSize) * 100))
+          : 0;
+      updateJob(id, {
+        status: 'paused',
+        pausedReason: pauseReason,
+        percent: preservedPercent,
+        loadedBytes: preservedLoaded,
+        hasCheckpoint,
+        speedMBs: undefined,
+        etaSecs: undefined,
+        error: undefined,
+        canRetry: false,
+      });
+      callbacks.onToast?.(
+        pauseReason === 'offline' ? `Connection lost: paused ${meta.filename}` : `Paused ${meta.filename}`,
+        'info'
+      );
     };
 
     try {
@@ -1443,30 +1470,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       }
 
       if (state.pauseRequested) {
-        const pauseReason = state.pauseReason || 'manual';
-        const hasCheckpoint = Boolean(
-          state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
-        );
-        const preservedLoaded = hasCheckpoint ? (state.downloadCheckpoint?.loadedBytes ?? 0) : 0;
-        const preservedPercent =
-          hasCheckpoint && preservedLoaded > 0 && meta.fileSize && meta.fileSize > 0
-            ? Math.min(99, Math.round((preservedLoaded / meta.fileSize) * 100))
-            : 0;
-        updateJob(id, {
-          status: 'paused',
-          pausedReason: pauseReason,
-          percent: preservedPercent,
-          loadedBytes: preservedLoaded,
-          hasCheckpoint,
-          speedMBs: undefined,
-          etaSecs: undefined,
-          error: undefined,
-          canRetry: false,
-        });
-        callbacks.onToast?.(
-          pauseReason === 'offline' ? `Connection lost: paused ${meta.filename}` : `Paused ${meta.filename}`,
-          'info'
-        );
+        applyPausedDownloadState();
         return;
       }
 
@@ -1480,30 +1484,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         return;
       }
       if (state.pauseRequested) {
-        const pauseReason = state.pauseReason || 'manual';
-        const hasCheckpoint = Boolean(
-          state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
-        );
-        const preservedLoaded = hasCheckpoint ? (state.downloadCheckpoint?.loadedBytes ?? 0) : 0;
-        const preservedPercent =
-          hasCheckpoint && preservedLoaded > 0 && meta.fileSize && meta.fileSize > 0
-            ? Math.min(99, Math.round((preservedLoaded / meta.fileSize) * 100))
-            : 0;
-        updateJob(id, {
-          status: 'paused',
-          pausedReason: pauseReason,
-          percent: preservedPercent,
-          loadedBytes: preservedLoaded,
-          hasCheckpoint,
-          speedMBs: undefined,
-          etaSecs: undefined,
-          error: undefined,
-          canRetry: false,
-        });
-        callbacks.onToast?.(
-          pauseReason === 'offline' ? `Connection lost: paused ${meta.filename}` : `Paused ${meta.filename}`,
-          'info'
-        );
+        applyPausedDownloadState();
         return;
       }
       const result: DownloadResult = myController.signal.aborted
@@ -1643,7 +1624,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     const now = Date.now();
     const label = input.label || input.filename;
     const trackingKey = input.trackingKey || input.filename;
-    const canPause = canDownloadUseParallelRanges(
+    const canPause = canDownloadPause(
       input.path,
       input.fileSize,
       input.mobileTurboParallel
@@ -1782,24 +1763,21 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
     if (job.status === 'active') {
       state.controller.abort('pause');
-      const downloadPausePatch: Partial<TransferJob> =
-        job.kind === 'download'
-          ? (() => {
-              const hasCheckpoint = Boolean(
-                state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
-              );
-              const checkpointLoaded = hasCheckpoint ? (state.downloadCheckpoint?.loadedBytes ?? 0) : 0;
-              const checkpointPercent =
-                hasCheckpoint && checkpointLoaded > 0 && job.totalBytes && job.totalBytes > 0
-                  ? Math.min(99, Math.round((checkpointLoaded / job.totalBytes) * 100))
-                  : 0;
-              return {
-                hasCheckpoint,
-                loadedBytes: checkpointLoaded,
-                percent: checkpointPercent,
-              };
-            })()
-          : {};
+      const downloadPausePatch: Partial<TransferJob> = {};
+      if (job.kind === 'download') {
+        const hasCheckpoint = Boolean(
+          state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size > 0
+        );
+        const preservedLoaded = hasCheckpoint ? (state.downloadCheckpoint?.loadedBytes ?? 0) : 0;
+        const fileSize = state.retryMeta.kind === 'download' ? state.retryMeta.fileSize : job.totalBytes;
+        const preservedPercent =
+          hasCheckpoint && preservedLoaded > 0 && fileSize && fileSize > 0
+            ? Math.min(99, Math.round((preservedLoaded / fileSize) * 100))
+            : 0;
+        downloadPausePatch.hasCheckpoint = hasCheckpoint;
+        downloadPausePatch.loadedBytes = preservedLoaded;
+        downloadPausePatch.percent = preservedPercent;
+      }
       updateJob(id, {
         status: 'paused',
         pausedReason: reason,
