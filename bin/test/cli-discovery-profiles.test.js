@@ -28,7 +28,10 @@ const {
   removeHostProfile,
   setDefaultHostProfile,
 } = require('../lib/hostProfiles');
-const { resolveCliConnectionTarget } = require('../lib/serverControl');
+const {
+  probeAirBridge,
+  resolveCliConnectionTarget,
+} = require('../lib/serverControl');
 
 const TMP_ROOT = fs.mkdtempSync(
   path.join(os.tmpdir(), 'airbridge-cli-disc-prof-'),
@@ -598,7 +601,10 @@ describe('CLI end-to-end discover, hosts, --host-alias, --remember, and env var 
         hostsConfigPath: cfgPath,
         env: { AIRBRIDGE_URL: server.baseUrl, AIRBRIDGE_PIN: '0000' },
       });
-      assert.equal(await runCli(['ls', '--remember', 'badstudio'], failIo), 1);
+      assert.equal(
+        await runCli(['ls', '--remember-as', 'badstudio'], failIo),
+        1,
+      );
       assert.equal(
         Object.keys(loadHostProfiles({ configPath: cfgPath }).hosts).length,
         0,
@@ -610,7 +616,7 @@ describe('CLI end-to-end discover, hosts, --host-alias, --remember, and env var 
         env: { AIRBRIDGE_URL: server.baseUrl, AIRBRIDGE_PIN: '5678' },
       });
       assert.equal(
-        await runCli(['ls', '--remember', 'studio', '--json'], okIo),
+        await runCli(['ls', '--remember=studio', '--json'], okIo),
         0,
       );
       const okJson = JSON.parse(okIo.getOut());
@@ -708,5 +714,386 @@ describe('CLI end-to-end discover, hosts, --host-alias, --remember, and env var 
     } finally {
       await server.close();
     }
+  });
+});
+
+describe('Hardened --remember parsing, probe states, remote lifecycle guards, status, and multi-host discover', () => {
+  it('parses --remember strictly as boolean and validates explicit --remember=<alias> and --remember-as <alias>', () => {
+    const beforeSubcommand = parseArgs(['--remember', 'ls'], {});
+    assert.equal(beforeSubcommand.command, 'ls');
+    assert.equal(beforeSubcommand.remember, true);
+
+    const beforePath = parseArgs(['send', '--remember', 'build'], {});
+    assert.equal(beforePath.command, 'send');
+    assert.equal(beforePath.remember, true);
+    assert.deepEqual(beforePath.paths, ['build']);
+
+    const eqDotted = parseArgs(['ls', '--remember=studio.lan'], {});
+    assert.equal(eqDotted.command, 'ls');
+    assert.equal(eqDotted.remember, 'studio.lan');
+
+    const rememberAsDotted = parseArgs(
+      ['ls', '--remember-as', 'studio.lan'],
+      {},
+    );
+    assert.equal(rememberAsDotted.command, 'ls');
+    assert.equal(rememberAsDotted.remember, 'studio.lan');
+
+    const rememberAsEq = parseArgs(['ls', '--remember-as=studio.lan'], {});
+    assert.equal(rememberAsEq.remember, 'studio.lan');
+
+    assert.throws(
+      () => parseArgs(['ls', '--remember='], {}),
+      /Missing value for --remember/,
+    );
+    assert.throws(
+      () => parseArgs(['ls', '--remember-as'], {}),
+      /Missing value for --remember-as/,
+    );
+    assert.throws(
+      () => parseArgs(['ls', '--remember=__proto__'], {}),
+      /Invalid host alias/,
+    );
+    assert.throws(
+      () => parseArgs(['ls', '--remember-as', '../bad'], {}),
+      /Invalid host alias/,
+    );
+
+    const help = getHelpText();
+    assert.match(help, /--remember-as <alias>/);
+  });
+
+  it('rejects start, stop, and restart against remote --host-alias and AIRBRIDGE_HOST_ALIAS without touching local servers', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'remote-lifecycle', 'hosts.json');
+    upsertHostProfile(
+      {
+        alias: 'studio.lan',
+        baseUrl: 'http://192.0.2.20:5050',
+        hostname: 'studio.local',
+      },
+      { configPath: cfgPath },
+    );
+
+    let localRequests = 0;
+    const localServer = http.createServer((_req, res) => {
+      localRequests += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise((resolve) => localServer.listen(0, '127.0.0.1', resolve));
+    const localPort = localServer.address().port;
+
+    try {
+      for (const cmd of ['start', 'stop', 'restart']) {
+        const flagIo = createCaptureIo({
+          hostsConfigPath: cfgPath,
+          env: { PORT: String(localPort) },
+        });
+        assert.equal(
+          await runCli([cmd, '--host-alias', 'studio.lan'], flagIo),
+          1,
+        );
+        assert.match(flagIo.getErr(), /studio\.lan/);
+        assert.match(flagIo.getErr(), /http:\/\/192\.0\.2\.20:5050/);
+        assert.match(flagIo.getErr(), /only supported from the host machine/i);
+
+        const envIo = createCaptureIo({
+          hostsConfigPath: cfgPath,
+          env: {
+            PORT: String(localPort),
+            AIRBRIDGE_HOST_ALIAS: 'studio.lan',
+          },
+        });
+        assert.equal(await runCli([cmd], envIo), 1);
+        assert.match(envIo.getErr(), /studio\.lan/);
+        assert.match(envIo.getErr(), /http:\/\/192\.0\.2\.20:5050/);
+      }
+
+      assert.equal(localRequests, 0);
+    } finally {
+      await new Promise((resolve) => {
+        localServer.closeAllConnections?.();
+        localServer.close(resolve);
+      });
+    }
+  });
+
+  it('returns distinct probeAirBridge statuses for ready, occupied, timeout, unreachable, and dns_error', async () => {
+    // 1. ready
+    const airbridgeServer = await startMockAirBridgeServer();
+    try {
+      const ready = await probeAirBridge(airbridgeServer.baseUrl, 1000);
+      assert.equal(ready.status, 'ready');
+      assert.equal(ready.info.hostname, 'studio-mac.local');
+    } finally {
+      await airbridgeServer.close();
+    }
+
+    // 2. occupied (non-AirBridge HTTP response)
+    const nonAirBridgeServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('other service');
+    });
+    await new Promise((resolve) =>
+      nonAirBridgeServer.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const port = nonAirBridgeServer.address().port;
+      const occupied = await probeAirBridge(`http://127.0.0.1:${port}`, 1000);
+      assert.equal(occupied.status, 'occupied');
+    } finally {
+      await new Promise((resolve) => {
+        nonAirBridgeServer.closeAllConnections?.();
+        nonAirBridgeServer.close(resolve);
+      });
+    }
+
+    // 3. timeout (accepts connection, never responds)
+    const stallingServer = http.createServer(() => {
+      // Intentionally hang without responding
+    });
+    await new Promise((resolve) =>
+      stallingServer.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const port = stallingServer.address().port;
+      const timedOut = await probeAirBridge(`http://127.0.0.1:${port}`, 120);
+      assert.equal(timedOut.status, 'timeout');
+    } finally {
+      await new Promise((resolve) => {
+        stallingServer.closeAllConnections?.();
+        stallingServer.close(resolve);
+      });
+    }
+
+    // 4. unreachable (closed loopback port -> ECONNREFUSED)
+    const closedServer = http.createServer();
+    await new Promise((resolve) =>
+      closedServer.listen(0, '127.0.0.1', resolve),
+    );
+    const closedPort = closedServer.address().port;
+    await new Promise((resolve) => closedServer.close(resolve));
+    const refused = await probeAirBridge(`http://127.0.0.1:${closedPort}`, 500);
+    assert.equal(refused.status, 'unreachable');
+
+    // 5. dns_error (RFC 2606 .invalid TLD -> ENOTFOUND / EAI_AGAIN)
+    const dnsErr = await probeAirBridge(
+      'http://nonexistent.airbridge.invalid:5050',
+      1500,
+    );
+    assert.equal(dnsErr.status, 'dns_error');
+  });
+
+  it('prints default host context, failure reason, and recovery commands when default host is unreachable without leaking PIN', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'unreachable-default', 'hosts.json');
+    upsertHostProfile(
+      {
+        alias: 'studio.lan',
+        baseUrl: 'http://192.0.2.50:5050',
+        hostname: 'studio.local',
+        pin: '9876',
+        setDefault: true,
+      },
+      { configPath: cfgPath },
+    );
+
+    const cases = [
+      {
+        probe: {
+          status: 'timeout',
+          error: new Error('Request timed out after 1000ms'),
+        },
+        expectReason: /Timed out connecting/i,
+      },
+      {
+        probe: {
+          status: 'dns_error',
+          error: Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }),
+        },
+        expectReason: /Could not resolve host/i,
+      },
+      {
+        probe: {
+          status: 'unreachable',
+          error: Object.assign(new Error('ECONNREFUSED'), {
+            code: 'ECONNREFUSED',
+          }),
+        },
+        expectReason: /not reachable/i,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const io = createCaptureIo({
+        hostsConfigPath: cfgPath,
+        env: {},
+        probeImpl: async () => testCase.probe,
+      });
+      assert.equal(await runCli(['ls'], io), 1);
+      const errOut = io.getErr();
+      assert.match(errOut, testCase.expectReason);
+      assert.match(errOut, /default host "studio\.lan"/);
+      assert.match(errOut, /http:\/\/192\.0\.2\.50:5050/);
+      assert.match(errOut, /airbridge discover/);
+      assert.match(errOut, /airbridge hosts default --clear/);
+      assert.match(errOut, /airbridge hosts add studio\.lan --url <url>/);
+      assert.ok(!/already in use/i.test(errOut));
+      assert.ok(!/--no-autostart/i.test(errOut));
+      assert.ok(!errOut.includes('9876'));
+    }
+  });
+
+  it('formats remote status without Local URL when running and reports unreachable when offline', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'remote-status', 'hosts.json');
+    upsertHostProfile(
+      {
+        alias: 'studio',
+        baseUrl: 'http://192.0.2.20:5050',
+        hostname: 'studio-mac.local',
+      },
+      { configPath: cfgPath },
+    );
+
+    const runningProbe = async () => ({
+      status: 'ready',
+      info: {
+        hostname: 'studio-mac.local',
+        primaryIp: '192.0.2.20',
+        allIps: ['192.0.2.20'],
+        platform: 'darwin',
+        port: 5050,
+        httpsPort: 5443,
+        url: 'http://192.0.2.20:5050',
+        httpsUrl: 'https://192.0.2.20:5443',
+        officeSecurity: { enabled: false },
+        roomSettings: { roomName: 'Studio' },
+      },
+    });
+
+    const runningTextIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: runningProbe,
+    });
+    assert.equal(
+      await runCli(['status', '--host-alias', 'studio'], runningTextIo),
+      0,
+    );
+    const runningText = runningTextIo.getOut();
+    assert.match(runningText, /AirBridge server: running/);
+    assert.match(runningText, /Host Alias:\s+studio/);
+    assert.match(runningText, /Target URL:\s+http:\/\/192\.0\.2\.20:5050/);
+    assert.ok(!runningText.includes('Local URL'));
+
+    const runningJsonIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: runningProbe,
+    });
+    assert.equal(
+      await runCli(
+        ['status', '--host-alias', 'studio', '--json'],
+        runningJsonIo,
+      ),
+      0,
+    );
+    const runningJson = JSON.parse(runningJsonIo.getOut());
+    assert.equal(runningJson.running, true);
+    assert.equal(runningJson.isRemote, true);
+    assert.equal(runningJson.localUrl, null);
+    assert.equal(runningJson.targetUrl, 'http://192.0.2.20:5050');
+    assert.equal(runningJson.hostAlias, 'studio');
+
+    const offlineTextIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: async () => ({ status: 'unreachable' }),
+    });
+    assert.equal(
+      await runCli(['status', '--host-alias', 'studio'], offlineTextIo),
+      0,
+    );
+    const offlineText = offlineTextIo.getOut();
+    assert.match(
+      offlineText,
+      /AirBridge server: unreachable \("studio" \(http:\/\/192\.0\.2\.20:5050\)\)/,
+    );
+    assert.ok(!offlineText.includes('stopped (configured HTTP port'));
+
+    const offlineJsonIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: async () => ({ status: 'timeout' }),
+    });
+    assert.equal(
+      await runCli(
+        ['status', '--host-alias', 'studio', '--json'],
+        offlineJsonIo,
+      ),
+      0,
+    );
+    const offlineJson = JSON.parse(offlineJsonIo.getOut());
+    assert.equal(offlineJson.running, false);
+    assert.equal(offlineJson.status, 'timeout');
+    assert.equal(offlineJson.localUrl, null);
+  });
+
+  it('explains skipped --remember on multi-host discover and populates rememberSkippedReason in --json', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'multi-discover', 'hosts.json');
+    const twoHosts = [
+      {
+        displayName: 'Studio Mac',
+        baseUrl: 'http://192.168.1.20:5050',
+        httpsUrl: null,
+        hostname: 'studio-mac.local',
+        ip: '192.168.1.20',
+        httpPort: 5050,
+        httpsPort: null,
+        reachable: true,
+      },
+      {
+        displayName: 'Lab Linux',
+        baseUrl: 'http://192.168.1.30:5050',
+        httpsUrl: null,
+        hostname: 'lab-linux.local',
+        ip: '192.168.1.30',
+        httpPort: 5050,
+        httpsPort: null,
+        reachable: true,
+      },
+    ];
+
+    const textIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      discoverHostsImpl: async () => ({ hosts: twoHosts, timeoutMs: 250 }),
+    });
+    assert.equal(await runCli(['discover', '--remember'], textIo), 0);
+    const textOut = textIo.getOut();
+    assert.match(textOut, /Skipped --remember:.*requires a single host/i);
+    assert.match(
+      textOut,
+      /airbridge hosts add studio-mac --url http:\/\/192\.168\.1\.20:5050/,
+    );
+    assert.match(
+      textOut,
+      /airbridge hosts add lab-linux --url http:\/\/192\.168\.1\.30:5050/,
+    );
+    assert.equal(
+      Object.keys(loadHostProfiles({ configPath: cfgPath }).hosts).length,
+      0,
+    );
+
+    const jsonIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      discoverHostsImpl: async () => ({ hosts: twoHosts, timeoutMs: 250 }),
+    });
+    assert.equal(await runCli(['discover', '--remember', '--json'], jsonIo), 0);
+    const parsedJson = JSON.parse(jsonIo.getOut());
+    assert.equal(parsedJson.count, 2);
+    assert.equal(parsedJson.rememberedHost, undefined);
+    assert.match(
+      parsedJson.rememberSkippedReason,
+      /Multiple AirBridge servers \(2\).*single host/i,
+    );
   });
 });
