@@ -402,6 +402,7 @@ function listHostProfiles(options = {}) {
 
 module.exports = {
   HOSTS_SCHEMA_VERSION,
+  ALIAS_REGEX,
   getHostsConfigPath,
   normalizeHostAlias,
   normalizeHostBaseUrl,

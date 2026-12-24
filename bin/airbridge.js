@@ -88,6 +88,31 @@ function formatTable(headers, rows) {
   return [formatRow(headers), ...rows.map(formatRow)].join('\n');
 }
 
+function buildHostsAddCommand(host, usedAliases = null) {
+  const { deriveHostAlias } = require('./lib/hostProfiles');
+  const baseAlias = deriveHostAlias(
+    host.baseUrl,
+    host.hostname || host.displayName,
+  );
+  const suggestedAlias = usedAliases
+    ? allocateUniqueAlias(baseAlias, usedAliases)
+    : baseAlias;
+  const hostnameFlag = host.hostname ? ` --hostname ${host.hostname}` : '';
+  return `airbridge hosts add ${suggestedAlias} --url ${host.baseUrl}${hostnameFlag}`;
+}
+
+function allocateUniqueAlias(baseAlias, usedAliases) {
+  let candidate = baseAlias;
+  let suffix = 2;
+  while (usedAliases.has(candidate)) {
+    const suffixStr = `-${suffix}`;
+    candidate = `${baseAlias.slice(0, 64 - suffixStr.length)}${suffixStr}`;
+    suffix += 1;
+  }
+  usedAliases.add(candidate);
+  return candidate;
+}
+
 function maybeRememberTarget(parsed, target, serverState, profileOptions) {
   if (!parsed || !parsed.remember) return null;
   const { deriveHostAlias, upsertHostProfile } = require('./lib/hostProfiles');
@@ -128,33 +153,48 @@ function resolveCommandTarget(parsed, profileOptions) {
 async function ensureTargetServerRunning(
   target,
   parsed,
-  { projectRoot, env, io, httpsAgent },
+  { projectRoot, env, profileOptions, io, stdin, stderr, httpsAgent },
 ) {
   const { ensureServerRunning } = require('./lib/serverControl');
-  return ensureServerRunning({
+  const serverState = await ensureServerRunning({
     baseUrl: target.baseUrl,
     host: target.host,
     port: target.port,
     hostAlias: target.hostAlias,
     targetSource: target.targetSource,
+    hostname: target.hostname,
     autoStart: parsed.autoStart && !target.disableAutoStart,
     projectRoot,
     env,
+    profileOptions,
+    stdin,
+    stderr,
+    json: parsed.json,
     probeImpl: io.probeImpl || undefined,
     httpsAgent,
+    discoverHostsImpl: io.discoverHostsImpl || undefined,
+    promptLineImpl: io.promptLineImpl || undefined,
+    recoveryTimeoutMs: io.recoveryTimeoutMs || undefined,
   });
+  if (serverState && serverState.recovered && serverState.target) {
+    Object.assign(target, serverState.target);
+  }
+  return serverState;
 }
 
 async function connectCommandTarget(
   parsed,
   profileOptions,
-  { projectRoot, env, io, httpsAgent },
+  { projectRoot, env, io, stdin, stderr, httpsAgent },
 ) {
   const target = resolveCommandTarget(parsed, profileOptions);
   const serverState = await ensureTargetServerRunning(target, parsed, {
     projectRoot,
     env,
+    profileOptions,
     io,
+    stdin,
+    stderr,
     httpsAgent,
   });
   return { target, serverState };
@@ -324,7 +364,10 @@ async function runCli(argv, io = {}) {
       const hosts = Array.isArray(result && result.hosts) ? result.hosts : [];
 
       let rememberedHost = null;
+      let rememberedHosts = [];
       let rememberSkippedReason = null;
+      let suggestedCommands = [];
+
       if (parsed.remember) {
         if (hosts.length === 1) {
           const {
@@ -353,7 +396,19 @@ async function runCli(argv, io = {}) {
           rememberSkippedReason =
             'No AirBridge servers were discovered on the local network.';
         } else {
-          rememberSkippedReason = `Multiple AirBridge servers (${hosts.length}) were discovered; --remember requires a single host.`;
+          const { isInteractiveTty } = require('./lib/serverControl');
+          const usedAliases = new Set();
+          suggestedCommands = hosts.map((host) =>
+            buildHostsAddCommand(host, usedAliases),
+          );
+          const interactive = isInteractiveTty({
+            stdin,
+            stderr,
+            json: parsed.json,
+          });
+          if (!interactive) {
+            rememberSkippedReason = `Multiple AirBridge servers (${hosts.length}) were discovered; --remember requires a single host (skipping in ${parsed.json ? '--json' : 'non-interactive'} mode).`;
+          }
         }
       }
 
@@ -366,7 +421,15 @@ async function runCli(argv, io = {}) {
               timeoutMs: result.timeoutMs || parsed.timeout,
               ...(result.warning ? { warning: result.warning } : {}),
               ...(rememberedHost ? { rememberedHost } : {}),
-              ...(rememberSkippedReason ? { rememberSkippedReason } : {}),
+              ...(rememberSkippedReason
+                ? {
+                    rememberSkipped: true,
+                    rememberSkippedReason,
+                    ...(suggestedCommands.length > 0
+                      ? { suggestedCommands }
+                      : {}),
+                  }
+                : {}),
             },
             null,
             2,
@@ -389,44 +452,122 @@ async function runCli(argv, io = {}) {
         return 0;
       }
 
-      const rows = hosts.map((host) => [
-        host.displayName || 'AirBridge',
-        host.baseUrl,
-        host.httpsUrl || '-',
-        host.hostname || '-',
-        host.reachable === true
-          ? 'reachable'
-          : host.reachable === false
-            ? 'unreachable'
-            : '-',
-      ]);
-      stdout.write(
-        `${formatTable(['NAME', 'LAN URL', 'HTTPS URL', 'HOSTNAME', 'STATUS'], rows)}\n`,
-      );
+      const showNumbers = Boolean(parsed.remember && hosts.length >= 2);
+      const headers = showNumbers
+        ? ['#', 'NAME', 'LAN URL', 'HTTPS URL', 'HOSTNAME', 'STATUS']
+        : ['NAME', 'LAN URL', 'HTTPS URL', 'HOSTNAME', 'STATUS'];
+      const rows = hosts.map((host, idx) => {
+        const cols = [
+          host.displayName || 'AirBridge',
+          host.baseUrl,
+          host.httpsUrl || '-',
+          host.hostname || '-',
+          host.reachable === true
+            ? 'reachable'
+            : host.reachable === false
+              ? 'unreachable'
+              : '-',
+        ];
+        return showNumbers ? [String(idx + 1), ...cols] : cols;
+      });
+      stdout.write(`${formatTable(headers, rows)}\n`);
+
+      if (parsed.remember && hosts.length >= 2 && !rememberSkippedReason) {
+        const promptFn =
+          io.promptLineImpl || require('./lib/serverControl').promptLine;
+        const {
+          deriveHostAlias,
+          upsertHostProfile,
+        } = require('./lib/hostProfiles');
+        const answer = await promptFn(
+          `\nSelect a host to save (1-${hosts.length}, "all", or press Enter to cancel): `,
+          { stdin, stderr },
+        );
+        const trimmed = String(answer || '').trim();
+        const lower = trimmed.toLowerCase();
+        if (
+          !trimmed ||
+          lower === 'cancel' ||
+          lower === 'q' ||
+          lower === 'quit' ||
+          lower === 'n' ||
+          lower === 'no'
+        ) {
+          stdout.write('Cancelled; no host profiles were saved.\n');
+          return 0;
+        }
+        if (lower === 'all') {
+          const usedAliases = new Set();
+          for (const host of hosts) {
+            const baseAlias = deriveHostAlias(
+              host.baseUrl,
+              host.hostname || host.displayName,
+            );
+            const alias = allocateUniqueAlias(baseAlias, usedAliases);
+            const saved = upsertHostProfile(
+              {
+                alias,
+                baseUrl: host.baseUrl,
+                hostname: host.hostname || undefined,
+                pin: parsed.pin || undefined,
+              },
+              profileOptions,
+            );
+            rememberedHosts.push(saved.redacted);
+          }
+          for (const saved of rememberedHosts) {
+            stdout.write(
+              `Saved host profile "${saved.alias}" (${saved.baseUrl}).\n`,
+            );
+          }
+          return 0;
+        }
+
+        const idx = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+        if (Number.isInteger(idx) && idx >= 1 && idx <= hosts.length) {
+          const chosen = hosts[idx - 1];
+          const alias =
+            typeof parsed.remember === 'string'
+              ? parsed.remember
+              : deriveHostAlias(
+                  chosen.baseUrl,
+                  chosen.hostname || chosen.displayName,
+                );
+          const saved = upsertHostProfile(
+            {
+              alias,
+              baseUrl: chosen.baseUrl,
+              hostname: chosen.hostname || undefined,
+              pin: parsed.pin || undefined,
+            },
+            profileOptions,
+          );
+          rememberedHost = saved.redacted;
+          stdout.write(
+            `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+          );
+          return 0;
+        }
+
+        stderr.write(
+          `Invalid selection "${trimmed}". Expected a number 1-${hosts.length}, "all", or Enter to cancel.\n`,
+        );
+        stdout.write('\nSave a specific host with:\n');
+        for (const cmd of suggestedCommands) {
+          stdout.write(`  ${cmd}\n`);
+        }
+        return 1;
+      }
+
       if (rememberedHost) {
         stdout.write(
           `\nSaved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
         );
       } else if (rememberSkippedReason) {
-        const { deriveHostAlias } = require('./lib/hostProfiles');
         stdout.write(`\nSkipped --remember: ${rememberSkippedReason}\n`);
         stdout.write('Save a host explicitly with:\n');
-        const usedAliases = new Set();
-        for (const host of hosts) {
-          const baseAlias = deriveHostAlias(
-            host.baseUrl,
-            host.hostname || host.displayName,
-          );
-          let suggestedAlias = baseAlias;
-          let suffix = 2;
-          while (usedAliases.has(suggestedAlias)) {
-            suggestedAlias = `${baseAlias}-${suffix}`;
-            suffix += 1;
-          }
-          usedAliases.add(suggestedAlias);
-          stdout.write(
-            `  airbridge hosts add ${suggestedAlias} --url ${host.baseUrl}\n`,
-          );
+        for (const cmd of suggestedCommands) {
+          stdout.write(`  ${cmd}\n`);
         }
       } else {
         stdout.write(
@@ -920,7 +1061,7 @@ async function runCli(argv, io = {}) {
       const { target, serverState } = await connectCommandTarget(
         parsed,
         profileOptions,
-        { projectRoot, env, io, httpsAgent },
+        { projectRoot, env, io, stdin, stderr, httpsAgent },
       );
 
       const { files } = await listRemoteFiles({
@@ -1011,7 +1152,7 @@ async function runCli(argv, io = {}) {
         ({ target, serverState } = await connectCommandTarget(
           parsed,
           profileOptions,
-          { projectRoot, env, io, httpsAgent },
+          { projectRoot, env, io, stdin, stderr, httpsAgent },
         ));
       }
 
@@ -1170,7 +1311,7 @@ async function runCli(argv, io = {}) {
       const { target, serverState } = await connectCommandTarget(
         parsed,
         profileOptions,
-        { projectRoot, env, io, httpsAgent },
+        { projectRoot, env, io, stdin, stderr, httpsAgent },
       );
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
@@ -1323,7 +1464,7 @@ async function runCli(argv, io = {}) {
       const { target, serverState } = await connectCommandTarget(
         parsed,
         profileOptions,
-        { projectRoot, env, io, httpsAgent },
+        { projectRoot, env, io, stdin, stderr, httpsAgent },
       );
 
       const result = await fetchPeers({
@@ -1396,7 +1537,10 @@ async function runCli(argv, io = {}) {
         const serverState = await ensureTargetServerRunning(target, parsed, {
           projectRoot,
           env,
+          profileOptions,
           io,
+          stdin,
+          stderr,
           httpsAgent,
         });
 
@@ -1455,7 +1599,10 @@ async function runCli(argv, io = {}) {
       const serverState = await ensureTargetServerRunning(target, parsed, {
         projectRoot,
         env,
+        profileOptions,
         io,
+        stdin,
+        stderr,
         httpsAgent,
       });
 
@@ -1560,7 +1707,10 @@ async function runCli(argv, io = {}) {
       const serverState = await ensureTargetServerRunning(target, parsed, {
         projectRoot,
         env,
+        profileOptions,
         io,
+        stdin,
+        stderr,
         httpsAgent,
       });
 

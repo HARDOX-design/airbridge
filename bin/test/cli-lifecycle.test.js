@@ -10,6 +10,7 @@ const path = require('node:path');
 
 const { parseArgs } = require('../lib/args');
 const { runCli } = require('../airbridge');
+const { upsertHostProfile } = require('../lib/hostProfiles');
 const { probeAirBridge, getServerStatus } = require('../lib/serverControl');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-life-'));
@@ -202,6 +203,117 @@ describe('CLI start, status, restart, and stop against custom persisted port', (
         } catch {}
       }
     }
+  });
+});
+
+describe('CLI lifecycle --host-alias remote guard and remote status output', () => {
+  it('rejects start, stop, and restart for remote --host-alias with alias and URL without touching loopback', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'remote-lifecycle', 'hosts.json');
+    upsertHostProfile(
+      {
+        alias: 'studio',
+        baseUrl: 'http://192.168.1.20:5050',
+        hostname: 'studio-mac.local',
+      },
+      { configPath: cfgPath },
+    );
+
+    for (const cmd of ['start', 'stop', 'restart']) {
+      const io = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+      const code = await runCli([cmd, '--host-alias', 'studio'], io);
+      assert.equal(code, 1);
+      assert.match(io.getErr(), /studio/);
+      assert.match(io.getErr(), /http:\/\/192\.168\.1\.20:5050/);
+      assert.match(io.getErr(), /only supported from the host machine/i);
+    }
+  });
+
+  it('hides Local URL and local stopped wording for remote status targets', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'remote-status', 'hosts.json');
+    upsertHostProfile(
+      {
+        alias: 'studio',
+        baseUrl: 'http://192.168.1.20:5050',
+        hostname: 'studio-mac.local',
+      },
+      { configPath: cfgPath },
+    );
+
+    const runningIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: async () => ({
+        status: 'ready',
+        info: {
+          hostname: 'studio-mac.local',
+          primaryIp: '192.168.1.20',
+          allIps: ['192.168.1.20'],
+          platform: 'darwin',
+          port: 5050,
+          url: 'http://192.168.1.20:5050',
+          officeSecurity: { enabled: false },
+          roomSettings: { roomName: 'Studio' },
+        },
+      }),
+    });
+    assert.equal(
+      await runCli(['status', '--host-alias', 'studio'], runningIo),
+      0,
+    );
+    assert.match(runningIo.getOut(), /Host Alias:\s+studio/);
+    assert.match(
+      runningIo.getOut(),
+      /Target URL:\s+http:\/\/192\.168\.1\.20:5050/,
+    );
+    assert.match(
+      runningIo.getOut(),
+      /LAN URL:\s+http:\/\/192\.168\.1\.20:5050/,
+    );
+    assert.ok(!runningIo.getOut().includes('Local URL:'));
+
+    const runningJsonIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: async () => ({
+        status: 'ready',
+        info: {
+          hostname: 'studio-mac.local',
+          primaryIp: '192.168.1.20',
+          allIps: ['192.168.1.20'],
+          platform: 'darwin',
+          port: 5050,
+          url: 'http://192.168.1.20:5050',
+          officeSecurity: { enabled: false },
+          roomSettings: { roomName: 'Studio' },
+        },
+      }),
+    });
+    assert.equal(
+      await runCli(
+        ['status', '--host-alias', 'studio', '--json'],
+        runningJsonIo,
+      ),
+      0,
+    );
+    const statusJson = JSON.parse(runningJsonIo.getOut());
+    assert.equal(statusJson.isRemote, true);
+    assert.equal(statusJson.localUrl, null);
+    assert.equal(statusJson.hostAlias, 'studio');
+
+    const unreachableIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: async () => ({ status: 'timeout' }),
+    });
+    assert.equal(
+      await runCli(['status', '--host-alias', 'studio'], unreachableIo),
+      0,
+    );
+    assert.match(unreachableIo.getOut(), /timed out/);
+    assert.match(unreachableIo.getOut(), /studio/);
+    assert.ok(
+      !unreachableIo.getOut().includes('stopped (configured HTTP port'),
+    );
   });
 });
 

@@ -1,7 +1,7 @@
 'use strict';
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
-const { normalizeHostAlias } = require('./hostProfiles');
+const { ALIAS_REGEX, normalizeHostAlias } = require('./hostProfiles');
 const { normalizeSha256Fingerprint } = require('./tlsClient');
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -474,6 +474,12 @@ for (const cmd of CLI_SPEC.commands) {
 }
 
 const COMMANDS = new Set(COMMAND_ALIASES.keys());
+const NO_POSITIONAL_REMEMBER_COMMANDS = new Set(
+  CLI_SPEC.commands
+    .filter((cmd) => cmd.positionalType === 'none')
+    .map((cmd) => cmd.name),
+);
+NO_POSITIONAL_REMEMBER_COMMANDS.add('discover');
 
 function parsePort(value, flagName) {
   const num = Number(value);
@@ -774,6 +780,7 @@ function parseArgs(argv, env = process.env) {
   };
 
   let positionalOnly = false;
+  let allowSpaceRememberAlias = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1296,7 +1303,19 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg === '--remember') {
-      parsed.remember = true;
+      const next = argv[i + 1];
+      if (
+        allowSpaceRememberAlias &&
+        parsed.command !== null &&
+        next !== undefined &&
+        !next.startsWith('-') &&
+        !COMMANDS.has(next) &&
+        ALIAS_REGEX.test(next)
+      ) {
+        parsed.remember = normalizeHostAlias(argv[++i]);
+      } else {
+        parsed.remember = true;
+      }
       continue;
     }
 
@@ -1409,6 +1428,8 @@ function parseArgs(argv, env = process.env) {
 
     if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
       const normalizedCommand = COMMAND_ALIASES.get(arg);
+      allowSpaceRememberAlias =
+        NO_POSITIONAL_REMEMBER_COMMANDS.has(normalizedCommand);
       if (normalizedCommand === 'paste') {
         parsed.command = 'clipboard';
         parsed.get = true;
