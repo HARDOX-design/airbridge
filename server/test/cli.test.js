@@ -15,7 +15,7 @@ process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { parseArgs } = require('../../bin/lib/args');
-const { collectUploadItems } = require('../../bin/lib/upload');
+const { walkUploadItems } = require('../../bin/lib/upload');
 const {
   installContextMenu,
   uninstallContextMenu,
@@ -168,21 +168,30 @@ describe('CLI file/folder collector', () => {
     fs.writeFileSync(path.join(folder, '.DS_Store'), 'ignored');
     fs.writeFileSync(path.join(nested, 'diagram.txt'), 'diagram content');
 
-    const { items, skippedHidden } = await collectUploadItems(
-      [singleFile, folder],
-      sampleDir,
-    );
-    assert.deepEqual(
-      items.map((item) => item.relativePath),
-      ['notes.txt', 'slides/assets/diagram.txt', 'slides/deck.txt'],
-    );
-    assert.deepEqual(skippedHidden, ['slides/.DS_Store']);
+    const items = [];
+    const walkState = {};
+    for await (const item of walkUploadItems([singleFile, folder], sampleDir, {
+      state: walkState,
+    })) {
+      items.push(item);
+    }
+    assert.deepEqual(items.map((item) => item.relativePath).sort(), [
+      'notes.txt',
+      'slides/assets/diagram.txt',
+      'slides/deck.txt',
+    ]);
+    assert.deepEqual(walkState.skippedHidden, ['slides/.DS_Store']);
 
-    await assert.rejects(
-      () =>
-        collectUploadItems([path.join(sampleDir, 'missing.txt')], sampleDir),
-      /Path not found/,
-    );
+    await assert.rejects(async () => {
+      const missingItems = [];
+      for await (const item of walkUploadItems(
+        [path.join(sampleDir, 'missing.txt')],
+        sampleDir,
+      )) {
+        missingItems.push(item);
+      }
+      return missingItems;
+    }, /Path not found/);
   });
 });
 
