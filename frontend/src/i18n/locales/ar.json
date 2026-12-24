@@ -383,7 +383,6 @@
   "onTheGo.backToDevices": "العودة إلى الأجهزة",
   "confirmModal.defaultConfirm": "تأكيد",
   "confirmModal.defaultCancel": "إلغاء",
-  "accessibleModal.closeDialog": "إغلاق مربع الحوار",
   "app.roomFullTitle": "الغرفة ممتلئة",
   "app.roomFullDesc": "وصلت غرفة AirBridge هذه إلى الحد الأقصى للمشاركين ({limit}).",
   "app.kickedTitle": "تم الفصل بواسطة المضيف",

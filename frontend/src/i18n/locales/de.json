@@ -383,7 +383,6 @@
   "onTheGo.backToDevices": "Zurück zu Geräten",
   "confirmModal.defaultConfirm": "Bestätigen",
   "confirmModal.defaultCancel": "Abbrechen",
-  "accessibleModal.closeDialog": "Dialog schließen",
   "app.roomFullTitle": "Raum ist voll",
   "app.roomFullDesc": "Dieser AirBridge-Raum hat sein Teilnehmerlimit ({limit}) erreicht.",
   "app.kickedTitle": "Vom Host getrennt",

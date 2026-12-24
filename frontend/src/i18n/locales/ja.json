@@ -383,7 +383,6 @@
   "onTheGo.backToDevices": "デバイス選択に戻る",
   "confirmModal.defaultConfirm": "確認",
   "confirmModal.defaultCancel": "キャンセル",
-  "accessibleModal.closeDialog": "ダイアログを閉じる",
   "app.roomFullTitle": "ルームが満員です",
   "app.roomFullDesc": "この AirBridge ルームは参加上限（{limit}）に達しました。",
   "app.kickedTitle": "ホストにより切断されました",
