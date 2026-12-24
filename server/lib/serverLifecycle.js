@@ -115,6 +115,7 @@ function createServerLifecycleManager(deps) {
     ensureSelfSignedCert,
     getTlsStatus,
     handleUpgradeRequest,
+    onRebind,
     onStop,
     httpsModule = https,
     wsDrainDelayMs = 40,
@@ -426,9 +427,16 @@ function createServerLifecycleManager(deps) {
         mdnsResponder.refresh();
       }
 
+      const nextRuntime = getActiveRuntime();
+      if (typeof onRebind === 'function') {
+        try {
+          await Promise.resolve(onRebind(nextRuntime));
+        } catch {}
+      }
+
       return {
         ok: true,
-        activeRuntime: getActiveRuntime(),
+        activeRuntime: nextRuntime,
       };
     } finally {
       rebinding = false;

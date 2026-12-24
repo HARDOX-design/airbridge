@@ -46,6 +46,7 @@ scratch/
 
 # Local packaging and standalone subprojects
 frontend/standalone/
+tools/tray-helper/bin/
 AirBridge-macos-*
 AirBridge-linux-*
 AirBridge-windows-*
