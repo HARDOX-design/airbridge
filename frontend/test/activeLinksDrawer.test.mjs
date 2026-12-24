@@ -381,6 +381,89 @@ async function testEmptyDrawerFocusTrap(browser, baseUrl) {
   }
 }
 
+async function testPendingRequestsGroupRole(browser, baseUrl) {
+  console.log('Testing ActiveLinksDrawer pending requests container role="group" and aria-label...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    const now = Date.now();
+    const mockLinks = [
+      {
+        id: 'link-pending-1',
+        token: 'tok-pending-1',
+        sharePath: '/s/tok-pending-1',
+        mode: 'send',
+        path: 'quarterly-report.pdf',
+        name: 'quarterly-report.pdf',
+        isDirectory: false,
+        size: 245760,
+        fileCount: null,
+        createdAt: now - 30_000,
+        expiresAt: now + 3_600_000,
+        expiresIn: '1h',
+        requirePin: false,
+        pin: null,
+        singleUse: false,
+        autoAccept: false,
+        downloadCount: 0,
+        revoked: false,
+        pendingRequests: [
+          {
+            id: 'req-1',
+            linkId: 'link-pending-1',
+            deviceLabel: 'iPhone 15',
+            action: 'download',
+            summary: 'Download quarterly-report.pdf',
+            createdAt: now - 5_000,
+            expiresAt: now + 60_000,
+            status: 'pending',
+          },
+        ],
+      },
+    ];
+
+    await mockShareLinksApi(page, mockLinks);
+    await page.goto(`${baseUrl}/active-links-drawer.html`, { waitUntil: 'domcontentloaded' });
+
+    const triggerButton = page.getByRole('button', { name: 'Active Links (1)' });
+    await triggerButton.waitFor({ state: 'visible' });
+    await triggerButton.click();
+
+    const dialog = page.getByRole('dialog', { name: 'Active Links (1)' });
+    await dialog.waitFor({ state: 'visible' });
+
+    const pendingGroup = dialog.getByRole('group', { name: 'Pending requests for quarterly-report.pdf' });
+    await pendingGroup.waitFor({ state: 'visible' });
+    assert.equal(await pendingGroup.getAttribute('role'), 'group');
+    assert.equal(
+      await pendingGroup.getAttribute('aria-label'),
+      'Pending requests for quarterly-report.pdf'
+    );
+
+    await maybeScreenshot(page, 'a11y-active-links-drawer-pending-requests.png');
+
+    const axeResult = await new AxeBuilder({ page })
+      .withRules([
+        'button-name',
+        'aria-valid-attr',
+        'aria-valid-attr-value',
+        'aria-prohibited-attr',
+        'aria-roles',
+        'aria-dialog-name',
+      ])
+      .analyze();
+    assert.equal(
+      axeResult.violations.length,
+      0,
+      `Expected 0 axe violations on ActiveLinksDrawer with pending requests, got: ${JSON.stringify(axeResult.violations, null, 2)}`
+    );
+
+    console.log('  [PASS] ActiveLinksDrawer pending requests role="group" and axe audit');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -431,6 +514,7 @@ async function main() {
   try {
     await testPopulatedDrawerFocusAndHandoff(browser, baseUrl);
     await testEmptyDrawerFocusTrap(browser, baseUrl);
+    await testPendingRequestsGroupRole(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();

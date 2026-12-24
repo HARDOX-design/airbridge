@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useState } from 'react';
 import { m, useReducedMotion } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
+import { useDisclosure } from '../hooks/useDisclosure';
 import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
@@ -55,10 +56,13 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   showToast,
 }) => {
   const { t } = useTranslation();
-  const recoveryPanelId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
   const [activeTab, setActiveTab] = useState<PairingMethodTab>('qr');
-  const [isRecoveryOpen, setIsRecoveryOpen] = useState(true);
+  const {
+    isOpen: isRecoveryOpen,
+    getTriggerProps: getRecoveryTriggerProps,
+    getPanelProps: getRecoveryPanelProps,
+  } = useDisclosure({ defaultOpen: true });
   const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
@@ -73,9 +77,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     refreshJoinTicket,
     formattedPairingCode,
     loadingCode,
-    codeStatus,
     codeError,
-    codeCountdownText,
+    codeCountdownLabel,
+    codeRefreshAriaLabel,
     codeRotatedNotice,
     hasValidCode,
     refreshPairingCode,
@@ -131,15 +135,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
       showToast?.(t('pairing.linkCopyFailed'), 'error');
     }
   };
-
-  const codeCountdownLabel =
-    codeStatus === 'error'
-      ? t('pairing.ticketRetry')
-      : codeStatus === 'expired'
-        ? t('pairing.ticketExpired')
-        : hasValidCode
-          ? t('pairing.expiresIn', { time: codeCountdownText })
-          : t('pairing.ticketRefreshing');
 
   return (
     <section
@@ -342,7 +337,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     onClick={() => void refreshPairingCode()}
                     disabled={loadingCode}
                     data-testid="first-run-code-refresh"
-                    aria-label={`${codeCountdownLabel}. ${t('pairing.codeRefreshAriaLabel')}`}
+                    aria-label={codeRefreshAriaLabel}
                     className="apple-press ab-target-min inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-medium tabular-nums mb-4 transition-colors disabled:opacity-60 text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white"
                     style={{
                       background: 'var(--surface)',
@@ -488,10 +483,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             }}
           >
             <button
-              type="button"
-              onClick={() => setIsRecoveryOpen((prev) => !prev)}
-              aria-expanded={isRecoveryOpen}
-              aria-controls={recoveryPanelId}
+              {...getRecoveryTriggerProps()}
               data-testid="first-run-recovery-toggle"
               className="w-full flex items-center justify-between gap-2 text-start ab-target-min py-0.5 transition-colors"
             >
@@ -510,7 +502,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
             {isRecoveryOpen && (
               <div
-                id={recoveryPanelId}
+                {...getRecoveryPanelProps()}
                 data-testid="first-run-recovery-grid"
                 className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
               >

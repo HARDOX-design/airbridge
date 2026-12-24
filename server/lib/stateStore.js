@@ -505,12 +505,13 @@ class StateStore {
 
   pruneExpiredTargetedFiles(now = Date.now()) {
     const candidateRecipients = new Set();
-    let removedCount = 0;
+    let expiredCount = 0;
     for (const [key, meta] of Array.from(this.targetedFiles.entries())) {
       if (
         meta &&
         typeof meta.expiresAt === 'number' &&
         Number.isFinite(meta.expiresAt) &&
+        meta.expiresAt > 0 &&
         meta.expiresAt <= now
       ) {
         if (Array.isArray(meta.recipientIds)) {
@@ -518,14 +519,27 @@ class StateStore {
             if (isSafeDeviceKey(id)) candidateRecipients.add(id.trim());
           }
         }
-        this.targetedFiles.delete(key);
-        removedCount++;
+        const isDenyMarker =
+          Array.isArray(meta.recipientIds) &&
+          meta.recipientIds.length === 0 &&
+          meta.maxDownloads === null &&
+          !meta.downloadCount &&
+          !meta.senderId;
+        if (!isDenyMarker) {
+          this.targetedFiles.set(key, {
+            recipientIds: [],
+            maxDownloads: null,
+            downloadCount: 0,
+            expiresAt: meta.expiresAt,
+          });
+          expiredCount++;
+        }
       }
     }
     if (candidateRecipients.size > 0) {
       this._pruneUnreferencedRecipients(candidateRecipients, now);
     }
-    return removedCount;
+    return expiredCount;
   }
 
   removeTargetedFile(filename) {
@@ -1645,7 +1659,5 @@ module.exports = {
   normalizeTargetedFileKey,
   sanitizeRoomAlias,
   MAX_ROOM_DIRECTORY_ENTRIES,
-  MAX_ROOM_ALIAS_LENGTH,
   MAX_PINNED_CLIPS,
-  MAX_UNPINNED_CLIPS,
 };
