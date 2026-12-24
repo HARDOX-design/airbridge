@@ -9,9 +9,9 @@ const {
   formatWsErrorMessage,
   closeSocketSafely,
 } = require('./wsPeers');
+const { mapWithConcurrency } = require('../../server/lib/concurrency');
 const {
   DEFAULT_CONCURRENCY,
-  runWithConcurrency,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
@@ -215,7 +215,7 @@ function watchFiles(options) {
           ? msg.senderDeviceId.trim()
           : null;
 
-      const batchPromise = runWithConcurrency(
+      const batchPromise = mapWithConcurrency(
         rawPaths,
         concurrency,
         async (rawPath) => {

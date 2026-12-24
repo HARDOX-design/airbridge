@@ -1608,7 +1608,6 @@ async function downloadTargets(options) {
 
 module.exports = {
   DEFAULT_CONCURRENCY,
-  runWithConcurrency,
   getResumeSidecarPath,
   getSha256CheckpointPath,
   normalizeSafeRelativePath,
