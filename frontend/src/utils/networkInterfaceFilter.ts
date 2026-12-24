@@ -191,12 +191,37 @@ export function formatTransferSpeedMBs(bytesPerSec: number): string {
   return Number(mbs.toFixed(2)).toString();
 }
 
+export interface NetworkDraftSnapshot {
+  httpPort: string;
+  httpsEnabled: boolean;
+  httpsPort: string;
+  interfaceFilterMode: InterfaceFilterMode;
+  interfacePatterns: string[];
+  transferRateLimitBytesPerSec: number;
+}
+
+export function isNetworkDraftDirty(
+  current: NetworkDraftSnapshot & { pendingPatternInput?: string },
+  baseline: NetworkDraftSnapshot | null
+): boolean {
+  if (!baseline) return false;
+  if (current.httpPort.trim() !== baseline.httpPort.trim()) return true;
+  if (current.httpsEnabled !== baseline.httpsEnabled) return true;
+  if (current.httpsPort.trim() !== baseline.httpsPort.trim()) return true;
+  if (current.interfaceFilterMode !== baseline.interfaceFilterMode) return true;
+  if (current.transferRateLimitBytesPerSec !== baseline.transferRateLimitBytesPerSec) return true;
+  if ((current.pendingPatternInput ?? '').trim().length > 0) return true;
+  if (current.interfacePatterns.length !== baseline.interfacePatterns.length) return true;
+  return current.interfacePatterns.some((pattern, idx) => pattern !== baseline.interfacePatterns[idx]);
+}
+
 export function parseCustomTransferSpeedMBs(raw: string): number | null {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return null;
   if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
   const num = Number(trimmed);
-  if (!Number.isFinite(num) || num <= 0) return null;
+  if (!Number.isFinite(num) || num < 0) return null;
+  if (num === 0) return 0;
   const bytesPerSec = Math.round(num * BYTES_PER_MB);
   if (!isValidTransferRateLimitBytes(bytesPerSec) || bytesPerSec <= 0) return null;
   return bytesPerSec;

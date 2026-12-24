@@ -7,6 +7,7 @@ import {
   evaluateAdapterPreview,
   formatRestartSummary,
   formatTransferSpeedMBs,
+  isNetworkDraftDirty,
   isPortRestartRequired,
   isValidInterfacePattern,
   isValidNetworkPort,
@@ -190,9 +191,31 @@ describe('networkInterfaceFilter', () => {
     assert.equal(formatTransferSpeedMBs(0), '');
 
     assert.equal(parseCustomTransferSpeedMBs('12.5'), Math.round(12.5 * BYTES_PER_MB));
-    assert.equal(parseCustomTransferSpeedMBs('0'), null);
+    assert.equal(parseCustomTransferSpeedMBs('0'), 0);
+    assert.equal(parseCustomTransferSpeedMBs('0.0'), 0);
+    assert.equal(parseCustomTransferSpeedMBs('0.5'), Math.round(0.5 * BYTES_PER_MB));
+    assert.equal(parseCustomTransferSpeedMBs('0.000000001'), null);
     assert.equal(parseCustomTransferSpeedMBs('-5'), null);
     assert.equal(parseCustomTransferSpeedMBs('abc'), null);
+
+    const baseline = {
+      httpPort: '5050',
+      httpsEnabled: true,
+      httpsPort: '5443',
+      interfaceFilterMode: 'blocklist' as const,
+      interfacePatterns: ['docker0'],
+      transferRateLimitBytesPerSec: 0,
+    };
+    assert.equal(isNetworkDraftDirty(baseline, null), false);
+    assert.equal(isNetworkDraftDirty(baseline, baseline), false);
+    assert.equal(isNetworkDraftDirty({ ...baseline, httpPort: '5060' }, baseline), true);
+    assert.equal(isNetworkDraftDirty({ ...baseline, httpsEnabled: false }, baseline), true);
+    assert.equal(isNetworkDraftDirty({ ...baseline, interfacePatterns: ['docker0', 'utun*'] }, baseline), true);
+    assert.equal(isNetworkDraftDirty({ ...baseline, pendingPatternInput: '172.17.*' }, baseline), true);
+    assert.equal(
+      isNetworkDraftDirty({ ...baseline, transferRateLimitBytesPerSec: 25 * BYTES_PER_MB }, baseline),
+      true
+    );
 
     assert.equal(isValidTransferRateLimitBytes(0), true);
     assert.equal(isValidTransferRateLimitBytes(10 * BYTES_PER_MB), true);
