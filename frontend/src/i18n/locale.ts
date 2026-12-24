@@ -16,10 +16,6 @@ export function isLocaleCatalogLoaded(locale: SupportedLocale): boolean {
   return loadedCatalogs.has(locale);
 }
 
-export function getLoadedLocaleCatalog(locale: SupportedLocale): TranslationCatalog | undefined {
-  return loadedCatalogs.get(locale);
-}
-
 export function loadLocaleCatalog(locale: SupportedLocale): Promise<TranslationCatalog> {
   const cached = loadedCatalogs.get(locale);
   if (cached) {
@@ -193,23 +189,49 @@ export function translate(
   return interpolate(raw, params);
 }
 
+type DurationUnit = 'second' | 'minute' | 'hour' | 'day';
+
+const durationFormatterCache = new Map<string, Intl.NumberFormat | null>();
+
+function getDurationFormatter(
+  locale: SupportedLocale,
+  unit: DurationUnit
+): Intl.NumberFormat | null {
+  const key = `${locale}:${unit}`;
+  if (durationFormatterCache.has(key)) {
+    return durationFormatterCache.get(key) ?? null;
+  }
+  try {
+    const formatter = new Intl.NumberFormat(locale, {
+      style: 'unit',
+      unit,
+      unitDisplay: 'narrow',
+    });
+    durationFormatterCache.set(key, formatter);
+    return formatter;
+  } catch {
+    durationFormatterCache.set(key, null);
+    return null;
+  }
+}
+
 export function formatDurationLocalized(
   locale: SupportedLocale,
   totalSeconds: number
 ): string {
   const safeSeconds = Math.max(0, Math.round(totalSeconds));
-  const formatUnit = (val: number, unit: 'second' | 'minute' | 'hour' | 'day') => {
-    try {
-      return new Intl.NumberFormat(locale, {
-        style: 'unit',
-        unit,
-        unitDisplay: 'narrow',
-      }).format(val);
-    } catch {
-      const suffix =
-        unit === 'day' ? 'd' : unit === 'hour' ? 'h' : unit === 'minute' ? 'm' : 's';
-      return `${val}${suffix}`;
+  const formatUnit = (val: number, unit: DurationUnit) => {
+    const formatter = getDurationFormatter(locale, unit);
+    if (formatter) {
+      try {
+        return formatter.format(val);
+      } catch {
+        // Fall through to suffix fallback
+      }
     }
+    const suffix =
+      unit === 'day' ? 'd' : unit === 'hour' ? 'h' : unit === 'minute' ? 'm' : 's';
+    return `${val}${suffix}`;
   };
 
   if (safeSeconds < 60) {

@@ -935,17 +935,6 @@ function createUploadPreflightManager(options = {}) {
     };
   }
 
-  function getPendingReviews() {
-    pruneSessions();
-    const list = [];
-    for (const session of sessionsById.values()) {
-      if (session.status === 'pending') {
-        list.push(serializeReviewPayload(session));
-      }
-    }
-    return list;
-  }
-
   function dispose() {
     clearInterval(cleanupInterval);
     for (const session of sessionsById.values()) {
@@ -963,7 +952,6 @@ function createUploadPreflightManager(options = {}) {
     getSessionStatus,
     verifyTransferToken,
     resolveApprovedUploadFile,
-    getPendingReviews,
     dispose,
   };
 }

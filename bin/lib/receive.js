@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
+const { mapWithConcurrency } = require('../../server/lib/concurrency');
 const {
   writeChunkWithBackpressure,
   openOutputFileStream,
@@ -315,44 +316,6 @@ async function ensureDirCached(
       inFlightDirs.delete(resolvedDir);
     }
   }
-}
-
-async function runWithConcurrency(items, concurrency, worker) {
-  if (!Array.isArray(items) || items.length === 0) {
-    return [];
-  }
-  const limit = Math.min(normalizeConcurrency(concurrency), items.length);
-  const results = Array.from({ length: items.length });
-  let nextIndex = 0;
-  let firstError = null;
-
-  async function runWorker() {
-    while (true) {
-      if (firstError) return;
-      const idx = nextIndex;
-      if (idx >= items.length) return;
-      nextIndex += 1;
-      try {
-        results[idx] = await worker(items[idx], idx);
-      } catch (err) {
-        if (!firstError) {
-          firstError = err;
-        }
-        return;
-      }
-    }
-  }
-
-  const workers = [];
-  for (let i = 0; i < limit; i += 1) {
-    workers.push(runWorker());
-  }
-  await Promise.all(workers);
-
-  if (firstError) {
-    throw firstError;
-  }
-  return results;
 }
 
 function normalizeSafeRelativePath(rawPath) {
@@ -695,6 +658,7 @@ async function downloadUrlToFile(options) {
     url,
     destPath,
     overwrite = false,
+    rename = false,
     resume = false,
     pin = null,
     resumeToken = null,
@@ -708,6 +672,13 @@ async function downloadUrlToFile(options) {
     bandwidthLimiter = null,
     signal = null,
   } = options;
+
+  if (rename && overwrite) {
+    throw new Error('Cannot combine --rename with --overwrite.');
+  }
+  if (rename && resume) {
+    throw new Error('Cannot combine --rename with --resume.');
+  }
 
   const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
   const sidecarPath = getResumeSidecarPath(destPath);
@@ -915,10 +886,10 @@ async function downloadUrlToFile(options) {
 
   const flags =
     isPartialAppend || isZeroByteResume206 ? 'a' : overwrite ? 'w' : 'wx';
-  const { fileStream, createdFile } = await openOutputFileStream(
+  const { fileStream, createdFile, localPath } = await openOutputFileStream(
     destPath,
     overwrite,
-    { flags, isAppend: isPartialAppend || isZeroByteResume206 },
+    { flags, isAppend: isPartialAppend || isZeroByteResume206, rename },
   );
   let hasher = null;
   let bytesWrittenThisAttempt = 0;
@@ -985,10 +956,10 @@ async function downloadUrlToFile(options) {
     if (resume && serverSha256) {
       const localSha256 = hasher
         ? hasher.digest('hex')
-        : await computeLocalFileSha256(destPath);
+        : await computeLocalFileSha256(localPath);
       if (localSha256 !== serverSha256) {
         try {
-          await fs.promises.unlink(destPath);
+          await fs.promises.unlink(localPath);
         } catch {
           // Ignore cleanup failures
         }
@@ -1012,7 +983,7 @@ async function downloadUrlToFile(options) {
     }
 
     return {
-      path: destPath,
+      path: localPath,
       bytesWritten: isPartialAppend
         ? existingSize + bytesWritten
         : bytesWritten,
@@ -1020,7 +991,7 @@ async function downloadUrlToFile(options) {
       ...(isPartialAppend ? { resumed: true } : {}),
     };
   } catch (err) {
-    await cleanupOutputFileStream(fileStream, destPath, {
+    await cleanupOutputFileStream(fileStream, localPath, {
       createdFile,
       overwrite,
       preservePartial: resume,
@@ -1059,6 +1030,7 @@ async function downloadArchiveToDir(options) {
     url,
     outDir,
     overwrite = false,
+    rename = false,
     pin = null,
     createdDirs = null,
     inFlightDirs = null,
@@ -1140,6 +1112,7 @@ async function downloadArchiveToDir(options) {
       stream,
       outDir,
       overwrite,
+      rename,
       ensureDir: (dirPath) =>
         ensureDirCached(dirPath, createdDirs, inFlightDirs),
       normalizeSafeRelativePath,
@@ -1166,6 +1139,7 @@ async function downloadFolderViaManifest(options) {
     remotePath,
     outDir,
     overwrite = false,
+    rename = false,
     resume = false,
     concurrency = DEFAULT_CONCURRENCY,
     pin = null,
@@ -1197,9 +1171,9 @@ async function downloadFolderViaManifest(options) {
     manifest.folderName || remotePath,
   );
 
-  const downloaded = await runWithConcurrency(
+  const downloaded = await mapWithConcurrency(
     manifest.files,
-    concurrency,
+    normalizeConcurrency(concurrency),
     async (entry) => {
       const safeEntryRel = normalizeSafeRelativePath(
         entry && entry.relativePath,
@@ -1220,6 +1194,7 @@ async function downloadFolderViaManifest(options) {
         url: fileUrl,
         destPath,
         overwrite,
+        rename,
         resume,
         pin,
         createdDirs,
@@ -1239,6 +1214,7 @@ async function downloadFolderViaManifest(options) {
         ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
       };
     },
+    { abortOnError: true },
   );
 
   return downloaded;
@@ -1250,6 +1226,7 @@ async function downloadFolder(options) {
     remotePath,
     outDir,
     overwrite = false,
+    rename = false,
     resume = false,
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
@@ -1269,6 +1246,7 @@ async function downloadFolder(options) {
         url: archiveUrl,
         outDir,
         overwrite,
+        rename,
         pin,
         createdDirs,
         inFlightDirs,
@@ -1289,6 +1267,7 @@ async function downloadFolder(options) {
     remotePath,
     outDir,
     overwrite,
+    rename,
     resume,
     concurrency,
     pin,
@@ -1310,6 +1289,7 @@ async function downloadTargets(options) {
     zip = false,
     all = false,
     overwrite = false,
+    rename = false,
     resume = false,
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
@@ -1321,6 +1301,14 @@ async function downloadTargets(options) {
     bandwidthLimiter = null,
     signal = null,
   } = options;
+
+  if (rename && overwrite) {
+    throw new Error('Cannot combine --rename with --overwrite.');
+  }
+
+  if (rename && resume) {
+    throw new Error('Cannot combine --rename with --resume.');
+  }
 
   const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
@@ -1367,6 +1355,7 @@ async function downloadTargets(options) {
       remotePath,
       outDir,
       overwrite,
+      rename,
       resume,
       concurrency,
       archiveStream: useArchiveStream,
@@ -1412,6 +1401,7 @@ async function downloadTargets(options) {
           url,
           destPath,
           overwrite,
+          rename,
           resume,
           pin,
           createdDirs,
@@ -1442,6 +1432,7 @@ async function downloadTargets(options) {
             url: `${baseUrl}/api/download-zip?compress=0`,
             outDir,
             overwrite,
+            rename,
             pin,
             createdDirs,
             inFlightDirs,
@@ -1468,9 +1459,9 @@ async function downloadTargets(options) {
       }
 
       const { files } = await listRemoteFiles({ baseUrl, pin, fetchImpl });
-      const perItemResults = await runWithConcurrency(
+      const perItemResults = await mapWithConcurrency(
         files,
-        concurrency,
+        normalizeConcurrency(concurrency),
         async (item) => {
           const safeName = normalizeSafeRelativePath(item.name);
           if (item.isDirectory) {
@@ -1482,6 +1473,7 @@ async function downloadTargets(options) {
             url,
             destPath,
             overwrite,
+            rename,
             resume,
             pin,
             createdDirs,
@@ -1503,6 +1495,7 @@ async function downloadTargets(options) {
             },
           ];
         },
+        { abortOnError: true },
       );
 
       for (const batch of perItemResults) {
@@ -1608,9 +1601,9 @@ async function downloadTargets(options) {
       }
     }
 
-    const perTargetResults = await runWithConcurrency(
+    const perTargetResults = await mapWithConcurrency(
       normalizedTargets,
-      concurrency,
+      normalizeConcurrency(concurrency),
       async (safeTarget) => {
         const encodedTarget = encodeRemotePath(safeTarget);
 
@@ -1622,6 +1615,7 @@ async function downloadTargets(options) {
             url,
             destPath,
             overwrite,
+            rename,
             resume,
             pin,
             createdDirs,
@@ -1666,6 +1660,7 @@ async function downloadTargets(options) {
             url: fileUrl,
             destPath,
             overwrite,
+            rename,
             resume,
             pin,
             createdDirs,
@@ -1697,6 +1692,7 @@ async function downloadTargets(options) {
           throw err;
         }
       },
+      { abortOnError: true },
     );
 
     for (const batch of perTargetResults) {

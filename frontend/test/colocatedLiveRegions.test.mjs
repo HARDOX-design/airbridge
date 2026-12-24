@@ -1754,6 +1754,405 @@ async function testShareLinkModalWithProvider(browser, baseUrl) {
   }
 }
 
+async function testShareLinkModalCustomCapAndErrors(browser, baseUrl) {
+  console.log('Testing ShareLinkModal custom cap inline validation, live Save & non-reloading errors...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    // 1. Default Custom selection in Configure-Before-Create commits maxDownloads: 10 immediately
+    const page1 = await context.newPage();
+    let createdPayload1 = null;
+    await page1.route('**/api/share-links**', async (route) => {
+      const req = route.request();
+      if (req.method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ links: [] }),
+        });
+        return;
+      }
+      if (req.method() === 'POST') {
+        createdPayload1 = req.postDataJSON();
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: 'link-custom-10',
+            token: 'tok-custom-10',
+            sharePath: '/s/tok-custom-10',
+            mode: 'send',
+            path: 'quarterly-report.pdf',
+            name: 'quarterly-report.pdf',
+            isDirectory: false,
+            size: 245760,
+            fileCount: null,
+            createdAt: Date.now(),
+            expiresAt: Date.now() + 3600000,
+            expiresIn: createdPayload1.expiresIn,
+            requirePin: Boolean(createdPayload1.requirePin),
+            pin: null,
+            maxDownloads: createdPayload1.maxDownloads,
+            singleUse: Boolean(createdPayload1.singleUse),
+            autoAccept: Boolean(createdPayload1.autoAccept),
+            downloadCount: 0,
+            uploadCount: 0,
+            revoked: false,
+            pendingRequests: [],
+          }),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await page1.goto(`${baseUrl}/colocated-live-regions.html?flow=share-link`);
+    const createBtn1 = page1.getByRole('button', { name: 'Create Share Link' });
+    await createBtn1.waitFor({ state: 'visible' });
+
+    await page1.getByRole('button', { name: 'Custom' }).click();
+    const customInput1 = page1.locator('[data-testid="share-link-custom-limit-input"]');
+    await customInput1.waitFor({ state: 'visible' });
+    assert.equal(await customInput1.inputValue(), '10');
+    assert.equal(await page1.locator('[data-testid="share-link-custom-limit-save"]').count(), 0);
+    assert.equal(await page1.locator('[data-testid="share-link-limit-usage"]').textContent(), '0 / 10 used');
+
+    await createBtn1.click();
+    await page1.locator('[data-testid="share-link-custom-limit-save"]').waitFor({ state: 'visible' });
+    assert.equal(createdPayload1?.maxDownloads, 10);
+    await page1.close();
+
+    // 2. Inline validation, sibling toggle preservation, live Save, and error banners
+    const page = await context.newPage();
+    let getListCount = 0;
+    let patchCount = 0;
+    let lastCreatedPayload = null;
+    let lastPatchPayload = null;
+    let failNextRevoke = false;
+    let failNextPatchOnce = false;
+    let currentLink = null;
+
+    await page.route('**/api/share-links**', async (route) => {
+      const req = route.request();
+      const pathname = new URL(req.url()).pathname;
+      if (req.method() === 'GET') {
+        getListCount += 1;
+        if (pathname !== '/api/share-links' && currentLink) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(currentLink),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ links: currentLink ? [currentLink] : [] }),
+        });
+        return;
+      }
+      if (req.method() === 'POST') {
+        lastCreatedPayload = req.postDataJSON();
+        currentLink = {
+          id: 'link-custom-25',
+          token: 'tok-custom-25',
+          sharePath: '/s/tok-custom-25',
+          mode: 'send',
+          path: 'quarterly-report.pdf',
+          name: 'quarterly-report.pdf',
+          isDirectory: false,
+          size: 245760,
+          fileCount: null,
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 86400000,
+          expiresIn: lastCreatedPayload.expiresIn,
+          requirePin: Boolean(lastCreatedPayload.requirePin),
+          pin: lastCreatedPayload.requirePin ? '4281' : null,
+          maxDownloads: lastCreatedPayload.maxDownloads,
+          singleUse: Boolean(lastCreatedPayload.singleUse),
+          autoAccept: Boolean(lastCreatedPayload.autoAccept),
+          downloadCount: 0,
+          uploadCount: 0,
+          revoked: false,
+          pendingRequests: [],
+        };
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(currentLink),
+        });
+        return;
+      }
+      if (req.method() === 'PATCH') {
+        patchCount += 1;
+        if (failNextPatchOnce) {
+          failNextPatchOnce = false;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Temporary server error updating link' }),
+          });
+          return;
+        }
+        lastPatchPayload = req.postDataJSON();
+        currentLink = {
+          ...currentLink,
+          expiresIn: lastPatchPayload.expiresIn,
+          requirePin: Boolean(lastPatchPayload.requirePin),
+          pin: lastPatchPayload.requirePin ? (currentLink.pin || '4281') : null,
+          maxDownloads: lastPatchPayload.maxDownloads,
+          singleUse: Boolean(lastPatchPayload.singleUse),
+          autoAccept: Boolean(lastPatchPayload.autoAccept),
+        };
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(currentLink),
+        });
+        return;
+      }
+      if (req.method() === 'DELETE') {
+        if (failNextRevoke) {
+          failNextRevoke = false;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Could not revoke share link right now' }),
+          });
+          return;
+        }
+        currentLink = null;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true }),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-link`);
+    const createBtn = page.getByRole('button', { name: 'Create Share Link' });
+    await createBtn.waitFor({ state: 'visible' });
+    const initialGetCount = getListCount;
+
+    await page.getByRole('button', { name: 'Custom' }).click();
+    const customInput = page.locator('[data-testid="share-link-custom-limit-input"]');
+    const inlineError = page.locator('[data-testid="share-link-custom-limit-error"]');
+    const modalError = page.locator('[data-testid="share-link-error"]');
+
+    // Invalid value: 0
+    await customInput.fill('0');
+    await inlineError.waitFor({ state: 'visible' });
+    assert.equal(await customInput.getAttribute('aria-invalid'), 'true');
+    const errorId = await inlineError.getAttribute('id');
+    assert.ok(errorId);
+    assert.equal(await customInput.getAttribute('aria-describedby'), errorId);
+    assert.equal(await createBtn.isDisabled(), true);
+    assert.equal(((await modalError.textContent()) || '').trim(), '');
+    assert.equal(await modalError.getByRole('button', { name: 'Retry' }).count(), 0);
+    assert.equal(getListCount, initialGetCount, 'Validation error must not reload modal');
+    await maybeScreenshot(page, 'a11y-share-link-custom-invalid.png');
+    await runAxeAudit(page, 'ShareLinkModal (custom limit invalid inline)');
+
+    // Invalid value: 1001
+    await customInput.fill('1001');
+    assert.equal(await inlineError.isVisible(), true);
+    assert.equal(await createBtn.isDisabled(), true);
+
+    // Valid value: 25 + toggle sibling settings
+    await customInput.fill('25');
+    await inlineError.waitFor({ state: 'hidden' });
+    assert.equal(await customInput.getAttribute('aria-invalid'), null);
+    assert.equal(await page.locator('[data-testid="share-link-limit-usage"]').textContent(), '0 / 25 used');
+    assert.equal(await createBtn.isDisabled(), false);
+
+    await page.getByRole('button', { name: '24h' }).click();
+    await page.getByRole('switch', { name: 'Require 4-digit PIN' }).click();
+    assert.equal(await customInput.inputValue(), '25');
+    await maybeScreenshot(page, 'a11y-share-link-custom-valid.png');
+    await runAxeAudit(page, 'ShareLinkModal (custom limit valid draft)');
+
+    await createBtn.click();
+    const saveBtn = page.locator('[data-testid="share-link-custom-limit-save"]');
+    await saveBtn.waitFor({ state: 'visible' });
+    assert.equal(lastCreatedPayload?.maxDownloads, 25);
+    assert.equal(lastCreatedPayload?.expiresIn, '24h');
+    assert.equal(lastCreatedPayload?.requirePin, true);
+
+    // Live-link mode: Save disabled when unchanged
+    assert.equal(await saveBtn.isDisabled(), true);
+    assert.equal(patchCount, 0);
+
+    // Typing 15 does not PATCH on keystroke and enables Save
+    await customInput.fill('15');
+    assert.equal(patchCount, 0);
+    assert.equal(await saveBtn.isDisabled(), false);
+
+    // Toggling sibling setting preserves unsubmitted '15' draft
+    await page.getByRole('switch', { name: 'Auto-accept access' }).click();
+    await page.waitForFunction(() => {
+      const sw = document.querySelector('[role="switch"][aria-label="Auto-accept access"]');
+      return sw?.getAttribute('aria-checked') === 'true' && !sw?.hasAttribute('disabled');
+    });
+    assert.equal(patchCount, 1);
+    assert.equal(lastPatchPayload?.maxDownloads, 25);
+    assert.equal(await customInput.inputValue(), '15');
+    assert.equal(await saveBtn.isDisabled(), false);
+
+    // Explicit Save persists 15
+    await saveBtn.click();
+    await page.waitForFunction(() => {
+      const usage = document.querySelector('[data-testid="share-link-limit-usage"]');
+      return usage?.textContent?.includes('0 / 15');
+    });
+    assert.equal(lastPatchPayload?.maxDownloads, 15);
+    assert.equal(await saveBtn.isDisabled(), true);
+
+    // Non-retryable revoke error shows dismissible banner with no Retry button
+    failNextRevoke = true;
+    await page.getByRole('button', { name: 'Revoke' }).click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="share-link-error"]');
+      return el?.textContent?.includes('Could not revoke share link right now');
+    });
+    assert.equal(await modalError.getByRole('button', { name: 'Retry' }).count(), 0);
+    const dismissBtn = page.locator('[data-testid="share-link-error-dismiss"]');
+    await dismissBtn.waitFor({ state: 'visible' });
+    await dismissBtn.click();
+    assert.equal(((await modalError.textContent()) || '').trim(), '');
+    assert.equal(getListCount, initialGetCount, 'Dismissing revoke error must not reload modal');
+
+    // Real network PATCH error shows Retry button and retries only that PATCH
+    failNextPatchOnce = true;
+    const patchesBeforeFail = patchCount;
+    await page.getByRole('button', { name: '7d' }).click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="share-link-error"]');
+      return el?.textContent?.includes('Temporary server error updating link');
+    });
+    const retryBtn = modalError.getByRole('button', { name: 'Retry' });
+    await retryBtn.waitFor({ state: 'visible' });
+    await retryBtn.click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="share-link-error"]');
+      return ((el?.textContent) || '').trim() === '';
+    });
+    assert.equal(patchCount, patchesBeforeFail + 2);
+    assert.equal(lastPatchPayload?.expiresIn, '7d');
+    assert.equal(getListCount, initialGetCount, 'Retrying failed update must not reload modal');
+
+    console.log('  [PASS] ShareLinkModal custom cap inline validation, live Save & non-reloading errors');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testShareDownloadReceiveExhausted(browser, baseUrl) {
+  console.log('Testing ShareDownloadPage receive-link exhaustion (SSE & HTTP 410)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    // 1. Live SSE exhausted event on receive link
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      const instances = [];
+      class MockEventSource {
+        constructor(url) {
+          this.url = url;
+          this.listeners = new Map();
+          this.closed = false;
+          instances.push(this);
+        }
+        addEventListener(type, fn) {
+          if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+          this.listeners.get(type).add(fn);
+        }
+        removeEventListener(type, fn) {
+          this.listeners.get(type)?.delete(fn);
+        }
+        emit(type, data) {
+          const ev = new MessageEvent(type, { data: typeof data === 'string' ? data : JSON.stringify(data) });
+          for (const fn of this.listeners.get(type) || []) fn(ev);
+        }
+        close() {
+          this.closed = true;
+        }
+      }
+      window.__mockEventSources = instances;
+      window.EventSource = MockEventSource;
+    });
+
+    await page.route('**/api/share/tok-recv-sse/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'Guest Dropbox',
+          isDirectory: false,
+          isBundle: false,
+          size: 0,
+          fileCount: null,
+          items: [],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          maxDownloads: 2,
+          singleUse: false,
+          autoAccept: true,
+          downloadCount: 0,
+          uploadCount: 1,
+          verified: true,
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-recv-sse`);
+    await page.getByRole('heading', { name: 'Send Files to Host' }).waitFor({ state: 'visible' });
+    await page.waitForFunction(() => (window.__mockEventSources?.length || 0) >= 1);
+
+    await page.evaluate(() => {
+      window.__mockEventSources[0].emit('status', {
+        status: 'exhausted',
+        uploadCount: 2,
+        maxDownloads: 2,
+      });
+    });
+
+    const heading = page.locator('h1');
+    await heading.filter({ hasText: 'Upload Limit Reached' }).waitFor({ state: 'visible' });
+    const bodyText = await page.locator('main').textContent();
+    assert.match(bodyText || '', /This receive link has reached its upload limit/);
+    await maybeScreenshot(page, 'a11y-share-download-receive-exhausted.png');
+    await runAxeAudit(page, 'ShareDownloadPage (receive SSE exhausted)');
+    await page.close();
+
+    // 2. Direct HTTP 410 load on already-exhausted receive link
+    const page410 = await context.newPage();
+    await page410.route('**/api/share/tok-recv-410/meta', async (route) => {
+      await route.fulfill({
+        status: 410,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'exhausted',
+          mode: 'receive',
+          error: 'This single-use receive link has already been used',
+        }),
+      });
+    });
+
+    await page410.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-recv-410`);
+    await page410.locator('h1').filter({ hasText: 'Upload Limit Reached' }).waitFor({ state: 'visible' });
+    const bodyText410 = await page410.locator('main').textContent();
+    assert.match(bodyText410 || '', /This single-use receive link has already been used/);
+    await page410.close();
+
+    console.log('  [PASS] ShareDownloadPage receive-link exhaustion (SSE & HTTP 410)');
+  } finally {
+    await context.close();
+  }
+}
+
 async function testFileTransferSaveFolderError(browser, baseUrl) {
   console.log('Testing FileTransfer save-folder validation error binding (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
@@ -1962,8 +2361,8 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
     assert.ok(!((await page.locator(folderErrSelector).getAttribute('class')) || '').includes('sr-only'));
     await runAxeAudit(page, 'OfficeSecuritySettingsModal (security folder error)');
 
-    // Switch to Network & Interfaces tab
-    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    // Switch to Network tab
+    await page.getByRole('tab', { name: 'Network', exact: true }).click();
 
     const allIgnoredSelector = '[data-testid="network-all-ignored-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
     const restartSelector = '[data-testid="network-restart-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
@@ -2119,7 +2518,7 @@ async function testOfficeSecurityNetworkSettingsStates(browser, baseUrl) {
     // 1. Mount with serverInfo.httpsPort === null while GET /api/network-settings is pending
     await page.goto(`${baseUrl}/colocated-live-regions.html?flow=office-security-settings&httpsPort=null`);
     await page.getByRole('dialog').waitFor({ state: 'visible' });
-    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    await page.getByRole('tab', { name: 'Network', exact: true }).click();
 
     const restartSelector = '[data-testid="network-restart-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
     const netErrorSelector = '[data-testid="network-settings-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
@@ -2237,7 +2636,7 @@ async function testOfficeSecurityNetworkSettingsStates(browser, baseUrl) {
     });
     await recoveryPage.goto(`${baseUrl}/colocated-live-regions.html?flow=office-security-settings&httpsPort=null`);
     await recoveryPage.getByRole('dialog').waitFor({ state: 'visible' });
-    await recoveryPage.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    await recoveryPage.getByRole('tab', { name: 'Network', exact: true }).click();
     await waitForStatusText(recoveryPage, netErrorSelector, 'Failed to load network settings');
     assert.equal(await recoveryPage.getByRole('button', { name: 'Save Network Settings', exact: true }).isDisabled(), true);
 
@@ -2676,7 +3075,8 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     await dirPage.waitForSelector(assertiveSel, { state: 'attached' });
 
     // Edit alias and submit twice to verify repeated identical errors announce via 50ms clear-and-reinsert
-    await dirPage.getByRole('button', { name: /Edit alias/i }).click();
+    await dirPage.getByRole('button', { name: /More options for/i }).click();
+    await dirPage.getByRole('menuitem', { name: /Edit shared alias/i }).click();
     const aliasInput = dirPage.getByRole('textbox');
     await aliasInput.waitFor({ state: 'visible' });
     await aliasInput.fill('Desk iPad');
@@ -2876,6 +3276,8 @@ async function main() {
     await testShareDownloadLightboxCoordination(browser, baseUrl);
     await testShareLinkModal(browser, baseUrl);
     await testShareLinkModalWithProvider(browser, baseUrl);
+    await testShareLinkModalCustomCapAndErrors(browser, baseUrl);
+    await testShareDownloadReceiveExhausted(browser, baseUrl);
     await testFileTransferSaveFolderError(browser, baseUrl);
     await testFolderBrowser(browser, baseUrl);
     await testOfficeSecuritySettingsModal(browser, baseUrl);
@@ -2892,7 +3294,7 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 17 colocated live region and LiveAnnouncerProvider flows passed.');
+  console.log('\nAll 19 colocated live region and LiveAnnouncerProvider flows passed.');
 }
 
 main().catch((err) => {

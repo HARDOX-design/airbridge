@@ -1,6 +1,7 @@
 'use strict';
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
+const { normalizeHostAlias } = require('./hostProfiles');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
@@ -14,7 +15,6 @@ const VALID_QR_EXPIRE_PRESETS = new Set(QR_EXPIRE_PRESETS);
 const MAX_QR_DOWNLOADS = 1000;
 const SUPPORTED_COMPLETION_SHELLS = Object.freeze(['bash', 'zsh', 'fish']);
 const VALID_COMPLETION_SHELLS = new Set(SUPPORTED_COMPLETION_SHELLS);
-const REMEMBER_IMPLICIT_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 const CLI_SPEC = Object.freeze({
   program: 'airbridge',
@@ -37,6 +37,12 @@ const CLI_SPEC = Object.freeze({
       aliases: Object.freeze(['pull']),
       description: 'Download shared files or folders',
       positionalType: 'remote',
+    }),
+    Object.freeze({
+      name: 'watch',
+      aliases: Object.freeze(['receive']),
+      description: 'Watch for incoming shared files and download them',
+      positionalType: 'none',
     }),
     Object.freeze({
       name: 'peers',
@@ -146,7 +152,8 @@ const CLI_SPEC = Object.freeze({
       valueType: 'dir',
       valueHint: '<dir|->',
       repeatable: false,
-      description: 'Output directory for "get" (use "-" to write to stdout)',
+      description:
+        'Output directory for "get"/"watch" (use "-" with "get" for stdout)',
     }),
     Object.freeze({
       flags: Object.freeze(['--stdout']),
@@ -171,6 +178,13 @@ const CLI_SPEC = Object.freeze({
       valueType: 'boolean',
       repeatable: false,
       description: 'Overwrite existing local files when downloading',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--rename']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Save colliding downloads as "name (1).ext" instead of failing',
     }),
     Object.freeze({
       flags: Object.freeze(['--resume']),
@@ -285,7 +299,16 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--remember']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Save the remote host profile after a successful command',
+      description:
+        'Save the remote host profile after a successful command (or --remember=<alias>)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--remember-as']),
+      valueType: 'string',
+      valueHint: '<alias>',
+      repeatable: false,
+      description:
+        'Save the remote host profile under an explicit alias after a successful command',
     }),
     Object.freeze({
       flags: Object.freeze(['--hostname']),
@@ -499,8 +522,9 @@ function getHelpText() {
     '  airbridge ls [options]',
     '  airbridge get|pull [options] <remote-path...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
+    '  airbridge watch|receive [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
-    '  airbridge discover|scan [--timeout <ms>] [--json]',
+    '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
     '  airbridge hosts <list|add|remove|default> [options]',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
@@ -519,11 +543,12 @@ function getHelpText() {
     'Options:',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
     '  --get                       Read latest synced clipboard text (with "clipboard")',
-    '  -o, --out <dir|->           Output directory for "get" (use "-" to write to stdout)',
+    '  -o, --out <dir|->           Output directory for "get"/"watch" (use "-" with "get" for stdout)',
     '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
     '  --zip                       Download folder or --all as a ZIP archive',
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
+    '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
     '  --resume                    Resume partially downloaded files when possible',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --throttle <rate>           Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
@@ -542,7 +567,8 @@ function getHelpText() {
     '  --no-progress               Disable live progress bars on stderr',
     `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     '  --host-alias <name>         Target a saved host profile from hosts.json',
-    '  --remember [alias]          Save the remote host profile after a successful command',
+    '  --remember                  Save the remote host profile after a successful command (or --remember=<alias>)',
+    '  --remember-as <alias>       Save the remote host profile under an explicit alias after success',
     '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
     '  --default                   Mark a saved host as the default target (with "hosts add")',
     '  --clear                     Clear the default saved host (with "hosts default")',
@@ -622,6 +648,7 @@ function parseArgs(argv, env = process.env) {
     zip: false,
     all: false,
     overwrite: false,
+    rename: false,
     resume: false,
     concurrency: DEFAULT_CONCURRENCY,
     throttleBytesPerSec: 0,
@@ -722,6 +749,11 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--overwrite') {
       parsed.overwrite = true;
+      continue;
+    }
+
+    if (arg === '--rename') {
+      parsed.rename = true;
       continue;
     }
 
@@ -1055,22 +1087,37 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg === '--remember') {
-      const next = argv[i + 1];
-      if (
-        next !== undefined &&
-        !next.startsWith('-') &&
-        REMEMBER_IMPLICIT_ALIAS_RE.test(next)
-      ) {
-        parsed.remember = argv[++i];
-      } else {
-        parsed.remember = true;
-      }
+      parsed.remember = true;
       continue;
     }
 
     if (arg.startsWith('--remember=')) {
       const aliasVal = arg.slice('--remember='.length).trim();
-      parsed.remember = aliasVal || true;
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
+      continue;
+    }
+
+    if (arg === '--remember-as') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --remember-as');
+      }
+      const aliasVal = String(argv[++i]).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember-as');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
+      continue;
+    }
+
+    if (arg.startsWith('--remember-as=')) {
+      const aliasVal = arg.slice('--remember-as='.length).trim();
+      if (!aliasVal) {
+        throw new Error('Missing value for --remember-as');
+      }
+      parsed.remember = normalizeHostAlias(aliasVal);
       continue;
     }
 
@@ -1319,6 +1366,24 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {
     throw new Error('Cannot combine --stdout with --json.');
+  }
+
+  if (parsed.rename && parsed.overwrite) {
+    throw new Error('Cannot combine --rename with --overwrite.');
+  }
+
+  if (parsed.rename && parsed.resume) {
+    throw new Error('Cannot combine --rename with --resume.');
+  }
+
+  if (parsed.command === 'watch' && parsed.stdout) {
+    throw new Error('Cannot use --stdout with "watch".');
+  }
+
+  if (parsed.command === 'watch' && parsed.paths.length > 0) {
+    throw new Error(
+      `Unexpected positional argument(s) for "watch": ${parsed.paths.join(', ')}. Use --out <dir> to set the download directory.`,
+    );
   }
 
   if (parsed.command === 'get' && parsed.resume && parsed.zip) {

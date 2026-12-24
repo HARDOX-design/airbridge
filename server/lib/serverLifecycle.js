@@ -113,6 +113,7 @@ function createServerLifecycleManager(deps) {
     BOOT_HOST_SECRET,
     getNetworkIps,
     ensureSelfSignedCert,
+    getTlsStatus,
     handleUpgradeRequest,
     onStop,
     httpsModule = https,
@@ -214,8 +215,18 @@ function createServerLifecycleManager(deps) {
       typeof ensureSelfSignedCert === 'function'
         ? ensureSelfSignedCert(allIpAddrs)
         : null;
+    const tlsStatus =
+      typeof getTlsStatus === 'function' ? getTlsStatus() : null;
     if (!creds) {
+      console.warn(
+        `[TLS] HTTPS could not start on port ${httpsPort}: ${tlsStatus?.errorCode || 'TLS_CERT_GENERATION_FAILED'} - ${tlsStatus?.errorMessage || 'Failed to initialize self-signed TLS certificate'}. Continuing on HTTP only.`,
+      );
       return { httpsServer: null, httpsPort: null };
+    }
+    if (tlsStatus?.generator === 'in_process_fallback') {
+      console.log(
+        `[TLS] Using in-process Node.js fallback certificate (${tlsStatus.fallbackReason || 'openssl unavailable'})`,
+      );
     }
 
     const nextHttps = createConfiguredHttpsServer(creds);

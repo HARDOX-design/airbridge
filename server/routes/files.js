@@ -135,6 +135,7 @@ function createFilesRouter(options) {
     storageManager,
     uploadPreflightManager: injectedPreflightManager,
     uploadCollisionMeta,
+    uploadVaultContexts,
     CHUNKS_TEMP_DIR,
     upload,
     chunkUpload,
@@ -1481,18 +1482,22 @@ function createFilesRouter(options) {
       const targetedMeta = parseTargetedOptions(req.body);
       const uploadedFiles = [];
       const skippedFiles = [];
-      const rootContextByPath = new Map();
+      const rootContextByPath =
+        (uploadVaultContexts && uploadVaultContexts.get(req)) || new Map();
       const getRootContext = (rootDir) => {
         const resolvedRoot = path.resolve(rootDir);
         let ctx = rootContextByPath.get(resolvedRoot);
         if (!ctx) {
           ctx = {
-            realRootPromise: resolveVaultRealRootAsync(resolvedRoot).catch(
-              () => null,
-            ),
+            realRootPromise: null,
             verifiedDirs: new Set(),
           };
           rootContextByPath.set(resolvedRoot, ctx);
+        }
+        if (!ctx.realRootPromise) {
+          ctx.realRootPromise = resolveVaultRealRootAsync(resolvedRoot).catch(
+            () => null,
+          );
         }
         return ctx;
       };
@@ -1533,6 +1538,7 @@ function createFilesRouter(options) {
             {
               realRoot,
               verifiedDirs: rootCtx.verifiedDirs,
+              includeStat: true,
             },
           );
           const relFromUploads =
@@ -1554,14 +1560,12 @@ function createFilesRouter(options) {
               : null);
           if (
             uploadedDigest &&
-            fileUploadsRoot === path.resolve(resolveUploadsDir())
+            fileUploadsRoot === path.resolve(resolveUploadsDir()) &&
+            canonical.ok &&
+            canonical.stat &&
+            canonical.stat.isFile()
           ) {
-            const uploadedStat = await fs.promises
-              .stat(resolvedFilePath)
-              .catch(() => null);
-            if (uploadedStat && uploadedStat.isFile()) {
-              seedFileSha256Cache(relFromUploads, uploadedStat, uploadedDigest);
-            }
+            seedFileSha256Cache(relFromUploads, canonical.stat, uploadedDigest);
           }
 
           return {

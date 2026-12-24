@@ -30,6 +30,10 @@ async function loadWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promi
 }
 
 async function bootstrap(): Promise<void> {
+  void import('./utils/opfsStaging')
+    .then((mod) => mod.cleanupOrphanedOpfsStagingFiles())
+    .catch(() => {})
+
   const initialLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages())
   try {
     await loadWithTimeout(loadLocaleCatalog(initialLocale), BOOTSTRAP_CATALOG_TIMEOUT_MS)

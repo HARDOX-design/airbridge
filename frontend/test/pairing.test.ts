@@ -379,6 +379,39 @@ describe('pairing utilities', () => {
       assert.equal(aborted.ok, false);
       assert.equal(aborted.aborted, true);
     });
+
+    it('omits fetch body and preserves untrimmed ticket strings while rejecting whitespace-only tickets', async () => {
+      let capturedInit: RequestInit | undefined;
+      const fixedNow = 1_700_000_000_000;
+
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        capturedInit = init;
+        return new Response(
+          JSON.stringify({ ticket: '  ticket_with_spaces  ', expiresInMs: 60_000, expiresAt: fixedNow + 999_999 }),
+          { status: 200 }
+        );
+      }) as typeof fetch;
+
+      const untrimmed = await mintJoinTicket(undefined, fixedNow);
+      assert.equal('body' in (capturedInit ?? {}), false);
+      assert.deepEqual(untrimmed, {
+        ok: true,
+        ticket: '  ticket_with_spaces  ',
+        expiresInMs: 60_000,
+        expiresAt: fixedNow + 60_000,
+      });
+
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ticket: '   ' }), { status: 200 })) as typeof fetch;
+      const blank = await mintJoinTicket(undefined, fixedNow);
+      assert.deepEqual(blank, {
+        ok: false,
+        ticket: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Invalid join ticket response',
+      });
+    });
   });
 
   describe('ticket countdown, status, auto-refresh, and URL resolution', () => {
@@ -570,6 +603,168 @@ describe('pairing utilities', () => {
       if (!failed.ok) {
         assert.equal(failed.error, 'Host only');
       }
+    });
+
+    it('sends default {} body, auth headers, and signal, and strips non-digits from 6-digit codes', async () => {
+      localStorage.setItem('airbridge_device_id', 'dev_code_test');
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+      const controller = new AbortController();
+      const fixedNow = 1_700_000_000_000;
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return new Response(
+          JSON.stringify({ success: true, code: '482-917', expiresInMs: 120_000, expiresAt: fixedNow + 120_000 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch;
+
+      const res = await mintPairingCode({ signal: controller.signal, now: fixedNow });
+      assert.deepEqual(res, {
+        ok: true,
+        code: '482917',
+        expiresInMs: 120_000,
+        expiresAt: fixedNow + 120_000,
+      });
+      assert.equal(capturedUrl, 'http://localhost:5050/api/office/pairing-code');
+      assert.equal(capturedInit?.method, 'POST');
+      assert.equal(capturedInit?.body, '{}');
+      assert.equal(capturedInit?.signal, controller.signal);
+      const headers = capturedInit?.headers as Record<string, string>;
+      assert.equal(headers['Content-Type'], 'application/json');
+      assert.equal(headers['x-airbridge-device-id'], 'dev_code_test');
+    });
+
+    it('falls back to default TTL and computed expiresAt when server TTL or expiresAt is invalid', async () => {
+      const fixedNow = 1_700_000_000_000;
+
+      // Missing expiresInMs and missing expiresAt
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ code: '123456' }), { status: 200 })) as typeof fetch;
+      assert.deepEqual(await mintPairingCode({ now: fixedNow }), {
+        ok: true,
+        code: '123456',
+        expiresInMs: DEFAULT_JOIN_TICKET_TTL_MS,
+        expiresAt: fixedNow + DEFAULT_JOIN_TICKET_TTL_MS,
+      });
+
+      // Invalid expiresInMs and expiresAt not after timestamp (equal and in the past)
+      for (const badExpiresAt of [fixedNow, fixedNow - 1000, 'invalid', null]) {
+        globalThis.fetch = (async () =>
+          new Response(
+            JSON.stringify({ code: '654321', expiresInMs: 90_000, expiresAt: badExpiresAt }),
+            { status: 200 }
+          )) as typeof fetch;
+        assert.deepEqual(await mintPairingCode({ now: fixedNow }), {
+          ok: true,
+          code: '654321',
+          expiresInMs: 90_000,
+          expiresAt: fixedNow + 90_000,
+        });
+      }
+
+      // Non-finite server expiresAt (represented via custom json() response)
+      globalThis.fetch = (async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({ code: '111222', expiresInMs: -5, expiresAt: Number.POSITIVE_INFINITY }),
+        }) as unknown as Response) as typeof fetch;
+      assert.deepEqual(await mintPairingCode({ now: fixedNow }), {
+        ok: true,
+        code: '111222',
+        expiresInMs: DEFAULT_JOIN_TICKET_TTL_MS,
+        expiresAt: fixedNow + DEFAULT_JOIN_TICKET_TTL_MS,
+      });
+    });
+
+    it('returns failure result for invalid pairing code payloads or malformed JSON', async () => {
+      for (const payload of [
+        { code: 482917 },
+        { code: '12345' },
+        { code: '1234567' },
+        { code: 'abcdef' },
+        { code: '' },
+        { code: null },
+        {},
+      ]) {
+        globalThis.fetch = (async () =>
+          new Response(JSON.stringify(payload), { status: 200 })) as typeof fetch;
+        const result = await mintPairingCode();
+        assert.deepEqual(result, {
+          ok: false,
+          code: '',
+          expiresInMs: 0,
+          expiresAt: null,
+          error: 'Invalid pairing code response',
+        });
+      }
+
+      globalThis.fetch = (async () => new Response('not json', { status: 200 })) as typeof fetch;
+      const malformed = await mintPairingCode();
+      assert.deepEqual(malformed, {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Invalid pairing code response',
+      });
+    });
+
+    it('returns failure result on HTTP status fallback, network errors, and AbortSignal aborts', async () => {
+      globalThis.fetch = (async () =>
+        new Response('Server error', { status: 503 })) as typeof fetch;
+      const httpFallback = await mintPairingCode();
+      assert.deepEqual(httpFallback, {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'HTTP 503',
+      });
+
+      globalThis.fetch = (async () => {
+        throw new Error('Network unreachable');
+      }) as typeof fetch;
+      const networkErr = await mintPairingCode();
+      assert.deepEqual(networkErr, {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Network unreachable',
+      });
+
+      globalThis.fetch = (async () => {
+        throw 'unexpected failure';
+      }) as typeof fetch;
+      const unknownErr = await mintPairingCode();
+      assert.deepEqual(unknownErr, {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Network error',
+      });
+
+      const controller = new AbortController();
+      controller.abort();
+      globalThis.fetch = (async () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        throw err;
+      }) as typeof fetch;
+      const aborted = await mintPairingCode({ signal: controller.signal });
+      assert.deepEqual(aborted, {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Request aborted',
+        aborted: true,
+      });
     });
   });
 });

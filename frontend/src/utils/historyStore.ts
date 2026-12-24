@@ -251,7 +251,8 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
         : '';
     if (!targetId) continue;
     const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
-    if (!text) continue;
+    const attachments = sanitizeChatAttachments(candidate.attachments);
+    if (!text && attachments.length === 0) continue;
     const timestamp =
       typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
@@ -274,6 +275,7 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
       fromId: typeof candidate.fromId === 'string' ? candidate.fromId : '',
       targetId,
       ...(targetName ? { targetName } : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
       timestamp,
       status,
       ...(errorReason ? { errorReason } : {}),
@@ -680,33 +682,6 @@ export async function putClipboardItem(item: ClipboardItem): Promise<void> {
   });
 }
 
-export async function putClipboardItems(items: ClipboardItem[]): Promise<void> {
-  if (!Array.isArray(items) || items.length === 0) return;
-  const gen = storeGenerations.clipboard;
-  const db = await openHistoryDB();
-  if (!db || storeGenerations.clipboard !== gen) return;
-
-  const trimmed = sanitizeClipboardItems(items);
-
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
-      const store = tx.objectStore(STORE_CLIPBOARD);
-      for (const item of trimmed) {
-        if (item && typeof item.id === 'string') {
-          store.put(toStoredClipboardItem(item));
-        }
-      }
-      pruneUnpinnedClipboardStore(store, CLIPBOARD_HISTORY_LIMIT);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-}
-
 export async function replaceCachedDevices(devices: ConnectedDevice[]): Promise<void> {
   storeGenerations.devices += 1;
   const gen = storeGenerations.devices;
@@ -975,24 +950,6 @@ export async function deleteOutboxMessage(id: string): Promise<void> {
     try {
       const tx = db.transaction(STORE_OUTBOX, 'readwrite');
       tx.objectStore(STORE_OUTBOX).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-}
-
-export async function clearOutboxMessages(): Promise<void> {
-  storeGenerations.outbox += 1;
-  const db = await openHistoryDB();
-  if (!db || !db.objectStoreNames.contains(STORE_OUTBOX)) return;
-
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_OUTBOX, 'readwrite');
-      tx.objectStore(STORE_OUTBOX).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
