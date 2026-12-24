@@ -301,8 +301,9 @@ function writeWithBackpressure(res, buf, signal) {
 }
 
 /**
- * Coalesces small ZIP headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead.
- * When a non-zero bandwidthLimiter is active, writes are paced in bounded slices and cancelled cleanly via abortSignal.
+ * Coalesces small ZIP headers/entries into bounded HTTP socket writes to avoid per-file framing overhead.
+ * Uses up to 1 MiB batches when unthrottled and up to the active bandwidthLimiter slice size when throttled,
+ * cancelling cleanly via signal/abortSignal.
  */
 function createCoalescedWriter(
   res,
@@ -313,15 +314,38 @@ function createCoalescedWriter(
   let pendingChunks = [];
   let pendingBytes = 0;
 
+  const isAborted = () =>
+    Boolean(signal.aborted || (abortSignal && abortSignal.aborted));
+
+  const discardPending = () => {
+    pendingChunks = [];
+    pendingBytes = 0;
+  };
+
+  const getLimiterSliceSize = () => {
+    if (typeof bandwidthLimiter.getSliceSize === 'function') {
+      const size = bandwidthLimiter.getSliceSize();
+      if (Number.isFinite(size) && size > 0) return size;
+    }
+    return 64 * 1024;
+  };
+
+  const getCoalesceThreshold = () => {
+    if (!bandwidthLimiter || bandwidthLimiter.getRate() <= 0) {
+      return COALESCE_WRITE_BYTES;
+    }
+    return Math.min(COALESCE_WRITE_BYTES, getLimiterSliceSize());
+  };
+
   const writePaced = async (buf) => {
-    if (!buf || buf.length === 0) return;
+    if (!buf || buf.length === 0 || isAborted()) return;
     if (!bandwidthLimiter || bandwidthLimiter.getRate() <= 0) {
       await writeWithBackpressure(res, buf, signal);
       return;
     }
     let offset = 0;
     while (offset < buf.length) {
-      if (signal.aborted || (abortSignal && abortSignal.aborted)) {
+      if (isAborted()) {
         return;
       }
       if (bandwidthLimiter.getRate() <= 0) {
@@ -329,10 +353,7 @@ function createCoalescedWriter(
         await writeWithBackpressure(res, rest, signal);
         return;
       }
-      const sliceSize =
-        typeof bandwidthLimiter.getSliceSize === 'function'
-          ? bandwidthLimiter.getSliceSize()
-          : 64 * 1024;
+      const sliceSize = getLimiterSliceSize();
       const end = Math.min(buf.length, offset + sliceSize);
       const slice =
         offset === 0 && end === buf.length ? buf : buf.subarray(offset, end);
@@ -340,15 +361,14 @@ function createCoalescedWriter(
         await bandwidthLimiter.consume(slice.length, abortSignal);
       } catch (err) {
         if (
-          signal.aborted ||
-          (abortSignal && abortSignal.aborted) ||
+          isAborted() ||
           (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
         ) {
           return;
         }
         throw err;
       }
-      if (signal.aborted || (abortSignal && abortSignal.aborted)) {
+      if (isAborted()) {
         return;
       }
       await writeWithBackpressure(res, slice, signal);
@@ -358,30 +378,44 @@ function createCoalescedWriter(
 
   const flush = async () => {
     if (pendingBytes === 0) return;
+    if (isAborted()) {
+      discardPending();
+      return;
+    }
     const batch =
       pendingChunks.length === 1
         ? pendingChunks[0]
         : Buffer.concat(pendingChunks, pendingBytes);
-    pendingChunks = [];
-    pendingBytes = 0;
+    discardPending();
     await writePaced(batch);
   };
 
   const write = async (buf) => {
     if (!buf || buf.length === 0) return;
-    if (bandwidthLimiter && bandwidthLimiter.getRate() > 0) {
+    if (isAborted()) {
+      discardPending();
+      return;
+    }
+    const threshold = getCoalesceThreshold();
+    if (buf.length >= threshold) {
       await flush();
+      if (isAborted()) {
+        discardPending();
+        return;
+      }
       await writePaced(buf);
       return;
     }
-    if (buf.length >= COALESCE_WRITE_BYTES) {
+    if (pendingBytes > 0 && pendingBytes + buf.length > threshold) {
       await flush();
-      await writeWithBackpressure(res, buf, signal);
-      return;
+      if (isAborted()) {
+        discardPending();
+        return;
+      }
     }
     pendingChunks.push(buf);
     pendingBytes += buf.length;
-    if (pendingBytes >= COALESCE_WRITE_BYTES) {
+    if (pendingBytes >= getCoalesceThreshold()) {
       await flush();
     }
   };
