@@ -198,7 +198,7 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
             }
           : { color: 'var(--text-secondary)' }
       }
-      title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
+      title={hasActiveLink ? t('fileTransfer.activeShareLinkTitle') : t('fileTransfer.shareViaLinkTitle')}
       aria-label={
         hasActiveLink
           ? t('fileTransfer.manageActiveShareLinkAria', { name: itemName })
