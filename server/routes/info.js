@@ -507,13 +507,22 @@ function createInfoRouter(options) {
         typeof getUpdateStatus === 'function'
           ? getUpdateStatus()
           : { status: 'idle', enabled: false };
-      return res.json(cached);
+      const cooldownRemainingMs = Math.max(
+        0,
+        cooldownMs - (currentTime - lastUpdateCheckAt),
+      );
+      return res.json({ ...cached, cooldownRemainingMs });
     }
 
     const activeCheck = Promise.resolve()
       .then(() => checkForUpdates())
+      .then((status) => {
+        if (status && status.status !== 'error') {
+          lastUpdateCheckAt = Number(now()) || Date.now();
+        }
+        return status;
+      })
       .finally(() => {
-        lastUpdateCheckAt = Number(now()) || Date.now();
         if (updateCheckInFlight === activeCheck) {
           updateCheckInFlight = null;
         }

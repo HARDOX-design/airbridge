@@ -183,7 +183,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20
-          package-manager-cache: false
+          cache: 'npm'
+          cache-dependency-path: tools/standalone/package-lock.json
 
       - name: Check CLI and script syntax
         run: node scripts/check-syntax.mjs bin scripts
@@ -193,6 +194,17 @@ jobs:
 
       - name: Run release script tests
         run: node --test scripts/release-scripts.test.mjs
+
+      - name: Install standalone toolchain dependencies
+        run: npm --prefix tools/standalone ci --ignore-scripts --no-audit --no-fund
+
+      - name: Audit standalone toolchain dependencies
+        run: npm --prefix tools/standalone audit --audit-level=high
+
+      - name: Smoke-test standalone toolchain
+        run: |
+          ./tools/standalone/node_modules/esbuild/bin/esbuild --version
+          node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
 
   contrast:
     name: Accessibility Contrast Audit

@@ -512,7 +512,6 @@ async function runUpdatePipeline(config, callbacks = {}) {
 
   onStatus({
     status: 'checking',
-    checkedAt: new Date().toISOString(),
   });
 
   let tempDir = null;
@@ -529,7 +528,7 @@ async function runUpdatePipeline(config, callbacks = {}) {
       fetchImpl,
     );
     if (!releaseRes.ok) {
-      onStatus({ status: previousStatus === 'ready' ? 'ready' : 'idle' });
+      onStatus({ status: previousStatus === 'ready' ? 'ready' : 'error' });
       return;
     }
     const releaseData = JSON.parse(
@@ -541,15 +540,16 @@ async function runUpdatePipeline(config, callbacks = {}) {
       typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
     const latestVersion = rawTag.trim().replace(/^v/, '');
     if (!parseSemver(latestVersion)) {
-      onStatus({ status: previousStatus === 'ready' ? 'ready' : 'idle' });
+      onStatus({ status: previousStatus === 'ready' ? 'ready' : 'error' });
       return;
     }
+    const checkedAt = new Date().toISOString();
     const releaseUrl = resolveReleaseNotesUrl(
       releaseData?.html_url,
       latestVersion,
       repo,
     );
-    onStatus({ latestVersion, releaseUrl });
+    onStatus({ checkedAt, latestVersion, releaseUrl });
 
     if (compareSemver(latestVersion, currentVersion) <= 0) {
       onStatus({ status: 'up_to_date', latestVersion, releaseUrl });
@@ -892,7 +892,6 @@ function createAutoUpdater(options = {}) {
 
       stopped = false;
       state.status = 'checking';
-      state.checkedAt = new Date().toISOString();
 
       const workerConfig = {
         currentVersion,

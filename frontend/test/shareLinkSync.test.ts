@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ShareLinkRecord } from '../src/hooks/useShareLinks.ts';
 import {
+  DEFAULT_CUSTOM_DOWNLOAD_LIMIT,
+  MAX_CUSTOM_DOWNLOAD_LIMIT,
   SHARE_LINK_FALLBACK_POLL_MS,
   SHARE_LINK_UPDATED_EVENT,
   areShareLinkRecordsEqual,
@@ -10,6 +12,8 @@ import {
   createShareLinkSyncController,
   extractAndStripSharePinFromUrl,
   mergeShareLinkRecord,
+  parseCustomDownloadLimit,
+  resolveShareErrorMode,
   shouldPollShareLink,
   shouldRefreshShareLinkForEvent,
 } from '../src/utils/shareLinkSync.ts';
@@ -460,23 +464,69 @@ describe('shareLinkSync', () => {
       name: 'photo.png',
     };
 
-    it('allows verified, auto-accepted, non-single-use, non-encrypted previewable files', () => {
+    it('allows verified, auto-accepted, unlimited-download, non-encrypted previewable files', () => {
       assert.equal(canPreviewSharedItem(baseEligible), true);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, maxDownloads: null }), true);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'clip.mp4' }), true);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'track.mp3' }), true);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'report.pdf' }), true);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'notes.md' }), true);
     });
 
-    it('blocks unverified, approval-gated, single-use, receive-mode, directory, encrypted, and unsupported files', () => {
+    it('blocks unverified, approval-gated, single-use, download-capped, receive-mode, directory, encrypted, and unsupported files', () => {
       assert.equal(canPreviewSharedItem({ ...baseEligible, verified: false }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, autoAccept: false }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, singleUse: true }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, maxDownloads: 1 }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, maxDownloads: 2 }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, maxDownloads: 3 }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, mode: 'receive' }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, isDirectory: true }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'photo.png.abenc' }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'archive.zip' }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'page.html' }), false);
+    });
+  });
+
+  describe('parseCustomDownloadLimit', () => {
+    it('accepts whole integers between 1 and MAX_CUSTOM_DOWNLOAD_LIMIT', () => {
+      assert.equal(DEFAULT_CUSTOM_DOWNLOAD_LIMIT, 10);
+      assert.equal(MAX_CUSTOM_DOWNLOAD_LIMIT, 1000);
+      assert.deepEqual(parseCustomDownloadLimit('1'), { valid: true, value: 1 });
+      assert.deepEqual(parseCustomDownloadLimit('10'), { valid: true, value: 10 });
+      assert.deepEqual(parseCustomDownloadLimit(' 25 '), { valid: true, value: 25 });
+      assert.deepEqual(parseCustomDownloadLimit('1000'), { valid: true, value: 1000 });
+    });
+
+    it('rejects empty, non-integer, negative, zero, and out-of-range values', () => {
+      for (const raw of ['', '   ', '0', '-1', '1001', '99999', '10.5', '1e2', '+10', 'abc']) {
+        assert.deepEqual(
+          parseCustomDownloadLimit(raw),
+          { valid: false, value: null },
+          `Expected "${raw}" to be invalid`
+        );
+      }
+    });
+  });
+
+  describe('resolveShareErrorMode', () => {
+    it('prefers explicit mode, falls back to active meta mode, and infers receive from backend copy', () => {
+      assert.equal(resolveShareErrorMode('receive', 'send', 'anything'), 'receive');
+      assert.equal(resolveShareErrorMode('send', 'receive', 'receive link'), 'send');
+      assert.equal(resolveShareErrorMode(undefined, 'receive', 'This share link has expired'), 'receive');
+      assert.equal(resolveShareErrorMode(undefined, 'send', 'This share link has expired'), 'send');
+      assert.equal(
+        resolveShareErrorMode(undefined, null, 'This receive link has reached its upload limit'),
+        'receive'
+      );
+      assert.equal(
+        resolveShareErrorMode(undefined, null, 'This single-use receive link has already been used'),
+        'receive'
+      );
+      assert.equal(
+        resolveShareErrorMode(undefined, null, 'This share link has reached its download limit'),
+        undefined
+      );
     });
   });
 });

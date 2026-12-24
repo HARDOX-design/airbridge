@@ -377,4 +377,117 @@ describe('chatChannels & historyStore target metadata', () => {
       'Legacy Device'
     );
   });
+
+  it('keeps dismissed offline channels visible while queuedCount > 0 even when inactive', () => {
+    const outbox: PendingOutboxMessage[] = [
+      {
+        id: 'q-offline-1',
+        text: 'Queued while peer is offline',
+        from: 'Me',
+        fromId: myId,
+        targetId: peerA,
+        targetName: 'Pixel 9 Pro',
+        timestamp: 6000,
+        status: 'queued',
+      },
+    ];
+
+    const channels = buildDmChannelList({
+      otherDevices: [],
+      chatMessages: sampleMessages,
+      unreadByChannel: {},
+      outboxMessages: outbox,
+      myDeviceId: myId,
+      activeChannelId: ROOM_BROADCAST_CHANNEL,
+      dismissedChannelIds: new Set([peerA, peerB]),
+    });
+
+    // peerA has queuedCount === 1 so it stays visible despite being dismissed and inactive;
+    // peerB has queuedCount === 0 so it is hidden.
+    assert.deepEqual(
+      channels.map((c) => ({ id: c.id, queuedCount: c.queuedCount })),
+      [{ id: peerA, queuedCount: 1 }]
+    );
+  });
+
+  it('preserves valid attachments in sanitizeOutboxMessages and allows attachment-only entries', () => {
+    const sanitized = sanitizeOutboxMessages([
+      {
+        id: 'att-only',
+        text: '   ',
+        from: 'Me',
+        fromId: myId,
+        targetId: peerA,
+        targetName: 'Pixel 9 Pro',
+        timestamp: 1000,
+        status: 'rejected',
+        errorReason: 'peer_offline',
+        attachments: [
+          {
+            name: 'report.pdf',
+            relativePath: 'docs/report.pdf',
+            path: '/api/files/docs/report.pdf',
+            size: 12345,
+            mimetype: 'application/pdf',
+          },
+          {
+            name: 'evil.txt',
+            relativePath: '../secret.txt',
+            path: '/api/files/../secret.txt',
+            size: 10,
+          },
+        ],
+      },
+      {
+        id: 'text-plus-att',
+        text: 'See attached photo',
+        from: 'Me',
+        fromId: myId,
+        targetId: peerA,
+        timestamp: 2000,
+        status: 'sending',
+        attachments: [
+          {
+            name: 'photo.jpg',
+            relativePath: 'photo.jpg',
+            path: '/api/files/photo.jpg',
+            size: 4096,
+            mimetype: 'image/jpeg',
+          },
+        ],
+      },
+      {
+        id: 'empty-and-bad-att',
+        text: '',
+        from: 'Me',
+        fromId: myId,
+        targetId: peerA,
+        timestamp: 3000,
+        status: 'rejected',
+        attachments: [
+          {
+            name: '.env',
+            relativePath: '.env',
+            path: '/api/files/.env',
+            size: 20,
+          },
+        ],
+      },
+    ]);
+
+    assert.equal(sanitized.length, 2);
+
+    assert.equal(sanitized[0].id, 'att-only');
+    assert.equal(sanitized[0].text, '');
+    assert.equal(sanitized[0].status, 'rejected');
+    assert.equal(sanitized[0].attachments?.length, 1);
+    assert.equal(sanitized[0].attachments?.[0].name, 'report.pdf');
+    assert.equal(sanitized[0].attachments?.[0].relativePath, 'docs/report.pdf');
+
+    assert.equal(sanitized[1].id, 'text-plus-att');
+    assert.equal(sanitized[1].text, 'See attached photo');
+    assert.equal(sanitized[1].status, 'queued');
+    assert.equal(sanitized[1].attachments?.length, 1);
+    assert.equal(sanitized[1].attachments?.[0].name, 'photo.jpg');
+  });
 });
