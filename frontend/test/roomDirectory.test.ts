@@ -7,7 +7,6 @@ import {
   getResolvedDeviceName,
   markRoomDirectoryOffline,
   partitionRoomDirectory,
-  reconcileRoomDirectoryWithPendingRemovals,
   resolveNextRoomAlias,
   restoreRemovedRoomDirectoryEntry,
   sanitizeAliasInput,
@@ -159,9 +158,10 @@ describe('roomDirectory frontend utilities', () => {
 
     // 3. FlushAll immediately flushes pending removals without waiting for timer
     assert.equal(queue.schedule(entryB), true);
-    assert.equal(
-      reconcileRoomDirectoryWithPendingRemovals([entryA, entryB], queue.getPendingIds()).length,
-      1
+    assert.deepEqual(Array.from(queue.getPendingIds()), ['dev_b']);
+    assert.deepEqual(
+      queue.reconcile([entryA, entryB]).map((e) => e.deviceId),
+      ['dev_a']
     );
     assert.equal(queue.flushAll(), 1);
     assert.deepEqual(flushed, ['dev_b']);

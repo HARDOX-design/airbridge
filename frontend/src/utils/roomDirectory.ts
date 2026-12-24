@@ -48,16 +48,6 @@ export function markRoomDirectoryOffline(entries: RoomDirectoryEntry[]): RoomDir
   return entries.map((entry) => (entry.isOnline ? { ...entry, isOnline: false } : entry));
 }
 
-export function reconcileRoomDirectoryWithPendingRemovals(
-  entries: RoomDirectoryEntry[],
-  pendingIds: ReadonlySet<string>
-): RoomDirectoryEntry[] {
-  if (pendingIds.size === 0 || entries.length === 0) {
-    return entries;
-  }
-  return entries.filter((entry) => entry && !pendingIds.has(entry.deviceId));
-}
-
 export function restoreRemovedRoomDirectoryEntry(
   entries: RoomDirectoryEntry[],
   restored: RoomDirectoryEntry
