@@ -39,6 +39,7 @@ const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const {
   resolveUploadTarget,
   isSafeVaultPathAsync,
+  resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
@@ -324,6 +325,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // Per-request upload collision metadata keyed by req (avoids mutating multer req.file with internal paths)
 const uploadCollisionMeta = new WeakMap();
 const uploadNameAllocators = new WeakMap();
+const uploadVaultContexts = new WeakMap();
 
 function getUploadMetaMap(req) {
   let map = uploadCollisionMeta.get(req);
@@ -350,6 +352,82 @@ function getUploadNameAllocator(req, uploadsRoot) {
     byRoot.set(resolvedRoot, allocator);
   }
   return allocator;
+}
+
+function getUploadVaultContext(req, uploadsRoot) {
+  const resolvedRoot = path.resolve(uploadsRoot);
+  let byRoot = uploadVaultContexts.get(req);
+  if (!byRoot) {
+    byRoot = new Map();
+    uploadVaultContexts.set(req, byRoot);
+  }
+  let ctx = byRoot.get(resolvedRoot);
+  if (!ctx) {
+    ctx = {
+      realRootPromise: null,
+      verifiedDirs: new Set(),
+      createdDirs: new Map(),
+      seenDestPaths: new Set(),
+    };
+    byRoot.set(resolvedRoot, ctx);
+  }
+  return ctx;
+}
+
+function getVaultRealRootPromise(vaultCtx, uploadsRoot) {
+  if (!vaultCtx.realRootPromise) {
+    const resolvedRoot = path.resolve(uploadsRoot);
+    vaultCtx.realRootPromise = resolveVaultRealRootAsync(resolvedRoot).catch(
+      () => null,
+    );
+  }
+  return vaultCtx.realRootPromise;
+}
+
+function getUploadDestPathKey(destPath) {
+  const resolved = path.resolve(destPath);
+  return stateStore && stateStore.caseInsensitive
+    ? resolved.normalize('NFC').toLowerCase()
+    : resolved;
+}
+
+function recordVerifiedDirChain(uploadsRoot, targetDir, verifiedDirs) {
+  const base = path.resolve(uploadsRoot);
+  const resolvedDir = path.resolve(targetDir);
+  if (!resolvedDir.startsWith(base + path.sep)) {
+    return;
+  }
+  const rel = path.relative(base, resolvedDir);
+  const segments = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let current = base;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    verifiedDirs.add(current);
+  }
+}
+
+async function ensureUploadDirCreated(dirPath, vaultCtx, uploadsRoot = null) {
+  const resolvedDir = path.resolve(dirPath);
+  let pending = vaultCtx.createdDirs.get(resolvedDir);
+  if (!pending) {
+    pending = fs.promises
+      .mkdir(resolvedDir, { recursive: true })
+      .then(() => {
+        if (uploadsRoot) {
+          recordVerifiedDirChain(
+            uploadsRoot,
+            resolvedDir,
+            vaultCtx.verifiedDirs,
+          );
+        }
+      })
+      .catch((err) => {
+        vaultCtx.createdDirs.delete(resolvedDir);
+        throw err;
+      });
+    vaultCtx.createdDirs.set(resolvedDir, pending);
+  }
+  await pending;
 }
 
 // Configure multer for file uploads (resolves active save folder, preflight session, & collision policy dynamically per request)
@@ -383,6 +461,7 @@ const storage = multer.diskStorage({
         rawRel = preflight.approvedFile.relativePath;
       }
       const policy = preflight.policy;
+      const vaultCtx = getUploadVaultContext(req, uploadsRoot);
 
       const normalizedRaw = rawRel
         ? path.posix
@@ -410,28 +489,42 @@ const storage = multer.diskStorage({
         err.status = 403;
         return cb(err);
       }
-      if (!(await isSafeVaultPathAsync(uploadsRoot, initialDestPath))) {
+      if (
+        !(await isSafeVaultPathAsync(uploadsRoot, initialDestPath, {
+          verifiedDirs: vaultCtx.verifiedDirs,
+        }))
+      ) {
         const err = new Error('Access denied: symbolic links are not allowed');
         err.status = 403;
         return cb(err);
       }
 
-      let destExists = false;
-      try {
-        await fs.promises.access(initialDestPath);
-        destExists = true;
-      } catch (err) {
-        if (err && err.code !== 'ENOENT') {
-          return cb(err);
+      const destPathKey = getUploadDestPathKey(initialDestPath);
+      const alreadySeenInReq = vaultCtx.seenDestPaths.has(destPathKey);
+      let destExists = alreadySeenInReq;
+      if (!destExists) {
+        vaultCtx.seenDestPaths.add(destPathKey);
+        try {
+          await fs.promises.access(initialDestPath);
+          destExists = true;
+        } catch (err) {
+          if (err && err.code !== 'ENOENT') {
+            vaultCtx.seenDestPaths.delete(destPathKey);
+            return cb(err);
+          }
         }
       }
 
       if (policy === 'skip' && destExists) {
-        await fs.promises.mkdir(CHUNKS_TEMP_DIR, { recursive: true });
+        await ensureUploadDirCreated(CHUNKS_TEMP_DIR, vaultCtx);
         const tempName = `.skip_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`;
         const entry = {
           uploadsRoot,
           cleanRel: target.cleanRel,
+          targetDir: target.targetDir,
+          fileName: target.fileName,
+          isNested: target.isNested,
+          destExists,
           skipped: true,
           tempName,
           existingRelPath: target.cleanRel,
@@ -445,13 +538,17 @@ const storage = multer.diskStorage({
       const entry = {
         uploadsRoot,
         cleanRel: target.cleanRel,
+        targetDir: target.targetDir,
+        fileName: target.fileName,
+        isNested: target.isNested,
+        destExists,
         skipped: false,
         policy,
       };
       metaMap.set(fileIndex, entry);
       metaMap.set(file, entry);
 
-      await fs.promises.mkdir(target.targetDir, { recursive: true });
+      await ensureUploadDirCreated(target.targetDir, vaultCtx, uploadsRoot);
       return cb(null, target.targetDir);
     } catch (err) {
       return cb(err);
@@ -468,18 +565,30 @@ const storage = multer.diskStorage({
         return cb(null, entry.tempName);
       }
 
-      const target = resolveUploadTarget(
-        uploadsRoot,
-        entry?.cleanRel || file._cleanRelPath || file.originalname || 'file',
-      );
-      const targetDir = target.targetDir;
+      const vaultCtx = getUploadVaultContext(req, uploadsRoot);
+      let targetDir;
+      let finalName;
+      let isNested;
+      if (entry && entry.targetDir && entry.fileName) {
+        targetDir = entry.targetDir;
+        finalName = entry.fileName;
+        isNested = Boolean(entry.isNested);
+      } else {
+        const target = resolveUploadTarget(
+          uploadsRoot,
+          entry?.cleanRel || file._cleanRelPath || file.originalname || 'file',
+        );
+        targetDir = target.targetDir;
+        finalName = target.fileName;
+        isNested = target.isNested;
+      }
       const policy =
         entry?.policy ||
         normalizeCollisionPolicy(
           stateStore.getState()?.roomSettings?.collisionPolicy,
         );
 
-      let finalName = target.fileName;
+      const initialFileName = finalName;
       const destPath = path.resolve(targetDir, finalName);
       if (!destPath.startsWith(uploadsRoot + path.sep)) {
         const err = new Error('Access denied: Path traversal detected');
@@ -487,20 +596,35 @@ const storage = multer.diskStorage({
         return cb(err);
       }
 
-      let destExists = false;
-      try {
-        await fs.promises.access(destPath);
-        destExists = true;
-      } catch (err) {
-        if (err && err.code !== 'ENOENT') {
-          return cb(err);
+      let destExists;
+      if (entry && typeof entry.destExists === 'boolean') {
+        destExists = entry.destExists;
+      } else {
+        const destPathKey = getUploadDestPathKey(destPath);
+        destExists = vaultCtx.seenDestPaths.has(destPathKey);
+        if (!destExists) {
+          vaultCtx.seenDestPaths.add(destPathKey);
+          try {
+            await fs.promises.access(destPath);
+            destExists = true;
+          } catch (err) {
+            if (err && err.code !== 'ENOENT') {
+              vaultCtx.seenDestPaths.delete(destPathKey);
+              return cb(err);
+            }
+          }
         }
       }
 
-      if (destExists && (target.isNested || policy === 'overwrite')) {
+      if (destExists && (isNested || policy === 'overwrite')) {
+        const realRoot = await getVaultRealRootPromise(vaultCtx, uploadsRoot);
         const canonical = await canonicalizeVaultPathAsync(
           uploadsRoot,
           destPath,
+          {
+            realRoot,
+            verifiedDirs: vaultCtx.verifiedDirs,
+          },
         );
         if (!canonical.ok) {
           const err = new Error(
@@ -548,8 +672,12 @@ const storage = multer.diskStorage({
         }
       }
 
+      const finalDestPath = path.resolve(targetDir, finalName);
+      if (finalName !== initialFileName) {
+        vaultCtx.seenDestPaths.add(getUploadDestPathKey(finalDestPath));
+      }
       if (entry) {
-        metaMap.set(path.resolve(targetDir, finalName), entry);
+        metaMap.set(finalDestPath, entry);
       }
       return cb(null, finalName);
     } catch (err) {
@@ -2572,6 +2700,7 @@ const filesRouter = createFilesRouter({
   storageManager,
   uploadPreflightManager,
   uploadCollisionMeta,
+  uploadVaultContexts,
   CHUNKS_TEMP_DIR,
   upload,
   broadcastFilesUploaded,
