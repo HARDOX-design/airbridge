@@ -2802,7 +2802,7 @@ app.use(
 
 app.use('/api', requireOfficeAuthForFiles, filesRouter);
 
-// Lightweight /join entry route for camera-less peers redeeming a 6-digit pairing code
+// Minimal accessible fallback for /join when the built frontend (publicDir/index.html) is absent
 const JOIN_PAGE_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -2820,8 +2820,8 @@ const JOIN_PAGE_HTML = `<!doctype html>
       --focus-ring: #60a5fa;
       --text: #f4f4f5;
       --muted: #a1a1aa;
-      --accent: #ffffff;
-      --accent-text: #0b0b0c;
+      --accent: #fafafa;
+      --accent-text: #111113;
       --danger: #f87171;
       --danger-soft: rgba(239, 68, 68, 0.14);
       --waiting-soft: rgba(148, 163, 184, 0.14);
@@ -2861,7 +2861,7 @@ const JOIN_PAGE_HTML = `<!doctype html>
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 20px;
+      padding: 12px;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
@@ -2978,15 +2978,19 @@ const JOIN_PAGE_HTML = `<!doctype html>
       background: var(--surface-alt);
       color: var(--text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 24px;
+      font-size: 20px;
       font-weight: 700;
       text-align: center;
       font-variant-numeric: tabular-nums;
       transition: border-color 120ms ease, box-shadow 120ms ease;
     }
     .digit-input:focus {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25);
+      border-color: var(--focus-ring);
+    }
+    :focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 2px var(--card);
     }
     .digit-input:focus-visible,
     .submit-btn:focus-visible,
@@ -3133,7 +3137,7 @@ const JOIN_PAGE_HTML = `<!doctype html>
       <h1 id="entry-heading">Enter 6-digit pairing code</h1>
       <p class="subtitle">Type the 6-digit code shown on the host device to join this local room.</p>
       <form id="join-form" novalidate>
-        <div class="digits" role="group" aria-label="6-digit pairing code">
+        <div class="digits" role="group" dir="ltr" aria-label="6-digit pairing code">
           <div class="digit-group">
             <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1 of 6" data-index="0" autofocus />
             <input class="digit-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2 of 6" data-index="1" />
@@ -3555,7 +3559,10 @@ const JOIN_PAGE_SCRIPT = `(function () {
   });
 })();`;
 
-app.get('/join', (req, res) => {
+const publicDir =
+  process.env.AIRBRIDGE_PUBLIC_DIR || path.join(__dirname, 'public');
+
+app.get('/join', apiLimiter, (req, res) => {
   if (!extractVerifiedDeviceToken(req)) {
     const assignedId = generateDeviceId();
     setDeviceIdentityCookie(res, issueDeviceToken(assignedId));
@@ -3564,7 +3571,11 @@ app.get('/join', (req, res) => {
     'Cache-Control',
     'no-store, no-cache, must-revalidate, private',
   );
-  res.type('text/html; charset=utf-8').send(JOIN_PAGE_HTML);
+  const publicIndexPath = path.join(publicDir, 'index.html');
+  if (fs.existsSync(publicIndexPath)) {
+    return res.sendFile(publicIndexPath);
+  }
+  return res.type('text/html; charset=utf-8').send(JOIN_PAGE_HTML);
 });
 
 app.get('/join.js', (_req, res) => {
@@ -3573,8 +3584,6 @@ app.get('/join.js', (_req, res) => {
 });
 
 // Serve frontend in production (static build)
-const publicDir =
-  process.env.AIRBRIDGE_PUBLIC_DIR || path.join(__dirname, 'public');
 if (fs.existsSync(publicDir)) {
   app.use((req, res, next) => {
     if (

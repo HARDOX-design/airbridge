@@ -1003,5 +1003,17 @@
   "chat.discardDraft": "Verwerfen",
   "chat.attachmentsLimitSkipped": "Maximal {max} Anhänge pro Nachricht. {skipped} übersprungen.",
   "chat.attachmentsLimitReached": "Limit von {max} Anhängen erreicht. {skipped} übersprungen.",
-  "chat.disabledByHost": "Peer-Chat wurde vom Host deaktiviert"
+  "chat.disabledByHost": "Peer-Chat wurde vom Host deaktiviert",
+  "joinRoom.loading": "Kopplungsseite wird geladen...",
+  "joinRoom.title": "6-stelligen Kopplungscode eingeben",
+  "joinRoom.subtitle": "Gib den 6-stelligen Code ein, der auf dem Host-Gerät angezeigt wird, um diesem lokalen Raum beizutreten.",
+  "joinRoom.codeGroupLabel": "6-stelliger Kopplungscode",
+  "joinRoom.digitLabel": "Ziffer {index} von 6",
+  "joinRoom.submit": "Raum beitreten",
+  "joinRoom.verifying": "Kopplungscode wird überprüft...",
+  "joinRoom.pendingApproval": "Code bestätigt. Warte auf Freigabe durch den Host...",
+  "joinRoom.connected": "Verbunden! Raum wird geöffnet...",
+  "joinRoom.invalidCode": "Ungültiger oder abgelaufener Kopplungscode.",
+  "joinRoom.networkError": "Host nicht erreichbar. Prüfe das WLAN und versuche es erneut.",
+  "joinRoom.openDirectly": "AirBridge direkt öffnen"
 }

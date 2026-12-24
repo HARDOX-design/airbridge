@@ -210,19 +210,34 @@ describe('6-Digit Pairing Code HTTP routes and /join page', () => {
       );
       assert.equal(redeemAfterRotate.status, 401);
 
-      // GET /join serves lightweight HTML entry page with 6 segmented digit inputs, Cancel button, & /join.js
+      // GET /join issues signed device identity cookie, disables caching, and serves built SPA or accessible fallback
       const joinHtmlRes = await fetch(`${baseUrl}/join`);
       assert.equal(joinHtmlRes.status, 200);
+      assert.match(joinHtmlRes.headers.get('cache-control') || '', /no-store/);
+      assert.match(
+        joinHtmlRes.headers.get('set-cookie') || '',
+        /airbridge_device=/,
+      );
       const joinHtml = await joinHtmlRes.text();
-      assert.match(joinHtml, /Enter 6-digit pairing code/);
-      assert.match(joinHtml, /src="\/join\.js"/);
-      assert.match(joinHtml, /id="join-cancel"/);
-      assert.equal((joinHtml.match(/class="digit-input"/g) || []).length, 6);
+      const builtIndexPath = path.join(__dirname, '..', 'public', 'index.html');
+      if (fs.existsSync(builtIndexPath)) {
+        assert.match(joinHtml, /<div id="root"><\/div>/);
+      } else {
+        assert.match(joinHtml, /Enter 6-digit pairing code/);
+        assert.match(joinHtml, /src="\/join\.js"/);
+        assert.match(joinHtml, /id="join-cancel"/);
+        assert.equal((joinHtml.match(/class="digit-input"/g) || []).length, 6);
+      }
 
       const joinJsRes = await fetch(`${baseUrl}/join.js`);
       assert.equal(joinJsRes.status, 200);
       const joinJs = await joinJsRes.text();
       assert.match(joinJs, /\/api\/office\/redeem-code/);
+      assert.equal(
+        (joinJs.match(/\bredeemCode\(code\);/g) || []).length,
+        1,
+        'Expected fallback /join.js to call redeemCode(code) only on explicit form submit',
+      );
       assert.match(joinJs, /data\.status === 'denied'/);
       assert.match(joinJs, /data\.status === 'expired'/);
 

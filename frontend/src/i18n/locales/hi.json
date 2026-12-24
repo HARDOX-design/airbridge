@@ -1003,5 +1003,17 @@
   "chat.discardDraft": "हटाएँ",
   "chat.attachmentsLimitSkipped": "प्रति संदेश अधिकतम {max} अटैचमेंट। {skipped} छोड़े गए।",
   "chat.attachmentsLimitReached": "{max} अटैचमेंट की सीमा पूरी हो गई। {skipped} छोड़े गए।",
-  "chat.disabledByHost": "होस्ट द्वारा पीयर चैट अक्षम है"
+  "chat.disabledByHost": "होस्ट द्वारा पीयर चैट अक्षम है",
+  "joinRoom.loading": "पेयरिंग पेज लोड हो रहा है...",
+  "joinRoom.title": "6-अंकों का पेयरिंग कोड दर्ज करें",
+  "joinRoom.subtitle": "इस लोकल रूम से जुड़ने के लिए होस्ट डिवाइस पर दिखाया गया 6-अंकों का कोड टाइप करें।",
+  "joinRoom.codeGroupLabel": "6-अंकों का पेयरिंग कोड",
+  "joinRoom.digitLabel": "6 में से अंक {index}",
+  "joinRoom.submit": "रूम से जुड़ें",
+  "joinRoom.verifying": "पेयरिंग कोड की पुष्टि हो रही है...",
+  "joinRoom.pendingApproval": "कोड सत्यापित हुआ। होस्ट की अनुमति की प्रतीक्षा है...",
+  "joinRoom.connected": "जुड़ गया! रूम में प्रवेश कर रहे हैं...",
+  "joinRoom.invalidCode": "अमान्य या समाप्त हो चुका पेयरिंग कोड।",
+  "joinRoom.networkError": "होस्ट तक नहीं पहुंच सके। वाई-फ़ाई जांचें और पुनः प्रयास करें।",
+  "joinRoom.openDirectly": "AirBridge सीधे खोलें"
 }

@@ -1003,5 +1003,17 @@
   "chat.discardDraft": "تجاهل",
   "chat.attachmentsLimitSkipped": "الحد الأقصى {max} مرفقاً لكل رسالة. تم تخطي {skipped}.",
   "chat.attachmentsLimitReached": "تم الوصول إلى الحد الأقصى ({max}) للمرفقات. تم تخطي {skipped}.",
-  "chat.disabledByHost": "تم تعطيل الدردشة بواسطة المضيف"
+  "chat.disabledByHost": "تم تعطيل الدردشة بواسطة المضيف",
+  "joinRoom.loading": "جاري تحميل صفحة الإقران...",
+  "joinRoom.title": "أدخل رمز الإقران المكون من 6 أرقام",
+  "joinRoom.subtitle": "اكتب الرمز المكون من 6 أرقام الظاهر على الجهاز المضيف للانضمام إلى هذه الغرفة المحلية.",
+  "joinRoom.codeGroupLabel": "رمز الإقران المكون من 6 أرقام",
+  "joinRoom.digitLabel": "الرقم {index} من 6",
+  "joinRoom.submit": "الانضمام إلى الغرفة",
+  "joinRoom.verifying": "جاري التحقق من رمز الإقران...",
+  "joinRoom.pendingApproval": "تم التحقق من الرمز. بانتظار موافقة المضيف...",
+  "joinRoom.connected": "تم الاتصال! جاري الدخول إلى الغرفة...",
+  "joinRoom.invalidCode": "رمز الإقران غير صالح أو منتهي الصلاحية.",
+  "joinRoom.networkError": "تعذر الوصول إلى المضيف. تحقق من شبكة Wi-Fi وحاول مرة أخرى.",
+  "joinRoom.openDirectly": "فتح AirBridge مباشرة"
 }

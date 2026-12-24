@@ -1003,5 +1003,17 @@
   "chat.discardDraft": "Descartar",
   "chat.attachmentsLimitSkipped": "Máximo {max} adjuntos por mensaje. {skipped} omitidos.",
   "chat.attachmentsLimitReached": "Límite de {max} adjuntos alcanzado. {skipped} omitidos.",
-  "chat.disabledByHost": "El chat entre pares está desactivado por el anfitrión"
+  "chat.disabledByHost": "El chat entre pares está desactivado por el anfitrión",
+  "joinRoom.loading": "Cargando página de emparejamiento...",
+  "joinRoom.title": "Introduce el código de emparejamiento de 6 dígitos",
+  "joinRoom.subtitle": "Escribe el código de 6 dígitos mostrado en el dispositivo anfitrión para unirte a esta sala local.",
+  "joinRoom.codeGroupLabel": "Código de emparejamiento de 6 dígitos",
+  "joinRoom.digitLabel": "Dígito {index} de 6",
+  "joinRoom.submit": "Unirse a la sala",
+  "joinRoom.verifying": "Verificando código de emparejamiento...",
+  "joinRoom.pendingApproval": "Código verificado. Esperando aprobación del anfitrión...",
+  "joinRoom.connected": "¡Conectado! Entrando en la sala...",
+  "joinRoom.invalidCode": "Código de emparejamiento no válido o caducado.",
+  "joinRoom.networkError": "No se pudo conectar con el anfitrión. Comprueba el Wi-Fi e inténtalo de nuevo.",
+  "joinRoom.openDirectly": "Abrir AirBridge directamente"
 }

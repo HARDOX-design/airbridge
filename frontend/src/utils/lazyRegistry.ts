@@ -28,6 +28,10 @@ export const LazyShareDownloadPage = createLazyComponent(() =>
   import('../components/ShareDownloadPage.tsx').then((m) => ({ default: m.ShareDownloadPage }))
 );
 
+export const LazyJoinRoomPage = createLazyComponent(() =>
+  import('../components/JoinRoomPage.tsx').then((m) => ({ default: m.JoinRoomPage }))
+);
+
 // ── Dashboard stage & tab chunks ──
 export const LazyFirstRunPairingStage = createLazyComponent(() =>
   import('../components/FirstRunPairingStage.tsx').then((m) => ({ default: m.FirstRunPairingStage }))

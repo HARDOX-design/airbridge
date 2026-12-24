@@ -39,6 +39,7 @@ import { PeerChat } from '/src/components/PeerChat.tsx';
 import { TransferTray } from '/src/components/TransferTray.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
+import { JoinRoomPage } from '/src/components/JoinRoomPage.tsx';
 import { ShareDownloadPage } from '/src/components/ShareDownloadPage.tsx';
 import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshooterModal.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
@@ -366,6 +367,8 @@ function TargetSizeHarness() {
         showToast: () => {},
       })
     );
+  } else if (view === 'join-room') {
+    content = React.createElement(JoinRoomPage);
   } else if (view === 'peer-chat-outbox') {
     content = React.createElement(
       'main',
@@ -990,6 +993,17 @@ const VIEW_SPECS = [
         failures.push({ label, reason: issue });
       }
     },
+  },
+  {
+    view: 'join-room',
+    name: 'JoinRoomPage (/join submit button & Open AirBridge directly link)',
+    async prepare(page) {
+      await page.locator('h1:has-text("Enter 6-digit pairing code")').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      '#join-submit',
+      'a[href="/"]',
+    ],
   },
   {
     view: 'header-toast',

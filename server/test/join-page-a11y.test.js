@@ -10,6 +10,7 @@ const tmpDir = fs.mkdtempSync(
 );
 process.env.AIRBRIDGE_DATA_DIR = path.join(tmpDir, 'data');
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(tmpDir, 'uploads');
+process.env.AIRBRIDGE_PUBLIC_DIR = path.join(tmpDir, 'public-absent');
 process.env.DISABLE_HTTPS = '1';
 process.env.AUTO_OPEN = 'false';
 
