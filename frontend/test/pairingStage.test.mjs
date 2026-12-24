@@ -245,11 +245,35 @@ try {
   const events = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(events, ['diagnostics', 'onthego:hotspot', 'onthego:usb']);
 
-  // Collapse and re-expand Connection Trouble? drawer
-  await page.getByTestId('first-run-recovery-toggle').click();
-  assert.equal(await page.getByTestId('first-run-recovery-grid').count(), 0);
-  await page.getByTestId('first-run-recovery-toggle').click();
-  assert.equal(await page.getByTestId('first-run-recovery-grid').count(), 1);
+  // Collapse and re-expand Connection Trouble? drawer and verify aria-controls lifecycle
+  const recoveryToggle = page.getByTestId('first-run-recovery-toggle');
+  const recoveryGrid = page.getByTestId('first-run-recovery-grid');
+  assert.equal(await recoveryToggle.getAttribute('aria-expanded'), 'true');
+  const openRecoveryControls = await recoveryToggle.getAttribute('aria-controls');
+  assert.ok(openRecoveryControls, 'Expanded recovery toggle must expose aria-controls');
+  assert.equal(
+    await recoveryGrid.getAttribute('id'),
+    openRecoveryControls,
+    'Expanded recovery toggle aria-controls must match the mounted recovery panel ID'
+  );
+
+  await recoveryToggle.click();
+  assert.equal(await recoveryGrid.count(), 0);
+  assert.equal(await recoveryToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(
+    await recoveryToggle.getAttribute('aria-controls'),
+    null,
+    'Collapsed recovery toggle must omit aria-controls while panel is unmounted'
+  );
+
+  await recoveryToggle.click();
+  assert.equal(await recoveryGrid.count(), 1);
+  assert.equal(await recoveryToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(
+    await recoveryToggle.getAttribute('aria-controls'),
+    await recoveryGrid.getAttribute('id'),
+    'Re-expanded recovery toggle aria-controls must match the mounted recovery panel ID'
+  );
 
   // Dispatch pairing_credential_consumed for 6-digit code -> auto-rotates within 1s and shows confirmation note
   await page.evaluate(() => {

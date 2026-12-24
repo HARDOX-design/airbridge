@@ -75,6 +75,7 @@ import {
   copyImageToClipboard,
   getClipboardImageSrc,
 } from '../utils/clipboard';
+import { useDisclosure } from '../hooks/useDisclosure';
 import { usePairingState } from '../hooks/usePairingState';
 import {
   PairingAddressModeToggle,
@@ -191,6 +192,23 @@ export const Header: React.FC<HeaderProps> = ({
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
+  const {
+    toggle: toggleIsland,
+    getTriggerProps: getIslandTriggerProps,
+    getPanelProps: getIslandPanelProps,
+  } = useDisclosure({
+    isOpen: isExpanded,
+    onOpenChange: setIsExpanded,
+    panelId: islandPanelId,
+  });
+  const {
+    getTriggerProps: getIslandQrTriggerProps,
+    getPanelProps: getIslandQrPanelProps,
+  } = useDisclosure({
+    isOpen: showIslandQr,
+    onOpenChange: setShowIslandQr,
+    panelId: islandQrPanelId,
+  });
   const { isLoading: isChunkLoading, label: chunkLoadingLabel } = useSuspenseLoadingState();
   const islandTabs: readonly { id: IslandTabId; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: t('header.tab.overview'), icon: <Users className="w-3 h-3 shrink-0" /> },
@@ -448,13 +466,11 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Left: Brand / Room Identity + Live Occupancy Pill */}
             <button
               ref={leftToggleRef}
-              type="button"
+              {...getIslandTriggerProps()}
               onClick={() => {
                 lastToggleTriggerRef.current = leftToggleRef.current;
-                setIsExpanded((p) => !p);
+                toggleIsland();
               }}
-              aria-expanded={isExpanded}
-              aria-controls={islandPanelId}
               className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
               title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
             >
@@ -594,13 +610,11 @@ export const Header: React.FC<HeaderProps> = ({
 
               <button
                 ref={rightToggleRef}
-                type="button"
+                {...getIslandTriggerProps()}
                 onClick={() => {
                   lastToggleTriggerRef.current = rightToggleRef.current;
-                  setIsExpanded((p) => !p);
+                  toggleIsland();
                 }}
-                aria-expanded={isExpanded}
-                aria-controls={islandPanelId}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
                 aria-label={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
                 title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
@@ -700,7 +714,7 @@ export const Header: React.FC<HeaderProps> = ({
           <AnimatePresence initial={false}>
             {isExpanded && (
               <m.div
-                id={islandPanelId}
+                {...getIslandPanelProps()}
                 key="island-expanded-panel"
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
@@ -1082,11 +1096,8 @@ export const Header: React.FC<HeaderProps> = ({
                               </span>
                             </p>
                             <button
-                              type="button"
-                              onClick={() => setShowIslandQr((q) => !q)}
+                              {...getIslandQrTriggerProps()}
                               {...createPrefetchHandlers(LazyHeaderQuickQr.preload)}
-                              aria-expanded={showIslandQr}
-                              aria-controls={islandQrPanelId}
                               className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 inline-flex items-center ${islandSoftBg} ${islandHoverBg}`}
                             >
                               {showIslandQr ? t('header.hideQr') : t('header.quickQr')}
@@ -1097,7 +1108,7 @@ export const Header: React.FC<HeaderProps> = ({
                         <AnimatePresence>
                           {showIslandQr && (
                             <m.div
-                              id={islandQrPanelId}
+                              {...getIslandQrPanelProps()}
                               initial={{ opacity: 0, height: 0 }}
                               animate={{ opacity: 1, height: 'auto' }}
                               exit={{ opacity: 0, height: 0 }}

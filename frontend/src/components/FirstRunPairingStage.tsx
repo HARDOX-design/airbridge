@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useState } from 'react';
 import { m, useReducedMotion } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
+import { useDisclosure } from '../hooks/useDisclosure';
 import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
@@ -54,10 +55,13 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   showToast,
 }) => {
   const { t } = useTranslation();
-  const recoveryPanelId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
   const [activeTab, setActiveTab] = useState<PairingMethodTab>('qr');
-  const [isRecoveryOpen, setIsRecoveryOpen] = useState(true);
+  const {
+    isOpen: isRecoveryOpen,
+    getTriggerProps: getRecoveryTriggerProps,
+    getPanelProps: getRecoveryPanelProps,
+  } = useDisclosure({ defaultOpen: true });
   const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
@@ -469,10 +473,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             }}
           >
             <button
-              type="button"
-              onClick={() => setIsRecoveryOpen((prev) => !prev)}
-              aria-expanded={isRecoveryOpen}
-              aria-controls={recoveryPanelId}
+              {...getRecoveryTriggerProps()}
               data-testid="first-run-recovery-toggle"
               className="w-full flex items-center justify-between gap-2 text-start ab-target-min py-0.5 transition-colors"
             >
@@ -491,7 +492,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
             {isRecoveryOpen && (
               <div
-                id={recoveryPanelId}
+                {...getRecoveryPanelProps()}
                 data-testid="first-run-recovery-grid"
                 className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
               >
