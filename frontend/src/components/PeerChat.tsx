@@ -1129,19 +1129,23 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         className={`rounded-2xl px-3.5 py-2.5 ${isMine ? 'rounded-ee-sm' : 'rounded-es-sm'}`}
                         style={
                           isMine
-                            ? { background: 'var(--text-primary)', color: 'var(--surface)' }
-                            : { background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-primary)' }
+                            ? {
+                                background: 'var(--accent-soft)',
+                                border: '1px solid color-mix(in srgb, var(--accent) 28%, transparent)',
+                                color: 'var(--text-primary)',
+                              }
+                            : {
+                                background: 'var(--surface-alt)',
+                                border: '1px solid var(--border)',
+                                color: 'var(--text-primary)',
+                              }
                         }
                       >
                         {msg.text.trim().length > 0 && (
                           <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
                             <LinkifiedText
                               text={msg.text}
-                              linkClassName={
-                                isMine
-                                  ? 'underline underline-offset-2 text-current hover:opacity-80 select-text'
-                                  : 'underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text'
-                              }
+                              linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
                             />
                           </p>
                         )}
@@ -1177,16 +1181,16 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     key={attKey}
                                     className="flex items-center gap-2.5 p-2.5 rounded-xl"
                                     style={{
-                                      background: isMine ? 'rgba(255,255,255,0.08)' : 'var(--surface)',
+                                      background: 'var(--surface)',
                                       border: isMine
-                                        ? '1px dashed rgba(255,255,255,0.22)'
+                                        ? '1px dashed color-mix(in srgb, var(--accent) 30%, transparent)'
                                         : '1px dashed var(--border)',
                                     }}
                                   >
                                     <div
                                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 opacity-75"
                                       style={{
-                                        background: isMine ? 'rgba(255,255,255,0.1)' : 'var(--surface-alt)',
+                                        background: 'var(--surface-alt)',
                                       }}
                                     >
                                       <FileX2 className="w-4 h-4" aria-hidden="true" />
@@ -1204,16 +1208,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               }
 
                               if (isImage) {
-                                const imgCardBg = isMine
-                                  ? 'color-mix(in srgb, currentColor 9%, transparent)'
-                                  : 'var(--surface)';
+                                const imgCardBg = 'var(--surface)';
                                 const imgCardBorder = isMine
-                                  ? '1px solid color-mix(in srgb, currentColor 18%, transparent)'
+                                  ? '1px solid color-mix(in srgb, var(--accent) 22%, transparent)'
                                   : '1px solid var(--border)';
-                                const imgText = isMine ? 'currentColor' : 'var(--text-primary)';
-                                const imgMuted = isMine
-                                  ? 'color-mix(in srgb, currentColor 72%, transparent)'
-                                  : 'var(--text-tertiary)';
+                                const imgText = 'var(--text-primary)';
+                                const imgMuted = 'var(--text-tertiary)';
                                 const { base, ext } = splitAttachmentName(att.name);
                                 return (
                                   <div
@@ -1228,11 +1228,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     <button
                                       type="button"
                                       onClick={openPreview}
-                                      className={`block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ${
-                                        isMine
-                                          ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current focus-visible:ring-inset'
-                                          : INTERACTIVE_FOCUS_RING_CLASS
-                                      }`}
+                                      className={`block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ${INTERACTIVE_FOCUS_RING_CLASS}`}
                                       aria-label={`${t('common.preview')}: ${att.name}`}
                                     >
                                       <img
@@ -1273,24 +1269,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => void handleDownloadAttachment(att, attKey)}
-                                        className={`apple-press min-h-7 px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-opacity hover:opacity-85 ${
-                                          isMine
-                                            ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current'
-                                            : INTERACTIVE_FOCUS_RING_CLASS
-                                        }`}
-                                        style={
-                                          isMine
-                                            ? {
-                                                background: 'color-mix(in srgb, currentColor 14%, transparent)',
-                                                border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-                                                color: imgText,
-                                              }
-                                            : {
-                                                background: 'var(--surface-alt)',
-                                                border: '1px solid var(--border)',
-                                                color: 'var(--text-primary)',
-                                              }
-                                        }
+                                        className={`apple-press min-h-7 px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-opacity hover:opacity-85 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                        style={{
+                                          background: 'var(--surface-alt)',
+                                          border: '1px solid var(--border)',
+                                          color: 'var(--text-primary)',
+                                        }}
                                       >
                                         <Download className="w-3 h-3" aria-hidden="true" />
                                         <span>{t('common.download')}</span>
@@ -1301,24 +1285,18 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               }
 
                               const { base, ext, extLabel } = splitAttachmentName(att.name);
-                              const cardText = isMine ? 'currentColor' : 'var(--text-primary)';
-                              const cardMuted = isMine
-                                ? 'color-mix(in srgb, currentColor 72%, transparent)'
-                                : 'var(--text-tertiary)';
-                              const actionBtnFocus = isMine
-                                ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current'
-                                : INTERACTIVE_FOCUS_RING_CLASS;
+                              const cardText = 'var(--text-primary)';
+                              const cardMuted = 'var(--text-tertiary)';
+                              const actionBtnFocus = INTERACTIVE_FOCUS_RING_CLASS;
 
                               return (
                                 <div
                                   key={attKey}
                                   className="flex items-center justify-between gap-3 p-2.5 sm:p-3 rounded-xl"
                                   style={{
-                                    background: isMine
-                                      ? 'color-mix(in srgb, currentColor 9%, transparent)'
-                                      : 'var(--surface)',
+                                    background: 'var(--surface)',
                                     border: isMine
-                                      ? '1px solid color-mix(in srgb, currentColor 18%, transparent)'
+                                      ? '1px solid color-mix(in srgb, var(--accent) 22%, transparent)'
                                       : '1px solid var(--border)',
                                     color: cardText,
                                   }}
@@ -1326,18 +1304,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                     <div
                                       className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                                      style={
-                                        isMine
-                                          ? {
-                                              background: 'color-mix(in srgb, currentColor 14%, transparent)',
-                                              color: cardText,
-                                            }
-                                          : {
-                                              background: 'var(--accent-soft)',
-                                              border: '1px solid var(--border)',
-                                              color: 'var(--accent)',
-                                            }
-                                      }
+                                      style={{
+                                        background: 'var(--accent-soft)',
+                                        border: '1px solid color-mix(in srgb, var(--accent) 20%, transparent)',
+                                        color: 'var(--accent)',
+                                      }}
                                     >
                                       {renderAttachmentTypeIcon(extLabel)}
                                     </div>
@@ -1382,19 +1353,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                         aria-label={`${t('common.preview')}: ${att.name}`}
                                         title={t('common.preview')}
                                         className={`apple-press min-h-7 min-w-7 px-2 py-1 rounded-lg text-xs font-medium inline-flex items-center justify-center transition-opacity hover:opacity-85 ${actionBtnFocus}`}
-                                        style={
-                                          isMine
-                                            ? {
-                                                background: 'color-mix(in srgb, currentColor 14%, transparent)',
-                                                border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-                                                color: cardText,
-                                              }
-                                            : {
-                                                background: 'var(--surface-alt)',
-                                                border: '1px solid var(--border)',
-                                                color: 'var(--text-primary)',
-                                              }
-                                        }
+                                        style={{
+                                          background: 'var(--surface-alt)',
+                                          border: '1px solid var(--border)',
+                                          color: 'var(--text-primary)',
+                                        }}
                                       >
                                         <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                                       </button>
@@ -1403,19 +1366,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                       type="button"
                                       onClick={() => void handleDownloadAttachment(att, attKey)}
                                       className={`apple-press min-h-7 px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 inline-flex items-center gap-1.5 transition-opacity hover:opacity-85 ${actionBtnFocus}`}
-                                      style={
-                                        isMine
-                                          ? {
-                                              background: 'color-mix(in srgb, currentColor 14%, transparent)',
-                                              border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-                                              color: cardText,
-                                            }
-                                          : {
-                                              background: 'var(--surface-alt)',
-                                              border: '1px solid var(--border)',
-                                              color: 'var(--text-primary)',
-                                            }
-                                      }
+                                      style={{
+                                        background: 'var(--surface-alt)',
+                                        border: '1px solid var(--border)',
+                                        color: 'var(--text-primary)',
+                                      }}
                                     >
                                       <Download className="w-3.5 h-3.5" aria-hidden="true" />
                                       <span>{t('common.download')}</span>
@@ -1431,8 +1386,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           <div
                             className="mt-2 p-2 rounded-lg flex items-center justify-between gap-2 text-xs"
                             style={{
-                              background: isMine ? 'rgba(255,255,255,0.12)' : 'var(--surface)',
-                              border: isMine ? '1px solid rgba(255,255,255,0.18)' : '1px solid var(--border)',
+                              background: 'var(--surface)',
+                              border: isMine
+                                ? '1px solid color-mix(in srgb, var(--accent) 22%, transparent)'
+                                : '1px solid var(--border)',
                             }}
                           >
                             <div className="flex items-center gap-1.5 min-w-0">
