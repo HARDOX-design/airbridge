@@ -444,13 +444,17 @@ function isAirBridgeInfo(info) {
   );
 }
 
-function probeAirBridge(baseUrl, timeoutMs = 1000) {
+function probeJsonEndpoint(baseUrl, endpointPath, timeoutMs = 1000) {
   return new Promise((resolve) => {
     let urlObj;
     try {
-      urlObj = new URL('/api/info', baseUrl);
+      urlObj = new URL(endpointPath, baseUrl);
     } catch {
-      resolve({ status: 'error', error: `Invalid server URL: ${baseUrl}` });
+      resolve({
+        ok: false,
+        reason: 'invalid_url',
+        error: `Invalid server URL: ${baseUrl}`,
+      });
       return;
     }
 
@@ -480,7 +484,11 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
         response.on('data', (chunk) => {
           total += chunk.length;
           if (total > MAX_INFO_BYTES) {
-            finish({ status: 'occupied', statusCode: response.statusCode });
+            finish({
+              ok: false,
+              reason: 'too_large',
+              statusCode: response.statusCode,
+            });
             response.destroy();
             return;
           }
@@ -488,24 +496,36 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
         });
 
         response.on('end', () => {
+          if (response.statusCode !== 200) {
+            finish({
+              ok: false,
+              reason: 'http_status',
+              statusCode: response.statusCode,
+            });
+            return;
+          }
           try {
-            const info = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (response.statusCode === 200 && isAirBridgeInfo(info)) {
-              finish({ status: 'ready', info });
-            } else {
-              finish({ status: 'occupied', statusCode: response.statusCode });
-            }
+            const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            finish({
+              ok: true,
+              statusCode: response.statusCode,
+              payload,
+            });
           } catch {
-            finish({ status: 'occupied', statusCode: response.statusCode });
+            finish({
+              ok: false,
+              reason: 'invalid_json',
+              statusCode: response.statusCode,
+            });
           }
         });
 
         response.on('error', (err) => {
-          finish({ status: 'unreachable', error: err });
+          finish({ ok: false, reason: 'response_error', error: err });
         });
         response.on('close', () => {
           if (!response.complete) {
-            finish({ status: 'unreachable' });
+            finish({ ok: false, reason: 'response_error' });
           }
         });
       },
@@ -513,30 +533,55 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
 
     const timer = setTimeout(() => {
       finish({
-        status: 'timeout',
+        ok: false,
+        reason: 'timeout',
         error: new Error(`Request timed out after ${effectiveTimeoutMs}ms`),
       });
       request.destroy();
     }, effectiveTimeoutMs);
 
     request.on('error', (err) => {
-      const code = err && err.code;
-      if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-        finish({ status: 'dns_error', error: err });
-      } else if (code === 'ETIMEDOUT') {
-        finish({ status: 'timeout', error: err });
-      } else if (
-        code === 'ECONNREFUSED' ||
-        code === 'EHOSTUNREACH' ||
-        code === 'ENETUNREACH' ||
-        code === 'ECONNRESET'
-      ) {
-        finish({ status: 'unreachable', error: err });
-      } else {
-        finish({ status: 'unreachable', error: err });
-      }
+      finish({ ok: false, reason: 'request_error', error: err });
     });
   });
+}
+
+async function probeAirBridge(baseUrl, timeoutMs = 1000) {
+  const result = await probeJsonEndpoint(baseUrl, '/api/info', timeoutMs);
+
+  if (result.ok) {
+    if (isAirBridgeInfo(result.payload)) {
+      return { status: 'ready', info: result.payload };
+    }
+    return { status: 'occupied', statusCode: result.statusCode };
+  }
+
+  if (result.reason === 'invalid_url') {
+    return { status: 'error', error: result.error };
+  }
+
+  if (result.reason === 'timeout') {
+    return { status: 'timeout', error: result.error };
+  }
+
+  if (result.reason === 'request_error') {
+    const code = result.error && result.error.code;
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+      return { status: 'dns_error', error: result.error };
+    }
+    if (code === 'ETIMEDOUT') {
+      return { status: 'timeout', error: result.error };
+    }
+    return { status: 'unreachable', error: result.error };
+  }
+
+  if (result.reason === 'response_error') {
+    return result.error
+      ? { status: 'unreachable', error: result.error }
+      : { status: 'unreachable' };
+  }
+
+  return { status: 'occupied', statusCode: result.statusCode };
 }
 
 function isServerOfflineProbeStatus(status) {
@@ -761,82 +806,16 @@ async function callHostLifecycleEndpoint(
   return { ok: response.ok, status: response.status, payload };
 }
 
-function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
-  return new Promise((resolve) => {
-    let urlObj;
-    try {
-      urlObj = new URL('/api/update/status', baseUrl);
-    } catch {
-      resolve(null);
-      return;
-    }
-
-    const client = urlObj.protocol === 'https:' ? https : http;
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-
-    const request = client.get(
-      {
-        protocol: urlObj.protocol,
-        hostname: urlObj.hostname,
-        port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
-        path: urlObj.pathname,
-        agent: false,
-        headers: { Accept: 'application/json' },
-      },
-      (response) => {
-        const chunks = [];
-        let total = 0;
-
-        response.on('data', (chunk) => {
-          total += chunk.length;
-          if (total > MAX_INFO_BYTES) {
-            finish(null);
-            response.destroy();
-            return;
-          }
-          chunks.push(chunk);
-        });
-
-        response.on('end', () => {
-          if (response.statusCode !== 200) {
-            finish(null);
-            return;
-          }
-          try {
-            const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (payload && typeof payload === 'object') {
-              finish(payload);
-            } else {
-              finish(null);
-            }
-          } catch {
-            finish(null);
-          }
-        });
-
-        response.on('error', () => finish(null));
-        response.on('close', () => {
-          if (!response.complete) finish(null);
-        });
-      },
-    );
-
-    const timer = setTimeout(
-      () => {
-        finish(null);
-        request.destroy();
-      },
-      Math.max(100, timeoutMs),
-    );
-
-    request.on('error', () => finish(null));
-  });
+async function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
+  const result = await probeJsonEndpoint(
+    baseUrl,
+    '/api/update/status',
+    timeoutMs,
+  );
+  if (result.ok && result.payload && typeof result.payload === 'object') {
+    return result.payload;
+  }
+  return null;
 }
 
 async function getServerStatus(options = {}) {

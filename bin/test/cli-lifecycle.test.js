@@ -3,12 +3,14 @@
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
 const { parseArgs } = require('../lib/args');
 const { runCli } = require('../airbridge');
+const { probeAirBridge, getServerStatus } = require('../lib/serverControl');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-life-'));
 
@@ -200,5 +202,248 @@ describe('CLI start, status, restart, and stop against custom persisted port', (
         } catch {}
       }
     }
+  });
+});
+
+function createValidAirBridgeInfo(port) {
+  return {
+    hostname: 'test-host.local',
+    primaryIp: '127.0.0.1',
+    allIps: ['127.0.0.1'],
+    platform: 'linux',
+    port,
+    officeSecurity: { enabled: false },
+    roomSettings: { roomName: 'Studio' },
+  };
+}
+
+async function withMockHttpServer(handler, fn) {
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    return await fn({ baseUrl, port, server });
+  } finally {
+    await new Promise((resolve) => {
+      server.closeAllConnections?.();
+      server.close(resolve);
+    });
+  }
+}
+
+describe('serverControl HTTP probing', () => {
+  it('returns ready when /api/info returns a valid AirBridge payload', async () => {
+    await withMockHttpServer(
+      (req, res) => {
+        assert.equal(req.url, '/api/info');
+        assert.equal(req.headers.accept, 'application/json');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(createValidAirBridgeInfo(req.socket.localPort)));
+      },
+      async ({ baseUrl }) => {
+        const result = await probeAirBridge(baseUrl, 500);
+        assert.equal(result.status, 'ready');
+        assert.equal(result.info.hostname, 'test-host.local');
+      },
+    );
+  });
+
+  it('returns occupied for non-AirBridge JSON, non-200 status, invalid JSON, and oversized bodies', async () => {
+    await withMockHttpServer(
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ service: 'not-airbridge' }));
+      },
+      async ({ baseUrl }) => {
+        const result = await probeAirBridge(baseUrl, 500);
+        assert.deepEqual(result, { status: 'occupied', statusCode: 200 });
+      },
+    );
+
+    await withMockHttpServer(
+      (_req, res) => {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(createValidAirBridgeInfo(5050)));
+      },
+      async ({ baseUrl }) => {
+        const result = await probeAirBridge(baseUrl, 500);
+        assert.deepEqual(result, { status: 'occupied', statusCode: 503 });
+      },
+    );
+
+    await withMockHttpServer(
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{not-json');
+      },
+      async ({ baseUrl }) => {
+        const result = await probeAirBridge(baseUrl, 500);
+        assert.deepEqual(result, { status: 'occupied', statusCode: 200 });
+      },
+    );
+
+    await withMockHttpServer(
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('x'.repeat(1024 * 1024 + 64));
+      },
+      async ({ baseUrl }) => {
+        const result = await probeAirBridge(baseUrl, 500);
+        assert.deepEqual(result, { status: 'occupied', statusCode: 200 });
+      },
+    );
+  });
+
+  it('returns error on invalid URL, unreachable on closed port, and timeout on stalling server', async () => {
+    const invalid = await probeAirBridge('not a url', 500);
+    assert.equal(invalid.status, 'error');
+    assert.match(invalid.error, /Invalid server URL/);
+
+    const closedPort = await getFreePort();
+    const unreachable = await probeAirBridge(
+      `http://127.0.0.1:${closedPort}`,
+      500,
+    );
+    assert.equal(unreachable.status, 'unreachable');
+    assert.ok(unreachable.error);
+    assert.equal(unreachable.error.code, 'ECONNREFUSED');
+
+    await withMockHttpServer(
+      () => {
+        // Intentionally stall without responding
+      },
+      async ({ baseUrl }) => {
+        const timedOut = await probeAirBridge(baseUrl, 100);
+        assert.equal(timedOut.status, 'timeout');
+        assert.ok(timedOut.error instanceof Error);
+        assert.match(timedOut.error.message, /timed out/i);
+      },
+    );
+  });
+
+  it('populates updateStatus and version in getServerStatus and falls back to null on update probe failures', async () => {
+    // 1. Valid /api/update/status payload
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify(createValidAirBridgeInfo(req.socket.localPort)),
+          );
+          return;
+        }
+        if (req.url === '/api/update/status') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              currentVersion: ' 1.2.3 ',
+              updateAvailable: false,
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port }) => {
+        const status = await getServerStatus({
+          host: '127.0.0.1',
+          port,
+          portExplicit: true,
+          appDataDir: path.join(TMP_ROOT, 'probe-status-ok'),
+        });
+        assert.equal(status.running, true);
+        assert.equal(status.status, 'ready');
+        assert.equal(status.version, '1.2.3');
+        assert.deepEqual(status.updateStatus, {
+          currentVersion: ' 1.2.3 ',
+          updateAvailable: false,
+        });
+      },
+    );
+
+    // 2. Non-200, invalid JSON, non-object JSON, and oversized /api/update/status all yield null
+    const failureResponders = [
+      (res) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ currentVersion: '1.2.3' }));
+      },
+      (res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{invalid');
+      },
+      (res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify('not-an-object'));
+      },
+      (res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('y'.repeat(1024 * 1024 + 64));
+      },
+    ];
+
+    for (const respondUpdate of failureResponders) {
+      await withMockHttpServer(
+        (req, res) => {
+          if (req.url === '/api/info') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify(createValidAirBridgeInfo(req.socket.localPort)),
+            );
+            return;
+          }
+          if (req.url === '/api/update/status') {
+            respondUpdate(res);
+            return;
+          }
+          res.writeHead(404);
+          res.end();
+        },
+        async ({ port }) => {
+          const status = await getServerStatus({
+            host: '127.0.0.1',
+            port,
+            portExplicit: true,
+            appDataDir: path.join(TMP_ROOT, 'probe-status-fail'),
+          });
+          assert.equal(status.running, true);
+          assert.equal(status.status, 'ready');
+          assert.equal(status.updateStatus, null);
+          assert.equal(status.version, null);
+        },
+      );
+    }
+
+    // 3. Stalling /api/update/status times out and yields null without failing getServerStatus
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify(createValidAirBridgeInfo(req.socket.localPort)),
+          );
+          return;
+        }
+        if (req.url === '/api/update/status') {
+          // Intentionally stall until timeout
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port }) => {
+        const status = await getServerStatus({
+          host: '127.0.0.1',
+          port,
+          portExplicit: true,
+          appDataDir: path.join(TMP_ROOT, 'probe-status-timeout'),
+        });
+        assert.equal(status.running, true);
+        assert.equal(status.status, 'ready');
+        assert.equal(status.updateStatus, null);
+        assert.equal(status.version, null);
+      },
+    );
   });
 });
