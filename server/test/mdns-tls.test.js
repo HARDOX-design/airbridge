@@ -3,8 +3,12 @@ const assert = require('node:assert/strict');
 const EventEmitter = require('events');
 const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
+const express = require('express');
 
 const TEST_ROOT_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), 'airbridge-mdns-test-'),
@@ -23,7 +27,10 @@ const {
 const {
   buildCertSanList,
   ensureSelfSignedCert,
+  getLocalCertInfo,
+  getTlsStatus,
 } = require('../security/tlsCert');
+const { createInfoRouter } = require('../routes/info');
 const { server, stateStore } = require('../index');
 
 function createMockMdnsFactory() {
@@ -436,6 +443,7 @@ describe('TLS certificate .local SANs', () => {
 
     const x509 = new crypto.X509Certificate(creds.cert);
     const san = x509.subjectAltName || '';
+    assert.equal(x509.subject, 'CN=AirBridge Local');
     assert.ok(
       san.includes('DNS:macbook-pro.local'),
       `Expected DNS:macbook-pro.local in SAN: ${san}`,
@@ -448,6 +456,297 @@ describe('TLS certificate .local SANs', () => {
       san.includes('IP Address:192.168.1.42'),
       `Expected IP:192.168.1.42 in SAN: ${san}`,
     );
+
+    const status = getTlsStatus();
+    assert.equal(status.status, 'ready');
+    assert.equal(status.generator, 'openssl');
+    assert.equal(status.fallbackReason, null);
+    assert.equal(status.errorCode, null);
+    assert.equal(status.errorMessage, null);
+  });
+
+  it('falls back to in-process Node.js X.509 v3 generator when openssl throws ENOENT and serves HTTPS', async () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-fallback-enoent-'),
+    );
+    let opensslAttempts = 0;
+    const mockExecFileSync = () => {
+      opensslAttempts += 1;
+      const err = new Error('spawnSync openssl ENOENT');
+      err.code = 'ENOENT';
+      throw err;
+    };
+
+    const ips = ['192.168.1.42', '10.0.0.9'];
+    const hostname = "Ishant's MacBook Pro.local";
+    const expectedSans = buildCertSanList(ips, hostname);
+
+    const creds = ensureSelfSignedCert(ips, {
+      sslDir: tempSslDir,
+      hostname,
+      execFileSync: mockExecFileSync,
+    });
+    assert.equal(opensslAttempts, 1);
+    assert.ok(
+      creds && creds.cert && creds.key,
+      'Expected in-process fallback certificate to be generated',
+    );
+
+    const status = getTlsStatus();
+    assert.equal(status.status, 'ready');
+    assert.equal(status.generator, 'in_process_fallback');
+    assert.ok(
+      status.fallbackReason && status.fallbackReason.includes('ENOENT'),
+      `Expected ENOENT fallbackReason, got: ${status.fallbackReason}`,
+    );
+    assert.equal(status.errorCode, null);
+    assert.equal(status.errorMessage, null);
+
+    const x509 = new crypto.X509Certificate(creds.cert);
+    assert.equal(x509.subject, 'CN=AirBridge Local');
+    assert.equal(x509.issuer, 'CN=AirBridge Local');
+    assert.equal(x509.ca, false);
+    assert.equal(x509.verify(x509.publicKey), true);
+    assert.ok(
+      Array.isArray(x509.keyUsage) &&
+        x509.keyUsage.includes('1.3.6.1.5.5.7.3.1'),
+      `Expected serverAuth EKU in keyUsage: ${JSON.stringify(x509.keyUsage)}`,
+    );
+
+    const validityDays =
+      (Date.parse(x509.validTo) - Date.parse(x509.validFrom)) /
+      (24 * 60 * 60 * 1000);
+    assert.ok(
+      Math.abs(validityDays - 825) < 1,
+      `Expected ~825 day validity, got ${validityDays}`,
+    );
+
+    const san = x509.subjectAltName || '';
+    for (const entry of expectedSans) {
+      const expectedToken = entry.startsWith('IP:')
+        ? `IP Address:${entry.slice(3)}`
+        : entry;
+      assert.ok(
+        san.includes(expectedToken),
+        `Expected ${expectedToken} in SAN: ${san}`,
+      );
+    }
+
+    if (process.platform !== 'win32') {
+      const keyMode =
+        fs.lstatSync(path.join(tempSslDir, 'key.pem')).mode & 0o777;
+      assert.equal(keyMode, 0o600);
+    }
+
+    // Verify certificate is accepted by https.createServer() for a real TLS handshake
+    const httpsSrv = https.createServer(
+      { key: creds.key, cert: creds.cert },
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('ok-tls');
+      },
+    );
+    await new Promise((resolve) => httpsSrv.listen(0, '127.0.0.1', resolve));
+    const httpsPort = httpsSrv.address().port;
+    try {
+      const body = await new Promise((resolve, reject) => {
+        const req = https.get(
+          {
+            hostname: '127.0.0.1',
+            port: httpsPort,
+            ca: creds.cert,
+            rejectUnauthorized: true,
+          },
+          (res) => {
+            let data = '';
+            res.on('data', (chunk) => {
+              data += chunk;
+            });
+            res.on('end', () => resolve(data));
+          },
+        );
+        req.on('error', reject);
+      });
+      assert.equal(body, 'ok-tls');
+    } finally {
+      await new Promise((resolve) => httpsSrv.close(resolve));
+    }
+
+    // Reloading from SAN cache preserves generator metadata without invoking openssl again
+    const reloaded = ensureSelfSignedCert(ips, {
+      sslDir: tempSslDir,
+      hostname,
+      execFileSync: mockExecFileSync,
+    });
+    assert.equal(opensslAttempts, 1);
+    assert.equal(reloaded.fingerprint256, creds.fingerprint256);
+    assert.equal(getTlsStatus().generator, 'in_process_fallback');
+  });
+
+  it('falls back when openssl exits with an error and when PATH is empty without retrying openssl', () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-fallback-exit-'),
+    );
+    const creds = ensureSelfSignedCert(['192.168.1.55'], {
+      sslDir: tempSslDir,
+      hostname: 'windows-host',
+      execFileSync: () => {
+        const err = new Error('openssl exited with code 1');
+        err.status = 1;
+        throw err;
+      },
+    });
+    assert.ok(creds && creds.cert && creds.key);
+    const exitStatus = getTlsStatus();
+    assert.equal(exitStatus.status, 'ready');
+    assert.equal(exitStatus.generator, 'in_process_fallback');
+    assert.ok(exitStatus.fallbackReason.includes('EXIT_1'));
+
+    // Test real empty PATH in an isolated Node subprocess (no openssl on PATH)
+    const emptyPathSslDir1 = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-empty-path-1-'),
+    );
+    const emptyPathSslDir2 = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-empty-path-2-'),
+    );
+    const tlsCertModulePath = path.resolve(__dirname, '../security/tlsCert.js');
+    const out = execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `
+        const crypto = require('crypto');
+        const { ensureSelfSignedCert, getTlsStatus } = require(${JSON.stringify(tlsCertModulePath)});
+        const c1 = ensureSelfSignedCert(['192.168.10.2'], { sslDir: ${JSON.stringify(emptyPathSslDir1)}, hostname: 'win-box' });
+        const s1 = getTlsStatus();
+        const c2 = ensureSelfSignedCert(['192.168.10.3'], { sslDir: ${JSON.stringify(emptyPathSslDir2)}, hostname: 'win-box' });
+        const s2 = getTlsStatus();
+        const x1 = new crypto.X509Certificate(c1.cert);
+        console.log(JSON.stringify({
+          subject: x1.subject,
+          san: x1.subjectAltName,
+          s1,
+          s2,
+          hasC2: Boolean(c2 && c2.cert && c2.key),
+        }));
+        `,
+      ],
+      {
+        env: { ...process.env, PATH: '' },
+        encoding: 'utf8',
+        timeout: 15000,
+      },
+    );
+    const parsed = JSON.parse(out.trim().split('\n').pop());
+    assert.equal(parsed.subject, 'CN=AirBridge Local');
+    assert.ok(parsed.san.includes('IP Address:192.168.10.2'));
+    assert.equal(parsed.s1.status, 'ready');
+    assert.equal(parsed.s1.generator, 'in_process_fallback');
+    assert.ok(parsed.s1.fallbackReason.includes('ENOENT'));
+    assert.equal(parsed.hasC2, true);
+    assert.equal(parsed.s2.generator, 'in_process_fallback');
+    assert.ok(
+      parsed.s2.fallbackReason.includes('cached'),
+      `Expected cached ENOENT fallback on second boot call, got: ${parsed.s2.fallbackReason}`,
+    );
+  });
+
+  it('records structured TLS error status and exposes it in /api/diagnostics and /api/info without leaking private keys', async () => {
+    const blockedDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-readonly-'),
+    );
+    if (process.platform !== 'win32') {
+      fs.chmodSync(blockedDir, 0o500);
+    }
+
+    let failedCreds = null;
+    let errorStatus = null;
+    try {
+      if (process.platform !== 'win32') {
+        failedCreds = ensureSelfSignedCert(['192.168.1.99'], {
+          sslDir: path.join(blockedDir, 'nested-ssl'),
+          hostname: 'readonly-host',
+          execFileSync: () => {
+            const err = new Error('spawnSync openssl ENOENT');
+            err.code = 'ENOENT';
+            throw err;
+          },
+        });
+        errorStatus = getTlsStatus();
+      } else {
+        const symlinkTarget = path.join(TEST_ROOT_DIR, 'ssl-symlink-target');
+        const symlinkDir = path.join(TEST_ROOT_DIR, 'ssl-symlink-link');
+        fs.mkdirSync(symlinkTarget, { recursive: true });
+        fs.symlinkSync(symlinkTarget, symlinkDir);
+        failedCreds = ensureSelfSignedCert(['192.168.1.99'], {
+          sslDir: symlinkDir,
+        });
+        errorStatus = getTlsStatus();
+      }
+    } finally {
+      if (process.platform !== 'win32') {
+        fs.chmodSync(blockedDir, 0o700);
+      }
+    }
+
+    assert.equal(failedCreds, null);
+    assert.equal(errorStatus.status, 'error');
+    assert.equal(errorStatus.generator, null);
+    assert.ok(errorStatus.errorCode, 'Expected non-null errorCode');
+    assert.ok(errorStatus.errorMessage, 'Expected non-null errorMessage');
+    assert.equal(errorStatus.errorMessage.includes(blockedDir), false);
+
+    // Verify /api/diagnostics and /api/info expose the structured TLS error status
+    const testApp = express();
+    testApp.use(
+      '/api',
+      createInfoRouter({
+        getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+        PORT: 5050,
+        getHttpPort: () => 5050,
+        getHttpsPort: () => null,
+        getCertInfo: () => getLocalCertInfo(),
+        getTlsStatus: () => errorStatus,
+        getSanitizedHostname: () => 'test-host',
+        isWindows: false,
+        isMac: false,
+        isLinux: true,
+        getSanitizedDownloadsDir: () => '~/Downloads',
+        getUniqueDevices: () => [],
+        stateStore,
+        getHostBattery: async () => null,
+      }),
+    );
+
+    const testSrv = http.createServer(testApp);
+    await new Promise((resolve) => testSrv.listen(0, '127.0.0.1', resolve));
+    const port = testSrv.address().port;
+    try {
+      const [infoRes, diagRes] = await Promise.all([
+        fetch(`http://127.0.0.1:${port}/api/info`),
+        fetch(`http://127.0.0.1:${port}/api/diagnostics`),
+      ]);
+      assert.equal(infoRes.status, 200);
+      assert.equal(diagRes.status, 200);
+      const infoBody = await infoRes.json();
+      const diagBody = await diagRes.json();
+
+      assert.equal(infoBody.tls.status, 'error');
+      assert.equal(infoBody.tls.generator, null);
+      assert.equal(infoBody.tls.errorCode, errorStatus.errorCode);
+      assert.equal(infoBody.tls.errorMessage, errorStatus.errorMessage);
+
+      assert.equal(diagBody.tls.enabled, false);
+      assert.equal(diagBody.tls.status, 'error');
+      assert.equal(diagBody.tls.generator, null);
+      assert.equal(diagBody.tls.errorCode, errorStatus.errorCode);
+      assert.equal(diagBody.tls.errorMessage, errorStatus.errorMessage);
+
+      assert.equal(JSON.stringify(infoBody).includes('PRIVATE KEY'), false);
+      assert.equal(JSON.stringify(diagBody).includes('PRIVATE KEY'), false);
+    } finally {
+      await new Promise((resolve) => testSrv.close(resolve));
+    }
   });
 });
 
