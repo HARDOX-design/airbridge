@@ -128,8 +128,8 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
   );
 
   return (
-    <ShareLinksContext.Provider value={value}>
+    <ShareLinksContext value={value}>
       {children}
-    </ShareLinksContext.Provider>
+    </ShareLinksContext>
   );
 };

@@ -7,6 +7,12 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
+  escapeXml,
+  escapeVbsString,
+  escapeDesktopExecArg,
+  runExecFile,
+  pathExists,
+  removeIfExists,
   enableAutostart,
   disableAutostart,
   getAutostartStatus,
@@ -197,5 +203,98 @@ describe('cross-platform autostart module', () => {
     assert.equal(disabled.enabled, false);
     assert.equal(disabled.removed, true);
     assert.equal(fs.existsSync(enabled.path), false);
+  });
+});
+
+describe('exported OS integration helpers', () => {
+  it('escapes XML, VBScript strings, and desktop Exec arguments', () => {
+    assert.equal(
+      escapeXml(`<tag attr="a&b" note='c'>`),
+      '&lt;tag attr=&quot;a&amp;b&quot; note=&apos;c&apos;&gt;',
+    );
+    assert.equal(escapeXml(42), '42');
+
+    assert.equal(
+      escapeVbsString('C:\\"AirBridge"\\node.exe'),
+      'C:\\""AirBridge""\\node.exe',
+    );
+    assert.equal(escapeVbsString('plain'), 'plain');
+
+    assert.equal(
+      escapeDesktopExecArg('/opt/my "dir"\\$HOME/`test`'),
+      '"/opt/my \\"dir\\"\\\\\\$HOME/\\`test\\`"',
+    );
+  });
+
+  it('runs execFile with fixed options and attaches stdout/stderr on failure', async () => {
+    let seenCommand;
+    let seenArgs;
+    let seenOpts;
+    const okExec = (cmd, args, opts, cb) => {
+      seenCommand = cmd;
+      seenArgs = args;
+      seenOpts = opts;
+      cb(null, 'ok-out', 'ok-err');
+    };
+
+    const result = await runExecFile(okExec, 'systemctl', ['--user', 'status']);
+    assert.equal(seenCommand, 'systemctl');
+    assert.deepEqual(seenArgs, ['--user', 'status']);
+    assert.deepEqual(seenOpts, { windowsHide: true, timeout: 10000 });
+    assert.deepEqual(result, { stdout: 'ok-out', stderr: 'ok-err' });
+
+    const failExec = (_cmd, _args, _opts, cb) => {
+      cb(new Error('command failed'), 'partial-out', 'failure-err');
+    };
+
+    await assert.rejects(
+      () => runExecFile(failExec, 'reg.exe', ['delete', 'HKCU\\Test']),
+      (err) => {
+        assert.equal(err.message, 'command failed');
+        assert.equal(err.stdout, 'partial-out');
+        assert.equal(err.stderr, 'failure-err');
+        return true;
+      },
+    );
+  });
+
+  it('checks pathExists for files, directories, and missing paths', async () => {
+    const helperDir = path.join(TMP_ROOT, 'helper-exists');
+    const helperFile = path.join(helperDir, 'sample.txt');
+    const missingPath = path.join(helperDir, 'does-not-exist');
+
+    fs.mkdirSync(helperDir, { recursive: true });
+    fs.writeFileSync(helperFile, 'hello', 'utf8');
+
+    assert.equal(await pathExists(helperDir), true);
+    assert.equal(await pathExists(helperFile), true);
+    assert.equal(await pathExists(missingPath), false);
+  });
+
+  it('supports non-recursive and recursive removal in removeIfExists', async () => {
+    const helperDir = path.join(TMP_ROOT, 'helper-remove');
+    const filePath = path.join(helperDir, 'entry.txt');
+    const nestedDir = path.join(helperDir, 'workflow.workflow');
+    const nestedFile = path.join(nestedDir, 'Info.plist');
+    const missingPath = path.join(helperDir, 'missing.txt');
+
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(filePath, 'content', 'utf8');
+    fs.writeFileSync(nestedFile, '<plist/>', 'utf8');
+
+    assert.equal(await removeIfExists(missingPath), false);
+    assert.equal(await removeIfExists(missingPath, { recursive: true }), false);
+
+    assert.equal(await removeIfExists(filePath), true);
+    assert.equal(fs.existsSync(filePath), false);
+
+    await assert.rejects(
+      () => removeIfExists(nestedDir),
+      (err) => err && (err.code === 'ERR_FS_EISDIR' || err.code === 'EISDIR'),
+    );
+    assert.equal(fs.existsSync(nestedDir), true);
+
+    assert.equal(await removeIfExists(nestedDir, { recursive: true }), true);
+    assert.equal(fs.existsSync(nestedDir), false);
   });
 });

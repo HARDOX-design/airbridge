@@ -203,16 +203,12 @@ function createHostBatteryProvider(options = {}) {
   return {
     getHostBattery,
     getCachedHostBattery,
-    getMacBattery,
-    getWindowsBattery,
     clearCache,
   };
 }
 
 module.exports = {
   createHostBatteryProvider,
-  DEFAULT_TTL_MS,
-  DEFAULT_ERROR_TTL_MS,
   DEFAULT_MAC_TIMEOUT_MS,
   DEFAULT_WINDOWS_TIMEOUT_MS,
 };

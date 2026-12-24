@@ -127,6 +127,47 @@ function isAllowedDownloadUrl(rawUrl) {
   }
 }
 
+function buildReleasesBaseUrl(repo = DEFAULT_REPO) {
+  const safeRepo =
+    typeof repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)
+      ? repo
+      : DEFAULT_REPO;
+  return `https://github.com/${safeRepo}/releases`;
+}
+
+function isAllowedReleaseNotesUrl(rawUrl, repo = DEFAULT_REPO) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  const safeRepo =
+    typeof repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)
+      ? repo
+      : DEFAULT_REPO;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname.toLowerCase() !== 'github.com') return false;
+    const expectedBase = `/${safeRepo}/releases`;
+    return (
+      parsed.pathname === expectedBase ||
+      parsed.pathname.startsWith(`${expectedBase}/`)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function resolveReleaseNotesUrl(rawUrl, version, repo = DEFAULT_REPO) {
+  if (isAllowedReleaseNotesUrl(rawUrl, repo)) {
+    return rawUrl;
+  }
+  const baseUrl = buildReleasesBaseUrl(repo);
+  const parsed = parseSemver(version);
+  if (parsed) {
+    const cleanVer = String(version).trim().replace(/^v/, '');
+    return `${baseUrl}/tag/v${cleanVer}`;
+  }
+  return baseUrl;
+}
+
 function parseSha256Sums(text) {
   const map = new Map();
   if (typeof text !== 'string') return map;
@@ -429,6 +470,9 @@ function applyStatusPatch(state, patch) {
   ) {
     state.downloadedVersion = patch.downloadedVersion;
   }
+  if (typeof patch.releaseUrl === 'string') {
+    state.releaseUrl = patch.releaseUrl;
+  }
 }
 
 async function runUpdatePipeline(config, callbacks = {}) {
@@ -442,6 +486,9 @@ async function runUpdatePipeline(config, callbacks = {}) {
     fetchImpl = globalThis.fetch,
     execFileImpl = execFile,
     deferWindowsSwap = false,
+    canDownload = true,
+    previousStatus = 'idle',
+    downloadedVersion = null,
   } = config;
 
   const onStatus =
@@ -458,7 +505,7 @@ async function runUpdatePipeline(config, callbacks = {}) {
   }
 
   const target = resolvePlatformTarget(platform, arch);
-  if (!target) {
+  if (canDownload && !target) {
     onStatus({ status: 'unsupported' });
     return;
   }
@@ -482,7 +529,7 @@ async function runUpdatePipeline(config, callbacks = {}) {
       fetchImpl,
     );
     if (!releaseRes.ok) {
-      onStatus({ status: 'idle' });
+      onStatus({ status: previousStatus === 'ready' ? 'ready' : 'idle' });
       return;
     }
     const releaseData = JSON.parse(
@@ -494,13 +541,31 @@ async function runUpdatePipeline(config, callbacks = {}) {
       typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
     const latestVersion = rawTag.trim().replace(/^v/, '');
     if (!parseSemver(latestVersion)) {
-      onStatus({ status: 'idle' });
+      onStatus({ status: previousStatus === 'ready' ? 'ready' : 'idle' });
       return;
     }
-    onStatus({ latestVersion });
+    const releaseUrl = resolveReleaseNotesUrl(
+      releaseData?.html_url,
+      latestVersion,
+      repo,
+    );
+    onStatus({ latestVersion, releaseUrl });
 
     if (compareSemver(latestVersion, currentVersion) <= 0) {
-      onStatus({ status: 'up_to_date', latestVersion });
+      onStatus({ status: 'up_to_date', latestVersion, releaseUrl });
+      return;
+    }
+
+    if (
+      downloadedVersion &&
+      compareSemver(latestVersion, downloadedVersion) <= 0
+    ) {
+      onStatus({ status: 'ready', latestVersion, releaseUrl });
+      return;
+    }
+
+    if (!canDownload) {
+      onStatus({ status: 'available', latestVersion, releaseUrl });
       return;
     }
 
@@ -624,7 +689,7 @@ async function runUpdatePipeline(config, callbacks = {}) {
       );
     }
   } catch (err) {
-    onStatus({ status: 'error' });
+    onStatus({ status: previousStatus === 'ready' ? 'ready' : 'error' });
     if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
       onLog(
         'warn',
@@ -687,6 +752,15 @@ async function runAutoUpdaterWorker(options = {}) {
     fetchImpl: options.fetchImpl || globalThis.fetch,
     execFileImpl: options.execFileImpl || execFile,
     deferWindowsSwap: (rawConfig.platform || process.platform) === 'win32',
+    canDownload: rawConfig.canDownload !== false,
+    previousStatus:
+      typeof rawConfig.previousStatus === 'string'
+        ? rawConfig.previousStatus
+        : 'idle',
+    downloadedVersion:
+      typeof rawConfig.downloadedVersion === 'string'
+        ? rawConfig.downloadedVersion
+        : null,
   };
 
   await runUpdatePipeline(config, {
@@ -737,6 +811,7 @@ function createAutoUpdater(options = {}) {
     env.AIRBRIDGE_AUTO_UPDATE === '0' ||
     isWorkerProcess;
   const enabled = Boolean(isStandalone && !disabled);
+  const canCheckMetadata = Boolean(!disabled);
 
   const shouldUseHelperProcess =
     typeof options.useHelperProcess === 'boolean'
@@ -750,6 +825,8 @@ function createAutoUpdater(options = {}) {
     assetName: resolvePlatformAssetName(currentVersion, platform, arch),
     status: enabled ? 'idle' : 'disabled',
     enabled,
+    isStandalone: Boolean(isStandalone),
+    releaseUrl: buildReleasesBaseUrl(repo),
     checkedAt: null,
   };
 
@@ -800,7 +877,7 @@ function createAutoUpdater(options = {}) {
     }
   }
 
-  function runInHelperProcess() {
+  function runInHelperProcess(previousStatus = state.status) {
     return new Promise((resolve) => {
       if (!enabled) {
         resolve(getStatus());
@@ -823,6 +900,9 @@ function createAutoUpdater(options = {}) {
         execPath,
         platform,
         arch,
+        canDownload: true,
+        previousStatus,
+        downloadedVersion: state.downloadedVersion,
       };
       const childEnv = {
         ...env,
@@ -838,7 +918,7 @@ function createAutoUpdater(options = {}) {
           windowsHide: true,
         });
       } catch (err) {
-        state.status = 'error';
+        state.status = previousStatus === 'ready' ? 'ready' : 'error';
         if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
           logger.warn(
             '[AirBridge Update] Failed to spawn update helper:',
@@ -935,7 +1015,7 @@ function createAutoUpdater(options = {}) {
               .rm(pendingWindowsSwap.stagedPath, { force: true })
               .catch(() => {});
           }
-          state.status = 'error';
+          state.status = previousStatus === 'ready' ? 'ready' : 'error';
           if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
             const reason = spawnErr
               ? spawnErr.message || spawnErr
@@ -964,7 +1044,7 @@ function createAutoUpdater(options = {}) {
             await fs.promises
               .rm(pendingWindowsSwap.stagedPath, { force: true })
               .catch(() => {});
-            state.status = 'error';
+            state.status = previousStatus === 'ready' ? 'ready' : 'error';
             if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
               logger.warn(
                 '[AirBridge Update] Windows binary swap failed:',
@@ -977,7 +1057,7 @@ function createAutoUpdater(options = {}) {
         }
 
         if (state.status === 'checking' || state.status === 'downloading') {
-          state.status = 'error';
+          state.status = previousStatus === 'ready' ? 'ready' : 'error';
         }
         resolve(getStatus());
       };
@@ -991,14 +1071,27 @@ function createAutoUpdater(options = {}) {
     });
   }
 
-  async function performCheckAndUpdate() {
-    if (!enabled) {
+  async function performCheckAndUpdate({ allowMetadataOnly = false } = {}) {
+    const canDownload = enabled;
+    if (!canDownload && !(allowMetadataOnly && canCheckMetadata)) {
       return getStatus();
     }
 
+    const previousStatus = state.status;
+
     if (typeof options.runner === 'function') {
       await options.runner({
-        config: { currentVersion, repo, execPath, platform, arch, env },
+        config: {
+          currentVersion,
+          repo,
+          execPath,
+          platform,
+          arch,
+          env,
+          canDownload,
+          previousStatus,
+          downloadedVersion: state.downloadedVersion,
+        },
         onStatus: (patch) => applyStatusPatch(state, patch),
         onLog: (level, message) => {
           if (level === 'warn') logger.warn(message);
@@ -1008,8 +1101,8 @@ function createAutoUpdater(options = {}) {
       return getStatus();
     }
 
-    if (shouldUseHelperProcess) {
-      return runInHelperProcess();
+    if (canDownload && shouldUseHelperProcess) {
+      return runInHelperProcess(previousStatus);
     }
 
     await runUpdatePipeline(
@@ -1023,6 +1116,9 @@ function createAutoUpdater(options = {}) {
         fetchImpl,
         execFileImpl,
         deferWindowsSwap: false,
+        canDownload,
+        previousStatus,
+        downloadedVersion: state.downloadedVersion,
       },
       {
         onStatus: (patch) => applyStatusPatch(state, patch),
@@ -1035,25 +1131,28 @@ function createAutoUpdater(options = {}) {
     return getStatus();
   }
 
-  function checkAndUpdate() {
+  function checkAndUpdate(checkOptions = {}) {
     if (!inFlight) {
-      inFlight = performCheckAndUpdate().finally(() => {
+      inFlight = performCheckAndUpdate(checkOptions).finally(() => {
         inFlight = null;
       });
     }
     return inFlight;
   }
 
+  function checkForUpdates() {
+    return checkAndUpdate({ allowMetadataOnly: true });
+  }
+
   return {
     getStatus,
     checkAndUpdate,
+    checkForUpdates,
     stop,
   };
 }
 
 module.exports = {
-  DEFAULT_REPO,
-  ALLOWED_UPDATE_HOSTS,
   MAX_DOWNLOAD_BYTES,
   DEFAULT_WORKER_TIMEOUT_MS,
   INTERNAL_WORKER_FLAG,
@@ -1063,9 +1162,11 @@ module.exports = {
   isAutoUpdateWorkerArgv,
   parseSemver,
   compareSemver,
-  resolvePlatformTarget,
   resolvePlatformAssetName,
   isAllowedDownloadUrl,
+  buildReleasesBaseUrl,
+  isAllowedReleaseNotesUrl,
+  resolveReleaseNotesUrl,
   parseSha256Sums,
   cleanupOldBinary,
   cleanupOldBinaryAsync,

@@ -70,6 +70,7 @@ function createProgressReporter(options = {}) {
     phase: 'Transferring',
     label: '',
     transferredBytes: 0,
+    preexistingBytes: 0,
     totalBytes: null,
     completedFiles: 0,
     totalFiles: null,
@@ -81,26 +82,26 @@ function createProgressReporter(options = {}) {
   function buildLine() {
     const elapsedSec = Math.max(0.001, (now() - state.startedAt) / 1000);
     const speed = state.transferredBytes / elapsedSec;
+    const completedBytes = state.preexistingBytes + state.transferredBytes;
     const parts = [state.phase];
 
     const hasKnownTotal =
       Number.isFinite(state.totalBytes) && state.totalBytes > 0;
     if (hasKnownTotal) {
-      const ratio = Math.min(1, state.transferredBytes / state.totalBytes);
+      const ratio = Math.min(1, completedBytes / state.totalBytes);
       const pct = Math.round(ratio * 100);
       parts.push(renderBar(ratio, 20));
       parts.push(`${String(pct).padStart(3, ' ')}%`);
       parts.push(
-        `${formatBytes(state.transferredBytes)} / ${formatBytes(state.totalBytes)}`,
+        `${formatBytes(completedBytes)} / ${formatBytes(state.totalBytes)}`,
       );
       parts.push(formatSpeed(speed));
-      if (speed > 0 && state.transferredBytes < state.totalBytes) {
-        const remainingSec =
-          (state.totalBytes - state.transferredBytes) / speed;
+      if (speed > 0 && completedBytes < state.totalBytes) {
+        const remainingSec = (state.totalBytes - completedBytes) / speed;
         parts.push(`ETA ${formatDuration(remainingSec)}`);
       }
     } else {
-      parts.push(formatBytes(state.transferredBytes));
+      parts.push(formatBytes(completedBytes));
       parts.push(formatSpeed(speed));
       parts.push(formatDuration(elapsedSec));
     }
@@ -142,6 +143,11 @@ function createProgressReporter(options = {}) {
     } else {
       state.transferredBytes = 0;
     }
+    if (opts.preexistingBytes !== undefined) {
+      state.preexistingBytes = Math.max(0, Number(opts.preexistingBytes) || 0);
+    } else {
+      state.preexistingBytes = 0;
+    }
     if (opts.totalBytes !== undefined) {
       state.totalBytes =
         opts.totalBytes === null ? null : Math.max(0, Number(opts.totalBytes));
@@ -166,6 +172,9 @@ function createProgressReporter(options = {}) {
     if (patch.transferredBytes !== undefined) {
       state.transferredBytes = Math.max(0, Number(patch.transferredBytes) || 0);
     }
+    if (patch.preexistingBytes !== undefined) {
+      state.preexistingBytes = Math.max(0, Number(patch.preexistingBytes) || 0);
+    }
     if (patch.totalBytes !== undefined) {
       state.totalBytes =
         patch.totalBytes === null
@@ -188,6 +197,17 @@ function createProgressReporter(options = {}) {
     const inc = Number(delta);
     if (Number.isFinite(inc) && inc > 0) {
       state.transferredBytes += inc;
+    }
+    if (label !== undefined) {
+      state.label = String(label || '');
+    }
+    render(false);
+  }
+
+  function addPreexistingBytes(delta, label) {
+    const inc = Number(delta);
+    if (Number.isFinite(inc) && inc > 0) {
+      state.preexistingBytes += inc;
     }
     if (label !== undefined) {
       state.label = String(label || '');
@@ -229,6 +249,7 @@ function createProgressReporter(options = {}) {
     start,
     update,
     addBytes,
+    addPreexistingBytes,
     addTotalBytes,
     incrementFiles,
     render,

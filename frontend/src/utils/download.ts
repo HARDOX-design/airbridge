@@ -88,6 +88,7 @@ export interface DownloadOptions {
   deferBlobRevocation?: boolean;
   checkpoint?: DownloadSessionCheckpoint;
   isPauseAbort?: () => boolean;
+  onCanPauseChange?: (canPause: boolean) => void;
 }
 
 const TERMINAL_DOWNLOAD_HTTP_STATUSES = new Set([401, 403, 404, 410]);
@@ -284,6 +285,28 @@ export function canDownloadUseParallelRanges(
     return true;
   }
   return fileSize >= DESKTOP_PARALLEL_MIN_SIZE && fileSize <= DESKTOP_MAX_BLOB_SIZE;
+}
+
+export function canDownloadPause(
+  path: string,
+  fileSize?: number,
+  mobileTurboParallel?: boolean
+): boolean {
+  if (!canDownloadUseParallelRanges(path, fileSize, mobileTurboParallel)) {
+    return false;
+  }
+  const canSwStream = supportsServiceWorkerStream();
+  if (!canSwStream) {
+    return true;
+  }
+  if (isMobileDevice()) {
+    return false;
+  }
+  const hasSaveFilePicker = typeof window !== 'undefined' && 'showSaveFilePicker' in window;
+  if (!hasSaveFilePicker && (fileSize ?? 0) >= DESKTOP_DISK_MIN_SIZE) {
+    return false;
+  }
+  return true;
 }
 
 function toCompressedRangeUrl(url: string): string {
@@ -1805,6 +1828,7 @@ export async function downloadFileSafely(
   if (mobile) {
     if (rangedTargetSize && rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE && supportsParallel) {
       if (canSwStream) {
+        options?.onCanPauseChange?.(false);
         try {
           const swResult = await withTransferGuard(() =>
             downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
@@ -2019,6 +2043,7 @@ export async function downloadFileSafely(
     rangedTargetSize >= DESKTOP_DISK_MIN_SIZE &&
     supportsParallel
   ) {
+    options?.onCanPauseChange?.(false);
     try {
       const swResult = await withTransferGuard(() =>
         downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
