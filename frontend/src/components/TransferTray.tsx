@@ -34,7 +34,7 @@ import type {
   TransferFileEntry,
   TransferJob,
 } from '../utils/transferManager';
-import { isMobileDevice } from '../utils/download';
+import { isMobileDevice } from '../utils/downloadCapabilities';
 import { formatByteCount, formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { createAutoClearTimerController, type AutoClearTimerController } from '../utils/autoClearTransfers';

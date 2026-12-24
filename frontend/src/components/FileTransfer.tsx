@@ -35,7 +35,6 @@ import { ProgressBar } from './ProgressBar';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
 import { PassphraseInput } from './PassphraseInput';
-import { TextSnippetModal } from './TextSnippetModal';
 import { isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
@@ -56,6 +55,7 @@ import {
   LazyFilePreviewModal,
   LazyFolderBrowser,
   LazyShareLinkModal,
+  LazyTextSnippetModal,
   createPrefetchHandlers,
 } from '../utils/lazyRegistry';
 
@@ -63,6 +63,7 @@ const FilePreviewModal = LazyFilePreviewModal.Component;
 const FolderBrowser = LazyFolderBrowser.Component;
 const ShareLinkModal = LazyShareLinkModal.Component;
 const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
+const TextSnippetModal = LazyTextSnippetModal.Component;
 import { InteractiveSurface } from './InteractiveSurface';
 import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
 import {
@@ -80,7 +81,7 @@ import {
   isIosDevice,
   isMobileDevice,
   supportsServiceWorkerStream,
-} from '../utils/download';
+} from '../utils/downloadCapabilities';
 import type { TransferEncryptedSource } from '../utils/transferManager';
 import { useTransferManager } from '../hooks/useTransferManager';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -678,7 +679,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     tabs: filterTabIds,
     activeTab: activeFilterTabId,
     onChange: setActiveCategory,
-    label: 'Filter shared files',
+    labelKey: 'fileTransfer.filterTabsAria',
     panelMode: 'shared',
   });
 
@@ -709,7 +710,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 border: '1px solid var(--border)',
                 color: 'var(--text-secondary)',
               }}
-              title={`Host save folder: ${serverInfo.downloadsDir || vaultPathLabel}. Click to change.`}
+              title={t('fileTransfer.hostSaveFolderTitle', { folder: serverInfo.downloadsDir || vaultPathLabel })}
             >
               <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
               <span dir="ltr" className="truncate max-w-[180px] sm:max-w-[260px]" style={{ color: 'var(--text-primary)' }}>
@@ -799,7 +800,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 border: '1px solid var(--border)',
                 color: 'var(--text-secondary)',
               }}
-              title="How AirBridge handles uploaded files that already exist in the save folder"
+              title={t('fileTransfer.collisionPolicyTitle')}
             >
               <span className="shrink-0" style={{ color: 'var(--text-tertiary)' }}>
                 {t('fileTransfer.collisionsLabel')}
@@ -869,7 +870,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             type="button"
             onClick={() => setShowSnippetModal(true)}
             disabled={!canCreateSnippet}
-            {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+            {...createPrefetchHandlers(() =>
+              Promise.all([
+                LazyTextSnippetModal.preload(),
+                LazyShareLinkModal.preload(),
+              ]).then(() => undefined)
+            )}
             data-testid="new-text-snippet-btn"
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
             style={
@@ -897,7 +903,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             aria-pressed={autoReceiveDrops}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
             style={autoReceiveDrops ? { borderColor: 'var(--success)', color: 'var(--success)' } : undefined}
-            title="Automatically download newly dropped files from other devices"
+            title={t('fileTransfer.autoSaveTitle')}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${autoReceiveDrops ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
             <span>{autoReceiveDrops ? t('fileTransfer.autoSaveOn') : t('fileTransfer.autoSaveOff')}</span>
@@ -1207,7 +1213,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
                       }`}
                       style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
-                      title={isSelected ? 'Deselect' : 'Select'}
+                      title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
                     >
                       {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
                     </button>
@@ -1470,7 +1476,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     onClick={() => toggleSelectFile(file.name)}
                     className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center shrink-0"
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
-                    title={isSelected ? 'Deselect' : 'Select'}
+                    title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
                   >
                     {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
                   </button>
@@ -1869,16 +1875,27 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       </AccessibleModal>
 
-      <TextSnippetModal
-        isOpen={showSnippetModal}
-        onClose={() => setShowSnippetModal(false)}
-        onSaved={(savedTarget) => {
-          setShowSnippetModal(false);
-          onRefreshFiles();
-          openSingleShareModal(savedTarget);
-        }}
-        showToast={showToast}
-      />
+      {showSnippetModal && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('textSnippet.title')}
+              onClose={() => setShowSnippetModal(false)}
+            />
+          }
+        >
+          <TextSnippetModal
+            isOpen={showSnippetModal}
+            onClose={() => setShowSnippetModal(false)}
+            onSaved={(savedTarget) => {
+              setShowSnippetModal(false);
+              onRefreshFiles();
+              openSingleShareModal(savedTarget);
+            }}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       <AccessibleModal
         isOpen={showFolderModal}

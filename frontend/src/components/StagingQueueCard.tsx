@@ -30,6 +30,7 @@ import { M3PhotosIcon } from './M3Icons';
 import { useTranslation } from '../i18n';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
+import { LazyStageTextModal, createPrefetchHandlers } from '../utils/lazyRegistry';
 
 const EXPANDED_GROUP_PAGE_SIZE = 50;
 
@@ -277,6 +278,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
               type="button"
               onClick={onPickText}
               disabled={uploadsDisabled}
+              {...createPrefetchHandlers(LazyStageTextModal.preload)}
               className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
               data-testid="staging-pick-text-btn"
             >
@@ -514,6 +516,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                   <button
                     type="button"
                     onClick={() => onEditTextItem(item)}
+                    {...createPrefetchHandlers(LazyStageTextModal.preload)}
                     aria-label={t('stagingQueue.editTextItemAria', { name: item.relativePath })}
                     title={t('common.edit')}
                     className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"

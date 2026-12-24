@@ -1,3 +1,9 @@
+const crypto = require('crypto');
+
+function generateClipboardItemId() {
+  return `clip_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+}
+
 async function deleteClipboardItem({
   stateStore,
   clipboardImageStore,
@@ -85,6 +91,7 @@ async function clearClipboardHistory({
 }
 
 module.exports = {
+  generateClipboardItemId,
   deleteClipboardItem,
   clearClipboardHistory,
 };

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from '../i18n/useTranslation.ts';
 
 // ============================================================================
 // Material 3 Custom Iconography System
@@ -452,6 +453,7 @@ export const M3BatteryPill: React.FC<{ level: number; charging?: boolean; classN
   charging = false, 
   className = "" 
 }) => {
+  const { t } = useTranslation();
   const isLow = level <= 20;
   
   // Refined battery indicators
@@ -479,7 +481,7 @@ export const M3BatteryPill: React.FC<{ level: number; charging?: boolean; classN
           >
             <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
           </svg>
-          <span className="sr-only"> (charging)</span>
+          <span className="sr-only"> {t('battery.charging')}</span>
         </>
       )}
     </span>

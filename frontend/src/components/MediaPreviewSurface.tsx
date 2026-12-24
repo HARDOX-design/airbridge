@@ -5,6 +5,7 @@ import { ScrollableRegion } from './ScrollableRegion';
 import { appendRetryNonce, preflightPreviewUrl } from '../utils/previewPreflight';
 import type { PreviewKind } from '../utils/filePreview';
 import { useTranslation } from '../i18n';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 
 export interface MediaPreviewSurfaceProps {
   kind: PreviewKind;
@@ -42,6 +43,8 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
   const [pdfPreflightPassed, setPdfPreflightPassed] = useState(false);
 
   const effectiveMediaUrl = appendRetryNonce(mediaUrl, retryNonce);
+  const isPreviewLoading = kind === 'code' ? Boolean(codeLoading) : mediaStatus === 'loading';
+  useStatusAnnouncement(isPreviewLoading ? t('filePreview.loadingMedia') : null, 'polite');
 
   // Authenticated HEAD / bounded preflight check for PDFs before mounting <iframe>
   useEffect(() => {
@@ -100,13 +103,10 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
       >
         {codeLoading ? (
           <div
-            role="status"
-            aria-live="polite"
-            aria-busy="true"
             data-testid="preview-loading-overlay"
             className="h-full flex items-center justify-center gap-2 text-slate-300"
           >
-            <Loader2 className="w-4 h-4 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
             <span>{t('filePreview.loadingMedia')}</span>
           </div>
         ) : codeError ? (
@@ -154,13 +154,10 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
     <div className="relative w-full h-full flex items-center justify-center">
       {showLoadingOverlay && (
         <div
-          role="status"
-          aria-live="polite"
-          aria-busy="true"
           data-testid="preview-loading-overlay"
           className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0B0E14]/80 backdrop-blur-sm text-slate-200"
         >
-          <Loader2 className="w-6 h-6 animate-spin text-[#60A5FA]" />
+          <Loader2 className="w-6 h-6 animate-spin text-[#60A5FA]" aria-hidden="true" />
           <span className="text-xs font-medium">{t('filePreview.loadingMedia')}</span>
         </div>
       )}

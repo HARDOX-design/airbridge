@@ -17,6 +17,7 @@ const {
   streamStoredZipResponse,
   streamCompressedZipResponse,
 } = require('../lib/fastZip');
+const { createBandwidthLimiter } = require('../lib/bandwidthLimiter');
 
 async function writeZipToFile(streamer, entries, outPath) {
   const req = new EventEmitter();
@@ -841,6 +842,390 @@ describe('Fast Stored ZIP Streamer', () => {
     } finally {
       releaseBlockedReads();
       rfMock.mock.restore();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('coalesces throttled multi-file stored and compressed ZIP writes up to limiter slice size', async () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-throttle-coalesce-'),
+    );
+    const srcDir = path.join(tmpDir, 'many');
+    fs.mkdirSync(srcDir, { recursive: true });
+
+    const fileCount = 250;
+    const baseLine =
+      'AirBridge throttled ZIP write coalescing regression payload 0123456789abcdef\n';
+    const baseBuf = Buffer.from(
+      baseLine.repeat(Math.ceil(4096 / baseLine.length)),
+    ).subarray(0, 4096);
+    for (let i = 0; i < fileCount; i++) {
+      const buf = Buffer.from(baseBuf);
+      buf.write(`entry-${String(i).padStart(4, '0')}`, 0, 'utf8');
+      fs.writeFileSync(
+        path.join(srcDir, `f_${String(i).padStart(4, '0')}.txt`),
+        buf,
+      );
+    }
+
+    try {
+      const entries = await collectArchiveEntriesAsync(srcDir, 'many');
+      assert.equal(entries.length, fileCount);
+
+      const captureStream = async (streamer, limiter) => {
+        const req = new EventEmitter();
+        req.method = 'GET';
+
+        const chunks = [];
+        const writeSizes = [];
+        const consumeSizes = [];
+
+        let wrappedLimiter = limiter;
+        if (limiter) {
+          const origConsume = limiter.consume.bind(limiter);
+          limiter.consume = async (bytes, abortSignal) => {
+            consumeSizes.push(bytes);
+            return origConsume(bytes, abortSignal);
+          };
+          wrappedLimiter = limiter;
+        }
+
+        const res = new EventEmitter();
+        res.headersSent = false;
+        res.destroyed = false;
+        res.writableEnded = false;
+        res.setHeader = () => {};
+        res.write = (chunk) => {
+          const copy = Buffer.from(chunk);
+          chunks.push(copy);
+          writeSizes.push(copy.length);
+          return true;
+        };
+        res.end = () => {
+          res.writableEnded = true;
+        };
+
+        await streamer(
+          entries,
+          req,
+          res,
+          wrappedLimiter ? { bandwidthLimiter: wrappedLimiter } : {},
+        );
+        return {
+          zipBuf: Buffer.concat(chunks),
+          writeSizes,
+          consumeSizes,
+        };
+      };
+
+      // Unthrottled stored baseline for byte-exact comparison
+      const unthrottledStored = await captureStream(
+        streamStoredZipResponse,
+        null,
+      );
+
+      // Throttled stored at 50 MiB/s (64 KiB slice size)
+      const storedLimiter = createBandwidthLimiter(50 * 1024 * 1024);
+      const storedSlice = storedLimiter.getSliceSize();
+      assert.equal(storedSlice, 64 * 1024);
+      const throttledStored = await captureStream(
+        streamStoredZipResponse,
+        storedLimiter,
+      );
+
+      assert.equal(
+        throttledStored.zipBuf.equals(unthrottledStored.zipBuf),
+        true,
+        'Throttled stored ZIP output must match unthrottled output byte-for-byte',
+      );
+      assert.ok(
+        throttledStored.writeSizes.length <= 20,
+        `Expected coalesced stored writes <= 20 (not per-file 751), got ${throttledStored.writeSizes.length}`,
+      );
+      assert.equal(
+        throttledStored.consumeSizes.length,
+        throttledStored.writeSizes.length,
+      );
+      assert.ok(
+        throttledStored.writeSizes.every((sz) => sz <= storedSlice),
+        `Expected all stored writes <= ${storedSlice}, max was ${Math.max(...throttledStored.writeSizes)}`,
+      );
+      assert.ok(
+        throttledStored.consumeSizes.every((sz) => sz <= storedSlice),
+        `Expected all stored consume() calls <= ${storedSlice}, max was ${Math.max(...throttledStored.consumeSizes)}`,
+      );
+      assert.equal(storedLimiter.hasActiveTimer(), false);
+
+      const storedZipPath = path.join(tmpDir, 'throttled-stored.zip');
+      fs.writeFileSync(storedZipPath, throttledStored.zipBuf);
+      assert.match(
+        execFileSync('/usr/bin/unzip', ['-t', storedZipPath], {
+          encoding: 'utf8',
+        }),
+        /No errors detected/,
+      );
+
+      // Throttled compressed at 50 MiB/s (64 KiB slice size)
+      const compLimiter = createBandwidthLimiter(50 * 1024 * 1024);
+      const compSlice = compLimiter.getSliceSize();
+      const throttledComp = await captureStream(
+        streamCompressedZipResponse,
+        compLimiter,
+      );
+
+      assert.ok(
+        throttledComp.writeSizes.length <= 4,
+        `Expected coalesced compressed writes <= 4 (not per-file 501), got ${throttledComp.writeSizes.length}`,
+      );
+      assert.equal(
+        throttledComp.consumeSizes.length,
+        throttledComp.writeSizes.length,
+      );
+      assert.ok(
+        throttledComp.writeSizes.every((sz) => sz <= compSlice),
+        `Expected all compressed writes <= ${compSlice}, max was ${Math.max(...throttledComp.writeSizes)}`,
+      );
+      assert.equal(compLimiter.hasActiveTimer(), false);
+
+      const compZipPath = path.join(tmpDir, 'throttled-compressed.zip');
+      fs.writeFileSync(compZipPath, throttledComp.zipBuf);
+      assert.match(
+        execFileSync('/usr/bin/unzip', ['-t', compZipPath], {
+          encoding: 'utf8',
+        }),
+        /No errors detected/,
+      );
+
+      // Fallback 64 KiB threshold when custom limiter omits getSliceSize()
+      const fallbackLimiter = {
+        getRate: () => 50 * 1024 * 1024,
+        consume: async () => {},
+      };
+      const fallbackStored = await captureStream(
+        streamStoredZipResponse,
+        fallbackLimiter,
+      );
+      assert.equal(
+        fallbackStored.zipBuf.equals(unthrottledStored.zipBuf),
+        true,
+      );
+      assert.ok(
+        fallbackStored.writeSizes.length <= 20,
+        `Expected fallback coalesced writes <= 20, got ${fallbackStored.writeSizes.length}`,
+      );
+      assert.ok(
+        fallbackStored.writeSizes.every((sz) => sz <= 64 * 1024),
+        `Expected all fallback writes <= 64 KiB, max was ${Math.max(...fallbackStored.writeSizes)}`,
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('adapts coalescing threshold across dynamic setRate() transitions without losing data or leaking timers', async () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-dynamic-rate-'),
+    );
+    const srcDir = path.join(tmpDir, 'files');
+    fs.mkdirSync(srcDir, { recursive: true });
+
+    const payload = Buffer.alloc(16 * 1024, 0x62);
+    for (let i = 0; i < 120; i++) {
+      const buf = Buffer.from(payload);
+      buf.writeUInt32LE(i, 0);
+      fs.writeFileSync(
+        path.join(srcDir, `item_${String(i).padStart(3, '0')}.bin`),
+        buf,
+      );
+    }
+
+    try {
+      const entries = await collectArchiveEntriesAsync(srcDir, 'files');
+
+      const runWithTransitions = async (initialRate, onWrite) => {
+        const limiter = createBandwidthLimiter(initialRate);
+        const req = new EventEmitter();
+        req.method = 'GET';
+
+        const chunks = [];
+        const writeSizes = [];
+        const res = new EventEmitter();
+        res.headersSent = false;
+        res.destroyed = false;
+        res.writableEnded = false;
+        res.setHeader = () => {};
+        res.write = (chunk) => {
+          const copy = Buffer.from(chunk);
+          chunks.push(copy);
+          writeSizes.push(copy.length);
+          onWrite(writeSizes.length, limiter, copy.length);
+          return true;
+        };
+        res.end = () => {
+          res.writableEnded = true;
+        };
+
+        await streamStoredZipResponse(entries, req, res, {
+          bandwidthLimiter: limiter,
+        });
+        assert.equal(limiter.hasActiveTimer(), false);
+        assert.equal(limiter.getPendingCount(), 0);
+        return { zipBuf: Buffer.concat(chunks), writeSizes };
+      };
+
+      // 1. 0 -> positive (1 MiB unthrottled coalescing -> 64 KiB throttled slices)
+      let switchedToPositiveAt = -1;
+      const zeroToPos = await runWithTransitions(0, (count, limiter) => {
+        if (count === 1) {
+          limiter.setRate(20 * 1024 * 1024); // 64 KiB slices
+          switchedToPositiveAt = count;
+        }
+      });
+      assert.equal(switchedToPositiveAt, 1);
+      assert.ok(
+        zeroToPos.writeSizes[0] > 64 * 1024,
+        `Expected initial unthrottled write > 64 KiB, got ${zeroToPos.writeSizes[0]}`,
+      );
+      const afterPosSizes = zeroToPos.writeSizes.slice(switchedToPositiveAt);
+      assert.ok(afterPosSizes.length > 0);
+      assert.ok(
+        afterPosSizes.every((sz) => sz <= 64 * 1024),
+        `Expected all writes after 0->positive <= 64 KiB, max was ${Math.max(...afterPosSizes)}`,
+      );
+
+      // 2. positive -> smaller positive (64 KiB slices -> 32 KiB slices)
+      let switchedToSmallerAt = -1;
+      const posToSmaller = await runWithTransitions(
+        20 * 1024 * 1024,
+        (count, limiter) => {
+          if (count === 26) {
+            // 512 KiB/s -> floor(512 KiB / 16) = 32 KiB slice size
+            limiter.setRate(512 * 1024);
+            switchedToSmallerAt = count;
+          }
+        },
+      );
+      assert.equal(switchedToSmallerAt, 26);
+      const afterSmallerSizes =
+        posToSmaller.writeSizes.slice(switchedToSmallerAt);
+      assert.ok(afterSmallerSizes.length >= 4);
+      assert.ok(
+        afterSmallerSizes.every((sz) => sz <= 32 * 1024),
+        `Expected all writes after shrinking rate <= 32 KiB, max was ${Math.max(...afterSmallerSizes)}`,
+      );
+
+      // 3. positive -> 0 (uncapping mid-transfer resumes > 64 KiB coalescing)
+      let uncappedAt = -1;
+      const posToZero = await runWithTransitions(
+        20 * 1024 * 1024,
+        (count, limiter) => {
+          if (count === 4) {
+            limiter.setRate(0);
+            uncappedAt = count;
+          }
+        },
+      );
+      assert.equal(uncappedAt, 4);
+      const afterUncapSizes = posToZero.writeSizes.slice(uncappedAt);
+      assert.ok(
+        afterUncapSizes.some((sz) => sz > 64 * 1024),
+        `Expected post-uncap writes to resume > 64 KiB coalescing, got ${JSON.stringify(afterUncapSizes)}`,
+      );
+
+      // All three transitions must produce identical, valid ZIP archives
+      assert.equal(zeroToPos.zipBuf.equals(posToSmaller.zipBuf), true);
+      assert.equal(zeroToPos.zipBuf.equals(posToZero.zipBuf), true);
+      const zipPath = path.join(tmpDir, 'dynamic-rate.zip');
+      fs.writeFileSync(zipPath, zeroToPos.zipBuf);
+      assert.match(
+        execFileSync('/usr/bin/unzip', ['-t', zipPath], { encoding: 'utf8' }),
+        /No errors detected/,
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels throttled ZIP transfers cleanly on mid-transfer abort without hanging timers or extra writes', async () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-throttle-abort-'),
+    );
+    const srcDir = path.join(tmpDir, 'payload');
+    fs.mkdirSync(srcDir, { recursive: true });
+
+    const payload = Buffer.from(
+      'abort-test-compressible-chunk-0123456789\n'.repeat(1200),
+    );
+    for (let i = 0; i < 40; i++) {
+      fs.writeFileSync(
+        path.join(srcDir, `chunk_${String(i).padStart(2, '0')}.txt`),
+        payload,
+      );
+    }
+
+    try {
+      const entries = await collectArchiveEntriesAsync(srcDir, 'payload');
+
+      for (const streamer of [
+        streamStoredZipResponse,
+        streamCompressedZipResponse,
+      ]) {
+        const limiter = createBandwidthLimiter(8 * 1024); // 8 KiB/s -> 4 KiB slices
+        // Exhaust initial burst so consume() must wait on a refill timer
+        await limiter.consume(8 * 1024);
+
+        const req = new EventEmitter();
+        req.method = 'GET';
+
+        let writesAfterAbort = 0;
+        let aborted = false;
+        let endCalled = false;
+
+        const res = new EventEmitter();
+        res.headersSent = false;
+        res.destroyed = false;
+        res.writableEnded = false;
+        res.setHeader = () => {};
+        res.write = () => {
+          if (aborted) {
+            writesAfterAbort++;
+          }
+          return true;
+        };
+        res.end = () => {
+          endCalled = true;
+          res.writableEnded = true;
+        };
+
+        const start = performance.now();
+        setTimeout(() => {
+          aborted = true;
+          res.destroyed = true;
+          res.emit('close');
+        }, 30);
+
+        try {
+          await streamer(entries, req, res, { bandwidthLimiter: limiter });
+        } catch (err) {
+          assert.ok(
+            err.message === 'Response closed' ||
+              err.message === 'Stream aborted',
+            `Unexpected error on throttled abort: ${err.message}`,
+          );
+        }
+
+        const elapsedMs = performance.now() - start;
+        assert.equal(aborted, true);
+        assert.equal(endCalled, false);
+        assert.equal(writesAfterAbort, 0);
+        assert.equal(limiter.getPendingCount(), 0);
+        assert.equal(limiter.hasActiveTimer(), false);
+        assert.ok(
+          elapsedMs < 350,
+          `Expected prompt cancellation on throttled ZIP abort, took ${elapsedMs.toFixed(0)}ms`,
+        );
+      }
+    } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

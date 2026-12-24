@@ -26,6 +26,7 @@ import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TabType } from '../utils/uiPreferences';
 import type { PeerPreference } from '../utils/peerPreferences';
 import { AccessibleModal } from './AccessibleModal';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTranslation } from '../i18n';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import {
@@ -418,8 +419,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [isOpen, items, safeActiveIndex, view, query, popToRoot, activateItem]);
 
+  const hasItems = items.length > 0;
   const activeOptionId =
-    items.length > 0 && items[safeActiveIndex]
+    hasItems && items[safeActiveIndex]
       ? `${idPrefix}-option-${safeActiveIndex}`
       : undefined;
 
@@ -482,8 +484,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           type="text"
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={isOpen}
-          aria-controls={listboxId}
+          aria-expanded={isOpen && hasItems}
+          aria-controls={hasItems ? listboxId : undefined}
           aria-activedescendant={activeOptionId}
           aria-label={t('commandPalette.placeholder')}
           value={query}
@@ -499,18 +501,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         </span>
       </div>
 
-      <div
-        id={listboxId}
-        role="listbox"
-        aria-label={t('commandPalette.title')}
-        className="max-h-80 overflow-y-auto p-2 space-y-1"
-      >
-        {items.length === 0 ? (
-          <div className="py-10 text-center text-xs text-ab-textSecondary">
-            {t('commandPalette.noResults')}
-          </div>
-        ) : (
-          items.map((item, idx) => {
+      {hasItems && (
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label={t('commandPalette.title')}
+          className="max-h-80 overflow-y-auto p-2 space-y-1"
+        >
+          {items.map((item, idx) => {
             const isActive = idx === safeActiveIndex;
             return (
               <button
@@ -567,9 +565,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 )}
               </button>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
+
+      <LiveStatusRegion
+        politeness="polite"
+        active={!hasItems}
+        className="p-2 py-10 text-center text-xs text-ab-textSecondary"
+        data-testid="command-palette-empty-state"
+      >
+        {t('commandPalette.noResults')}
+      </LiveStatusRegion>
     </AccessibleModal>
   );
 };
