@@ -2422,6 +2422,7 @@ app.use(
     getHostBattery,
     getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
     getUpdateStatus: () => autoUpdater.getStatus(),
+    checkForUpdates: () => autoUpdater.checkForUpdates(),
   }),
 );
 

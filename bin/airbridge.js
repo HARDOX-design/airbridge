@@ -50,6 +50,43 @@ const {
   getContextMenuStatus,
 } = require('./lib/contextMenu');
 
+function formatCliUpdateStatus(updateStatus) {
+  if (!updateStatus || typeof updateStatus !== 'object') return null;
+  const state = updateStatus.status;
+  if (typeof state !== 'string' || !state) return null;
+  const latest = updateStatus.latestVersion
+    ? `v${String(updateStatus.latestVersion).replace(/^v/, '')}`
+    : null;
+  const downloaded = updateStatus.downloadedVersion
+    ? `v${String(updateStatus.downloadedVersion).replace(/^v/, '')}`
+    : latest;
+
+  switch (state) {
+    case 'ready':
+      return downloaded
+        ? `ready (${downloaded} downloaded — restart AirBridge to apply)`
+        : 'ready (restart AirBridge to apply)';
+    case 'available':
+      return latest ? `available (${latest})` : 'available';
+    case 'up_to_date':
+      return 'up to date';
+    case 'checking':
+      return 'checking for updates';
+    case 'downloading':
+      return latest ? `downloading (${latest})` : 'downloading';
+    case 'error':
+      return 'check failed';
+    case 'unsupported':
+      return 'unsupported platform';
+    case 'disabled':
+      return 'disabled';
+    case 'idle':
+      return 'idle';
+    default:
+      return state;
+  }
+}
+
 function hasSendOnlyFlags(parsed) {
   return Boolean(
     parsed.qr ||
@@ -513,6 +550,15 @@ async function runCli(argv, io = {}) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
       } else if (status.running) {
         stdout.write('AirBridge server: running\n');
+        if (status.version) {
+          stdout.write(
+            `  Version:    v${String(status.version).replace(/^v/, '')}\n`,
+          );
+        }
+        const updateSummary = formatCliUpdateStatus(status.updateStatus);
+        if (updateSummary) {
+          stdout.write(`  Update:     ${updateSummary}\n`);
+        }
         if (status.pid) {
           stdout.write(`  PID:        ${status.pid}\n`);
         }
