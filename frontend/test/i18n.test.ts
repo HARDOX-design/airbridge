@@ -544,7 +544,6 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'fileTransfer.shareViaLinkTitle',
       'troubleshooter.hostOsAria',
       'troubleshooter.copyUrlTitle',
-      'onTheGo.tabsLabel',
       'app.liveClipToggleTitle',
       'app.copyLatestClipboardTitle',
       'officeSecurity.approveAccessTitle',

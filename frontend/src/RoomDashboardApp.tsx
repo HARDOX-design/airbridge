@@ -351,11 +351,11 @@ const RoomDashboardContent: React.FC = () => {
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
   const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
-  const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab>('install');
+  const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab | undefined>(undefined);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
 
-  const openOnTheGo = (tab: OnTheGoTab = 'install') => {
+  const openOnTheGo = (tab?: OnTheGoTab) => {
     setOnTheGoTab(tab);
     setIsOnTheGoOpen(true);
   };
@@ -1114,8 +1114,15 @@ const RoomDashboardContent: React.FC = () => {
       e.preventDefault();
       setDeferredPrompt(e);
     };
+    const handleInstalled = () => {
+      setDeferredPrompt(null);
+    };
     window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    window.addEventListener('appinstalled', handleInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handler);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
   }, []);
 
   const handleInstallPwa = async () => {
@@ -1368,7 +1375,7 @@ const RoomDashboardContent: React.FC = () => {
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => openOnTheGo('install')}
+        onOpenOnTheGo={() => openOnTheGo()}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
         onReconnect={retryConnection}
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
@@ -2223,7 +2230,6 @@ const RoomDashboardContent: React.FC = () => {
           }
         >
           <OnTheGoModal
-            key={onTheGoTab}
             isOpen={isOnTheGoOpen}
             onClose={() => setIsOnTheGoOpen(false)}
             deferredPrompt={deferredPrompt}
