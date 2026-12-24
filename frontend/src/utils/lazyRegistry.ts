@@ -90,6 +90,12 @@ export const LazyCommandPaletteModal = createLazyComponent(() =>
   }))
 );
 
+export const LazyStageTextModal = createLazyComponent(() =>
+  import('../components/StageTextModal.tsx').then((m) => ({
+    default: m.StageTextModal,
+  }))
+);
+
 // ── File transfer, dropzone & header chunks ──
 export const LazyStagingQueueCard = createLazyComponent(() =>
   import('../components/StagingQueueCard.tsx').then((m) => ({ default: m.StagingQueueCard }))
@@ -113,6 +119,10 @@ export const LazyActiveLinksDrawer = createLazyComponent(() =>
 
 export const LazyHeaderQuickQr = createLazyComponent(() =>
   import('../components/HeaderQuickQr.tsx').then((m) => ({ default: m.HeaderQuickQr }))
+);
+
+export const LazyTransferTray = createLazyComponent(() =>
+  import('../components/TransferTray.tsx').then((m) => ({ default: m.TransferTray }))
 );
 
 export function preloadTab(tab: TabType): Promise<void> {

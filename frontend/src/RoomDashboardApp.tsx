@@ -8,7 +8,6 @@ import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
-import { StageTextModal } from './components/StageTextModal';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
   M3AirDropIcon,
@@ -28,7 +27,7 @@ import {
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 
-import { ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
+import { InlineLoadingShell, ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
 import {
   LazyCameraRapidSnap,
   LazyCommandPaletteModal,
@@ -42,6 +41,8 @@ import {
   LazyOnTheGoModal,
   LazyPeerChat,
   LazyRingingModal,
+  LazyStageTextModal,
+  LazyTransferTray,
   LazyUniversalClipboard,
   createPrefetchHandlers,
   preloadTab,
@@ -62,6 +63,8 @@ const NetworkTroubleshooterModal = LazyNetworkTroubleshooterModal.Component;
 const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
+const StageTextModal = LazyStageTextModal.Component;
+const TransferTray = LazyTransferTray.Component;
 import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
 import { sanitizeChatAttachments } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
@@ -95,7 +98,6 @@ import {
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
-import { TransferTray } from './components/TransferTray';
 import { isWebCryptoAvailable } from './utils/e2ee';
 import {
   consumeStagedShares,
@@ -1400,47 +1402,25 @@ const RoomDashboardContent: React.FC = () => {
 
         {/* Terminal Server Stopped (4006) Banner */}
         {!isConnected && connectionState === 'server_stopped' && (
-          <div
+          <ConnectionStatusBanner
             role="alert"
-            aria-label={t('app.serverStoppedTitle')}
-            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                style={{ background: 'rgba(225, 29, 72, 0.1)', color: 'var(--status-danger-text)' }}
-              >
-                <Power className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {t('app.serverStoppedTitle')}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {t('app.serverStoppedDesc')}{' '}
-                  <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4006)</span>
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-              <button
-                type="button"
-                onClick={retryConnection}
-                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('troubleshooter.reconnect')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDiagnosticsOpen(true)}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-              >
-                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('header.diagnostics')}</span>
-              </button>
-            </div>
-          </div>
+            ariaLabel={t('app.serverStoppedTitle')}
+            borderClassName="border-rose-500/40"
+            paddingClassName="p-5"
+            iconTone="danger"
+            icon={<Power className="w-5 h-5" aria-hidden="true" />}
+            title={t('app.serverStoppedTitle')}
+            description={
+              <>
+                {t('app.serverStoppedDesc')}{' '}
+                <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4006)</span>
+              </>
+            }
+            primaryActionLabel={t('troubleshooter.reconnect')}
+            diagnosticsLabel={t('header.diagnostics')}
+            onPrimaryAction={retryConnection}
+            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+          />
         )}
 
         {/* Server Restarting / Port Migration Banner (4005) */}
@@ -2166,14 +2146,24 @@ const RoomDashboardContent: React.FC = () => {
       </nav>
 
       {/* Collapsible Dockable Transfer Queue Tray */}
-      <TransferTray
-        showToast={showToast}
-        autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
-        onUnlockEncryptedDownload={(target) => {
-          setActiveTab('files');
-          setDecryptTarget({ ...target });
-        }}
-      />
+      {transferJobs.length > 0 && (
+        <Suspense
+          fallback={
+            <div className="fixed bottom-20 md:bottom-5 right-3 left-3 sm:left-auto sm:w-[380px] z-40">
+              <InlineLoadingShell title={t('transferTray.title')} />
+            </div>
+          }
+        >
+          <TransferTray
+            showToast={showToast}
+            autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
+            onUnlockEncryptedDownload={(target) => {
+              setActiveTab('files');
+              setDecryptTarget({ ...target });
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Modals */}
       {isQrOpen && (
@@ -2385,14 +2375,33 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
 
-      <StageTextModal
-        isOpen={stageTextModal.isOpen}
-        initialText={stageTextModal.initialText}
-        editingItemName={stageTextModal.editingItemName}
-        fallbackHint={stageTextModal.fallbackHint}
-        onSubmit={handleSubmitStageTextModal}
-        onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
-      />
+      {stageTextModal.isOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={
+                stageTextModal.editingItemName
+                  ? t('stagingQueue.editTextTitle')
+                  : t('stagingQueue.stageTextTitle')
+              }
+              onClose={() =>
+                setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
+              }
+            />
+          }
+        >
+          <StageTextModal
+            isOpen={stageTextModal.isOpen}
+            initialText={stageTextModal.initialText}
+            editingItemName={stageTextModal.editingItemName}
+            fallbackHint={stageTextModal.fallbackHint}
+            onSubmit={handleSubmitStageTextModal}
+            onClose={() =>
+              setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
+            }
+          />
+        </Suspense>
+      )}
     </div>
     </LazyMotion>
     </MotionConfig>
