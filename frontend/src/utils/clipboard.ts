@@ -222,15 +222,42 @@ export function canDeleteClipboardItem(
   return Boolean(normalizedMyId && normalizedFromId && normalizedMyId === normalizedFromId);
 }
 
+export type ClipboardRoomDirectoryEntry = Pick<
+  RoomDirectoryEntry,
+  'deviceId' | 'roomAlias' | 'lastKnownName'
+>;
+
+export type RoomDirectoryMap = ReadonlyMap<string, ClipboardRoomDirectoryEntry>;
+
 export interface ClipboardSenderResolutionOptions {
   peerPreferences?: Record<string, PeerPreference>;
-  roomDirectory?: readonly Pick<RoomDirectoryEntry, 'deviceId' | 'roomAlias' | 'lastKnownName'>[];
+  roomDirectory?: readonly ClipboardRoomDirectoryEntry[];
+  roomDirectoryMap?: RoomDirectoryMap;
+}
+
+/**
+ * Builds an O(1) lookup map from a room directory array, keyed by `deviceId`.
+ * Preserves first-match semantics so duplicate `deviceId` entries resolve identically to `Array.prototype.find`.
+ */
+export function buildRoomDirectoryMap<T extends ClipboardRoomDirectoryEntry>(
+  roomDirectory?: readonly T[] | null
+): Map<string, T> {
+  const map = new Map<string, T>();
+  if (!roomDirectory || roomDirectory.length === 0) {
+    return map;
+  }
+  for (const entry of roomDirectory) {
+    if (entry?.deviceId && !map.has(entry.deviceId)) {
+      map.set(entry.deviceId, entry);
+    }
+  }
+  return map;
 }
 
 function resolveClipboardSenderWithDirectoryMap(
   item: Pick<ClipboardItemLike, 'from' | 'fromId'>,
   peerPreferences?: Record<string, PeerPreference>,
-  directoryById?: ReadonlyMap<string, Pick<RoomDirectoryEntry, 'deviceId' | 'roomAlias' | 'lastKnownName'>>
+  directoryById?: RoomDirectoryMap
 ): string {
   const fromId = typeof item.fromId === 'string' ? item.fromId.trim() : '';
   if (!fromId) {
@@ -265,7 +292,9 @@ export function resolveClipboardSenderName(
     return item.from;
   }
   const pref = options.peerPreferences?.[fromId];
-  const dirEntry = options.roomDirectory?.find((entry) => entry?.deviceId === fromId);
+  const dirEntry = options.roomDirectoryMap
+    ? options.roomDirectoryMap.get(fromId)
+    : options.roomDirectory?.find((entry) => entry?.deviceId === fromId);
   if (!pref && !dirEntry) {
     return item.from;
   }
@@ -291,17 +320,11 @@ export function filterClipboardItems<T extends ClipboardItemLike>(
   const normalized = query.trim().toLowerCase();
   if (!normalized) return [...items];
 
-  let directoryById:
-    | Map<string, Pick<RoomDirectoryEntry, 'deviceId' | 'roomAlias' | 'lastKnownName'>>
-    | undefined;
-  if (options?.roomDirectory && options.roomDirectory.length > 0) {
-    directoryById = new Map();
-    for (const entry of options.roomDirectory) {
-      if (entry?.deviceId) {
-        directoryById.set(entry.deviceId, entry);
-      }
-    }
-  }
+  const directoryById =
+    options?.roomDirectoryMap ??
+    (options?.roomDirectory && options.roomDirectory.length > 0
+      ? buildRoomDirectoryMap(options.roomDirectory)
+      : undefined);
 
   return items.filter((item) => {
     const textMatch = typeof item.text === 'string' && item.text.toLowerCase().includes(normalized);

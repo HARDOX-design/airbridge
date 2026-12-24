@@ -4,52 +4,6 @@
 const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
-const { generateCompletionScript } = require('./lib/completions');
-const {
-  ensureServerRunning,
-  isLoopbackHost,
-  probeAirBridge,
-  resolveCliConnectionTarget,
-  getServerStatus,
-  startServer,
-  stopServer,
-  restartServer,
-} = require('./lib/serverControl');
-const { discoverAirBridgeHosts } = require('./lib/mdnsDiscovery');
-const {
-  deriveHostAlias,
-  listHostProfiles,
-  upsertHostProfile,
-  removeHostProfile,
-  setDefaultHostProfile,
-} = require('./lib/hostProfiles');
-const {
-  enableAutostart,
-  disableAutostart,
-  getAutostartStatus,
-} = require('./lib/autostart');
-const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
-const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
-const { createProgressReporter, formatBytes } = require('./lib/progress');
-const { createShareLinkForUpload } = require('./lib/qr');
-const {
-  validateExcludePatterns,
-  loadExcludePatternsFromFile,
-} = require('../server/lib/excludePatterns');
-const {
-  readStdinText,
-  pushClipboardText,
-  fetchClipboardHistory,
-} = require('./lib/clipboard');
-const { listRemoteFiles, downloadTargets } = require('./lib/receive');
-const { fetchPeers } = require('./lib/wsPeers');
-const { watchFiles } = require('./lib/watch');
-const { sendDesktopNotification } = require('./lib/notify');
-const {
-  installContextMenu,
-  uninstallContextMenu,
-  getContextMenuStatus,
-} = require('./lib/contextMenu');
 
 function formatCliUpdateStatus(updateStatus) {
   if (!updateStatus || typeof updateStatus !== 'object') return null;
@@ -92,6 +46,8 @@ function hasSendOnlyFlags(parsed) {
   return Boolean(
     parsed.qr ||
     parsed.qrPin !== null ||
+    parsed.qrMaxDownloads !== null ||
+    parsed.qrSingleUse ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
     (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
@@ -134,6 +90,7 @@ function formatTable(headers, rows) {
 
 function maybeRememberTarget(parsed, target, serverState, profileOptions) {
   if (!parsed || !parsed.remember) return null;
+  const { deriveHostAlias, upsertHostProfile } = require('./lib/hostProfiles');
   const infoHostname =
     serverState &&
     serverState.info &&
@@ -204,12 +161,18 @@ async function runCli(argv, io = {}) {
 
   try {
     if (parsed.command === 'completions') {
+      const { generateCompletionScript } = require('./lib/completions');
       const script = generateCompletionScript(parsed.completionShell);
       stdout.write(script);
       return 0;
     }
 
     if (parsed.command === 'autostart') {
+      const {
+        enableAutostart,
+        disableAutostart,
+        getAutostartStatus,
+      } = require('./lib/autostart');
       const action = parsed.autostartAction || 'status';
       const autostartOptions = {
         platform: parsed.platform || undefined,
@@ -253,7 +216,9 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'discover') {
-      const discoverFn = io.discoverHostsImpl || discoverAirBridgeHosts;
+      const discoverFn =
+        io.discoverHostsImpl ||
+        require('./lib/mdnsDiscovery').discoverAirBridgeHosts;
       const result = await discoverFn({
         timeoutMs: parsed.timeout,
         probeImpl: io.probeImpl || undefined,
@@ -261,25 +226,37 @@ async function runCli(argv, io = {}) {
       const hosts = Array.isArray(result && result.hosts) ? result.hosts : [];
 
       let rememberedHost = null;
-      if (parsed.remember && hosts.length === 1) {
-        const onlyHost = hosts[0];
-        const alias =
-          typeof parsed.remember === 'string'
-            ? parsed.remember
-            : deriveHostAlias(
-                onlyHost.baseUrl,
-                onlyHost.hostname || onlyHost.displayName,
-              );
-        const saved = upsertHostProfile(
-          {
-            alias,
-            baseUrl: onlyHost.baseUrl,
-            hostname: onlyHost.hostname || undefined,
-            pin: parsed.pin || undefined,
-          },
-          profileOptions,
-        );
-        rememberedHost = saved.redacted;
+      let rememberSkippedReason = null;
+      if (parsed.remember) {
+        if (hosts.length === 1) {
+          const {
+            deriveHostAlias,
+            upsertHostProfile,
+          } = require('./lib/hostProfiles');
+          const onlyHost = hosts[0];
+          const alias =
+            typeof parsed.remember === 'string'
+              ? parsed.remember
+              : deriveHostAlias(
+                  onlyHost.baseUrl,
+                  onlyHost.hostname || onlyHost.displayName,
+                );
+          const saved = upsertHostProfile(
+            {
+              alias,
+              baseUrl: onlyHost.baseUrl,
+              hostname: onlyHost.hostname || undefined,
+              pin: parsed.pin || undefined,
+            },
+            profileOptions,
+          );
+          rememberedHost = saved.redacted;
+        } else if (hosts.length === 0) {
+          rememberSkippedReason =
+            'No AirBridge servers were discovered on the local network.';
+        } else {
+          rememberSkippedReason = `Multiple AirBridge servers (${hosts.length}) were discovered; --remember requires a single host.`;
+        }
       }
 
       if (parsed.json) {
@@ -291,6 +268,7 @@ async function runCli(argv, io = {}) {
               timeoutMs: result.timeoutMs || parsed.timeout,
               ...(result.warning ? { warning: result.warning } : {}),
               ...(rememberedHost ? { rememberedHost } : {}),
+              ...(rememberSkippedReason ? { rememberSkippedReason } : {}),
             },
             null,
             2,
@@ -304,6 +282,9 @@ async function runCli(argv, io = {}) {
           stdout.write(`Note: ${result.warning}\n`);
         }
         stdout.write('No AirBridge servers discovered on the local network.\n');
+        if (rememberSkippedReason) {
+          stdout.write(`Skipped --remember: ${rememberSkippedReason}\n`);
+        }
         stdout.write(
           'Tip: Connect directly with --url http://<ip>:5050 or save a host with "airbridge hosts add <alias> --url http://<ip>:5050".\n',
         );
@@ -328,6 +309,27 @@ async function runCli(argv, io = {}) {
         stdout.write(
           `\nSaved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
         );
+      } else if (rememberSkippedReason) {
+        const { deriveHostAlias } = require('./lib/hostProfiles');
+        stdout.write(`\nSkipped --remember: ${rememberSkippedReason}\n`);
+        stdout.write('Save a host explicitly with:\n');
+        const usedAliases = new Set();
+        for (const host of hosts) {
+          const baseAlias = deriveHostAlias(
+            host.baseUrl,
+            host.hostname || host.displayName,
+          );
+          let suggestedAlias = baseAlias;
+          let suffix = 2;
+          while (usedAliases.has(suggestedAlias)) {
+            suggestedAlias = `${baseAlias}-${suffix}`;
+            suffix += 1;
+          }
+          usedAliases.add(suggestedAlias);
+          stdout.write(
+            `  airbridge hosts add ${suggestedAlias} --url ${host.baseUrl}\n`,
+          );
+        }
       } else {
         stdout.write(
           '\nSave a host for reuse: airbridge hosts add <alias> --url <lan-url>\n',
@@ -337,6 +339,12 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'hosts') {
+      const {
+        listHostProfiles,
+        upsertHostProfile,
+        removeHostProfile,
+        setDefaultHostProfile,
+      } = require('./lib/hostProfiles');
       const action = parsed.hostsAction || 'list';
 
       if (action === 'list') {
@@ -388,12 +396,13 @@ async function runCli(argv, io = {}) {
           );
         }
 
-        const probeFn = io.probeImpl || probeAirBridge;
+        const probeFn =
+          io.probeImpl || require('./lib/serverControl').probeAirBridge;
         let probe = null;
         try {
           probe = await probeFn(rawUrl, 1000);
         } catch {
-          probe = { status: 'absent' };
+          probe = { status: 'unreachable' };
         }
         const reachable = Boolean(probe && probe.status === 'ready');
         const probedHostname =
@@ -533,6 +542,10 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'status') {
+      const {
+        resolveCliConnectionTarget,
+        getServerStatus,
+      } = require('./lib/serverControl');
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: false,
@@ -543,14 +556,20 @@ async function runCli(argv, io = {}) {
         port: target.port,
         portExplicit: target.portExplicit,
         url: target.url,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         env,
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
+        probeImpl: io.probeImpl || undefined,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
       } else if (status.running) {
         stdout.write('AirBridge server: running\n');
+        if (status.isRemote && status.hostAlias) {
+          stdout.write(`  Host Alias: ${status.hostAlias}\n`);
+        }
         if (status.version) {
           stdout.write(
             `  Version:    v${String(status.version).replace(/^v/, '')}\n`,
@@ -567,11 +586,30 @@ async function runCli(argv, io = {}) {
         stdout.write(
           `  HTTPS Port: ${status.httpsPort ? status.httpsPort : 'disabled'}\n`,
         );
-        stdout.write(`  Local URL:  ${status.localUrl}\n`);
+        if (status.isRemote) {
+          stdout.write(`  Target URL: ${status.targetUrl}\n`);
+        } else {
+          stdout.write(`  Local URL:  ${status.localUrl}\n`);
+        }
         stdout.write(`  LAN URL:    ${status.url}\n`);
         if (status.httpsUrl) {
           stdout.write(`  HTTPS URL:  ${status.httpsUrl}\n`);
         }
+      } else if (status.isRemote) {
+        const targetLabel = status.hostAlias
+          ? `"${status.hostAlias}" (${status.targetUrl})`
+          : status.targetUrl;
+        const reason =
+          status.status === 'timeout'
+            ? ' — timed out'
+            : status.status === 'dns_error'
+              ? ' — DNS lookup failed'
+              : status.status === 'occupied'
+                ? ' — non-AirBridge service responded'
+                : '';
+        stdout.write(
+          `AirBridge server: unreachable (${targetLabel}${reason})\n`,
+        );
       } else {
         stdout.write(
           `AirBridge server: stopped (configured HTTP port ${status.httpPort})\n`,
@@ -581,16 +619,27 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'start') {
+      const {
+        resolveCliConnectionTarget,
+        startServer,
+      } = require('./lib/serverControl');
+      const target = resolveCliConnectionTarget(parsed, {
+        ...profileOptions,
+        allowDefaultHost: false,
+      });
       const result = await startServer({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
-        portExplicit: parsed.portExplicit,
-        url: parsed.url,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        portExplicit: target.portExplicit,
+        url: target.url,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         projectRoot,
         env,
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
+        probeImpl: io.probeImpl || undefined,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -611,16 +660,27 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'stop') {
+      const {
+        resolveCliConnectionTarget,
+        stopServer,
+      } = require('./lib/serverControl');
+      const target = resolveCliConnectionTarget(parsed, {
+        ...profileOptions,
+        allowDefaultHost: false,
+      });
       const result = await stopServer({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
-        portExplicit: parsed.portExplicit,
-        url: parsed.url,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        portExplicit: target.portExplicit,
+        url: target.url,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         env,
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
         fetchImpl: io.fetchImpl || undefined,
+        probeImpl: io.probeImpl || undefined,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -637,17 +697,28 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'restart') {
+      const {
+        resolveCliConnectionTarget,
+        restartServer,
+      } = require('./lib/serverControl');
+      const target = resolveCliConnectionTarget(parsed, {
+        ...profileOptions,
+        allowDefaultHost: false,
+      });
       const result = await restartServer({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
-        portExplicit: parsed.portExplicit,
-        url: parsed.url,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        portExplicit: target.portExplicit,
+        url: target.url,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         projectRoot,
         env,
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
         fetchImpl: io.fetchImpl || undefined,
+        probeImpl: io.probeImpl || undefined,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -670,6 +741,11 @@ async function runCli(argv, io = {}) {
       parsed.command === 'install-context-menu' ||
       parsed.command === 'uninstall-context-menu'
     ) {
+      const {
+        installContextMenu,
+        uninstallContextMenu,
+        getContextMenuStatus,
+      } = require('./lib/contextMenu');
       const action =
         parsed.command === 'install-context-menu'
           ? 'install'
@@ -722,6 +798,12 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'ls') {
+      const {
+        resolveCliConnectionTarget,
+        ensureServerRunning,
+      } = require('./lib/serverControl');
+      const { listRemoteFiles } = require('./lib/receive');
+      const { formatBytes } = require('./lib/progress');
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: true,
@@ -730,9 +812,12 @@ async function runCli(argv, io = {}) {
         baseUrl: target.baseUrl,
         host: target.host,
         port: target.port,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
+        probeImpl: io.probeImpl || undefined,
       });
 
       const { files } = await listRemoteFiles({
@@ -790,6 +875,12 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'get') {
+      const {
+        resolveCliConnectionTarget,
+        ensureServerRunning,
+      } = require('./lib/serverControl');
+      const { downloadTargets } = require('./lib/receive');
+      const { createProgressReporter, formatBytes } = require('./lib/progress');
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: true,
@@ -798,9 +889,12 @@ async function runCli(argv, io = {}) {
         baseUrl: target.baseUrl,
         host: target.host,
         port: target.port,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
+        probeImpl: io.probeImpl || undefined,
       });
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
@@ -952,6 +1046,7 @@ async function runCli(argv, io = {}) {
       }
 
       if (parsed.notify && result.files.length > 0) {
+        const { sendDesktopNotification } = require('./lib/notify');
         const msg =
           result.files.length === 1
             ? `Received ${result.files[0].remotePath} (${formatBytes(result.totalBytes)})`
@@ -962,6 +1057,12 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'watch') {
+      const {
+        resolveCliConnectionTarget,
+        ensureServerRunning,
+      } = require('./lib/serverControl');
+      const { watchFiles } = require('./lib/watch');
+      const { formatBytes } = require('./lib/progress');
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: true,
@@ -970,6 +1071,8 @@ async function runCli(argv, io = {}) {
         baseUrl: target.baseUrl,
         host: target.host,
         port: target.port,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
@@ -1068,6 +1171,7 @@ async function runCli(argv, io = {}) {
               );
             }
             if (parsed.notify) {
+              const { sendDesktopNotification } = require('./lib/notify');
               sendDesktopNotification(
                 'AirBridge',
                 `Received ${renamed ? relLocal : remotePath} (${formatBytes(size)})`,
@@ -1119,6 +1223,11 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'peers') {
+      const {
+        resolveCliConnectionTarget,
+        ensureServerRunning,
+      } = require('./lib/serverControl');
+      const { fetchPeers } = require('./lib/wsPeers');
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: true,
@@ -1127,9 +1236,12 @@ async function runCli(argv, io = {}) {
         baseUrl: target.baseUrl,
         host: target.host,
         port: target.port,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
+        probeImpl: io.probeImpl || undefined,
       });
 
       const result = await fetchPeers({
@@ -1190,6 +1302,15 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'clipboard') {
+      const {
+        resolveCliConnectionTarget,
+        ensureServerRunning,
+      } = require('./lib/serverControl');
+      const {
+        readStdinText,
+        pushClipboardText,
+        fetchClipboardHistory,
+      } = require('./lib/clipboard');
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: true,
@@ -1200,9 +1321,12 @@ async function runCli(argv, io = {}) {
           baseUrl: target.baseUrl,
           host: target.host,
           port: target.port,
+          hostAlias: target.hostAlias,
+          targetSource: target.targetSource,
           autoStart: parsed.autoStart && !target.disableAutoStart,
           projectRoot,
           env,
+          probeImpl: io.probeImpl || undefined,
         });
 
         const { items, latest } = await fetchClipboardHistory({
@@ -1261,9 +1385,12 @@ async function runCli(argv, io = {}) {
         baseUrl: target.baseUrl,
         host: target.host,
         port: target.port,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
+        probeImpl: io.probeImpl || undefined,
       });
 
       const response = await pushClipboardText({
@@ -1309,6 +1436,7 @@ async function runCli(argv, io = {}) {
       }
 
       if (parsed.notify) {
+        const { sendDesktopNotification } = require('./lib/notify');
         await sendDesktopNotification(
           'AirBridge',
           'Clipboard text synced to connected devices.',
@@ -1318,6 +1446,18 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'send') {
+      const {
+        resolveCliConnectionTarget,
+        ensureServerRunning,
+        isLoopbackHost,
+      } = require('./lib/serverControl');
+      const {
+        validateExcludePatterns,
+        loadExcludePatternsFromFile,
+      } = require('../server/lib/excludePatterns');
+      const { createProgressReporter, formatBytes } = require('./lib/progress');
+      const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
+      const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: true,
@@ -1362,9 +1502,12 @@ async function runCli(argv, io = {}) {
         baseUrl: target.baseUrl,
         host: target.host,
         port: target.port,
+        hostAlias: target.hostAlias,
+        targetSource: target.targetSource,
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
+        probeImpl: io.probeImpl || undefined,
       });
 
       const progress = createProgressReporter({
@@ -1494,12 +1637,15 @@ async function runCli(argv, io = {}) {
 
       let shareLink = null;
       if (parsed.qr && uploaded.length > 0) {
+        const { createShareLinkForUpload } = require('./lib/qr');
         const qrOptions = {
           baseUrl: target.baseUrl,
           uploadedFiles: uploaded,
           pin: target.pin,
           qrPin: parsed.qrPin,
           qrExpire: parsed.qrExpire,
+          qrMaxDownloads: parsed.qrMaxDownloads,
+          qrSingleUse: parsed.qrSingleUse,
           fetchImpl: io.fetchImpl || undefined,
         };
         if (Object.prototype.hasOwnProperty.call(io, 'qrModule')) {
@@ -1534,6 +1680,8 @@ async function runCli(argv, io = {}) {
                       expiresAt: shareLink.expiresAt,
                       requirePin: shareLink.requirePin,
                       pin: shareLink.pin,
+                      maxDownloads: shareLink.maxDownloads,
+                      singleUse: shareLink.singleUse,
                     },
                   }
                 : {}),
@@ -1562,6 +1710,14 @@ async function runCli(argv, io = {}) {
         }
         if (shareLink) {
           stdout.write(`\nShare link: ${shareLink.shareUrl}\n`);
+          if (shareLink.expiresIn) {
+            stdout.write(`Expires in: ${shareLink.expiresIn}\n`);
+          }
+          if (shareLink.singleUse || shareLink.maxDownloads === 1) {
+            stdout.write('Downloads:  1 (single-use)\n');
+          } else if (typeof shareLink.maxDownloads === 'number') {
+            stdout.write(`Downloads:  max ${shareLink.maxDownloads}\n`);
+          }
           if (shareLink.requirePin && shareLink.pin) {
             stdout.write(`Share PIN:  ${shareLink.pin}\n`);
           }
@@ -1577,6 +1733,7 @@ async function runCli(argv, io = {}) {
       }
 
       if (parsed.notify) {
+        const { sendDesktopNotification } = require('./lib/notify');
         const msg =
           uploaded.length === 1
             ? `Sent ${uploaded[0].relativePath || uploaded[0].name} (${formatBytes(totalBytes)})`
@@ -1591,6 +1748,7 @@ async function runCli(argv, io = {}) {
     const message = err && err.message ? err.message : String(err);
     stderr.write(`Error: ${message}\n`);
     if (parsed && parsed.notify) {
+      const { sendDesktopNotification } = require('./lib/notify');
       await sendDesktopNotification('AirBridge Error', message);
     }
     return 1;
