@@ -43,6 +43,19 @@ const CLI_SPEC = Object.freeze({
       positionalType: 'none',
     }),
     Object.freeze({
+      name: 'discover',
+      aliases: Object.freeze(['scan']),
+      description: 'Discover AirBridge servers on the local network',
+      positionalType: 'none',
+    }),
+    Object.freeze({
+      name: 'hosts',
+      aliases: Object.freeze([]),
+      description: 'Manage saved AirBridge host profiles',
+      positionalType: 'enum',
+      values: Object.freeze(['list', 'add', 'remove', 'default']),
+    }),
+    Object.freeze({
       name: 'clipboard',
       aliases: Object.freeze([]),
       description: 'Push or read synced clipboard text',
@@ -240,6 +253,45 @@ const CLI_SPEC = Object.freeze({
       description: 'Disable live progress bars on stderr',
     }),
     Object.freeze({
+      flags: Object.freeze(['--timeout']),
+      valueType: 'number',
+      valueHint: '<ms>',
+      repeatable: false,
+      description: `Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--host-alias']),
+      valueType: 'string',
+      valueHint: '<name>',
+      repeatable: false,
+      description: 'Target a saved host profile from hosts.json',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--remember']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Save the remote host profile after a successful command',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--hostname']),
+      valueType: 'string',
+      valueHint: '<name>',
+      repeatable: false,
+      description: 'Optional mDNS/LAN hostname when saving a host profile',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--default']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Mark a saved host as the default target (with "hosts add")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--clear']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Clear the default saved host (with "hosts default")',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--host']),
       valueType: 'string',
       valueHint: '<host>',
@@ -323,9 +375,6 @@ for (const cmd of CLI_SPEC.commands) {
     COMMAND_ALIASES.set(alias, cmd.name);
   }
 }
-COMMAND_ALIASES.set('discover', 'discover');
-COMMAND_ALIASES.set('scan', 'discover');
-COMMAND_ALIASES.set('hosts', 'hosts');
 
 const COMMANDS = new Set(COMMAND_ALIASES.keys());
 
