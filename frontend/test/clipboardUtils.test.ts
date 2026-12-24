@@ -246,6 +246,163 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
         ['4']
       );
     });
+
+    it('buildRoomDirectoryMap indexes entries by deviceId with first-match semantics and handles empty inputs', () => {
+      assert.equal(clipboardMod.buildRoomDirectoryMap(undefined).size, 0);
+      assert.equal(clipboardMod.buildRoomDirectoryMap(null).size, 0);
+      assert.equal(clipboardMod.buildRoomDirectoryMap([]).size, 0);
+
+      const map = clipboardMod.buildRoomDirectoryMap([
+        { deviceId: '', lastKnownName: 'Ignored Blank', roomAlias: 'Blank' },
+        { deviceId: 'dev-dup', lastKnownName: 'First Name', roomAlias: 'First Alias' },
+        { deviceId: 'dev-dup', lastKnownName: 'Second Name', roomAlias: 'Second Alias' },
+        { deviceId: 'dev-2', lastKnownName: 'MacBook Pro', roomAlias: 'Studio Host' },
+      ]);
+
+      assert.equal(map.size, 2);
+      assert.equal(map.get('dev-dup')?.roomAlias, 'First Alias');
+      assert.equal(map.get('dev-dup')?.lastKnownName, 'First Name');
+      assert.equal(map.get('dev-2')?.roomAlias, 'Studio Host');
+    });
+
+    it('produces identical sender resolution and search filtering for roomDirectory and roomDirectoryMap across edge cases', () => {
+      const peerPreferences = {
+        'dev-nick': {
+          deviceId: 'dev-nick',
+          isFavorite: true,
+          nickname: 'Pocket Pixel',
+          lastKnownName: 'Pixel 9',
+          lastKnownOs: 'Android',
+          pinnedAt: 100,
+          lastSeenAt: 1000,
+        },
+        'dev-departed-pref': {
+          deviceId: 'dev-departed-pref',
+          isFavorite: false,
+          nickname: 'Old Laptop',
+          lastKnownName: 'ThinkPad',
+          lastKnownOs: 'Linux',
+          pinnedAt: null,
+          lastSeenAt: 500,
+        },
+      };
+      const roomDirectory = [
+        { deviceId: 'dev-nick', lastKnownName: 'Pixel 9', roomAlias: 'Room Pixel' },
+        { deviceId: 'dev-alias', lastKnownName: 'MacBook Pro', roomAlias: 'Studio Host' },
+        { deviceId: 'dev-departed', lastKnownName: 'Departed iPad', roomAlias: null },
+        { deviceId: 'dev-dup', lastKnownName: 'Duplicate A', roomAlias: 'First Duplicate' },
+        { deviceId: 'dev-dup', lastKnownName: 'Duplicate B', roomAlias: 'Second Duplicate' },
+      ];
+      const roomDirectoryMap = clipboardMod.buildRoomDirectoryMap(roomDirectory);
+
+      const items = [
+        { id: '1', text: 'nick item', from: 'Pixel 9', fromId: 'dev-nick' },
+        { id: '2', text: 'alias item', from: 'MacBook Pro', fromId: 'dev-alias' },
+        { id: '3', text: 'departed dir item', from: '', fromId: 'dev-departed' },
+        { id: '4', text: 'departed pref item', from: 'ThinkPad', fromId: 'dev-departed-pref' },
+        { id: '5', text: 'unknown peer item', from: 'Guest Phone', fromId: 'dev-unknown' },
+        { id: '6', text: 'legacy missing fromId', from: 'Old iPad' },
+        { id: '7', text: 'legacy blank fromId', from: 'Blank Sender', fromId: '   ' },
+        { id: '8', text: 'duplicate deviceId', from: 'Duplicate Raw', fromId: 'dev-dup' },
+      ];
+
+      for (const item of items) {
+        const fromArray = clipboardMod.resolveClipboardSenderName(item, {
+          peerPreferences,
+          roomDirectory,
+        });
+        const fromMap = clipboardMod.resolveClipboardSenderName(item, {
+          peerPreferences,
+          roomDirectoryMap,
+        });
+        assert.equal(fromMap, fromArray, `Mismatch for item ${item.id}`);
+      }
+
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[0], { peerPreferences, roomDirectoryMap }),
+        'Pocket Pixel'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[1], { peerPreferences, roomDirectoryMap }),
+        'Studio Host'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[2], { peerPreferences, roomDirectoryMap }),
+        'Departed iPad'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[3], { peerPreferences, roomDirectoryMap }),
+        'Old Laptop'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[4], { peerPreferences, roomDirectoryMap }),
+        'Guest Phone'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[5], { peerPreferences, roomDirectoryMap }),
+        'Old iPad'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[6], { peerPreferences, roomDirectoryMap }),
+        'Blank Sender'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[7], { peerPreferences, roomDirectoryMap }),
+        'First Duplicate'
+      );
+
+      for (const query of ['pocket', 'studio host', 'departed ipad', 'old laptop', 'first duplicate', 'second duplicate', 'old ipad']) {
+        assert.deepEqual(
+          clipboardMod
+            .filterClipboardItems(items, query, { peerPreferences, roomDirectoryMap })
+            .map((i) => i.id),
+          clipboardMod
+            .filterClipboardItems(items, query, { peerPreferences, roomDirectory })
+            .map((i) => i.id),
+          `Filter mismatch for query "${query}"`
+        );
+      }
+
+      // Empty map falls back cleanly to peerPreferences or raw item.from
+      const emptyMap = clipboardMod.buildRoomDirectoryMap([]);
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[0], { peerPreferences, roomDirectoryMap: emptyMap }),
+        'Pocket Pixel'
+      );
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(items[1], { peerPreferences, roomDirectoryMap: emptyMap }),
+        'MacBook Pro'
+      );
+    });
+
+    it('uses roomDirectoryMap without scanning roomDirectory when both are passed', () => {
+      const roomDirectory = [
+        { deviceId: 'dev-2', lastKnownName: 'MacBook Pro', roomAlias: 'Studio Host' },
+      ];
+      const roomDirectoryMap = clipboardMod.buildRoomDirectoryMap(roomDirectory);
+      const poisonedDirectory = new Proxy(roomDirectory, {
+        get() {
+          throw new Error('roomDirectory should not be scanned when roomDirectoryMap is provided');
+        },
+      });
+
+      assert.equal(
+        clipboardMod.resolveClipboardSenderName(sampleItems[1], {
+          roomDirectory: poisonedDirectory,
+          roomDirectoryMap,
+        }),
+        'Studio Host'
+      );
+      assert.deepEqual(
+        clipboardMod
+          .filterClipboardItems(sampleItems, 'studio host', {
+            roomDirectory: poisonedDirectory,
+            roomDirectoryMap,
+          })
+          .map((i) => i.id),
+        ['2']
+      );
+    });
   });
 
   describe('sanitizeClipboardItems', () => {
