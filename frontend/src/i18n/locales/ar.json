@@ -973,5 +973,19 @@
   "aboutUpdates.readyCalloutBodyBefore": "أعد تشغيل AirBridge يدويًا أو شغّل",
   "aboutUpdates.readyCalloutBodyAfter": "في الطرفية لتطبيق الإصدار الجديد.",
   "aboutUpdates.checkFailed": "فشل التحقق من التحديثات",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "battery.charging": "(جارٍ الشحن)",
+  "fileTransfer.filterTabsAria": "تصفية الملفات المشتركة",
+  "fileTransfer.hostSaveFolderTitle": "مجلد الحفظ على المضيف: {folder}. انقر للتغيير.",
+  "fileTransfer.collisionPolicyTitle": "كيفية تعامل AirBridge مع الملفات المرفوعة الموجودة مسبقاً في مجلد الحفظ",
+  "fileTransfer.autoSaveTitle": "تنزيل الملفات المضافة حديثاً من الأجهزة الأخرى تلقائياً",
+  "fileTransfer.selectItem": "تحديد",
+  "fileTransfer.deselectItem": "إلغاء التحديد",
+  "fileTransfer.activeShareLinkTitle": "رابط مشاركة نشط: انقر للإدارة",
+  "fileTransfer.shareViaLinkTitle": "مشاركة عبر رابط",
+  "troubleshooter.hostOsAria": "نظام تشغيل المضيف",
+  "troubleshooter.copyUrlTitle": "نسخ {url}",
+  "app.liveClipToggleTitle": "تبديل مزامنة الحافظة التلقائية",
+  "app.copyLatestClipboardTitle": "نسخ الأحدث من {from}",
+  "officeSecurity.approveAccessTitle": "الموافقة على الوصول"
 }

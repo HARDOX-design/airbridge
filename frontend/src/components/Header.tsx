@@ -226,7 +226,7 @@ export const Header: React.FC<HeaderProps> = ({
     tabs: ISLAND_TAB_IDS,
     activeTab: islandTab,
     onChange: setIslandTab,
-    label: t('header.islandTabsLabel'),
+    labelKey: 'header.islandTabsLabel',
     panelMode: 'per-tab',
   });
 

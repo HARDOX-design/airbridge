@@ -973,5 +973,19 @@
   "aboutUpdates.readyCalloutBodyBefore": "Redémarrez AirBridge manuellement ou exécutez",
   "aboutUpdates.readyCalloutBodyAfter": "dans votre terminal pour appliquer la nouvelle version.",
   "aboutUpdates.checkFailed": "Échec de la vérification des mises à jour",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "battery.charging": "(en charge)",
+  "fileTransfer.filterTabsAria": "Filtrer les fichiers partagés",
+  "fileTransfer.hostSaveFolderTitle": "Dossier d’enregistrement de l’hôte : {folder}. Cliquer pour modifier.",
+  "fileTransfer.collisionPolicyTitle": "Comment AirBridge gère les fichiers téléversés qui existent déjà dans le dossier d’enregistrement",
+  "fileTransfer.autoSaveTitle": "Télécharger automatiquement les nouveaux fichiers déposés depuis d’autres appareils",
+  "fileTransfer.selectItem": "Sélectionner",
+  "fileTransfer.deselectItem": "Désélectionner",
+  "fileTransfer.activeShareLinkTitle": "Lien de partage actif : cliquer pour gérer",
+  "fileTransfer.shareViaLinkTitle": "Partager par lien",
+  "troubleshooter.hostOsAria": "Système d’exploitation de l’hôte",
+  "troubleshooter.copyUrlTitle": "Copier {url}",
+  "app.liveClipToggleTitle": "Activer ou désactiver la synchronisation automatique du presse-papiers",
+  "app.copyLatestClipboardTitle": "Copier le dernier élément de {from}",
+  "officeSecurity.approveAccessTitle": "Approuver l’accès"
 }

@@ -1,5 +1,7 @@
 import { useCallback, useId, useRef } from 'react';
 import type { KeyboardEvent } from 'react';
+import type { TranslationKey } from '../i18n/types.ts';
+import { useTranslation } from '../i18n/useTranslation.ts';
 
 export type TabPanelMode = 'per-tab' | 'shared';
 
@@ -7,7 +9,7 @@ export interface UseTabListOptions<T extends string> {
   tabs: readonly T[];
   activeTab: T;
   onChange: (nextTab: T) => void;
-  label?: string;
+  labelKey?: TranslationKey;
   labelledBy?: string;
   panelMode?: TabPanelMode;
 }
@@ -48,10 +50,11 @@ export function useTabList<T extends string>({
   tabs,
   activeTab,
   onChange,
-  label,
+  labelKey,
   labelledBy,
   panelMode = 'per-tab',
 }: UseTabListOptions<T>): UseTabListResult<T> {
+  const { t } = useTranslation();
   const baseId = useId();
   const tabRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
 
@@ -77,10 +80,10 @@ export function useTabList<T extends string>({
 
   const getTabListProps = useCallback((): TabListProps => {
     const props: TabListProps = { role: 'tablist' };
-    if (label) props['aria-label'] = label;
+    if (labelKey) props['aria-label'] = t(labelKey);
     if (labelledBy) props['aria-labelledby'] = labelledBy;
     return props;
-  }, [label, labelledBy]);
+  }, [labelKey, labelledBy, t]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLButtonElement>, currentTabId: T) => {

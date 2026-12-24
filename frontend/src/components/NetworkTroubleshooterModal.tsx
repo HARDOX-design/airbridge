@@ -231,7 +231,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
     tabs: FIREWALL_OS_TAB_IDS,
     activeTab: effectiveOs,
     onChange: handleSelectFirewallOs,
-    label: 'Host operating system',
+    labelKey: 'troubleshooter.hostOsAria',
     panelMode: 'shared',
   });
 
@@ -656,7 +656,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     type="button"
                     onClick={() => handleCopy(copyId, urlToCopy, iface.address)}
                     className="ab-btn ab-btn-ghost h-7 px-2 text-[11px] shrink-0"
-                    title={`Copy ${urlToCopy}`}
+                    title={t('troubleshooter.copyUrlTitle', { url: urlToCopy })}
                   >
                     {copiedKey === copyId ? (
                       <Check className="w-3 h-3" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />

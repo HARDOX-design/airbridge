@@ -973,5 +973,19 @@
   "aboutUpdates.readyCalloutBodyBefore": "Restart AirBridge manually or run",
   "aboutUpdates.readyCalloutBodyAfter": "in your terminal to apply the new version.",
   "aboutUpdates.checkFailed": "Failed to check for updates",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "battery.charging": "(charging)",
+  "fileTransfer.filterTabsAria": "Filter shared files",
+  "fileTransfer.hostSaveFolderTitle": "Host save folder: {folder}. Click to change.",
+  "fileTransfer.collisionPolicyTitle": "How AirBridge handles uploaded files that already exist in the save folder",
+  "fileTransfer.autoSaveTitle": "Automatically download newly dropped files from other devices",
+  "fileTransfer.selectItem": "Select",
+  "fileTransfer.deselectItem": "Deselect",
+  "fileTransfer.activeShareLinkTitle": "Active share link: click to manage",
+  "fileTransfer.shareViaLinkTitle": "Share via Link",
+  "troubleshooter.hostOsAria": "Host operating system",
+  "troubleshooter.copyUrlTitle": "Copy {url}",
+  "app.liveClipToggleTitle": "Toggle automatic clipboard sync",
+  "app.copyLatestClipboardTitle": "Copy latest from {from}",
+  "officeSecurity.approveAccessTitle": "Approve access"
 }

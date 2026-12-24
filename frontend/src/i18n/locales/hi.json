@@ -973,5 +973,19 @@
   "aboutUpdates.readyCalloutBodyBefore": "नया संस्करण लागू करने के लिए AirBridge को मैन्युअल रूप से पुनः आरंभ करें या टर्मिनल में",
   "aboutUpdates.readyCalloutBodyAfter": "चलाएं।",
   "aboutUpdates.checkFailed": "अपडेट जांचने में विफल",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "battery.charging": "(चार्ज हो रहा है)",
+  "fileTransfer.filterTabsAria": "साझा फ़ाइलें फ़िल्टर करें",
+  "fileTransfer.hostSaveFolderTitle": "होस्ट सेव फ़ोल्डर: {folder}। बदलने के लिए क्लिक करें।",
+  "fileTransfer.collisionPolicyTitle": "सेव फ़ोल्डर में पहले से मौजूद अपलोड की गई फ़ाइलों को AirBridge कैसे संभालता है",
+  "fileTransfer.autoSaveTitle": "अन्य डिवाइस से नई भेजी गई फ़ाइलों को अपने आप डाउनलोड करें",
+  "fileTransfer.selectItem": "चुनें",
+  "fileTransfer.deselectItem": "चयन हटाएं",
+  "fileTransfer.activeShareLinkTitle": "सक्रिय शेयर लिंक: प्रबंधित करने के लिए क्लिक करें",
+  "fileTransfer.shareViaLinkTitle": "लिंक के माध्यम से साझा करें",
+  "troubleshooter.hostOsAria": "होस्ट ऑपरेटिंग सिस्टम",
+  "troubleshooter.copyUrlTitle": "{url} कॉपी करें",
+  "app.liveClipToggleTitle": "स्वचालित क्लिपबोर्ड सिंक टॉगल करें",
+  "app.copyLatestClipboardTitle": "{from} से नवीनतम कॉपी करें",
+  "officeSecurity.approveAccessTitle": "एक्सेस स्वीकृत करें"
 }

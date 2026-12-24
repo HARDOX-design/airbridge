@@ -328,7 +328,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     tabs: channelTabIds,
     activeTab: activeTabId,
     onChange: handleSelectChannel,
-    label: t('chat.channelsLabel'),
+    labelKey: 'chat.channelsLabel',
     panelMode: 'shared',
   });
 
