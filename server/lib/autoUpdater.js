@@ -611,7 +611,6 @@ module.exports = {
   compareSemver,
   resolvePlatformAssetName,
   isAllowedDownloadUrl,
-  buildReleasesBaseUrl,
   isAllowedReleaseNotesUrl,
   resolveReleaseNotesUrl,
   parseSha256Sums,

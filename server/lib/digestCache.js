@@ -283,49 +283,6 @@ class FileDigestCache {
     ]);
   }
 
-  /**
-   * Asynchronously prunes entries whose backing files no longer exist under uploadsDir.
-   */
-  async pruneMissingFiles(uploadsDir) {
-    if (
-      !uploadsDir ||
-      typeof uploadsDir !== 'string' ||
-      this.entriesMap.size === 0
-    ) {
-      return 0;
-    }
-    const resolvedRoot = path.resolve(uploadsDir);
-    let removed = 0;
-    for (const [key, entry] of Array.from(this.entriesMap.entries())) {
-      const targetPath = path.resolve(resolvedRoot, key);
-      if (!targetPath.startsWith(resolvedRoot + path.sep)) {
-        this.entriesMap.delete(key);
-        removed++;
-        continue;
-      }
-      try {
-        const st = await fs.promises.stat(targetPath);
-        if (
-          !st.isFile() ||
-          st.size !== entry.size ||
-          st.mtimeMs !== entry.mtimeMs
-        ) {
-          this.entriesMap.delete(key);
-          removed++;
-        }
-      } catch (err) {
-        if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-          this.entriesMap.delete(key);
-          removed++;
-        }
-      }
-    }
-    if (removed > 0) {
-      this._scheduleSave();
-    }
-    return removed;
-  }
-
   _clearSaveTimer() {
     if (this._saveTimer) {
       clearTimeout(this._saveTimer);
