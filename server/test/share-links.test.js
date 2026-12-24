@@ -5826,4 +5826,178 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal((await recappedPreview.json()).status, 'preview_disabled');
     });
   });
+
+  it('keeps extracted grant-token and approval helpers private and rejects cross-subject or malformed tokens', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const securityBarrel = require('../security');
+
+    for (const symbol of [
+      'signShareGrantToken',
+      'parseAndVerifyShareGrantToken',
+      'approvePendingAccessRequest',
+    ]) {
+      assert.strictEqual(shareLinksModule[symbol], undefined);
+      assert.strictEqual(securityBarrel[symbol], undefined);
+    }
+
+    shareLinksModule.clearShareLinks();
+    try {
+      const link = shareLinksModule.createShareLink({
+        relPath: 'helper-test.txt',
+        name: 'helper-test.txt',
+        isDirectory: false,
+        size: 12,
+        fileCount: 1,
+        requirePin: true,
+        pin: '4321',
+        autoAccept: false,
+        clientIp: '127.0.0.1',
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      assert.ok(link && link.id);
+
+      const pinToken = shareLinksModule.issueSharePinAccessToken(
+        link,
+        '::ffff:10.0.0.8',
+      );
+      assert.equal(
+        shareLinksModule.verifySharePinAccessToken(
+          pinToken,
+          link.id,
+          '10.0.0.8',
+          link.pinVersion,
+        ),
+        true,
+      );
+      assert.equal(
+        shareLinksModule.verifySharePinAccessToken(
+          pinToken,
+          link.id,
+          '10.0.0.9',
+          link.pinVersion,
+        ),
+        false,
+      );
+      assert.equal(
+        shareLinksModule.verifyShareApprovalToken(
+          pinToken,
+          link.id,
+          '10.0.0.8',
+          'download',
+          null,
+        ),
+        false,
+      );
+
+      // Verify decideShareAccessRequest approval path
+      const manualReqRes = shareLinksModule.createShareAccessRequest(link, {
+        clientIp: '::ffff:10.0.0.7',
+        action: 'download',
+      });
+      assert.equal(manualReqRes.ok, true);
+      const decideRes = shareLinksModule.decideShareAccessRequest(
+        link.id,
+        manualReqRes.request.requestId,
+        'accept',
+        { isHost: true },
+      );
+      assert.equal(decideRes.ok, true);
+      const manualStatusRes = shareLinksModule.getShareAccessRequestStatus(
+        link,
+        manualReqRes.request.requestId,
+        '10.0.0.7',
+      );
+      assert.equal(manualStatusRes.ok, true);
+      assert.equal(manualStatusRes.request.status, 'approved');
+      assert.equal(
+        shareLinksModule.verifyShareApprovalToken(
+          manualStatusRes.request.approvalToken,
+          link.id,
+          '10.0.0.7',
+          'download',
+          null,
+          { requireHostApproval: true },
+        ),
+        true,
+      );
+
+      // Verify updateShareLink autoAccept approval path
+      const reqRes = shareLinksModule.createShareAccessRequest(link, {
+        clientIp: '::ffff:10.0.0.8',
+        action: 'download',
+      });
+      assert.equal(reqRes.ok, true);
+      assert.equal(reqRes.request.status, 'pending');
+
+      const updateRes = shareLinksModule.updateShareLink(
+        link.id,
+        { autoAccept: true },
+        { isHost: true },
+      );
+      assert.equal(updateRes.ok, true);
+
+      const statusRes = shareLinksModule.getShareAccessRequestStatus(
+        link,
+        reqRes.request.requestId,
+        '10.0.0.8',
+      );
+      assert.equal(statusRes.ok, true);
+      assert.equal(statusRes.request.status, 'approved');
+      const approvalToken = statusRes.request.approvalToken;
+      assert.ok(approvalToken);
+
+      assert.equal(
+        shareLinksModule.verifyShareApprovalToken(
+          approvalToken,
+          link.id,
+          '10.0.0.8',
+          'download',
+          null,
+          { requireHostApproval: true },
+        ),
+        true,
+      );
+      assert.equal(
+        shareLinksModule.verifySharePinAccessToken(
+          approvalToken,
+          link.id,
+          '10.0.0.8',
+          link.pinVersion,
+        ),
+        false,
+      );
+
+      for (const badToken of [
+        '',
+        'no-dot',
+        'a.b.c',
+        '.sig',
+        'raw.',
+        `${pinToken.split('.')[0]}.short`,
+        `${pinToken.split('.')[0]}.${'x'.repeat(pinToken.split('.')[1].length)}`,
+        'not_valid_json.invalid_sig',
+      ]) {
+        assert.equal(
+          shareLinksModule.verifySharePinAccessToken(
+            badToken,
+            link.id,
+            '10.0.0.8',
+          ),
+          false,
+        );
+        assert.equal(
+          shareLinksModule.verifyShareApprovalToken(
+            badToken,
+            link.id,
+            '10.0.0.8',
+            'download',
+            null,
+          ),
+          false,
+        );
+      }
+    } finally {
+      shareLinksModule.clearShareLinks();
+    }
+  });
 });
