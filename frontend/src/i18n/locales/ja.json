@@ -981,5 +981,17 @@
   "troubleshooter.copyUrlTitle": "{url} をコピー",
   "app.liveClipToggleTitle": "自動クリップボード同期を切り替え",
   "app.copyLatestClipboardTitle": "{from} の最新項目をコピー",
-  "officeSecurity.approveAccessTitle": "アクセスを承認"
+  "officeSecurity.approveAccessTitle": "アクセスを承認",
+  "chat.draftIndicatorLabel": "保存済みの下書き",
+  "chat.uploadChecking": "転送を確認中...",
+  "chat.uploadingProgressSingle": "1 件のファイルをアップロード中 · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "{count} 件のファイルをアップロード中 · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "添付ファイルのアップロード進捗",
+  "chat.sendFailedRecoverySingle": "送信失敗 · アップロード済み 1 件が待機中",
+  "chat.sendFailedRecoveryPlural": "送信失敗 · アップロード済み {count} 件が待機中",
+  "chat.retrySend": "再送信",
+  "chat.discardDraft": "破棄",
+  "chat.attachmentsLimitSkipped": "1 件のメッセージにつき最大 {max} 個までです。{skipped} 件をスキップしました。",
+  "chat.attachmentsLimitReached": "添付上限（{max} 件）に達しています。{skipped} 件をスキップしました。",
+  "chat.disabledByHost": "ホストによってチャットが無効になっています"
 }

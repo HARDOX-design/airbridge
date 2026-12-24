@@ -981,5 +981,17 @@
   "troubleshooter.copyUrlTitle": "Copy {url}",
   "app.liveClipToggleTitle": "Toggle automatic clipboard sync",
   "app.copyLatestClipboardTitle": "Copy latest from {from}",
-  "officeSecurity.approveAccessTitle": "Approve access"
+  "officeSecurity.approveAccessTitle": "Approve access",
+  "chat.draftIndicatorLabel": "Saved draft",
+  "chat.uploadChecking": "Checking transfer...",
+  "chat.uploadingProgressSingle": "Uploading 1 file · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "Uploading {count} files · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "Attachment upload progress",
+  "chat.sendFailedRecoverySingle": "Message not sent · 1 uploaded file ready",
+  "chat.sendFailedRecoveryPlural": "Message not sent · {count} uploaded files ready",
+  "chat.retrySend": "Retry send",
+  "chat.discardDraft": "Discard",
+  "chat.attachmentsLimitSkipped": "Maximum {max} attachments per message. {skipped} skipped.",
+  "chat.attachmentsLimitReached": "Maximum {max} attachments reached. {skipped} skipped.",
+  "chat.disabledByHost": "Peer chat is disabled by the room host"
 }

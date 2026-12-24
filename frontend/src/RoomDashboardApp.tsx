@@ -67,7 +67,7 @@ const StageTextModal = LazyStageTextModal.Component;
 const TransferTray = LazyTransferTray.Component;
 const DragDropPortal = LazyDragDropPortal.Component;
 import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
-import { sanitizeChatAttachments } from './utils/chatAttachments';
+import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
 import { getAuthHeaders } from './utils/device';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
@@ -90,7 +90,7 @@ import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
-import { useTranslation, normalizeLanguagePreference } from './i18n/index.ts';
+import { useTranslation, normalizeLanguagePreference, translatePreflightError } from './i18n/index.ts';
 import {
   scanDataTransferItems,
   extractFilesFromList,
@@ -187,7 +187,7 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
 
 const RoomDashboardContent: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
-  const { t, languagePreference, setLanguagePreference } = useTranslation();
+  const { t, locale, languagePreference, setLanguagePreference } = useTranslation();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
 
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
@@ -890,7 +890,8 @@ const RoomDashboardContent: React.FC = () => {
 
   const handleUploadChatAttachments = useCallback(async (
     files: File[],
-    targetId?: string | null
+    targetId?: string | null,
+    options?: ChatAttachmentUploadOptions
   ): Promise<ChatAttachment[] | null> => {
     if (!files || files.length === 0) return null;
 
@@ -927,42 +928,36 @@ const RoomDashboardContent: React.FC = () => {
       );
     }
 
-    const formData = new FormData();
-    formData.append('sender', deviceName || 'Unknown Device');
     const cleanTargetId =
       typeof targetId === 'string' && targetId.trim().length > 0 && targetId !== ROOM_BROADCAST_CHANNEL
         ? targetId.trim()
         : null;
-    if (cleanTargetId) {
-      formData.append('recipients', JSON.stringify([cleanTargetId]));
-    }
-    formData.append('paths', JSON.stringify(shareable.map((item) => item.relativePath)));
-    for (const item of shareable) {
-      formData.append('files', item.file, item.file.name);
-    }
 
-    try {
-      const res = await fetch(serverUrl('/api/upload'), {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: formData,
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        showToast(data?.error || 'Failed to upload chat attachments', 'error');
-        return null;
-      }
-      const uploaded = sanitizeChatAttachments(data?.files);
-      if (uploaded.length === 0) {
-        showToast('No files were uploaded', 'error');
-        return null;
-      }
-      void refreshInfo();
-      return uploaded;
-    } catch {
-      showToast('Network error while uploading attachments', 'error');
+    const { uploadChatAttachmentsWithPreflight } = await import('./utils/chatAttachmentUpload');
+    const result = await uploadChatAttachmentsWithPreflight({
+      items: shareable,
+      sender: deviceName || 'Unknown Device',
+      recipients: cleanTargetId ? [cleanTargetId] : null,
+      preflightUrl: serverUrl('/api/upload-preflight'),
+      preflightStatusUrl: (sessionId) =>
+        serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/status?waitMs=5000`),
+      uploadUrl: serverUrl('/api/upload'),
+      getAuthHeaders,
+      translatePreflightError: (errorCode, fallback) =>
+        translatePreflightError(locale, errorCode, fallback),
+      signal: options?.signal,
+      onProgress: options?.onProgress,
+    });
+
+    if (result.status === 'cancelled') {
       return null;
     }
+    if (result.status === 'failed') {
+      showToast(result.error, 'error');
+      return null;
+    }
+    void refreshInfo();
+    return result.attachments;
   }, [
     isOfficeLocked,
     isConnected,
@@ -970,6 +965,7 @@ const RoomDashboardContent: React.FC = () => {
     roomSettings.allowUploads,
     roomSettings.allowChat,
     deviceName,
+    locale,
     refreshInfo,
     showToast,
   ]);

@@ -981,5 +981,17 @@
   "troubleshooter.copyUrlTitle": "复制 {url}",
   "app.liveClipToggleTitle": "切换自动剪贴板同步",
   "app.copyLatestClipboardTitle": "复制来自 {from} 的最新内容",
-  "officeSecurity.approveAccessTitle": "批准访问"
+  "officeSecurity.approveAccessTitle": "批准访问",
+  "chat.draftIndicatorLabel": "已保存草稿",
+  "chat.uploadChecking": "正在检查传输...",
+  "chat.uploadingProgressSingle": "正在上传 1 个文件 · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "正在上传 {count} 个文件 · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "附件上传进度",
+  "chat.sendFailedRecoverySingle": "消息未发送 · 1 个已上传文件就绪",
+  "chat.sendFailedRecoveryPlural": "消息未发送 · {count} 个已上传文件就绪",
+  "chat.retrySend": "重试发送",
+  "chat.discardDraft": "丢弃",
+  "chat.attachmentsLimitSkipped": "每条消息最多 {max} 个附件，已跳过 {skipped} 个。",
+  "chat.attachmentsLimitReached": "已达到 {max} 个附件上限，已跳过 {skipped} 个。",
+  "chat.disabledByHost": "房间主持人已禁用聊天"
 }

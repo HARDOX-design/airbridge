@@ -981,5 +981,17 @@
   "troubleshooter.copyUrlTitle": "{url} kopieren",
   "app.liveClipToggleTitle": "Automatische Zwischenablage-Synchronisierung umschalten",
   "app.copyLatestClipboardTitle": "Neuestes von {from} kopieren",
-  "officeSecurity.approveAccessTitle": "Zugriff genehmigen"
+  "officeSecurity.approveAccessTitle": "Zugriff genehmigen",
+  "chat.draftIndicatorLabel": "Gespeicherter Entwurf",
+  "chat.uploadChecking": "Übertragung wird geprüft...",
+  "chat.uploadingProgressSingle": "1 Datei wird hochgeladen · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "{count} Dateien werden hochgeladen · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "Upload-Fortschritt der Anhänge",
+  "chat.sendFailedRecoverySingle": "Nachricht nicht gesendet · 1 hochgeladene Datei bereit",
+  "chat.sendFailedRecoveryPlural": "Nachricht nicht gesendet · {count} hochgeladene Dateien bereit",
+  "chat.retrySend": "Erneut senden",
+  "chat.discardDraft": "Verwerfen",
+  "chat.attachmentsLimitSkipped": "Maximal {max} Anhänge pro Nachricht. {skipped} übersprungen.",
+  "chat.attachmentsLimitReached": "Limit von {max} Anhängen erreicht. {skipped} übersprungen.",
+  "chat.disabledByHost": "Peer-Chat wurde vom Host deaktiviert"
 }

@@ -981,5 +981,17 @@
   "troubleshooter.copyUrlTitle": "{url} कॉपी करें",
   "app.liveClipToggleTitle": "स्वचालित क्लिपबोर्ड सिंक टॉगल करें",
   "app.copyLatestClipboardTitle": "{from} से नवीनतम कॉपी करें",
-  "officeSecurity.approveAccessTitle": "एक्सेस स्वीकृत करें"
+  "officeSecurity.approveAccessTitle": "एक्सेस स्वीकृत करें",
+  "chat.draftIndicatorLabel": "सहेजा गया ड्राफ़्ट",
+  "chat.uploadChecking": "ट्रांसफ़र की जांच हो रही है...",
+  "chat.uploadingProgressSingle": "1 फ़ाइल अपलोड हो रही है · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "{count} फ़ाइलें अपलोड हो रही हैं · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "अटैचमेंट अपलोड प्रगति",
+  "chat.sendFailedRecoverySingle": "संदेश नहीं भेजा गया · 1 अपलोड की गई फ़ाइल तैयार है",
+  "chat.sendFailedRecoveryPlural": "संदेश नहीं भेजा गया · {count} अपलोड की गई फ़ाइलें तैयार हैं",
+  "chat.retrySend": "पुनः भेजें",
+  "chat.discardDraft": "हटाएँ",
+  "chat.attachmentsLimitSkipped": "प्रति संदेश अधिकतम {max} अटैचमेंट। {skipped} छोड़े गए।",
+  "chat.attachmentsLimitReached": "{max} अटैचमेंट की सीमा पूरी हो गई। {skipped} छोड़े गए।",
+  "chat.disabledByHost": "होस्ट द्वारा पीयर चैट अक्षम है"
 }

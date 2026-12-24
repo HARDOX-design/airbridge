@@ -981,5 +981,17 @@
   "troubleshooter.copyUrlTitle": "نسخ {url}",
   "app.liveClipToggleTitle": "تبديل مزامنة الحافظة التلقائية",
   "app.copyLatestClipboardTitle": "نسخ الأحدث من {from}",
-  "officeSecurity.approveAccessTitle": "الموافقة على الوصول"
+  "officeSecurity.approveAccessTitle": "الموافقة على الوصول",
+  "chat.draftIndicatorLabel": "مسودة محفوظة",
+  "chat.uploadChecking": "جارٍ فحص النقل...",
+  "chat.uploadingProgressSingle": "جارٍ رفع ملف واحد · {percent}% · {loaded} / {total}",
+  "chat.uploadingProgressPlural": "جارٍ رفع {count} ملفات · {percent}% · {loaded} / {total}",
+  "chat.uploadProgressAria": "تقدم رفع المرفقات",
+  "chat.sendFailedRecoverySingle": "لم يتم إرسال الرسالة · ملف مرفوع جاهز",
+  "chat.sendFailedRecoveryPlural": "لم يتم إرسال الرسالة · {count} ملفات مرفوعة جاهزة",
+  "chat.retrySend": "إعادة الإرسال",
+  "chat.discardDraft": "تجاهل",
+  "chat.attachmentsLimitSkipped": "الحد الأقصى {max} مرفقاً لكل رسالة. تم تخطي {skipped}.",
+  "chat.attachmentsLimitReached": "تم الوصول إلى الحد الأقصى ({max}) للمرفقات. تم تخطي {skipped}.",
+  "chat.disabledByHost": "تم تعطيل الدردشة بواسطة المضيف"
 }
