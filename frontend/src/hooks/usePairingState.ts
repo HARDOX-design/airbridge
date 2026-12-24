@@ -6,6 +6,8 @@ import {
   type MintPairingCredentialResult,
 } from './usePairingCredential';
 import { useTranslation } from '../i18n';
+import { getHostToken } from '../utils/device';
+import { serverUrl } from '../utils/serverUrl';
 import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
   buildJoinPathUrl,
@@ -215,6 +217,45 @@ export function usePairingState({
     consumedVersion: codeConsumedVersion,
     mint: mintPairingCodeCredential,
   });
+
+  const isHost = Boolean(serverInfo?.isHost);
+  useEffect(() => {
+    if (!isHost || (!enabled && !codeEnabled) || typeof EventSource !== 'function') {
+      return;
+    }
+    const hostToken = getHostToken();
+    if (!hostToken) {
+      return;
+    }
+
+    const streamUrl = serverUrl(
+      `/api/office/pairing-events?hostToken=${encodeURIComponent(hostToken)}`
+    );
+    const eventSource = new EventSource(streamUrl);
+
+    const handleCredentialConsumed = (event: MessageEvent) => {
+      try {
+        const data = JSON.parse(String(event.data || '{}')) as {
+          credentialType?: string;
+        };
+        if (data.credentialType === 'code' && codeEnabled) {
+          void refreshPairingCode();
+        } else if (data.credentialType === 'ticket' && enabled) {
+          void refreshJoinTicket();
+        }
+      } catch {}
+    };
+
+    eventSource.addEventListener('credential_consumed', handleCredentialConsumed as EventListener);
+
+    return () => {
+      eventSource.removeEventListener(
+        'credential_consumed',
+        handleCredentialConsumed as EventListener
+      );
+      eventSource.close();
+    };
+  }, [codeEnabled, enabled, isHost, refreshJoinTicket, refreshPairingCode]);
 
   const setAddressMode = useCallback((mode: PairingAddressMode) => {
     setAddressModeOverride(mode);

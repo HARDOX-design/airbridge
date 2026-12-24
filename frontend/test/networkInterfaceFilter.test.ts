@@ -8,6 +8,7 @@ import {
   flushPendingInterfacePattern,
   formatRestartSummary,
   formatTransferSpeedMBs,
+  isNetworkDraftDirty,
   isPortRestartRequired,
   isValidInterfacePattern,
   isValidNetworkPort,
@@ -205,9 +206,13 @@ describe('networkInterfaceFilter', () => {
     assert.equal(formatTransferSpeedMBs(0), '');
 
     assert.equal(parseCustomTransferSpeedMBs('12.5'), Math.round(12.5 * BYTES_PER_MB));
-    assert.equal(parseCustomTransferSpeedMBs('0'), null);
+    assert.equal(parseCustomTransferSpeedMBs('0'), 0);
+    assert.equal(parseCustomTransferSpeedMBs('0.0'), 0);
+    assert.equal(parseCustomTransferSpeedMBs(''), 0);
+    assert.equal(parseCustomTransferSpeedMBs('   '), 0);
     assert.equal(parseCustomTransferSpeedMBs('-5'), null);
     assert.equal(parseCustomTransferSpeedMBs('abc'), null);
+    assert.equal(parseCustomTransferSpeedMBs('99999'), null);
 
     assert.equal(isValidTransferRateLimitBytes(0), true);
     assert.equal(isValidTransferRateLimitBytes(10 * BYTES_PER_MB), true);
@@ -235,5 +240,24 @@ describe('networkInterfaceFilter', () => {
       transferRateLimitBytesPerSec: -1,
     });
     assert.equal(invalidResult.ok, false);
+  });
+
+  it('tracks dirty network draft state against the last saved server snapshot', () => {
+    const saved = {
+      httpPort: '5050',
+      httpsEnabled: true,
+      httpsPort: '5443',
+      interfaceFilterMode: 'none' as const,
+      interfacePatterns: ['docker0'],
+    };
+
+    assert.equal(isNetworkDraftDirty(saved, null), false);
+    assert.equal(isNetworkDraftDirty({ ...saved, interfacePatterns: ['docker0'] }, saved), false);
+    assert.equal(isNetworkDraftDirty({ ...saved, httpPort: '5051' }, saved), true);
+    assert.equal(isNetworkDraftDirty({ ...saved, httpsEnabled: false }, saved), true);
+    assert.equal(isNetworkDraftDirty({ ...saved, httpsPort: '5444' }, saved), true);
+    assert.equal(isNetworkDraftDirty({ ...saved, interfaceFilterMode: 'blocklist' }, saved), true);
+    assert.equal(isNetworkDraftDirty({ ...saved, interfacePatterns: ['docker0', 'utun*'] }, saved), true);
+    assert.equal(isNetworkDraftDirty({ ...saved, interfacePatterns: [] }, saved), true);
   });
 });

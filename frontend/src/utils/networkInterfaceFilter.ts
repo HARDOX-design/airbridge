@@ -212,13 +212,38 @@ export function formatTransferSpeedMBs(bytesPerSec: number): string {
 
 export function parseCustomTransferSpeedMBs(raw: string): number | null {
   const trimmed = String(raw ?? '').trim();
-  if (!trimmed) return null;
+  if (!trimmed) return 0;
   if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
   const num = Number(trimmed);
-  if (!Number.isFinite(num) || num <= 0) return null;
+  if (!Number.isFinite(num) || num < 0) return null;
+  if (num === 0) return 0;
   const bytesPerSec = Math.round(num * BYTES_PER_MB);
   if (!isValidTransferRateLimitBytes(bytesPerSec) || bytesPerSec <= 0) return null;
   return bytesPerSec;
+}
+
+export interface NetworkDraftSnapshot {
+  httpPort: string;
+  httpsEnabled: boolean;
+  httpsPort: string;
+  interfaceFilterMode: InterfaceFilterMode;
+  interfacePatterns: readonly string[];
+}
+
+export function isNetworkDraftDirty(
+  draft: NetworkDraftSnapshot,
+  saved: NetworkDraftSnapshot | null
+): boolean {
+  if (!saved) return false;
+  if (draft.httpPort.trim() !== saved.httpPort.trim()) return true;
+  if (draft.httpsEnabled !== saved.httpsEnabled) return true;
+  if (draft.httpsPort.trim() !== saved.httpsPort.trim()) return true;
+  if (draft.interfaceFilterMode !== saved.interfaceFilterMode) return true;
+  if (draft.interfacePatterns.length !== saved.interfacePatterns.length) return true;
+  for (let i = 0; i < draft.interfacePatterns.length; i++) {
+    if (draft.interfacePatterns[i] !== saved.interfacePatterns[i]) return true;
+  }
+  return false;
 }
 
 export function validateNetworkSettingsDraft(

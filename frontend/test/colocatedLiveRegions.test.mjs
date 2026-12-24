@@ -43,6 +43,8 @@ import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
 import { LazyBoundary } from '/src/components/LazyBoundary.tsx';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
+import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
+import { MediaPreviewSurface } from '/src/components/MediaPreviewSurface.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
 const MOCK_TRANSFER_MANAGER = {
@@ -271,10 +273,134 @@ function TransferTrayHarness() {
   );
 }
 
+function RoomDirectoryHarness() {
+  const [isConnected, setIsConnected] = React.useState(true);
+  const [saveAttempts, setSaveAttempts] = React.useState(0);
+  const entries = React.useMemo(
+    () => [
+      {
+        deviceId: 'dev-peer-1',
+        roomAlias: 'Studio iPad',
+        isPinned: false,
+        lastKnownName: 'iPad Pro',
+        os: 'iOS',
+        lastSeenAt: Date.now(),
+        isOnline: true,
+        battery: null,
+      },
+    ],
+    []
+  );
+
+  return React.createElement(
+    React.StrictMode,
+    null,
+    React.createElement(
+      LiveAnnouncerProvider,
+      null,
+      React.createElement(
+        'main',
+        { className: 'min-h-screen p-6 max-w-3xl mx-auto space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+        React.createElement('h1', { className: 'sr-only' }, 'Room Directory Harness'),
+        React.createElement(
+          'div',
+          { className: 'flex gap-2' },
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              onClick: () => setIsConnected((prev) => !prev),
+            },
+            isConnected ? 'Go Offline' : 'Go Online'
+          ),
+          React.createElement('span', { 'data-testid': 'alias-save-attempts', className: 'sr-only' }, String(saveAttempts))
+        ),
+        React.createElement(RoomDirectoryCard, {
+          entries,
+          isHost: true,
+          myDeviceId: 'dev-host',
+          isConnected,
+          onUpdateEntry: async () => {
+            setSaveAttempts((n) => n + 1);
+            return false;
+          },
+        })
+      )
+    )
+  );
+}
+
+function MediaPreviewHarness() {
+  const [mode, setMode] = React.useState('code');
+  const [codeLoading, setCodeLoading] = React.useState(true);
+
+  return React.createElement(
+    React.StrictMode,
+    null,
+    React.createElement(
+      LiveAnnouncerProvider,
+      null,
+      React.createElement(
+        'main',
+        { className: 'min-h-screen p-6 max-w-3xl mx-auto space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+        React.createElement('h1', { className: 'sr-only' }, 'Media Preview Harness'),
+        React.createElement(
+          'div',
+          { className: 'flex gap-2' },
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              onClick: () => setCodeLoading(false),
+            },
+            'Finish Code Load'
+          ),
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              onClick: () => {
+                setMode('image');
+              },
+            },
+            'Switch To Image'
+          )
+        ),
+        React.createElement(
+          'div',
+          { className: 'bg-[#0B0E14] rounded-2xl overflow-hidden', style: { height: '384px' } },
+          mode === 'code'
+            ? React.createElement(MediaPreviewSurface, {
+                key: 'code',
+                kind: 'code',
+                fileName: 'server.ts',
+                mediaUrl: '/mock/server.ts',
+                zoomed: false,
+                onToggleZoom: () => {},
+                onDownload: () => {},
+                codeLoading,
+                codeContent: 'console.log("ready");',
+              })
+            : React.createElement(MediaPreviewSurface, {
+                key: 'image',
+                kind: 'image',
+                fileName: 'diagram.png',
+                mediaUrl: '/mock/slow-diagram.png',
+                zoomed: false,
+                onToggleZoom: () => {},
+                onDownload: () => {},
+              })
+        )
+      )
+    )
+  );
+}
+
 function ColocatedLiveRegionsHarness() {
   const params = new URLSearchParams(window.location.search);
   const flow = params.get('flow') || 'diagnostics';
   const token = params.get('token') || 'tok-pin';
+  const withProvider = params.get('provider') === '1';
 
   if (flow === 'diagnostics') {
     return React.createElement(
@@ -302,7 +428,8 @@ function ColocatedLiveRegionsHarness() {
   }
 
   if (flow === 'share-download') {
-    return React.createElement(ShareDownloadPage, { token });
+    const content = React.createElement(ShareDownloadPage, { token });
+    return withProvider ? React.createElement(LiveAnnouncerProvider, null, content) : content;
   }
 
   if (flow === 'share-link' || flow === 'share-link-with-provider') {
@@ -400,7 +527,7 @@ function ColocatedLiveRegionsHarness() {
   if (flow === 'office-security-settings') {
     const httpsPortParam = params.get('httpsPort');
     const resolvedHttpsPort = httpsPortParam === 'null' ? null : 5443;
-    return React.createElement(
+    const content = React.createElement(
       'main',
       { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
       React.createElement('h1', { className: 'sr-only' }, 'Office Security Settings'),
@@ -428,6 +555,15 @@ function ColocatedLiveRegionsHarness() {
         showToast: () => {},
       })
     );
+    return withProvider ? React.createElement(LiveAnnouncerProvider, null, content) : content;
+  }
+
+  if (flow === 'room-directory') {
+    return React.createElement(RoomDirectoryHarness);
+  }
+
+  if (flow === 'media-preview') {
+    return React.createElement(MediaPreviewHarness);
   }
 
   if (flow === 'staging-queue') {
@@ -448,7 +584,7 @@ function ColocatedLiveRegionsHarness() {
       allIps: [{ interface: 'en0', address: '192.168.1.42', isWifi: true }],
     };
     if (mode === 'first-run') {
-      return React.createElement(
+      const content = React.createElement(
         'main',
         { className: 'min-h-screen p-6 max-w-4xl mx-auto', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
         React.createElement('h1', { className: 'sr-only' }, 'First Run Pairing Harness'),
@@ -460,6 +596,7 @@ function ColocatedLiveRegionsHarness() {
           showToast: () => {},
         })
       );
+      return withProvider ? React.createElement(LiveAnnouncerProvider, null, content) : content;
     }
     return React.createElement(
       'main',
@@ -927,11 +1064,12 @@ async function testShareDownloadPendingAndReceive(browser, baseUrl) {
       });
     });
 
-    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-receive`, {
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-receive&provider=1`, {
       waitUntil: 'domcontentloaded',
     });
 
-    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+    const politeAnnouncerSelector = '[data-testid="live-announcer-polite"]';
+    await page.waitForSelector(politeAnnouncerSelector, { state: 'attached' });
 
     // Pre-mounted receive-mode upload status region exists empty and visually hidden before upload
     const uploadStatusSelector = '[data-testid="share-upload-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
@@ -941,24 +1079,40 @@ async function testShareDownloadPendingAndReceive(browser, baseUrl) {
     const initialUploadClass = (await page.locator(uploadStatusSelector).getAttribute('class')) || '';
     assert.ok(initialUploadClass.includes('sr-only'), 'Pre-mounted upload status should be sr-only while idle');
 
-    // Select a file and request host approval
-    await page.locator('input[type="file"]:not([webkitdirectory])').setInputFiles({
-      name: 'notes.txt',
-      mimeType: 'text/plain',
-      buffer: Buffer.from('hello airbridge'),
-    });
+    // Select a regular file + hidden file; skipped hidden-file notice renders without role="status" and announces via LiveAnnouncerProvider
+    await page.locator('input[type="file"]:not([webkitdirectory])').setInputFiles([
+      {
+        name: 'notes.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('hello airbridge'),
+      },
+      {
+        name: '.DS_Store',
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from('hidden'),
+      },
+    ]);
+    const hiddenNotice = page.locator('[data-testid="share-hidden-files-notice"]');
+    await hiddenNotice.waitFor({ state: 'visible' });
+    assert.equal(await hiddenNotice.getAttribute('role'), null, 'Hidden files notice must not have conditional role="status"');
+    assert.equal(await hiddenNotice.getAttribute('aria-live'), null, 'Hidden files notice must not have conditional aria-live');
+    const hiddenAnnouncement = await waitForStatusText(page, politeAnnouncerSelector, '1 hidden system file skipped');
+    assert.match(hiddenAnnouncement, /1 hidden system file skipped/);
+
     const sendBtn = page.getByRole('button', { name: /Send 1 file/i });
     await sendBtn.waitFor({ state: 'visible' });
     await sendBtn.click();
 
-    // Pending approval view exposes role="status" aria-live="polite" aria-atomic="true" and hides Loader2
-    const pendingStatusSelector = '[data-testid="share-pending-approval-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
-    const pendingStatus = page.locator(pendingStatusSelector);
+    // Pending approval view renders without conditional role="status" and announces through LiveAnnouncerProvider
+    const pendingStatus = page.locator('[data-testid="share-pending-approval-status"]');
     await pendingStatus.waitFor({ state: 'visible' });
-    const pendingText = (await pendingStatus.textContent()) || '';
-    assert.match(pendingText, /Waiting for host approval/);
-    assert.match(pendingText, /Uploading: notes\.txt/);
+    assert.equal(await pendingStatus.getAttribute('role'), null, 'Pending approval card must not have conditional role="status"');
+    assert.equal(await pendingStatus.getAttribute('aria-live'), null, 'Pending approval card must not have conditional aria-live');
+    assert.equal(await pendingStatus.getAttribute('aria-atomic'), null, 'Pending approval card must not have conditional aria-atomic');
     assert.equal(await pendingStatus.locator('svg').getAttribute('aria-hidden'), 'true');
+    const pendingAnnouncement = await waitForStatusText(page, politeAnnouncerSelector, 'Waiting for host approval');
+    assert.match(pendingAnnouncement, /Waiting for host approval/);
+    assert.match(pendingAnnouncement, /Uploading: notes\.txt/);
     await maybeScreenshot(page, 'a11y-share-download-pending-approval.png');
     await runAxeAudit(page, 'ShareDownloadPage (pendingApproval)');
 
@@ -1595,6 +1749,405 @@ async function testShareLinkModalWithProvider(browser, baseUrl) {
     await runAxeAudit(page, 'ShareLinkModal (with LiveAnnouncerProvider)');
 
     console.log('  [PASS] ShareLinkModal (with LiveAnnouncerProvider)');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testShareLinkModalCustomCapAndErrors(browser, baseUrl) {
+  console.log('Testing ShareLinkModal custom cap inline validation, live Save & non-reloading errors...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    // 1. Default Custom selection in Configure-Before-Create commits maxDownloads: 10 immediately
+    const page1 = await context.newPage();
+    let createdPayload1 = null;
+    await page1.route('**/api/share-links**', async (route) => {
+      const req = route.request();
+      if (req.method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ links: [] }),
+        });
+        return;
+      }
+      if (req.method() === 'POST') {
+        createdPayload1 = req.postDataJSON();
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: 'link-custom-10',
+            token: 'tok-custom-10',
+            sharePath: '/s/tok-custom-10',
+            mode: 'send',
+            path: 'quarterly-report.pdf',
+            name: 'quarterly-report.pdf',
+            isDirectory: false,
+            size: 245760,
+            fileCount: null,
+            createdAt: Date.now(),
+            expiresAt: Date.now() + 3600000,
+            expiresIn: createdPayload1.expiresIn,
+            requirePin: Boolean(createdPayload1.requirePin),
+            pin: null,
+            maxDownloads: createdPayload1.maxDownloads,
+            singleUse: Boolean(createdPayload1.singleUse),
+            autoAccept: Boolean(createdPayload1.autoAccept),
+            downloadCount: 0,
+            uploadCount: 0,
+            revoked: false,
+            pendingRequests: [],
+          }),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await page1.goto(`${baseUrl}/colocated-live-regions.html?flow=share-link`);
+    const createBtn1 = page1.getByRole('button', { name: 'Create Share Link' });
+    await createBtn1.waitFor({ state: 'visible' });
+
+    await page1.getByRole('button', { name: 'Custom' }).click();
+    const customInput1 = page1.locator('[data-testid="share-link-custom-limit-input"]');
+    await customInput1.waitFor({ state: 'visible' });
+    assert.equal(await customInput1.inputValue(), '10');
+    assert.equal(await page1.locator('[data-testid="share-link-custom-limit-save"]').count(), 0);
+    assert.equal(await page1.locator('[data-testid="share-link-limit-usage"]').textContent(), '0 / 10 used');
+
+    await createBtn1.click();
+    await page1.locator('[data-testid="share-link-custom-limit-save"]').waitFor({ state: 'visible' });
+    assert.equal(createdPayload1?.maxDownloads, 10);
+    await page1.close();
+
+    // 2. Inline validation, sibling toggle preservation, live Save, and error banners
+    const page = await context.newPage();
+    let getListCount = 0;
+    let patchCount = 0;
+    let lastCreatedPayload = null;
+    let lastPatchPayload = null;
+    let failNextRevoke = false;
+    let failNextPatchOnce = false;
+    let currentLink = null;
+
+    await page.route('**/api/share-links**', async (route) => {
+      const req = route.request();
+      const pathname = new URL(req.url()).pathname;
+      if (req.method() === 'GET') {
+        getListCount += 1;
+        if (pathname !== '/api/share-links' && currentLink) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(currentLink),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ links: currentLink ? [currentLink] : [] }),
+        });
+        return;
+      }
+      if (req.method() === 'POST') {
+        lastCreatedPayload = req.postDataJSON();
+        currentLink = {
+          id: 'link-custom-25',
+          token: 'tok-custom-25',
+          sharePath: '/s/tok-custom-25',
+          mode: 'send',
+          path: 'quarterly-report.pdf',
+          name: 'quarterly-report.pdf',
+          isDirectory: false,
+          size: 245760,
+          fileCount: null,
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 86400000,
+          expiresIn: lastCreatedPayload.expiresIn,
+          requirePin: Boolean(lastCreatedPayload.requirePin),
+          pin: lastCreatedPayload.requirePin ? '4281' : null,
+          maxDownloads: lastCreatedPayload.maxDownloads,
+          singleUse: Boolean(lastCreatedPayload.singleUse),
+          autoAccept: Boolean(lastCreatedPayload.autoAccept),
+          downloadCount: 0,
+          uploadCount: 0,
+          revoked: false,
+          pendingRequests: [],
+        };
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(currentLink),
+        });
+        return;
+      }
+      if (req.method() === 'PATCH') {
+        patchCount += 1;
+        if (failNextPatchOnce) {
+          failNextPatchOnce = false;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Temporary server error updating link' }),
+          });
+          return;
+        }
+        lastPatchPayload = req.postDataJSON();
+        currentLink = {
+          ...currentLink,
+          expiresIn: lastPatchPayload.expiresIn,
+          requirePin: Boolean(lastPatchPayload.requirePin),
+          pin: lastPatchPayload.requirePin ? (currentLink.pin || '4281') : null,
+          maxDownloads: lastPatchPayload.maxDownloads,
+          singleUse: Boolean(lastPatchPayload.singleUse),
+          autoAccept: Boolean(lastPatchPayload.autoAccept),
+        };
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(currentLink),
+        });
+        return;
+      }
+      if (req.method() === 'DELETE') {
+        if (failNextRevoke) {
+          failNextRevoke = false;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Could not revoke share link right now' }),
+          });
+          return;
+        }
+        currentLink = null;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true }),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-link`);
+    const createBtn = page.getByRole('button', { name: 'Create Share Link' });
+    await createBtn.waitFor({ state: 'visible' });
+    const initialGetCount = getListCount;
+
+    await page.getByRole('button', { name: 'Custom' }).click();
+    const customInput = page.locator('[data-testid="share-link-custom-limit-input"]');
+    const inlineError = page.locator('[data-testid="share-link-custom-limit-error"]');
+    const modalError = page.locator('[data-testid="share-link-error"]');
+
+    // Invalid value: 0
+    await customInput.fill('0');
+    await inlineError.waitFor({ state: 'visible' });
+    assert.equal(await customInput.getAttribute('aria-invalid'), 'true');
+    const errorId = await inlineError.getAttribute('id');
+    assert.ok(errorId);
+    assert.equal(await customInput.getAttribute('aria-describedby'), errorId);
+    assert.equal(await createBtn.isDisabled(), true);
+    assert.equal(((await modalError.textContent()) || '').trim(), '');
+    assert.equal(await modalError.getByRole('button', { name: 'Retry' }).count(), 0);
+    assert.equal(getListCount, initialGetCount, 'Validation error must not reload modal');
+    await maybeScreenshot(page, 'a11y-share-link-custom-invalid.png');
+    await runAxeAudit(page, 'ShareLinkModal (custom limit invalid inline)');
+
+    // Invalid value: 1001
+    await customInput.fill('1001');
+    assert.equal(await inlineError.isVisible(), true);
+    assert.equal(await createBtn.isDisabled(), true);
+
+    // Valid value: 25 + toggle sibling settings
+    await customInput.fill('25');
+    await inlineError.waitFor({ state: 'hidden' });
+    assert.equal(await customInput.getAttribute('aria-invalid'), null);
+    assert.equal(await page.locator('[data-testid="share-link-limit-usage"]').textContent(), '0 / 25 used');
+    assert.equal(await createBtn.isDisabled(), false);
+
+    await page.getByRole('button', { name: '24h' }).click();
+    await page.getByRole('switch', { name: 'Require 4-digit PIN' }).click();
+    assert.equal(await customInput.inputValue(), '25');
+    await maybeScreenshot(page, 'a11y-share-link-custom-valid.png');
+    await runAxeAudit(page, 'ShareLinkModal (custom limit valid draft)');
+
+    await createBtn.click();
+    const saveBtn = page.locator('[data-testid="share-link-custom-limit-save"]');
+    await saveBtn.waitFor({ state: 'visible' });
+    assert.equal(lastCreatedPayload?.maxDownloads, 25);
+    assert.equal(lastCreatedPayload?.expiresIn, '24h');
+    assert.equal(lastCreatedPayload?.requirePin, true);
+
+    // Live-link mode: Save disabled when unchanged
+    assert.equal(await saveBtn.isDisabled(), true);
+    assert.equal(patchCount, 0);
+
+    // Typing 15 does not PATCH on keystroke and enables Save
+    await customInput.fill('15');
+    assert.equal(patchCount, 0);
+    assert.equal(await saveBtn.isDisabled(), false);
+
+    // Toggling sibling setting preserves unsubmitted '15' draft
+    await page.getByRole('switch', { name: 'Auto-accept access' }).click();
+    await page.waitForFunction(() => {
+      const sw = document.querySelector('[role="switch"][aria-label="Auto-accept access"]');
+      return sw?.getAttribute('aria-checked') === 'true' && !sw?.hasAttribute('disabled');
+    });
+    assert.equal(patchCount, 1);
+    assert.equal(lastPatchPayload?.maxDownloads, 25);
+    assert.equal(await customInput.inputValue(), '15');
+    assert.equal(await saveBtn.isDisabled(), false);
+
+    // Explicit Save persists 15
+    await saveBtn.click();
+    await page.waitForFunction(() => {
+      const usage = document.querySelector('[data-testid="share-link-limit-usage"]');
+      return usage?.textContent?.includes('0 / 15');
+    });
+    assert.equal(lastPatchPayload?.maxDownloads, 15);
+    assert.equal(await saveBtn.isDisabled(), true);
+
+    // Non-retryable revoke error shows dismissible banner with no Retry button
+    failNextRevoke = true;
+    await page.getByRole('button', { name: 'Revoke' }).click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="share-link-error"]');
+      return el?.textContent?.includes('Could not revoke share link right now');
+    });
+    assert.equal(await modalError.getByRole('button', { name: 'Retry' }).count(), 0);
+    const dismissBtn = page.locator('[data-testid="share-link-error-dismiss"]');
+    await dismissBtn.waitFor({ state: 'visible' });
+    await dismissBtn.click();
+    assert.equal(((await modalError.textContent()) || '').trim(), '');
+    assert.equal(getListCount, initialGetCount, 'Dismissing revoke error must not reload modal');
+
+    // Real network PATCH error shows Retry button and retries only that PATCH
+    failNextPatchOnce = true;
+    const patchesBeforeFail = patchCount;
+    await page.getByRole('button', { name: '7d' }).click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="share-link-error"]');
+      return el?.textContent?.includes('Temporary server error updating link');
+    });
+    const retryBtn = modalError.getByRole('button', { name: 'Retry' });
+    await retryBtn.waitFor({ state: 'visible' });
+    await retryBtn.click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="share-link-error"]');
+      return ((el?.textContent) || '').trim() === '';
+    });
+    assert.equal(patchCount, patchesBeforeFail + 2);
+    assert.equal(lastPatchPayload?.expiresIn, '7d');
+    assert.equal(getListCount, initialGetCount, 'Retrying failed update must not reload modal');
+
+    console.log('  [PASS] ShareLinkModal custom cap inline validation, live Save & non-reloading errors');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testShareDownloadReceiveExhausted(browser, baseUrl) {
+  console.log('Testing ShareDownloadPage receive-link exhaustion (SSE & HTTP 410)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    // 1. Live SSE exhausted event on receive link
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      const instances = [];
+      class MockEventSource {
+        constructor(url) {
+          this.url = url;
+          this.listeners = new Map();
+          this.closed = false;
+          instances.push(this);
+        }
+        addEventListener(type, fn) {
+          if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+          this.listeners.get(type).add(fn);
+        }
+        removeEventListener(type, fn) {
+          this.listeners.get(type)?.delete(fn);
+        }
+        emit(type, data) {
+          const ev = new MessageEvent(type, { data: typeof data === 'string' ? data : JSON.stringify(data) });
+          for (const fn of this.listeners.get(type) || []) fn(ev);
+        }
+        close() {
+          this.closed = true;
+        }
+      }
+      window.__mockEventSources = instances;
+      window.EventSource = MockEventSource;
+    });
+
+    await page.route('**/api/share/tok-recv-sse/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'Guest Dropbox',
+          isDirectory: false,
+          isBundle: false,
+          size: 0,
+          fileCount: null,
+          items: [],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          maxDownloads: 2,
+          singleUse: false,
+          autoAccept: true,
+          downloadCount: 0,
+          uploadCount: 1,
+          verified: true,
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-recv-sse`);
+    await page.getByRole('heading', { name: 'Send Files to Host' }).waitFor({ state: 'visible' });
+    await page.waitForFunction(() => (window.__mockEventSources?.length || 0) >= 1);
+
+    await page.evaluate(() => {
+      window.__mockEventSources[0].emit('status', {
+        status: 'exhausted',
+        uploadCount: 2,
+        maxDownloads: 2,
+      });
+    });
+
+    const heading = page.locator('h1');
+    await heading.filter({ hasText: 'Upload Limit Reached' }).waitFor({ state: 'visible' });
+    const bodyText = await page.locator('main').textContent();
+    assert.match(bodyText || '', /This receive link has reached its upload limit/);
+    await maybeScreenshot(page, 'a11y-share-download-receive-exhausted.png');
+    await runAxeAudit(page, 'ShareDownloadPage (receive SSE exhausted)');
+    await page.close();
+
+    // 2. Direct HTTP 410 load on already-exhausted receive link
+    const page410 = await context.newPage();
+    await page410.route('**/api/share/tok-recv-410/meta', async (route) => {
+      await route.fulfill({
+        status: 410,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'exhausted',
+          mode: 'receive',
+          error: 'This single-use receive link has already been used',
+        }),
+      });
+    });
+
+    await page410.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-recv-410`);
+    await page410.locator('h1').filter({ hasText: 'Upload Limit Reached' }).waitFor({ state: 'visible' });
+    const bodyText410 = await page410.locator('main').textContent();
+    assert.match(bodyText410 || '', /This single-use receive link has already been used/);
+    await page410.close();
+
+    console.log('  [PASS] ShareDownloadPage receive-link exhaustion (SSE & HTTP 410)');
   } finally {
     await context.close();
   }
@@ -2508,6 +3061,166 @@ async function testLazyBoundary(browser, baseUrl) {
   }
 }
 
+async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
+  console.log('Testing migrated components routed through LiveAnnouncerProvider...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const politeSel = '[data-testid="live-announcer-polite"]';
+    const assertiveSel = '[data-testid="live-announcer-assertive"]';
+
+    // 1. RoomDirectoryCard: offline status & repeated identical alias error
+    const dirPage = await context.newPage();
+    await dirPage.goto(`${baseUrl}/colocated-live-regions.html?flow=room-directory`);
+    await dirPage.waitForSelector(politeSel, { state: 'attached' });
+    await dirPage.waitForSelector(assertiveSel, { state: 'attached' });
+
+    // Edit alias and submit twice to verify repeated identical errors announce via 50ms clear-and-reinsert
+    await dirPage.getByRole('button', { name: /Edit alias/i }).click();
+    const aliasInput = dirPage.getByRole('textbox');
+    await aliasInput.waitFor({ state: 'visible' });
+    await aliasInput.fill('Desk iPad');
+    await dirPage.getByRole('button', { name: 'Save', exact: true }).click();
+
+    const firstAliasAlert = await waitForStatusText(dirPage, assertiveSel, 'Could not save alias');
+    assert.match(firstAliasAlert, /Could not save alias/);
+    assert.equal(await dirPage.locator('section [role="alert"]').count(), 0, 'Alias error must not mount conditional role="alert"');
+
+    // Track mutations on assertive announcer for repeated identical error submission
+    await dirPage.evaluate((sel) => {
+      window.__assertiveMutations = 0;
+      const target = document.querySelector(sel);
+      if (!target) return;
+      const observer = new MutationObserver(() => {
+        window.__assertiveMutations += 1;
+      });
+      observer.observe(target, { childList: true, characterData: true, subtree: true });
+    }, assertiveSel);
+
+    await dirPage.getByRole('button', { name: 'Save', exact: true }).click();
+    await dirPage.waitForFunction(() => window.__assertiveMutations >= 2, { timeout: 3000 });
+    const repeatedAliasAlert = await waitForStatusText(dirPage, assertiveSel, 'Could not save alias');
+    assert.match(repeatedAliasAlert, /Could not save alias/);
+
+    // Toggle offline -> announces via polite region without conditional role="status"
+    await dirPage.getByRole('button', { name: 'Go Offline' }).click();
+    const dirOfflineText = await waitForStatusText(dirPage, politeSel, 'Host offline');
+    assert.match(dirOfflineText, /Host offline/);
+    assert.equal(await dirPage.locator('section [role="status"]').count(), 0, 'Offline banner must not mount conditional role="status"');
+    await maybeScreenshot(dirPage, 'a11y-room-directory-live-announcer.png');
+    await runAxeAudit(dirPage, 'RoomDirectoryCard (LiveAnnouncerProvider)');
+    await dirPage.close();
+
+    // 2. MediaPreviewSurface: code & image loading overlays without conditional role="status"
+    const previewPage = await context.newPage();
+    await previewPage.route('**/mock/slow-diagram.png**', async (route) => {
+      // Hold image load so loading overlay stays visible during check
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      await route.abort();
+    });
+    await previewPage.goto(`${baseUrl}/colocated-live-regions.html?flow=media-preview`);
+    const previewOverlay = previewPage.locator('[data-testid="preview-loading-overlay"]');
+    await previewOverlay.waitFor({ state: 'visible' });
+    assert.equal(await previewOverlay.getAttribute('role'), null, 'Code loading overlay must not have role="status"');
+    assert.equal(await previewOverlay.getAttribute('aria-live'), null, 'Code loading overlay must not have aria-live');
+    const codeLoadAnnouncement = await waitForStatusText(previewPage, politeSel, 'Loading preview...');
+    assert.equal(codeLoadAnnouncement.trim(), 'Loading preview...');
+    await runAxeAudit(previewPage, 'MediaPreviewSurface (code loading)');
+
+    await previewPage.getByRole('button', { name: 'Finish Code Load' }).click();
+    await previewPage.getByRole('button', { name: 'Switch To Image' }).click();
+    await previewOverlay.waitFor({ state: 'visible' });
+    assert.equal(await previewOverlay.getAttribute('role'), null, 'Image loading overlay must not have role="status"');
+    const imageLoadAnnouncement = await waitForStatusText(previewPage, politeSel, 'Loading preview...');
+    assert.equal(imageLoadAnnouncement.trim(), 'Loading preview...');
+    await runAxeAudit(previewPage, 'MediaPreviewSurface (image loading)');
+    await previewPage.close();
+
+    // 3. FirstRunPairingStage 6-digit code loading and error states
+    const pairingPage = await context.newPage();
+    let releaseCodeRequest;
+    const codeGate = new Promise((resolve) => {
+      releaseCodeRequest = resolve;
+    });
+    await pairingPage.route('**/api/office/join-ticket', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ticket: 'tkt-1', expiresInMs: 300000 }),
+      });
+    });
+    await pairingPage.route('**/api/office/pairing-code**', async (route) => {
+      await codeGate;
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Code service unavailable' }),
+      });
+    });
+    await pairingPage.goto(`${baseUrl}/colocated-live-regions.html?flow=pairing-qr&mode=first-run&provider=1`);
+    await pairingPage.getByRole('tab', { name: '6-Digit Code' }).click();
+    const codePanel = pairingPage.locator('[data-testid="first-run-code-panel"]');
+    await codePanel.waitFor({ state: 'visible' });
+    assert.equal(await codePanel.locator('[role="status"]').count(), 0, 'Code loading block must not have conditional role="status"');
+    const codeLoadingText = await waitForStatusText(pairingPage, politeSel, 'Generating 6-digit code...');
+    assert.equal(codeLoadingText.trim(), 'Generating 6-digit code...');
+
+    releaseCodeRequest();
+    const codeErrorText = await waitForStatusText(pairingPage, assertiveSel, 'Unable to generate pairing code');
+    assert.equal(codeErrorText.trim(), 'Unable to generate pairing code');
+    assert.equal(await codePanel.locator('[role="alert"]').count(), 0, 'Code error block must not have conditional role="alert"');
+    await maybeScreenshot(pairingPage, 'a11y-first-run-code-error-live-announcer.png');
+    await runAxeAudit(pairingPage, 'FirstRunPairingStage (code error via LiveAnnouncerProvider)');
+    await pairingPage.close();
+
+    // 4. OfficeSecuritySettingsModal audit log loading state
+    const auditPage = await context.newPage();
+    let releaseAudit;
+    const auditGate = new Promise((resolve) => {
+      releaseAudit = resolve;
+    });
+    await auditPage.route('**/api/office/security-audit**', async (route) => {
+      await auditGate;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ events: [] }),
+      });
+    });
+    await auditPage.route('**/api/network-settings/autostart', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ supported: true, enabled: false, platform: 'darwin', method: 'launchd' }),
+      });
+    });
+    await auditPage.route('**/api/network-settings', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          networkSettings: { httpPort: 5050, httpsEnabled: false, httpsPort: 5443, interfaceFilterMode: 'none', interfacePatterns: [] },
+          activeRuntime: { httpPort: 5050, httpsEnabled: false, httpsPort: null },
+          restartRequired: false,
+          preview: { allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }] },
+        }),
+      });
+    });
+    await auditPage.goto(`${baseUrl}/colocated-live-regions.html?flow=office-security-settings&provider=1`);
+    const auditLoading = auditPage.locator('[data-testid="audit-log-loading"]');
+    await auditLoading.waitFor({ state: 'visible' });
+    assert.equal(await auditLoading.getAttribute('role'), null, 'Audit loading skeleton must not have conditional role="status"');
+    const auditLoadingText = await waitForStatusText(auditPage, politeSel, 'Loading security events...');
+    assert.equal(auditLoadingText.trim(), 'Loading security events...');
+    await runAxeAudit(auditPage, 'OfficeSecuritySettingsModal (audit loading via LiveAnnouncerProvider)');
+    releaseAudit();
+    await auditPage.close();
+
+    console.log('  [PASS] LiveAnnouncerProvider migrated flows');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -2562,6 +3275,8 @@ async function main() {
     await testShareDownloadLightboxCoordination(browser, baseUrl);
     await testShareLinkModal(browser, baseUrl);
     await testShareLinkModalWithProvider(browser, baseUrl);
+    await testShareLinkModalCustomCapAndErrors(browser, baseUrl);
+    await testShareDownloadReceiveExhausted(browser, baseUrl);
     await testFileTransferSaveFolderError(browser, baseUrl);
     await testFolderBrowser(browser, baseUrl);
     await testOfficeSecuritySettingsModal(browser, baseUrl);
@@ -2572,12 +3287,13 @@ async function main() {
     await testIncomingTransferModalError(browser, baseUrl);
     await testDecryptionProgressBar(browser, baseUrl);
     await testLazyBoundary(browser, baseUrl);
+    await testLiveAnnouncerMigratedFlows(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();
   }
 
-  console.log('\nAll 17 colocated live region and error binding flows passed.');
+  console.log('\nAll 19 colocated live region and LiveAnnouncerProvider flows passed.');
 }
 
 main().catch((err) => {

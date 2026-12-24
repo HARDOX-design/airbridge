@@ -24,6 +24,7 @@ export const StageTextModal: React.FC<StageTextModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
+  const textareaId = useId();
   const [text, setText] = useState(initialText);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -115,20 +116,30 @@ export const StageTextModal: React.FC<StageTextModalProps> = ({
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        <textarea
-          ref={textareaRef}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={t('stagingQueue.stageTextPlaceholder')}
-          rows={6}
-          className="ab-input w-full p-3.5 text-xs sm:text-sm font-mono resize-y min-h-[140px]"
-          data-testid="stage-text-textarea"
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-              handleSubmit(e);
-            }
-          }}
-        />
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor={textareaId}
+            className="text-xs font-medium"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {t('stagingQueue.stageTextLabel')}
+          </label>
+          <textarea
+            ref={textareaRef}
+            id={textareaId}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={t('stagingQueue.stageTextPlaceholder')}
+            rows={6}
+            className="ab-input w-full p-3.5 text-xs sm:text-sm font-mono resize-y min-h-[140px]"
+            data-testid="stage-text-textarea"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                handleSubmit(e);
+              }
+            }}
+          />
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>

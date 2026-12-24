@@ -1100,7 +1100,7 @@ function createShareLinksPublicRouter({
 
   function sendJsonShareError(
     res,
-    { httpStatus, status, error, requirePin = false },
+    { httpStatus, status, error, requirePin = false, mode },
   ) {
     if (requirePin) {
       return res.status(httpStatus).json({
@@ -1111,6 +1111,7 @@ function createShareLinksPublicRouter({
     return res.status(httpStatus).json({
       error,
       status,
+      ...(mode ? { mode } : {}),
     });
   }
 
@@ -1408,6 +1409,7 @@ function createShareLinksPublicRouter({
         httpStatus: resolvedToken.httpStatus,
         status: resolvedToken.status,
         error: resolvedToken.error,
+        ...(resolvedToken.mode ? { mode: resolvedToken.mode } : {}),
       };
       if (typeof onError === 'function') {
         onError(errorPayload);
@@ -1979,6 +1981,7 @@ function createShareLinksPublicRouter({
             link.id,
             {
               status: 'exhausted',
+              mode: 'send',
               downloadCount: link.downloadCount,
               maxDownloads: downloadLimit,
             },
@@ -2118,7 +2121,7 @@ function createShareLinksPublicRouter({
   router.get('/:token/download', handleScopedDownload);
   router.head('/:token/download', handleScopedDownload);
 
-  // Public sandboxed inline preview endpoint (verified, auto-accepted, non-single-use, non-encrypted files only)
+  // Public sandboxed inline preview endpoint (verified, auto-accepted, unlimited-download, non-encrypted files only)
   const handleScopedPreview = async (req, res) => {
     const onPreviewGuardError = (err) => {
       setNoStoreHeaders(res);
@@ -2150,11 +2153,21 @@ function createShareLinksPublicRouter({
       return;
     }
 
-    if (link.singleUse) {
+    const effectiveMaxDownloads =
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null;
+
+    if (effectiveMaxDownloads !== null) {
       setNoStoreHeaders(res);
       return res.status(403).json({
         status: 'preview_disabled',
-        error: 'Inline preview is disabled for single-use share links',
+        error:
+          effectiveMaxDownloads === 1
+            ? 'Inline preview is disabled for single-use share links'
+            : 'Inline preview is disabled for download-limited share links',
       });
     }
 
@@ -2559,8 +2572,12 @@ function createShareLinksPublicRouter({
         await cleanupUploadedFiles();
         if (approvalClaim) approvalClaim.consume();
         return res.status(410).json({
-          error: 'This single-use receive link has already been used',
+          error:
+            link.maxDownloads === 1
+              ? 'This single-use receive link has already been used'
+              : 'This receive link has reached its upload limit',
           status: 'exhausted',
+          mode: 'receive',
         });
       }
 
@@ -2603,6 +2620,7 @@ function createShareLinksPublicRouter({
           link.id,
           {
             status: 'exhausted',
+            mode: 'receive',
             uploadCount: link.uploadCount,
             maxDownloads: uploadLimit,
           },

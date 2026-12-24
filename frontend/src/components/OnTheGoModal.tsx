@@ -203,7 +203,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
     tabs: ON_THE_GO_TABS,
     activeTab: activeSubTab,
     onChange: handleTabChange,
-    label: t('onTheGo.tabsLabel'),
+    labelKey: 'onTheGo.tabsLabel',
     panelMode: 'per-tab',
   });
 

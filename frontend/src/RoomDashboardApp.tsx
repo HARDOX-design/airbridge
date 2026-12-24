@@ -6,7 +6,6 @@ import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
-import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
@@ -33,6 +32,7 @@ import {
   LazyCommandPaletteModal,
   LazyDevicePairingQR,
   LazyDeviceRemoteTools,
+  LazyDragDropPortal,
   LazyFirstRunPairingStage,
   LazyIncomingTransferModal,
   LazyNetworkTroubleshooterModal,
@@ -65,6 +65,7 @@ const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
 const StageTextModal = LazyStageTextModal.Component;
 const TransferTray = LazyTransferTray.Component;
+const DragDropPortal = LazyDragDropPortal.Component;
 import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
 import { sanitizeChatAttachments } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
@@ -88,6 +89,7 @@ import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQu
 import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
+import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
 import { useTranslation, normalizeLanguagePreference } from './i18n/index.ts';
 import {
   scanDataTransferItems,
@@ -116,26 +118,32 @@ interface ConnectionStatusBannerProps {
   role: 'alert' | 'region' | 'status';
   ariaLabel: string;
   borderClassName: string;
-  paddingClassName: string;
+  paddingClassName?: string;
   iconTone: ConnectionStatusBannerIconTone;
   icon: React.ReactNode;
   title: string;
   description: React.ReactNode;
-  primaryActionLabel: string;
-  diagnosticsLabel: string;
-  onPrimaryAction: () => void;
-  onOpenDiagnostics: () => void;
+  code?: number;
+  extraDescription?: React.ReactNode;
+  actions?: React.ReactNode;
+  primaryActionLabel?: string;
+  diagnosticsLabel?: string;
+  onPrimaryAction?: () => void;
+  onOpenDiagnostics?: () => void;
 }
 
 const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
   role,
   ariaLabel,
   borderClassName,
-  paddingClassName,
+  paddingClassName = 'p-5',
   iconTone,
   icon,
   title,
   description,
+  code,
+  extraDescription,
+  actions,
   primaryActionLabel,
   diagnosticsLabel,
   onPrimaryAction,
@@ -159,26 +167,39 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
         </h2>
         <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
           {description}
+          {code != null && (
+            <>
+              {' '}
+              <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                (Code {code})
+              </span>
+            </>
+          )}
         </p>
+        {extraDescription}
       </div>
     </div>
-    <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-      <button
-        type="button"
-        onClick={onPrimaryAction}
-        className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-      >
-        <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-        <span>{primaryActionLabel}</span>
-      </button>
-      <button
-        type="button"
-        onClick={onOpenDiagnostics}
-        className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-      >
-        <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-        <span>{diagnosticsLabel}</span>
-      </button>
+    <div className={`flex items-center gap-2 shrink-0 self-stretch sm:self-auto${actions ? ' flex-wrap' : ''}`}>
+      {actions ?? (
+        <>
+          <button
+            type="button"
+            onClick={onPrimaryAction}
+            className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+          >
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{primaryActionLabel}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenDiagnostics}
+            className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+          >
+            <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{diagnosticsLabel}</span>
+          </button>
+        </>
+      )}
     </div>
   </div>
 );
@@ -819,6 +840,18 @@ const RoomDashboardContent: React.FC = () => {
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
   const announcedShareRequestIdsRef = useRef<Set<string>>(new Set());
 
+  const kickedAnnouncement =
+    !isConnected && connectionState === 'kicked'
+      ? `${t('app.kickedTitle')}. ${kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')} (Code 4004)`
+      : null;
+  const offlineAnnouncement =
+    !isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo
+      ? `${connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}. ${lastCloseEvent?.reason || t('app.offlineBanner')}${lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}${connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}`
+      : null;
+
+  useStatusAnnouncement(kickedAnnouncement, 'assertive');
+  useStatusAnnouncement(offlineAnnouncement, 'polite');
+
   useEffect(() => {
     if (!roomFullInfo) {
       lastAnnouncedRoomFullRef.current = null;
@@ -1300,7 +1333,17 @@ const RoomDashboardContent: React.FC = () => {
       <SkipLink />
 
       {/* Full-Screen Drag & Drop Portal */}
-      <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
+      {isGlobalDragging && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center">
+              <InlineLoadingShell title={t('fileTransfer.dragOverlayTitle')} />
+            </div>
+          }
+        >
+          <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
+        </Suspense>
+      )}
 
       {/* Floating Apple Dynamic Island */}
       <Header
@@ -1354,19 +1397,14 @@ const RoomDashboardContent: React.FC = () => {
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
           <ConnectionStatusBanner
-            role="alert"
+            role="region"
             ariaLabel={t('app.removedByHostAria')}
             borderClassName="border-rose-500/40"
-            paddingClassName="p-5"
             iconTone="danger"
             icon={<UserX className="w-5 h-5" aria-hidden="true" />}
             title={t('app.kickedTitle')}
-            description={
-              <>
-                {kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}{' '}
-                <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
-              </>
-            }
+            description={kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}
+            code={4004}
             primaryActionLabel={t('app.rejoin')}
             diagnosticsLabel={t('header.diagnostics')}
             onPrimaryAction={retryConnection}
@@ -1380,7 +1418,6 @@ const RoomDashboardContent: React.FC = () => {
             role="region"
             ariaLabel={t('app.roomFullTitle')}
             borderClassName="border-amber-500/40"
-            paddingClassName="p-5"
             iconTone="warning"
             icon={<Users className="w-5 h-5" aria-hidden="true" />}
             title={
@@ -1406,16 +1443,11 @@ const RoomDashboardContent: React.FC = () => {
             role="alert"
             ariaLabel={t('app.serverStoppedTitle')}
             borderClassName="border-rose-500/40"
-            paddingClassName="p-5"
             iconTone="danger"
             icon={<Power className="w-5 h-5" aria-hidden="true" />}
             title={t('app.serverStoppedTitle')}
-            description={
-              <>
-                {t('app.serverStoppedDesc')}{' '}
-                <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4006)</span>
-              </>
-            }
+            description={t('app.serverStoppedDesc')}
+            code={4006}
             primaryActionLabel={t('troubleshooter.reconnect')}
             diagnosticsLabel={t('header.diagnostics')}
             onPrimaryAction={retryConnection}
@@ -1425,64 +1457,57 @@ const RoomDashboardContent: React.FC = () => {
 
         {/* Server Restarting / Port Migration Banner (4005) */}
         {((!isConnected && connectionState === 'restarting') || serverRestartInfo?.manualFallback) && (
-          <div
+          <ConnectionStatusBanner
             role="status"
-            aria-label={t('app.serverRestartingTitle')}
-            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--status-warning-text)' }}
-              >
-                <RefreshCw className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {t('app.serverRestartingTitle')}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {serverRestartInfo
-                    ? t('app.serverRestartingDesc', { url: serverRestartInfo.targetOrigin })
-                    : lastCloseEvent?.reason || t('networkSettings.restarting')}{' '}
-                  <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4005)</span>
+            ariaLabel={t('app.serverRestartingTitle')}
+            borderClassName="border-amber-500/40"
+            iconTone="warning"
+            icon={<RefreshCw className="w-5 h-5" aria-hidden="true" />}
+            title={t('app.serverRestartingTitle')}
+            description={
+              serverRestartInfo
+                ? t('app.serverRestartingDesc', { url: serverRestartInfo.targetOrigin })
+                : lastCloseEvent?.reason || t('networkSettings.restarting')
+            }
+            code={4005}
+            extraDescription={
+              serverRestartInfo?.manualFallback && serverRestartInfo.isHttpsTarget ? (
+                <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                  {t('app.serverRestartingHttpsFallback')}
                 </p>
-                {serverRestartInfo?.manualFallback && serverRestartInfo.isHttpsTarget && (
-                  <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                    {t('app.serverRestartingHttpsFallback')}
-                  </p>
+              ) : undefined
+            }
+            actions={
+              <>
+                {serverRestartInfo && !serverRestartInfo.isSameOrigin && (
+                  <a
+                    href={serverRestartInfo.targetUrl}
+                    className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('app.openNewAddress')}</span>
+                  </a>
                 )}
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto flex-wrap">
-              {serverRestartInfo && !serverRestartInfo.isSameOrigin && (
-                <a
-                  href={serverRestartInfo.targetUrl}
-                  className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
+                {serverRestartInfo?.isHttpsTarget && (
+                  <a
+                    href={serverRestartInfo.fallbackHttpUrl}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('app.openHttpFallback', { port: serverRestartInfo.httpPort })}</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={retryConnection}
+                  className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('app.openNewAddress')}</span>
-                </a>
-              )}
-              {serverRestartInfo?.isHttpsTarget && (
-                <a
-                  href={serverRestartInfo.fallbackHttpUrl}
-                  className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('app.openHttpFallback', { port: serverRestartInfo.httpPort })}</span>
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={retryConnection}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('troubleshooter.reconnect')}</span>
-              </button>
-            </div>
-          </div>
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('troubleshooter.reconnect')}</span>
+                </button>
+              </>
+            }
+          />
         )}
 
         {/* Persistent Offline / Reconnecting Recovery Banner */}
@@ -1493,7 +1518,7 @@ const RoomDashboardContent: React.FC = () => {
           connectionState !== 'restarting' &&
           !roomFullInfo && (
           <ConnectionStatusBanner
-            role="status"
+            role="region"
             ariaLabel={t('common.disconnected')}
             borderClassName="border-amber-500/40"
             paddingClassName="p-4 sm:p-5"
@@ -1761,7 +1786,7 @@ const RoomDashboardContent: React.FC = () => {
                       borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
                       color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
                     }}
-                    title="Toggle automatic clipboard sync"
+                    title={t('app.liveClipToggleTitle')}
                   >
                     <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
@@ -1877,6 +1902,7 @@ const RoomDashboardContent: React.FC = () => {
                           handleOpenStageTextModal('');
                         }
                       }}
+                      {...createPrefetchHandlers(LazyStageTextModal.preload)}
                       className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
                       title={t('app.stageForPeer')}
                       data-testid="quick-paste-stage-btn"
@@ -1909,10 +1935,12 @@ const RoomDashboardContent: React.FC = () => {
                         }
                       }}
                       className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
-                      title={`Copy latest from ${resolveClipboardSenderName(clipboardItems[0], {
-                        peerPreferences,
-                        roomDirectory,
-                      })}`}
+                      title={t('app.copyLatestClipboardTitle', {
+                        from: resolveClipboardSenderName(clipboardItems[0], {
+                          peerPreferences,
+                          roomDirectory,
+                        }),
+                      })}
                     >
                       {copiedLatestClip ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
@@ -2149,7 +2177,7 @@ const RoomDashboardContent: React.FC = () => {
       {transferJobs.length > 0 && (
         <Suspense
           fallback={
-            <div className="fixed bottom-20 md:bottom-5 right-3 left-3 sm:left-auto sm:w-[380px] z-40">
+            <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:end-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto">
               <InlineLoadingShell title={t('transferTray.title')} />
             </div>
           }

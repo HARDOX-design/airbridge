@@ -662,10 +662,14 @@ class StateStore {
       }
       case 'clipboard_add': {
         if (!payload || typeof payload !== 'object') return;
-        const deduped = this.state.clipboardHistory.filter(
-          (c) => c && c.id !== payload.id,
-        );
-        const combined = [payload, ...deduped];
+        if (
+          typeof payload.id === 'string' &&
+          payload.id.length > 0 &&
+          this.state.clipboardHistory.some((c) => c && c.id === payload.id)
+        ) {
+          return;
+        }
+        const combined = [payload, ...this.state.clipboardHistory];
         const pinned = combined
           .filter((c) => c && c.pinned === true)
           .slice(0, MAX_PINNED_CLIPS);

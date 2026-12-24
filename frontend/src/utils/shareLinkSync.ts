@@ -4,6 +4,51 @@ import { isPreviewableFile } from './filePreview.ts';
 
 export const SHARE_LINK_UPDATED_EVENT = 'airbridge_share_links_updated';
 export const SHARE_LINK_FALLBACK_POLL_MS = 15_000;
+export const DEFAULT_CUSTOM_DOWNLOAD_LIMIT = 10;
+export const MAX_CUSTOM_DOWNLOAD_LIMIT = 1000;
+
+export type ShareLinkMode = 'send' | 'receive';
+
+export type ParsedCustomDownloadLimit =
+  | { valid: true; value: number }
+  | { valid: false; value: null };
+
+/**
+ * Validates and parses a custom download/upload cap string.
+ * Accepts only unsigned whole integers in [1, MAX_CUSTOM_DOWNLOAD_LIMIT].
+ */
+export function parseCustomDownloadLimit(raw: string): ParsedCustomDownloadLimit {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { valid: false, value: null };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_CUSTOM_DOWNLOAD_LIMIT) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: parsed };
+}
+
+/**
+ * Resolves the share link mode ('send' | 'receive') for error states from
+ * explicit payload metadata, active share meta, or receive-specific copy.
+ */
+export function resolveShareErrorMode(
+  rawMode: unknown,
+  fallbackMode?: ShareLinkMode | null,
+  message?: string | null
+): ShareLinkMode | undefined {
+  if (rawMode === 'receive' || rawMode === 'send') {
+    return rawMode;
+  }
+  if (fallbackMode === 'receive' || fallbackMode === 'send') {
+    return fallbackMode;
+  }
+  if (typeof message === 'string' && /\b(receive link|upload limit)\b/i.test(message)) {
+    return 'receive';
+  }
+  return undefined;
+}
 
 export interface BuildShareQrUrlOptions {
   requirePin: boolean;
@@ -21,6 +66,7 @@ export interface ShareItemPreviewEligibility {
   verified: boolean;
   autoAccept: boolean;
   singleUse: boolean;
+  maxDownloads?: number | null;
   isDirectory: boolean;
   name: string;
 }
@@ -77,17 +123,25 @@ export function extractAndStripSharePinFromUrl(urlOrPath: string): ExtractedShar
 /**
  * Returns true only when a shared item can be safely previewed inline via
  * `/api/share/:token/preview` without bypassing PIN, approval, E2EE, or
- * single-use protections.
+ * download-limit protections.
  */
 export function canPreviewSharedItem({
   mode,
   verified,
   autoAccept,
   singleUse,
+  maxDownloads,
   isDirectory,
   name,
 }: ShareItemPreviewEligibility): boolean {
-  if (mode !== 'send' || !verified || !autoAccept || singleUse || isDirectory) {
+  if (
+    mode !== 'send' ||
+    !verified ||
+    !autoAccept ||
+    singleUse ||
+    typeof maxDownloads === 'number' ||
+    isDirectory
+  ) {
     return false;
   }
   if (isEncryptedPayloadFilename(name)) {
