@@ -5,6 +5,7 @@ import type { TranslationKey, TranslationParams } from '../src/i18n/types.ts';
 import {
   BYTES_PER_MB,
   evaluateAdapterPreview,
+  flushPendingInterfacePattern,
   formatRestartSummary,
   formatTransferSpeedMBs,
   isNetworkDraftDirty,
@@ -177,6 +178,20 @@ describe('networkInterfaceFilter', () => {
     assert.match(deSummary, /Aktiv: HTTP 5050/);
     assert.match(deSummary, /deaktiviertem HTTPS/);
     assert.match(deSummary, /Adapterfilter gelten sofort/);
+  });
+
+  it('flushes pending interface pattern input identically for save and apply-and-restart', () => {
+    const empty = flushPendingInterfacePattern(['docker0'], '   ');
+    assert.deepEqual(empty, { ok: true, patterns: ['docker0'], flushed: false });
+
+    const appended = flushPendingInterfacePattern(['docker0'], ' 172.17.* ');
+    assert.deepEqual(appended, { ok: true, patterns: ['docker0', '172.17.*'], flushed: true });
+
+    const deduped = flushPendingInterfacePattern(['Docker0'], 'docker0');
+    assert.deepEqual(deduped, { ok: true, patterns: ['Docker0'], flushed: true });
+
+    const invalid = flushPendingInterfacePattern(['docker0'], '**');
+    assert.equal(invalid.ok, false);
   });
 
   it('validates and formats transfer speed limit presets and custom MB/s values', () => {

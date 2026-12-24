@@ -530,6 +530,8 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
     detail: 'Local network adapter active',
   });
 
+  const isServerStopped = connectionState === 'server_stopped' || lastCloseEvent?.code === 4006;
+
   // 2. HTTP /api/info Reachability
   setProbe('http_info', { status: 'running', summary: 'Probing /api/info...' });
   const httpStart = Date.now();
@@ -573,19 +575,41 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
     const latencyMs = Date.now() - httpStart;
     setProbe('http_info', {
       status: 'fail',
-      summary: latencyMs >= timeoutMs - 50 ? 'Timed out reaching host (>2s)' : 'Host unreachable over HTTP',
+      summary: isServerStopped
+        ? 'Host server stopped (Code 4006)'
+        : latencyMs >= timeoutMs - 50
+          ? 'Timed out reaching host (>2s)'
+          : 'Host unreachable over HTTP',
       latencyMs,
-      hint: 'Verify the host server is running, both devices share the same Wi-Fi subnet, and the host firewall allows AirBridge.',
+      hint: isServerStopped
+        ? 'The AirBridge host server was intentionally stopped. Restart AirBridge on the host machine.'
+        : 'Verify the host server is running, both devices share the same Wi-Fi subnet, and the host firewall allows AirBridge.',
     });
   }
 
   if (!httpReachable) {
     setProbe('host_diagnostics', {
       status: 'fail',
-      summary: 'Unavailable: host unreachable over HTTP',
-      hint: 'Use the offline firewall commands below or switch to Hotspot Mode / USB Cable.',
+      summary: isServerStopped ? 'Unavailable: server stopped by host' : 'Unavailable: host unreachable over HTTP',
+      hint: isServerStopped
+        ? undefined
+        : 'Use the offline firewall commands below or switch to Hotspot Mode / USB Cable.',
     });
-    if (connectionState === 'kicked' || lastCloseEvent?.code === 4004) {
+    if (isServerStopped) {
+      setProbe('websocket', {
+        status: 'fail',
+        summary: 'Server stopped by host (Code 4006)',
+        detail: lastCloseEvent?.reason || 'The AirBridge host server was stopped.',
+        hint: 'Restart AirBridge on the host machine, then click Reconnect.',
+      });
+    } else if (connectionState === 'restarting' || lastCloseEvent?.code === 4005) {
+      setProbe('websocket', {
+        status: 'warn',
+        summary: 'Server restarting (Code 4005)',
+        detail: lastCloseEvent?.reason || 'The host server is rebinding to updated ports.',
+        hint: 'Open the updated host address or click Reconnect once the restart completes.',
+      });
+    } else if (connectionState === 'kicked' || lastCloseEvent?.code === 4004) {
       setProbe('websocket', {
         status: 'fail',
         summary: 'Removed by host (Code 4004)',
@@ -669,6 +693,26 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
   // 4. WebSocket Handshake & Lockout Check
   setProbe('websocket', { status: 'running', summary: 'Checking WebSocket session...' });
 
+  if (connectionState === 'server_stopped' || lastCloseEvent?.code === 4006) {
+    setProbe('websocket', {
+      status: 'fail',
+      summary: 'Server stopped by host (Code 4006)',
+      detail: lastCloseEvent?.reason || 'The AirBridge host server was stopped.',
+      hint: 'Click Reconnect below once AirBridge is running again on the host.',
+    });
+    return { probes, serverDiagnostics, aborted: false, durationMs: Date.now() - startedAt };
+  }
+
+  if (connectionState === 'restarting' || lastCloseEvent?.code === 4005) {
+    setProbe('websocket', {
+      status: 'warn',
+      summary: 'Server restarting (Code 4005)',
+      detail: lastCloseEvent?.reason || 'The host server is rebinding to updated ports.',
+      hint: 'Open the updated host address or click Reconnect below.',
+    });
+    return { probes, serverDiagnostics, aborted: false, durationMs: Date.now() - startedAt };
+  }
+
   if (connectionState === 'kicked' || lastCloseEvent?.code === 4004) {
     setProbe('websocket', {
       status: 'fail',
@@ -710,6 +754,22 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
       summary: `WebSocket handshake succeeded (${wsProbe.latencyMs}ms)`,
       detail: 'Server accepts upgrades. Click Reconnect to restore the live session.',
       latencyMs: wsProbe.latencyMs,
+    });
+  } else if (wsProbe.code === 4006) {
+    setProbe('websocket', {
+      status: 'fail',
+      summary: 'Server stopped by host (Code 4006)',
+      detail: wsProbe.reason,
+      latencyMs: wsProbe.latencyMs,
+      hint: 'Restart AirBridge on the host machine, then click Reconnect.',
+    });
+  } else if (wsProbe.code === 4005) {
+    setProbe('websocket', {
+      status: 'warn',
+      summary: 'Server restarting (Code 4005)',
+      detail: wsProbe.reason,
+      latencyMs: wsProbe.latencyMs,
+      hint: 'Open the updated host address or click Reconnect.',
     });
   } else if (wsProbe.code === 4004) {
     setProbe('websocket', {

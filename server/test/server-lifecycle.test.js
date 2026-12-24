@@ -16,7 +16,12 @@ process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 process.env.DISABLE_HTTPS = '1';
 
-const { createServerLifecycleManager } = require('../lib/serverLifecycle');
+const { WebSocketServer, WebSocket } = require('ws');
+const {
+  createServerLifecycleManager,
+  WS_CLOSE_SERVER_RESTARTING,
+  WS_CLOSE_SERVER_STOPPING,
+} = require('../lib/serverLifecycle');
 const { createNetworkSettingsRouter } = require('../routes/networkSettings');
 const {
   getHostTokenFilePath,
@@ -90,9 +95,13 @@ describe('serverLifecycle manager', () => {
     const allowedPortUpdates = [];
     let mdnsRefreshed = 0;
     let wsClosed = false;
+    let wsCloseCode = null;
+    let wsCloseReason = null;
     const fakeWsClient = {
-      close: () => {
+      close: (code, reason) => {
         wsClosed = true;
+        wsCloseCode = code;
+        wsCloseReason = reason;
       },
       terminate: () => {},
     };
@@ -142,9 +151,13 @@ describe('serverLifecycle manager', () => {
       });
 
       assert.equal(result.ok, true);
+      assert.equal(result.staged, true);
+      assert.equal(result.bound, true);
       assert.equal(result.activeRuntime.httpPort, portB);
       assert.equal(activeHttpPort, portB);
       assert.equal(wsClosed, true);
+      assert.equal(wsCloseCode, WS_CLOSE_SERVER_RESTARTING);
+      assert.equal(wsCloseReason, 'Server restarting');
       assert.equal(mdnsRefreshed, 1);
       assert.ok(
         broadcasts.some(
@@ -168,6 +181,7 @@ describe('serverLifecycle manager', () => {
       assert.equal(pingRes.status, 200);
       assert.deepEqual(await pingRes.json(), { ok: true });
     } finally {
+      await closeServer(lifecycle.getHttpServer());
       await closeServer(httpServer);
     }
   });
@@ -510,7 +524,7 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       assert.equal(conflictBody.code, 'EADDRINUSE');
       assert.equal(conflictBody.rolledBack, true);
 
-      // Host restart to free portB succeeds and rebinds server
+      // Host restart to free portB succeeds synchronously via staged bind
       state.networkSettings.httpPort = portB;
       state.networkSettings.httpsPort = portB + 1;
       const restartRes = await fetch(
@@ -520,24 +534,23 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       assert.equal(restartRes.status, 200);
       const restartBody = await restartRes.json();
       assert.equal(restartBody.restarting, true);
+      assert.equal(restartBody.staged, true);
+      assert.equal(restartBody.bound, true);
+      assert.equal(restartBody.activeRuntime.httpPort, portB);
       assert.equal(restartBody.targetRuntime.httpPort, portB);
 
-      // Wait for in-process rebind to complete on portB
-      let rebound = false;
-      for (let i = 0; i < 30; i += 1) {
-        try {
-          const check = await fetch(
-            `http://127.0.0.1:${portB}/api/network-settings/autostart`,
-            { headers: hostHeaders },
-          );
-          if (check.status === 200) {
-            rebound = true;
-            break;
-          }
-        } catch {}
-        await new Promise((r) => setTimeout(r, 50));
+      // New listener is ALREADY accepting requests immediately after HTTP 200
+      const immediateCheck = await fetch(
+        `http://127.0.0.1:${portB}/api/network-settings/autostart`,
+        { headers: hostHeaders },
+      );
+      assert.equal(immediateCheck.status, 200);
+
+      // Wait for deferred teardown of old listener to release rebinding guard
+      for (let i = 0; i < 30 && lifecycle.isRebinding(); i += 1) {
+        await new Promise((r) => setTimeout(r, 30));
       }
-      assert.equal(rebound, true, 'Expected server to rebind to portB');
+      assert.equal(lifecycle.isRebinding(), false);
 
       // Host stop shuts down the server cleanly
       const stopRes = await fetch(
@@ -551,9 +564,341 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       }
       assert.equal(stopTriggered, true);
       assert.equal(httpServer.listening, false);
+      assert.equal(lifecycle.getHttpServer().listening, false);
     } finally {
       await closeServer(blocker);
+      await closeServer(lifecycle.getHttpServer());
       await closeServer(httpServer);
+    }
+  });
+
+  it('keeps existing listener and WebSockets open on staged bind failure without leaking temp ports', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'staged-fail-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const portA = await getFreePort();
+    const portB = await getFreePort();
+    const occupiedHttpsPort = await getFreePort();
+    const blocker = await occupyPort(occupiedHttpsPort);
+
+    const app = express();
+    app.get('/ping', (_req, res) => res.json({ alive: true }));
+    const httpServer = http.createServer(app);
+    await new Promise((resolve) =>
+      httpServer.listen(portA, '0.0.0.0', resolve),
+    );
+
+    let activeHttpPort = portA;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+    let wsClosed = false;
+    const fakeWsClient = {
+      close: () => {
+        wsClosed = true;
+      },
+      terminate: () => {
+        wsClosed = true;
+      },
+    };
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      wss: { clients: new Set([fakeWsClient]) },
+      broadcast: () => {},
+      mdnsResponder: { refresh: () => {}, stop: async () => {} },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore: { appDataDir, flush: async () => {} },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => ({ key: 'dummy', cert: 'dummy' }),
+      httpsModule: {
+        createServer: (_opts, handler) => http.createServer(handler),
+      },
+      wsDrainDelayMs: 5,
+    });
+
+    try {
+      const result = await lifecycle.rebind({
+        httpPort: portB,
+        httpsEnabled: true,
+        httpsPort: occupiedHttpsPort,
+      });
+
+      assert.equal(result.ok, false);
+      assert.equal(result.staged, true);
+      assert.equal(result.statusCode, 409);
+      assert.equal(result.code, 'EADDRINUSE');
+      assert.equal(activeHttpPort, portA);
+      assert.equal(
+        wsClosed,
+        false,
+        'Active WS clients must not be disconnected on staged bind failure',
+      );
+      assert.equal(
+        httpServer.listening,
+        true,
+        'Old HTTP listener must remain open',
+      );
+
+      // Verify portB (temp HTTP listener) was cleaned up and is free again
+      const tempProbe = await new Promise((resolve) => {
+        const probe = net.createServer();
+        probe.once('error', () => resolve(false));
+        probe.listen(portB, '0.0.0.0', () => probe.close(() => resolve(true)));
+      });
+      assert.equal(
+        tempProbe,
+        true,
+        'Temporary HTTP port must be released after HTTPS bind failure',
+      );
+    } finally {
+      await closeServer(blocker);
+      await closeServer(httpsServer);
+      await closeServer(lifecycle.getHttpServer());
+      await closeServer(httpServer);
+    }
+  });
+
+  it('uses close-then-bind fallback when reusing an unchanged port and blocks concurrent stop during staged teardown', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'fallback-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const portA = await getFreePort();
+    const httpsPortA = await getFreePort();
+    const portB = await getFreePort();
+
+    const app = express();
+    app.get('/ping', (_req, res) => res.json({ ok: true }));
+    const httpServer = http.createServer(app);
+    await new Promise((resolve) =>
+      httpServer.listen(portA, '0.0.0.0', resolve),
+    );
+
+    let activeHttpPort = portA;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      wss: { clients: new Set() },
+      broadcast: () => {},
+      mdnsResponder: { refresh: () => {}, stop: async () => {} },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore: { appDataDir, flush: async () => {} },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => ({ key: 'dummy', cert: 'dummy' }),
+      httpsModule: {
+        createServer: (_opts, handler) => http.createServer(handler),
+      },
+      wsDrainDelayMs: 5,
+    });
+
+    try {
+      // Same HTTP port + enabling HTTPS must use close-then-bind fallback
+      assert.equal(
+        lifecycle.canStageRebind({
+          httpPort: portA,
+          httpsEnabled: true,
+          httpsPort: httpsPortA,
+        }),
+        false,
+      );
+
+      const fallbackRes = await lifecycle.rebind({
+        httpPort: portA,
+        httpsEnabled: true,
+        httpsPort: httpsPortA,
+      });
+      assert.equal(fallbackRes.ok, true);
+      assert.equal(fallbackRes.staged, false);
+      assert.equal(activeHttpPort, portA);
+      assert.equal(activeHttpsPort, httpsPortA);
+
+      // Deferred staged rebind holds rebinding guard until teardown completes
+      const stagedRes = await lifecycle.rebind(
+        { httpPort: portB, httpsEnabled: false, httpsPort: portB + 1 },
+        { deferTeardown: true },
+      );
+      assert.equal(stagedRes.ok, true);
+      assert.equal(stagedRes.staged, true);
+      assert.equal(lifecycle.isRebinding(), true);
+
+      // Concurrent rebind and stop must both be rejected with 409 BUSY
+      const busyRebind = await lifecycle.rebind({
+        httpPort: portA,
+        httpsEnabled: false,
+        httpsPort: portA + 1,
+      });
+      assert.equal(busyRebind.ok, false);
+      assert.equal(busyRebind.statusCode, 409);
+      assert.equal(busyRebind.code, 'BUSY');
+
+      const busyStop = await lifecycle.stop();
+      assert.equal(busyStop.ok, false);
+      assert.equal(busyStop.statusCode, 409);
+      assert.equal(busyStop.code, 'BUSY');
+
+      await stagedRes.teardown();
+      assert.equal(lifecycle.isRebinding(), false);
+    } finally {
+      await closeServer(httpsServer);
+      await closeServer(lifecycle.getHttpServer());
+      await closeServer(httpServer);
+    }
+  });
+
+  it('delivers explicit WebSocket close codes 4005 on rebind and 4006 on stop over real sockets', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'ws-codes-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const portA = await getFreePort();
+    const portB = await getFreePort();
+
+    const app = express();
+    const wss = new WebSocketServer({ noServer: true });
+    const handleUpgradeRequest = (req, socket, head) => {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    };
+
+    let currentHttpServer = http.createServer(app);
+    currentHttpServer.on('upgrade', handleUpgradeRequest);
+    await new Promise((resolve) =>
+      currentHttpServer.listen(portA, '0.0.0.0', resolve),
+    );
+
+    let activeHttpPort = portA;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+
+    const broadcast = (payload) => {
+      const encoded = JSON.stringify(payload);
+      for (const client of wss.clients) {
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(encoded);
+        }
+      }
+    };
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: currentHttpServer,
+      getHttpServer: () => currentHttpServer,
+      setHttpServer: (next) => {
+        currentHttpServer = next;
+      },
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      wss,
+      broadcast,
+      mdnsResponder: { refresh: () => {}, stop: async () => {} },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore: { appDataDir, flush: async () => {} },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => null,
+      handleUpgradeRequest,
+      wsDrainDelayMs: 25,
+    });
+
+    try {
+      // Connect peer to portA and observe 4005 on staged rebind to portB
+      const ws1 = new WebSocket(`ws://127.0.0.1:${portA}/ws`);
+      const ws1Messages = [];
+      ws1.on('message', (raw) => ws1Messages.push(JSON.parse(raw.toString())));
+      await new Promise((resolve, reject) => {
+        ws1.once('open', resolve);
+        ws1.once('error', reject);
+      });
+      const ws1ClosePromise = new Promise((resolve) => {
+        ws1.once('close', (code, reason) =>
+          resolve({ code, reason: reason.toString() }),
+        );
+      });
+
+      const rebindRes = await lifecycle.rebind({
+        httpPort: portB,
+        httpsEnabled: false,
+        httpsPort: portB + 1,
+      });
+      assert.equal(rebindRes.ok, true);
+
+      const ws1Close = await ws1ClosePromise;
+      assert.equal(ws1Close.code, WS_CLOSE_SERVER_RESTARTING);
+      assert.ok(
+        ws1Messages.some(
+          (m) => m.type === 'server_restarting' && m.httpPort === portB,
+        ),
+      );
+
+      // Connect peer to portB and observe 4006 on server stop
+      const ws2 = new WebSocket(`ws://127.0.0.1:${portB}/ws`);
+      const ws2Messages = [];
+      ws2.on('message', (raw) => ws2Messages.push(JSON.parse(raw.toString())));
+      await new Promise((resolve, reject) => {
+        ws2.once('open', resolve);
+        ws2.once('error', reject);
+      });
+      const ws2ClosePromise = new Promise((resolve) => {
+        ws2.once('close', (code, reason) =>
+          resolve({ code, reason: reason.toString() }),
+        );
+      });
+
+      const stopRes = await lifecycle.stop();
+      assert.equal(stopRes.ok, true);
+
+      const ws2Close = await ws2ClosePromise;
+      assert.equal(ws2Close.code, WS_CLOSE_SERVER_STOPPING);
+      assert.ok(ws2Messages.some((m) => m.type === 'server_stopping'));
+    } finally {
+      wss.close();
+      await closeServer(httpsServer);
+      await closeServer(currentHttpServer);
     }
   });
 });

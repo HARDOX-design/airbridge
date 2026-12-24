@@ -260,6 +260,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const httpFailed = probes.find((p) => p.id === 'http_info')?.status === 'fail';
   const isKicked = connectionState === 'kicked' || lastCloseEvent?.code === 4004;
   const isRoomFull = connectionState === 'room_full' || lastCloseEvent?.code === 4003;
+  const isServerStopped = connectionState === 'server_stopped' || lastCloseEvent?.code === 4006;
 
   const handleCopy = async (key: string, text: string, label: string) => {
     const ok = await copyToClipboard(text);
@@ -565,7 +566,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       </section>
 
       {/* Offline Fallback Guidance when HTTP is Unreachable */}
-      {httpFailed && (
+      {httpFailed && !isServerStopped && (
         <section
           aria-label={t('troubleshooter.offlineGuidanceAria')}
           className="rounded-2xl p-4 mb-5 border space-y-2"
@@ -673,6 +674,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       )}
 
       {/* Copyable OS-Specific Firewall Commands */}
+      {!isServerStopped && (
       <section aria-label={t('troubleshooter.hostFirewallCommandsAria')} className="mb-5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
@@ -784,6 +786,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           })}
         </m.div>
       </section>
+      )}
 
       {/* Collapsible Recent Connection Logs */}
       <section

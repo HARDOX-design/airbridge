@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, FileText } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
@@ -118,26 +118,32 @@ interface ConnectionStatusBannerProps {
   role: 'alert' | 'region' | 'status';
   ariaLabel: string;
   borderClassName: string;
-  paddingClassName: string;
+  paddingClassName?: string;
   iconTone: ConnectionStatusBannerIconTone;
   icon: React.ReactNode;
   title: string;
   description: React.ReactNode;
-  primaryActionLabel: string;
-  diagnosticsLabel: string;
-  onPrimaryAction: () => void;
-  onOpenDiagnostics: () => void;
+  code?: number;
+  extraDescription?: React.ReactNode;
+  actions?: React.ReactNode;
+  primaryActionLabel?: string;
+  diagnosticsLabel?: string;
+  onPrimaryAction?: () => void;
+  onOpenDiagnostics?: () => void;
 }
 
 const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
   role,
   ariaLabel,
   borderClassName,
-  paddingClassName,
+  paddingClassName = 'p-5',
   iconTone,
   icon,
   title,
   description,
+  code,
+  extraDescription,
+  actions,
   primaryActionLabel,
   diagnosticsLabel,
   onPrimaryAction,
@@ -161,26 +167,39 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
         </h2>
         <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
           {description}
+          {code != null && (
+            <>
+              {' '}
+              <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                (Code {code})
+              </span>
+            </>
+          )}
         </p>
+        {extraDescription}
       </div>
     </div>
-    <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-      <button
-        type="button"
-        onClick={onPrimaryAction}
-        className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-      >
-        <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-        <span>{primaryActionLabel}</span>
-      </button>
-      <button
-        type="button"
-        onClick={onOpenDiagnostics}
-        className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-      >
-        <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-        <span>{diagnosticsLabel}</span>
-      </button>
+    <div className={`flex items-center gap-2 shrink-0 self-stretch sm:self-auto${actions ? ' flex-wrap' : ''}`}>
+      {actions ?? (
+        <>
+          <button
+            type="button"
+            onClick={onPrimaryAction}
+            className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+          >
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{primaryActionLabel}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenDiagnostics}
+            className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+          >
+            <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{diagnosticsLabel}</span>
+          </button>
+        </>
+      )}
     </div>
   </div>
 );
@@ -261,6 +280,8 @@ const RoomDashboardContent: React.FC = () => {
     connectionState,
     lastCloseEvent,
     kickedInfo,
+    serverRestartInfo,
+    markServerStopped,
     reconnectAttempt,
     devices,
     roomDirectory,
@@ -1394,16 +1415,11 @@ const RoomDashboardContent: React.FC = () => {
             role="region"
             ariaLabel={t('app.removedByHostAria')}
             borderClassName="border-rose-500/40"
-            paddingClassName="p-5"
             iconTone="danger"
             icon={<UserX className="w-5 h-5" aria-hidden="true" />}
             title={t('app.kickedTitle')}
-            description={
-              <>
-                {kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}{' '}
-                <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
-              </>
-            }
+            description={kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}
+            code={4004}
             primaryActionLabel={t('app.rejoin')}
             diagnosticsLabel={t('header.diagnostics')}
             onPrimaryAction={retryConnection}
@@ -1417,7 +1433,6 @@ const RoomDashboardContent: React.FC = () => {
             role="region"
             ariaLabel={t('app.roomFullTitle')}
             borderClassName="border-amber-500/40"
-            paddingClassName="p-5"
             iconTone="warning"
             icon={<Users className="w-5 h-5" aria-hidden="true" />}
             title={
@@ -1437,8 +1452,86 @@ const RoomDashboardContent: React.FC = () => {
           />
         )}
 
+        {/* Terminal Server Stopped (4006) Banner */}
+        {!isConnected && connectionState === 'server_stopped' && (
+          <ConnectionStatusBanner
+            role="alert"
+            ariaLabel={t('app.serverStoppedTitle')}
+            borderClassName="border-rose-500/40"
+            iconTone="danger"
+            icon={<Power className="w-5 h-5" aria-hidden="true" />}
+            title={t('app.serverStoppedTitle')}
+            description={t('app.serverStoppedDesc')}
+            code={4006}
+            primaryActionLabel={t('troubleshooter.reconnect')}
+            diagnosticsLabel={t('header.diagnostics')}
+            onPrimaryAction={retryConnection}
+            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+          />
+        )}
+
+        {/* Server Restarting / Port Migration Banner (4005) */}
+        {((!isConnected && connectionState === 'restarting') || serverRestartInfo?.manualFallback) && (
+          <ConnectionStatusBanner
+            role="status"
+            ariaLabel={t('app.serverRestartingTitle')}
+            borderClassName="border-amber-500/40"
+            iconTone="warning"
+            icon={<RefreshCw className="w-5 h-5" aria-hidden="true" />}
+            title={t('app.serverRestartingTitle')}
+            description={
+              serverRestartInfo
+                ? t('app.serverRestartingDesc', { url: serverRestartInfo.targetOrigin })
+                : lastCloseEvent?.reason || t('networkSettings.restarting')
+            }
+            code={4005}
+            extraDescription={
+              serverRestartInfo?.manualFallback && serverRestartInfo.isHttpsTarget ? (
+                <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                  {t('app.serverRestartingHttpsFallback')}
+                </p>
+              ) : undefined
+            }
+            actions={
+              <>
+                {serverRestartInfo && !serverRestartInfo.isSameOrigin && (
+                  <a
+                    href={serverRestartInfo.targetUrl}
+                    className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('app.openNewAddress')}</span>
+                  </a>
+                )}
+                {serverRestartInfo?.isHttpsTarget && (
+                  <a
+                    href={serverRestartInfo.fallbackHttpUrl}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('app.openHttpFallback', { port: serverRestartInfo.httpPort })}</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={retryConnection}
+                  className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('troubleshooter.reconnect')}</span>
+                </button>
+              </>
+            }
+          />
+        )}
+
         {/* Persistent Offline / Reconnecting Recovery Banner */}
-        {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
+        {!isConnected &&
+          connectionState !== 'kicked' &&
+          connectionState !== 'room_full' &&
+          connectionState !== 'server_stopped' &&
+          connectionState !== 'restarting' &&
+          !roomFullInfo && (
           <ConnectionStatusBanner
             role="region"
             ariaLabel={t('common.disconnected')}
@@ -2180,6 +2273,7 @@ const RoomDashboardContent: React.FC = () => {
             onUpdateVaultDestination={updateVaultDestination}
             onConfigureSecurity={configureOfficeSecurity}
             onApproveDevice={handleApproveDevice}
+            onServerStopped={() => markServerStopped()}
             showToast={showToast}
           />
         </Suspense>

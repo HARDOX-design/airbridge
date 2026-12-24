@@ -111,6 +111,14 @@ export const LazyFolderBrowser = createLazyComponent(() =>
   import('../components/FolderBrowser.tsx').then((m) => ({ default: m.FolderBrowser }))
 );
 
+export const LazyVaultDecryptModal = createLazyComponent(() =>
+  import('../components/VaultDecryptModal.tsx').then((m) => ({ default: m.VaultDecryptModal }))
+);
+
+export const LazyVaultFolderModal = createLazyComponent(() =>
+  import('../components/VaultFolderModal.tsx').then((m) => ({ default: m.VaultFolderModal }))
+);
+
 export const LazyFilePreviewModal = createLazyComponent(() =>
   import('../components/FilePreviewModal.tsx').then((m) => ({ default: m.FilePreviewModal }))
 );
