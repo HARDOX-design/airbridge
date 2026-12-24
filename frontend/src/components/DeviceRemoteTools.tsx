@@ -24,6 +24,9 @@ interface DeviceRemoteToolsProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
+  pendingRoomDirectoryRemovals?: RoomDirectoryEntry[];
+  onUndoRoomDirectoryRemoval?: (deviceId: string) => boolean | void;
+  onUndoAllRoomDirectoryRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
@@ -42,6 +45,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onPingMac,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
+  pendingRoomDirectoryRemovals = [],
+  onUndoRoomDirectoryRemoval,
+  onUndoAllRoomDirectoryRemovals,
   peerPreferences = {},
   onToggleFavoritePeer,
   onSetPeerNickname,
@@ -162,7 +168,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       )}
 
       {/* Room Directory */}
-      {effectiveDirectory.length > 0 || Object.values(peerPreferences).some((p) => p.isFavorite) ? (
+      {effectiveDirectory.length > 0 ||
+      pendingRoomDirectoryRemovals.length > 0 ||
+      Object.values(peerPreferences).some((p) => p.isFavorite) ? (
         <RoomDirectoryCard
           entries={effectiveDirectory}
           isHost={isHost}
@@ -170,6 +178,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           isConnected={isConnected}
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
+          pendingRemovals={pendingRoomDirectoryRemovals}
+          onUndoRemoveEntry={onUndoRoomDirectoryRemoval}
+          onUndoAllRemovals={onUndoAllRoomDirectoryRemovals}
           onOpenDiagnostics={onOpenDiagnostics}
           peerPreferences={peerPreferences}
           onToggleFavoritePeer={onToggleFavoritePeer}

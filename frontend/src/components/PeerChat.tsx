@@ -314,8 +314,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
 
   const handleDismissOfflineChannel = (channelId: string) => {
-    const hasQueuedMessages = outboxMessages.some((item) => item.targetId === channelId);
-    if (hasQueuedMessages) {
+    if (outboxMessages.some((msg) => msg.targetId === channelId)) {
       return;
     }
     setDismissedChannelIds((prev) => {
@@ -1054,7 +1053,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   {...tabProps}
                   onKeyDown={(e) => {
                     tabProps.onKeyDown(e);
-                    if (!channel.isOnline && e.key === 'Delete') {
+                    if (!channel.isOnline && channel.queuedCount === 0 && e.key === 'Delete') {
                       e.preventDefault();
                       handleDismissOfflineChannel(channel.id);
                     }
@@ -1124,17 +1123,27 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
           {dmChannels.map((channel, index) => {
             if (channel.isOnline) return null;
-            const hasQueued = channel.queuedCount > 0;
+            const isDismissBlocked = channel.queuedCount > 0;
             return (
               <CompactButton
                 key={`dismiss-${channel.id}`}
                 variant="icon"
-                disabled={hasQueued}
+                disabled={isDismissBlocked}
                 onClick={() => handleDismissOfflineChannel(channel.id)}
-                title={t('chat.dismissChannelAria', { name: channel.name })}
-                aria-label={t('chat.dismissChannelAria', { name: channel.name })}
+                title={
+                  isDismissBlocked
+                    ? t('chat.dismissChannelBlocked')
+                    : t('chat.dismissChannelAria', { name: channel.name })
+                }
+                aria-label={
+                  isDismissBlocked
+                    ? t('chat.dismissChannelBlocked')
+                    : t('chat.dismissChannelAria', { name: channel.name })
+                }
                 className={`apple-press w-7 h-7 -ms-1 rounded-full shrink-0 transition-colors ${
-                  hasQueued ? 'opacity-35 cursor-not-allowed' : 'opacity-80 hover:opacity-100'
+                  isDismissBlocked
+                    ? 'opacity-35 cursor-not-allowed'
+                    : 'opacity-80 hover:opacity-100'
                 }`}
                 style={{
                   order: (index + 1) * 2 + 1,
