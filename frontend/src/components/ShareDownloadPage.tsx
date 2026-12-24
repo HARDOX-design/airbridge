@@ -478,7 +478,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           }
         } else if (status === 'pin_updated') {
           const nextRequirePin = Boolean(payload.requirePin);
-          const previewDisallowed = payload.singleUse === true || payload.autoAccept === false;
+          const previewDisallowed =
+            payload.singleUse === true ||
+            typeof payload.maxDownloads === 'number' ||
+            payload.autoAccept === false;
           setMeta((prev) =>
             prev
               ? {
@@ -506,7 +509,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             setPinError('');
           }
         } else if (status === 'updated') {
-          const previewDisallowed = payload.singleUse === true || payload.autoAccept === false;
+          const previewDisallowed =
+            payload.singleUse === true ||
+            typeof payload.maxDownloads === 'number' ||
+            payload.autoAccept === false;
           setMeta((prev) =>
             prev
               ? {
@@ -584,6 +590,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         verified,
         autoAccept: meta.autoAccept,
         singleUse: meta.singleUse,
+        maxDownloads: meta.maxDownloads,
         isDirectory:
           previewTarget.itemIndex !== null
             ? Boolean(meta.items[previewTarget.itemIndex]?.isDirectory)
@@ -1237,6 +1244,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         verified,
         autoAccept: meta.autoAccept,
         singleUse: meta.singleUse,
+        maxDownloads: meta.maxDownloads,
         isDirectory: meta.isDirectory,
         name: meta.name,
       })
@@ -2442,6 +2450,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           verified,
                           autoAccept: meta.autoAccept,
                           singleUse: meta.singleUse,
+                          maxDownloads: meta.maxDownloads,
                           isDirectory: item.isDirectory,
                           name: item.name,
                         });
