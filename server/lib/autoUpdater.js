@@ -394,7 +394,6 @@ function createAutoUpdater(options = {}) {
 
     const previousStatus = state.status;
     state.status = 'checking';
-    state.checkedAt = new Date().toISOString();
 
     let tempDir = null;
     try {
@@ -410,7 +409,7 @@ function createAutoUpdater(options = {}) {
         fetchImpl,
       );
       if (!releaseRes.ok) {
-        state.status = previousStatus === 'ready' ? 'ready' : 'idle';
+        state.status = previousStatus === 'ready' ? 'ready' : 'error';
         return getStatus();
       }
       const releaseData = JSON.parse(
@@ -422,9 +421,10 @@ function createAutoUpdater(options = {}) {
         typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
       const latestVersion = rawTag.trim().replace(/^v/, '');
       if (!parseSemver(latestVersion)) {
-        state.status = previousStatus === 'ready' ? 'ready' : 'idle';
+        state.status = previousStatus === 'ready' ? 'ready' : 'error';
         return getStatus();
       }
+      state.checkedAt = new Date().toISOString();
       state.latestVersion = latestVersion;
       state.releaseUrl = resolveReleaseNotesUrl(
         releaseData?.html_url,

@@ -238,11 +238,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setConfirmingStop(false);
       setNetLoadFailed(false);
       setNetError('');
+      setUpdateCheckError('');
       setRefreshingAdapters(false);
     } else {
       setLoadingNetwork(false);
       setAutostartLoading(false);
       setConfirmingStop(false);
+      setUpdateCheckError('');
       setRefreshingAdapters(false);
     }
   }
@@ -430,15 +432,27 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (!res.ok) return;
+        if (cancelled) return;
+        if (!res.ok) {
+          if (isHost) {
+            setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+          }
+          return;
+        }
         const data = await res.json().catch(() => null);
-        if (!cancelled && data && typeof data === 'object') {
+        if (cancelled) return;
+        if (data && typeof data === 'object') {
           setUpdateStatus(data as UpdateStatusInfo);
           setUpdateCheckError('');
+        } else if (isHost) {
+          setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
         }
       })
       .catch((err) => {
         if (cancelled || isAbortError(err)) return;
+        if (isHost) {
+          setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+        }
       });
     return () => {
       cancelled = true;
@@ -447,7 +461,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         updateStatusAbortRef.current = null;
       }
     };
-  }, [isOpen]);
+  }, [isOpen, isHost]);
 
   const handleCheckForUpdates = useCallback(async () => {
     if (!isHost || isCheckingUpdates) return;
