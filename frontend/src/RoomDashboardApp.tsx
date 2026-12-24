@@ -8,7 +8,6 @@ import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
-import { StageTextModal } from './components/StageTextModal';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
   M3AirDropIcon,
@@ -42,6 +41,7 @@ import {
   LazyOnTheGoModal,
   LazyPeerChat,
   LazyRingingModal,
+  LazyStageTextModal,
   LazyUniversalClipboard,
   createPrefetchHandlers,
   preloadTab,
@@ -62,6 +62,7 @@ const NetworkTroubleshooterModal = LazyNetworkTroubleshooterModal.Component;
 const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
+const StageTextModal = LazyStageTextModal.Component;
 import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
 import { sanitizeChatAttachments } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
@@ -2288,14 +2289,29 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
 
-      <StageTextModal
-        isOpen={stageTextModal.isOpen}
-        initialText={stageTextModal.initialText}
-        editingItemName={stageTextModal.editingItemName}
-        fallbackHint={stageTextModal.fallbackHint}
-        onSubmit={handleSubmitStageTextModal}
-        onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
-      />
+      {stageTextModal.isOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('stagingQueue.stageTextTitle')}
+              onClose={() =>
+                setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
+              }
+            />
+          }
+        >
+          <StageTextModal
+            isOpen={stageTextModal.isOpen}
+            initialText={stageTextModal.initialText}
+            editingItemName={stageTextModal.editingItemName}
+            fallbackHint={stageTextModal.fallbackHint}
+            onSubmit={handleSubmitStageTextModal}
+            onClose={() =>
+              setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
+            }
+          />
+        </Suspense>
+      )}
     </div>
     </LazyMotion>
     </MotionConfig>

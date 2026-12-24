@@ -90,6 +90,24 @@ export const LazyCommandPaletteModal = createLazyComponent(() =>
   }))
 );
 
+export const LazyStageTextModal = createLazyComponent(() =>
+  import('../components/StageTextModal.tsx').then((m) => ({
+    default: m.StageTextModal,
+  }))
+);
+
+export const LazyPeerRenamePopover = createLazyComponent(() =>
+  import('../components/PeerRenamePopover.tsx').then((m) => ({
+    default: m.PeerRenamePopover,
+  }))
+);
+
+export const LazyTextSnippetModal = createLazyComponent(() =>
+  import('../components/TextSnippetModal.tsx').then((m) => ({
+    default: m.TextSnippetModal,
+  }))
+);
+
 // ── File transfer, dropzone & header chunks ──
 export const LazyStagingQueueCard = createLazyComponent(() =>
   import('../components/StagingQueueCard.tsx').then((m) => ({ default: m.StagingQueueCard }))

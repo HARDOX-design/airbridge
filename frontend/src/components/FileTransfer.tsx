@@ -35,7 +35,6 @@ import { ProgressBar } from './ProgressBar';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
 import { PassphraseInput } from './PassphraseInput';
-import { TextSnippetModal } from './TextSnippetModal';
 import { isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
@@ -56,6 +55,7 @@ import {
   LazyFilePreviewModal,
   LazyFolderBrowser,
   LazyShareLinkModal,
+  LazyTextSnippetModal,
   createPrefetchHandlers,
 } from '../utils/lazyRegistry';
 
@@ -63,6 +63,7 @@ const FilePreviewModal = LazyFilePreviewModal.Component;
 const FolderBrowser = LazyFolderBrowser.Component;
 const ShareLinkModal = LazyShareLinkModal.Component;
 const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
+const TextSnippetModal = LazyTextSnippetModal.Component;
 import { InteractiveSurface } from './InteractiveSurface';
 import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
 import {
@@ -1869,16 +1870,27 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       </AccessibleModal>
 
-      <TextSnippetModal
-        isOpen={showSnippetModal}
-        onClose={() => setShowSnippetModal(false)}
-        onSaved={(savedTarget) => {
-          setShowSnippetModal(false);
-          onRefreshFiles();
-          openSingleShareModal(savedTarget);
-        }}
-        showToast={showToast}
-      />
+      {showSnippetModal && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('textSnippet.title')}
+              onClose={() => setShowSnippetModal(false)}
+            />
+          }
+        >
+          <TextSnippetModal
+            isOpen={showSnippetModal}
+            onClose={() => setShowSnippetModal(false)}
+            onSaved={(savedTarget) => {
+              setShowSnippetModal(false);
+              onRefreshFiles();
+              openSingleShareModal(savedTarget);
+            }}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       <AccessibleModal
         isOpen={showFolderModal}

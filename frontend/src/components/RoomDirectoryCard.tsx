@@ -30,8 +30,11 @@ import {
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
-import { PeerRenamePopover } from './PeerRenamePopover';
+import { ModalLoadingShell } from './LoadingShells';
+import { LazyPeerRenamePopover } from '../utils/lazyRegistry';
 import { useTranslation } from '../i18n';
+
+const PeerRenamePopover = LazyPeerRenamePopover.Component;
 
 interface DirectoryRowEntry extends RoomDirectoryEntry {
   isServerBacked: boolean;
@@ -663,23 +666,32 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         )}
 
         {isRemotePeer && isRenamingLocal && onSetPeerNickname && (
-          <PeerRenamePopover
-            rawName={resolved.rawName}
-            currentNickname={pref?.nickname ?? null}
-            onSave={async (nextNickname) => {
-              await onSetPeerNickname(
-                {
-                  deviceId: entry.deviceId,
-                  name: entry.lastKnownName,
-                  os: entry.os,
-                  lastSeenAt: entry.lastSeenAt || Date.now(),
-                },
-                nextNickname
-              );
-              setActiveEditor(null);
-            }}
-            onCancel={cancelEditing}
-          />
+          <React.Suspense
+            fallback={
+              <ModalLoadingShell
+                title={t('peerPrefs.renamePeer')}
+                onClose={cancelEditing}
+              />
+            }
+          >
+            <PeerRenamePopover
+              rawName={resolved.rawName}
+              currentNickname={pref?.nickname ?? null}
+              onSave={async (nextNickname) => {
+                await onSetPeerNickname(
+                  {
+                    deviceId: entry.deviceId,
+                    name: entry.lastKnownName,
+                    os: entry.os,
+                    lastSeenAt: entry.lastSeenAt || Date.now(),
+                  },
+                  nextNickname
+                );
+                setActiveEditor(null);
+              }}
+              onCancel={cancelEditing}
+            />
+          </React.Suspense>
         )}
 
         {isHost && isServerBacked && isEditingShared && (
