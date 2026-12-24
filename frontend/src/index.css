@@ -273,6 +273,10 @@ button, [role="button"], a {
     @apply inline-flex items-center justify-center min-w-6 min-h-6 px-2.5 py-1 rounded-full;
   }
 
+  .ab-compact-btn {
+    @apply cursor-pointer disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
   /* Optional coarse-pointer hit-area expansion toward WCAG 2.2 SC 2.5.5 (44x44 CSS px) */
   @media (pointer: coarse) {
     .ab-switch-coarse-hit::after {

@@ -1,10 +1,10 @@
-import React, { forwardRef } from 'react';
+import React from 'react';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 
 export type CompactButtonVariant = 'text' | 'icon' | 'pill';
 
 export interface CompactButtonProps
-  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'type'> {
+  extends Omit<React.ComponentPropsWithRef<'button'>, 'type'> {
   /**
    * Visual presentation variant. All variants enforce WCAG 2.2 SC 2.5.8
    * Target Size (Minimum) (24x24 CSS px) via `.ab-target-min` or `.ab-target-pill`.
@@ -42,39 +42,19 @@ const VARIANT_CLASSES: Record<CompactButtonVariant, string> = {
  * Target Size (Minimum) (`min-w-6 min-h-6` / 24x24 CSS px), consistent
  * focus-visible styling, and opt-in coarse-pointer hit expansion.
  */
-export const CompactButton = forwardRef<HTMLButtonElement, CompactButtonProps>(
-  (
-    {
-      variant = 'text',
-      type = 'button',
-      expandTouchTarget = false,
-      insetFocus = false,
-      className = '',
-      disabled = false,
-      children,
-      ...rest
-    },
-    ref
-  ) => {
-    const focusClass = insetFocus ? 'ab-focus-inset' : INTERACTIVE_FOCUS_RING_CLASS;
-    const coarseHitClass = expandTouchTarget
-      ? variant === 'icon'
-        ? 'relative ab-compact-coarse-hit'
-        : 'relative ab-compact-coarse-hit-y'
-      : '';
-
-    return (
-      <button
-        ref={ref}
-        type={type}
-        disabled={disabled}
-        className={`${VARIANT_CLASSES[variant]} ${focusClass} ${coarseHitClass} cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${className}`.trim()}
-        {...rest}
-      >
-        {children}
-      </button>
-    );
-  }
-);
-
-CompactButton.displayName = 'CompactButton';
+export function CompactButton({
+  variant = 'text',
+  type = 'button',
+  expandTouchTarget = false,
+  insetFocus = false,
+  className = '',
+  ...rest
+}: CompactButtonProps) {
+  return (
+    <button
+      type={type}
+      className={`${VARIANT_CLASSES[variant]} ${insetFocus ? 'ab-focus-inset' : INTERACTIVE_FOCUS_RING_CLASS} ${expandTouchTarget ? `relative ab-compact-coarse-hit${variant === 'icon' ? '' : '-y'}` : ''} ab-compact-btn ${className}`.trim()}
+      {...rest}
+    />
+  );
+}
