@@ -31,6 +31,7 @@ import { I18nProvider } from '/src/i18n/index.ts';
 import { PeerChat } from '/src/components/PeerChat.tsx';
 import { Header } from '/src/components/Header.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
+import { StageTextModal } from '/src/components/StageTextModal.tsx';
 import { ROOM_BROADCAST_CHANNEL } from '/src/utils/chatChannels.ts';
 
 const MOCK_SERVER_INFO = {
@@ -202,6 +203,22 @@ function HarnessApp() {
     );
   }
 
+  if (mode === 'stage-text') {
+    return React.createElement(
+      'main',
+      {
+        className: 'min-h-screen p-6',
+        style: { background: 'var(--surface)', color: 'var(--text-primary)' },
+      },
+      React.createElement('h1', { className: 'sr-only' }, 'Stage Text Modal Harness'),
+      React.createElement(StageTextModal, {
+        isOpen: true,
+        onSubmit: () => {},
+        onClose: () => {},
+      })
+    );
+  }
+
   return React.createElement(
     'main',
     {
@@ -320,6 +337,43 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
     // 1. Initial state: Room (2) active, Pixel 8 has 2 unread, iPad Air active=false
     await assertTabState(page, 0, 3);
 
+    const assertComposerLabel = async (expectedLabel) => {
+      const info = await page.evaluate(() => {
+        const textarea = document.querySelector('[role="tabpanel"] textarea');
+        const id = textarea?.id || '';
+        const label = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
+        return {
+          id,
+          labelFor: label?.getAttribute('for') || null,
+          labelClass: label?.className || '',
+          labelText: label?.textContent?.trim() || null,
+        };
+      });
+      assert.ok(info.id, 'PeerChat composer textarea must have a non-empty id');
+      assert.equal(info.labelFor, info.id, 'PeerChat composer label htmlFor must match textarea id');
+      assert.ok(
+        info.labelClass.split(/\s+/).includes('sr-only'),
+        'PeerChat composer label must use sr-only styling'
+      );
+      assert.equal(info.labelText, expectedLabel, 'PeerChat composer label text mismatch');
+      assert.equal(
+        await page.getByRole('textbox', { name: expectedLabel, exact: true }).count(),
+        1,
+        `PeerChat composer textarea must expose accessible name "${expectedLabel}"`
+      );
+    };
+
+    // Verify broadcast channel composer label & axe-core label rule
+    await assertComposerLabel('Message to everyone in the room');
+    const broadcastAxeResults = await new AxeBuilder({ page })
+      .withRules(['label'])
+      .analyze();
+    assert.deepEqual(
+      broadcastAxeResults.violations,
+      [],
+      `Expected zero label violations on broadcast PeerChat, got: ${JSON.stringify(broadcastAxeResults.violations, null, 2)}`
+    );
+
     // Ensure zero roleless span[aria-label] elements exist in PeerChat
     assert.equal(
       await page.locator('[role="tablist"] span[aria-label]').count(),
@@ -349,6 +403,7 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
     await page.keyboard.press('ArrowRight');
     const afterRight1 = await assertTabState(page, 1, 3);
     assert.equal(afterRight1.activeElementId, afterRight1.tabs[1].id, 'ArrowRight must focus Pixel 8 tab');
+    await assertComposerLabel('Private message to Pixel 8');
 
     // Now that Room Broadcast is unselected, verify its unread accessible name has proper spacing
     const roomTabWithUnread = page.getByRole('tab', { name: 'Room Broadcast (2) 3 unread', exact: true });
@@ -394,6 +449,7 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
     );
     // Offline peer tab remains trailing in tablist (index 2 of 3)
     await assertTabState(page, 2, 3);
+    await assertComposerLabel('Queued private message for iPad Air');
 
     // Navigate away via ArrowLeft -> focus must move to Pixel 8 (index 1) and offline tab with DM history stays retained (3 tabs)
     await page.keyboard.press('ArrowLeft');
@@ -404,14 +460,14 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
       'Leaving offline peer tab via ArrowLeft must move focus to target tab while retaining offline thread with history'
     );
 
-    // 4. axe-core ARIA check on PeerChat (while offline channel pill with dismiss button is visible)
+    // 4. axe-core ARIA & label check on PeerChat (while DM channel & offline channel pill with dismiss button are visible)
     const axeResults = await new AxeBuilder({ page })
-      .withRules(['aria-prohibited-attr', 'aria-required-children', 'aria-valid-attr-value', 'aria-roles'])
+      .withRules(['aria-prohibited-attr', 'aria-required-children', 'aria-valid-attr-value', 'aria-roles', 'label'])
       .analyze();
     assert.deepEqual(
       axeResults.violations,
       [],
-      `Expected zero ARIA violations in PeerChat, got: ${JSON.stringify(axeResults.violations, null, 2)}`
+      `Expected zero ARIA/label violations in PeerChat, got: ${JSON.stringify(axeResults.violations, null, 2)}`
     );
 
     // Navigate back to offline iPad Air tab and dismiss via the accessible header button (2 tabs left)
@@ -525,6 +581,69 @@ async function testIncomingTransferQueuePill(browser, baseUrl) {
   }
 }
 
+async function testStageTextModalLabel(browser, baseUrl) {
+  console.log('Testing StageTextModal visible useId label association and axe-core label rule...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: 'reduce',
+    locale: 'en-US',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/peerchat-badges-a11y.html?mode=stage-text`);
+    await page.waitForSelector('[role="dialog"] [data-testid="stage-text-textarea"]', { timeout: 5000 });
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('data-testid') === 'stage-text-textarea',
+      null,
+      { timeout: 3000 }
+    );
+
+    const modalLabelInfo = await page.evaluate(() => {
+      const textarea = document.querySelector('[data-testid="stage-text-textarea"]');
+      const id = textarea?.id || '';
+      const label = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
+      const rect = label?.getBoundingClientRect();
+      return {
+        id,
+        labelFor: label?.getAttribute('for') || null,
+        labelText: label?.textContent?.trim() || null,
+        isVisible: Boolean(rect && rect.width > 0 && rect.height > 0),
+        isFocused: document.activeElement === textarea,
+      };
+    });
+
+    assert.ok(modalLabelInfo.id, 'StageTextModal textarea must have a non-empty id');
+    assert.equal(
+      modalLabelInfo.labelFor,
+      modalLabelInfo.id,
+      'StageTextModal label htmlFor must match textarea id'
+    );
+    assert.equal(modalLabelInfo.labelText, 'Text content', 'StageTextModal label text mismatch');
+    assert.equal(modalLabelInfo.isVisible, true, 'StageTextModal label must be visible');
+    assert.equal(modalLabelInfo.isFocused, true, 'StageTextModal textarea must receive focus on open');
+    assert.equal(
+      await page.getByLabel('Text content', { exact: true }).count(),
+      1,
+      'StageTextModal textarea must be queryable by its visible label'
+    );
+
+    await maybeScreenshot(page, 'stage-text-modal-label.png');
+
+    const axeResults = await new AxeBuilder({ page })
+      .withRules(['label'])
+      .analyze();
+    assert.deepEqual(
+      axeResults.violations,
+      [],
+      `Expected zero label violations in StageTextModal, got: ${JSON.stringify(axeResults.violations, null, 2)}`
+    );
+
+    console.log('  [PASS] StageTextModal visible useId label association and axe-core label rule');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -576,6 +695,7 @@ async function main() {
     await testPeerChatTabListAndUnreadLabels(browser, baseUrl);
     await testHeaderPinnedBadge(browser, baseUrl);
     await testIncomingTransferQueuePill(browser, baseUrl);
+    await testStageTextModalLabel(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();
