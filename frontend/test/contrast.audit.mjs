@@ -33,7 +33,6 @@ import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
-import { getOsBadgeTheme } from '/src/utils/deviceOs.ts';
 
 const MOCK_INCOMING_SESSION = {
   sessionId: 'audit-session-1',
@@ -174,8 +173,6 @@ const MOCK_ROOM_DIRECTORY_ENTRIES = [
 function ContrastHarness() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') || 'install';
-  const linuxBadge = getOsBadgeTheme('Linux');
-  const androidBadge = getOsBadgeTheme('Android');
 
   if (mode === 'pills') {
     return React.createElement(
@@ -184,8 +181,8 @@ function ContrastHarness() {
       React.createElement(
         'div',
         { className: 'flex items-center gap-2' },
-        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ' + linuxBadge.pill }, linuxBadge.label),
-        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ' + androidBadge.pill }, androidBadge.label)
+        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ab-badge-warning' }, 'Linux'),
+        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ab-badge-success' }, 'Android')
       )
     );
   }
