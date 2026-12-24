@@ -6,7 +6,6 @@ import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
-import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
@@ -33,6 +32,7 @@ import {
   LazyCommandPaletteModal,
   LazyDevicePairingQR,
   LazyDeviceRemoteTools,
+  LazyDragDropPortal,
   LazyFirstRunPairingStage,
   LazyIncomingTransferModal,
   LazyNetworkTroubleshooterModal,
@@ -65,8 +65,9 @@ const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
 const StageTextModal = LazyStageTextModal.Component;
 const TransferTray = LazyTransferTray.Component;
+const DragDropPortal = LazyDragDropPortal.Component;
 import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
-import { sanitizeChatAttachments } from './utils/chatAttachments';
+import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
 import { getAuthHeaders } from './utils/device';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
@@ -89,7 +90,7 @@ import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
-import { useTranslation, normalizeLanguagePreference } from './i18n/index.ts';
+import { useTranslation, normalizeLanguagePreference, translatePreflightError } from './i18n/index.ts';
 import {
   scanDataTransferItems,
   extractFilesFromList,
@@ -186,7 +187,7 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
 
 const RoomDashboardContent: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
-  const { t, languagePreference, setLanguagePreference } = useTranslation();
+  const { t, locale, languagePreference, setLanguagePreference } = useTranslation();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
 
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
@@ -253,6 +254,7 @@ const RoomDashboardContent: React.FC = () => {
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
   const myDeviceIdRef = useRef<string>('');
+  const clearFavoritePeerRef = useRef<((deviceId: string) => Promise<void>) | null>(null);
 
   const {
     isConnected,
@@ -262,6 +264,7 @@ const RoomDashboardContent: React.FC = () => {
     reconnectAttempt,
     devices,
     roomDirectory,
+    pendingRoomDirectoryRemovals,
     myDeviceId,
     deviceName,
     updateDeviceName,
@@ -274,6 +277,8 @@ const RoomDashboardContent: React.FC = () => {
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
+    undoRoomDirectoryRemoval,
+    undoAllRoomDirectoryRemovals,
     retryConnection,
     isAndroid,
     isMac,
@@ -328,6 +333,9 @@ const RoomDashboardContent: React.FC = () => {
         [channelId]: (prev[channelId] || 0) + 1,
       }));
     },
+    onRoomDirectoryEntryRemoved: (deviceId) => {
+      void clearFavoritePeerRef.current?.(deviceId);
+    },
     desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
   });
 
@@ -343,11 +351,11 @@ const RoomDashboardContent: React.FC = () => {
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
   const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
-  const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab>('install');
+  const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab | undefined>(undefined);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
 
-  const openOnTheGo = (tab: OnTheGoTab = 'install') => {
+  const openOnTheGo = (tab?: OnTheGoTab) => {
     setOnTheGoTab(tab);
     setIsOnTheGoOpen(true);
   };
@@ -882,7 +890,8 @@ const RoomDashboardContent: React.FC = () => {
 
   const handleUploadChatAttachments = useCallback(async (
     files: File[],
-    targetId?: string | null
+    targetId?: string | null,
+    options?: ChatAttachmentUploadOptions
   ): Promise<ChatAttachment[] | null> => {
     if (!files || files.length === 0) return null;
 
@@ -919,42 +928,36 @@ const RoomDashboardContent: React.FC = () => {
       );
     }
 
-    const formData = new FormData();
-    formData.append('sender', deviceName || 'Unknown Device');
     const cleanTargetId =
       typeof targetId === 'string' && targetId.trim().length > 0 && targetId !== ROOM_BROADCAST_CHANNEL
         ? targetId.trim()
         : null;
-    if (cleanTargetId) {
-      formData.append('recipients', JSON.stringify([cleanTargetId]));
-    }
-    formData.append('paths', JSON.stringify(shareable.map((item) => item.relativePath)));
-    for (const item of shareable) {
-      formData.append('files', item.file, item.file.name);
-    }
 
-    try {
-      const res = await fetch(serverUrl('/api/upload'), {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: formData,
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        showToast(data?.error || 'Failed to upload chat attachments', 'error');
-        return null;
-      }
-      const uploaded = sanitizeChatAttachments(data?.files);
-      if (uploaded.length === 0) {
-        showToast('No files were uploaded', 'error');
-        return null;
-      }
-      void refreshInfo();
-      return uploaded;
-    } catch {
-      showToast('Network error while uploading attachments', 'error');
+    const { uploadChatAttachmentsWithPreflight } = await import('./utils/chatAttachmentUpload');
+    const result = await uploadChatAttachmentsWithPreflight({
+      items: shareable,
+      sender: deviceName || 'Unknown Device',
+      recipients: cleanTargetId ? [cleanTargetId] : null,
+      preflightUrl: serverUrl('/api/upload-preflight'),
+      preflightStatusUrl: (sessionId) =>
+        serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/status?waitMs=5000`),
+      uploadUrl: serverUrl('/api/upload'),
+      getAuthHeaders,
+      translatePreflightError: (errorCode, fallback) =>
+        translatePreflightError(locale, errorCode, fallback),
+      signal: options?.signal,
+      onProgress: options?.onProgress,
+    });
+
+    if (result.status === 'cancelled') {
       return null;
     }
+    if (result.status === 'failed') {
+      showToast(result.error, 'error');
+      return null;
+    }
+    void refreshInfo();
+    return result.attachments;
   }, [
     isOfficeLocked,
     isConnected,
@@ -962,6 +965,7 @@ const RoomDashboardContent: React.FC = () => {
     roomSettings.allowUploads,
     roomSettings.allowChat,
     deviceName,
+    locale,
     refreshInfo,
     showToast,
   ]);
@@ -1106,8 +1110,15 @@ const RoomDashboardContent: React.FC = () => {
       e.preventDefault();
       setDeferredPrompt(e);
     };
+    const handleInstalled = () => {
+      setDeferredPrompt(null);
+    };
     window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    window.addEventListener('appinstalled', handleInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handler);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
   }, []);
 
   const handleInstallPwa = async () => {
@@ -1124,13 +1135,17 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
-  const { peerPreferences, toggleFavoritePeer, setPeerNickname } = usePeerPreferences(
-    cleanDevices,
-    { hydratedPeerPreferences }
-  );
+  const { peerPreferences, toggleFavoritePeer, setPeerNickname, clearFavoritePeer } =
+    usePeerPreferences(cleanDevices, { hydratedPeerPreferences });
+  useEffect(() => {
+    clearFavoritePeerRef.current = clearFavoritePeer;
+  }, [clearFavoritePeer]);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
-    new Set(remoteDevices.map((d) => d.id)),
+    new Set([
+      ...remoteDevices.map((d) => d.id),
+      ...pendingRoomDirectoryRemovals.map((entry) => entry.deviceId),
+    ]),
     peerPreferences,
     myDeviceId
   );
@@ -1140,6 +1155,7 @@ const RoomDashboardContent: React.FC = () => {
   const showFirstRunPairingStage =
     remoteDevices.length === 0 &&
     offlineFavorites.length === 0 &&
+    pendingRoomDirectoryRemovals.length === 0 &&
     !pairingStageDismissed &&
     !isUploading &&
     stagedItems.length === 0;
@@ -1311,7 +1327,17 @@ const RoomDashboardContent: React.FC = () => {
       <SkipLink />
 
       {/* Full-Screen Drag & Drop Portal */}
-      <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
+      {isGlobalDragging && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-6">
+              <InlineLoadingShell title={t('fileTransfer.dragOverlayTitle')} />
+            </div>
+          }
+        >
+          <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
+        </Suspense>
+      )}
 
       {/* Floating Apple Dynamic Island */}
       <Header
@@ -1345,7 +1371,7 @@ const RoomDashboardContent: React.FC = () => {
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => openOnTheGo('install')}
+        onOpenOnTheGo={() => openOnTheGo()}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
         onReconnect={retryConnection}
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
@@ -1640,6 +1666,9 @@ const RoomDashboardContent: React.FC = () => {
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
+                onUndoRoomDirectoryRemoval={undoRoomDirectoryRemoval}
+                onUndoAllRoomDirectoryRemovals={undoAllRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
                 onSetPeerNickname={setPeerNickname}
@@ -1995,6 +2024,9 @@ const RoomDashboardContent: React.FC = () => {
                 onPingMac={pingMac}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
+                onUndoRoomDirectoryRemoval={undoRoomDirectoryRemoval}
+                onUndoAllRoomDirectoryRemovals={undoAllRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
                 onSetPeerNickname={setPeerNickname}
@@ -2194,7 +2226,6 @@ const RoomDashboardContent: React.FC = () => {
           }
         >
           <OnTheGoModal
-            key={onTheGoTab}
             isOpen={isOnTheGoOpen}
             onClose={() => setIsOnTheGoOpen(false)}
             deferredPrompt={deferredPrompt}

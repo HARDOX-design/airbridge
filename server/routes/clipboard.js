@@ -10,6 +10,17 @@ const { MAX_PINNED_CLIPS } = require('../lib/stateStore');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
 
+function decodeHeaderValue(rawValue) {
+  if (typeof rawValue !== 'string') {
+    return '';
+  }
+  try {
+    return decodeURIComponent(rawValue);
+  } catch {
+    return rawValue;
+  }
+}
+
 function createClipboardRouter(options) {
   const router = express.Router();
   const {
@@ -23,16 +34,8 @@ function createClipboardRouter(options) {
     clipboardImageStore,
   } = options;
 
-  router.get('/', (req, res) => {
-    const state = stateStore.getState();
-    res.json({ items: state.clipboardHistory });
-  });
-
-  router.post('/', async (req, res) => {
-    const isSimulatedPeer = Boolean(
-      req.headers && req.headers['x-airbridge-simulated-peer'],
-    );
-    const isHost = isHostRequest(req) && !isSimulatedPeer;
+  function enforceClipboardWriteAccess(req, res) {
+    const isHost = isHostRequest(req);
     const state = stateStore.getState();
 
     if (
@@ -40,10 +43,23 @@ function createClipboardRouter(options) {
       state.roomSettings &&
       state.roomSettings.allowClipboard === false
     ) {
-      return res
+      res
         .status(403)
         .json({ error: 'Clipboard sync is disabled by the room host' });
+      return null;
     }
+
+    return { isHost, state };
+  }
+
+  router.get('/', (req, res) => {
+    const state = stateStore.getState();
+    res.json({ items: state.clipboardHistory });
+  });
+
+  router.post('/', async (req, res) => {
+    const access = enforceClipboardWriteAccess(req, res);
+    if (!access) return;
 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     if (typeof body.text !== 'string' || body.text.length === 0) {
@@ -80,7 +96,7 @@ function createClipboardRouter(options) {
 
     await stateStore.recordClipboardItem(clipItem);
 
-    if (!isHost && text.trim()) {
+    if (!access.isHost && text.trim()) {
       if (typeof setLastSyncedOsClip === 'function') {
         setLastSyncedOsClip(text);
       }
@@ -110,21 +126,8 @@ function createClipboardRouter(options) {
       limit: MAX_CLIPBOARD_IMAGE_BYTES,
     }),
     async (req, res) => {
-      const isSimulatedPeer = Boolean(
-        req.headers && req.headers['x-airbridge-simulated-peer'],
-      );
-      const isHost = isHostRequest(req) && !isSimulatedPeer;
-      const state = stateStore.getState();
-
-      if (
-        !isHost &&
-        state.roomSettings &&
-        state.roomSettings.allowClipboard === false
-      ) {
-        return res
-          .status(403)
-          .json({ error: 'Clipboard sync is disabled by the room host' });
-      }
+      const access = enforceClipboardWriteAccess(req, res);
+      if (!access) return;
       if (!clipboardImageStore) {
         return res
           .status(501)
@@ -137,28 +140,10 @@ function createClipboardRouter(options) {
       }
 
       try {
-        const rawNameHeader = req.headers['x-clipboard-filename'];
-        const decodedName =
-          typeof rawNameHeader === 'string'
-            ? (() => {
-                try {
-                  return decodeURIComponent(rawNameHeader);
-                } catch {
-                  return rawNameHeader;
-                }
-              })()
-            : '';
-        const rawFromHeader = req.headers['x-clipboard-from'];
-        const decodedFrom =
-          typeof rawFromHeader === 'string'
-            ? (() => {
-                try {
-                  return decodeURIComponent(rawFromHeader);
-                } catch {
-                  return rawFromHeader;
-                }
-              })()
-            : '';
+        const decodedName = decodeHeaderValue(
+          req.headers['x-clipboard-filename'],
+        );
+        const decodedFrom = decodeHeaderValue(req.headers['x-clipboard-from']);
 
         const saved = await clipboardImageStore.saveImage(req.body, {
           filename: decodedName,
@@ -190,7 +175,7 @@ function createClipboardRouter(options) {
           stateStore.getState().clipboardHistory,
         );
 
-        if (!isHost && typeof writeOsClipboardImage === 'function') {
+        if (!access.isHost && typeof writeOsClipboardImage === 'function') {
           if (typeof setLastSyncedOsClipImageHash === 'function') {
             setLastSyncedOsClipImageHash(saved.sha256);
           }
@@ -314,28 +299,15 @@ function createClipboardRouter(options) {
   });
 
   router.patch('/:id/pin', async (req, res) => {
-    const isSimulatedPeer = Boolean(
-      req.headers && req.headers['x-airbridge-simulated-peer'],
-    );
-    const isHost = isHostRequest(req) && !isSimulatedPeer;
-    const state = stateStore.getState();
-
-    if (
-      !isHost &&
-      state.roomSettings &&
-      state.roomSettings.allowClipboard === false
-    ) {
-      return res
-        .status(403)
-        .json({ error: 'Clipboard sync is disabled by the room host' });
-    }
+    const access = enforceClipboardWriteAccess(req, res);
+    if (!access) return;
 
     const id = String(req.params.id || '').trim();
     if (!id) {
       return res.status(400).json({ error: 'Clipboard item ID is required' });
     }
 
-    const target = state.clipboardHistory.find((c) => c && c.id === id);
+    const target = access.state.clipboardHistory.find((c) => c && c.id === id);
     if (!target) {
       return res.status(404).json({ error: 'Clipboard item not found' });
     }
@@ -345,7 +317,7 @@ function createClipboardRouter(options) {
       typeof body.pinned === 'boolean' ? body.pinned : !target.pinned;
 
     if (nextPinned && target.pinned !== true) {
-      const pinnedCount = state.clipboardHistory.reduce(
+      const pinnedCount = access.state.clipboardHistory.reduce(
         (acc, c) => acc + (c && c.pinned === true ? 1 : 0),
         0,
       );

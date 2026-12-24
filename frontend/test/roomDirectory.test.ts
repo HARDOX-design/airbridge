@@ -7,7 +7,6 @@ import {
   getResolvedDeviceName,
   markRoomDirectoryOffline,
   partitionRoomDirectory,
-  reconcileRoomDirectoryWithPendingRemovals,
   resolveNextRoomAlias,
   restoreRemovedRoomDirectoryEntry,
   sanitizeAliasInput,
@@ -159,15 +158,91 @@ describe('roomDirectory frontend utilities', () => {
 
     // 3. FlushAll immediately flushes pending removals without waiting for timer
     assert.equal(queue.schedule(entryB), true);
-    assert.equal(
-      reconcileRoomDirectoryWithPendingRemovals([entryA, entryB], queue.getPendingIds()).length,
-      1
+    assert.deepEqual(Array.from(queue.getPendingIds()), ['dev_b']);
+    assert.deepEqual(
+      queue.reconcile([entryA, entryB]).map((e) => e.deviceId),
+      ['dev_a']
     );
     assert.equal(queue.flushAll(), 1);
     assert.deepEqual(flushed, ['dev_b']);
     assert.equal(queue.has('dev_b'), false);
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual(committed, ['dev_a']);
+  });
+
+  it('tracks multiple pending removals, notifies onChange, and supports single or bulk cancellation', async () => {
+    const now = 1_700_000_000_000;
+    const entryA: RoomDirectoryEntry = {
+      deviceId: 'dev_a',
+      roomAlias: 'Studio iPad',
+      isPinned: false,
+      lastKnownName: 'iPad',
+      os: 'iOS',
+      lastSeenAt: now,
+      isOnline: false,
+    };
+    const entryB: RoomDirectoryEntry = {
+      deviceId: 'dev_b',
+      roomAlias: null,
+      isPinned: false,
+      lastKnownName: 'Pixel 8 Pro',
+      os: 'Android',
+      lastSeenAt: now,
+      isOnline: false,
+    };
+
+    const snapshots: string[][] = [];
+    const committed: string[] = [];
+    const queue = createDeferredRemovalQueue({
+      delayMs: 40,
+      onCommit: (deviceId) => {
+        committed.push(deviceId);
+      },
+      onChange: (entries) => {
+        snapshots.push(entries.map((entry) => entry.deviceId));
+      },
+    });
+
+    assert.equal(queue.schedule(entryA), true);
+    assert.equal(queue.schedule(entryB), true);
+    assert.deepEqual(
+      queue.getPendingEntries().map((entry) => entry.deviceId),
+      ['dev_a', 'dev_b']
+    );
+
+    // Cancelling only the first device leaves the second pending and commits only the second
+    const restoredA = queue.cancel('dev_a');
+    assert.equal(restoredA?.deviceId, 'dev_a');
+    assert.deepEqual(
+      queue.getPendingEntries().map((entry) => entry.deviceId),
+      ['dev_b']
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.deepEqual(committed, ['dev_b']);
+    assert.deepEqual(queue.getPendingEntries(), []);
+
+    // Bulk cancelAll restores both entries and prevents commits
+    assert.equal(queue.schedule(entryA), true);
+    assert.equal(queue.schedule(entryB), true);
+    const restoredAll = queue.cancelAll();
+    assert.deepEqual(
+      restoredAll.map((entry) => entry.deviceId),
+      ['dev_a', 'dev_b']
+    );
+    assert.deepEqual(queue.getPendingEntries(), []);
+
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.deepEqual(committed, ['dev_b']);
+    assert.deepEqual(snapshots, [
+      ['dev_a'],
+      ['dev_a', 'dev_b'],
+      ['dev_b'],
+      [],
+      ['dev_a'],
+      ['dev_a', 'dev_b'],
+      [],
+    ]);
   });
 
   it('partitions pinned and other devices with online peers first and offline sorted by lastSeenAt', () => {

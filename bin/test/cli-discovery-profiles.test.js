@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { PassThrough } = require('node:stream');
 
 const dnsPacket = require('../../server/node_modules/dns-packet');
 
@@ -1094,6 +1095,392 @@ describe('Hardened --remember parsing, probe states, remote lifecycle guards, st
     assert.match(
       parsedJson.rememberSkippedReason,
       /Multiple AirBridge servers \(2\).*single host/i,
+    );
+  });
+});
+
+describe('Context-aware --remember argument parsing', () => {
+  it('supports dotted aliases on positional-free commands without consuming subcommands or path arguments', () => {
+    const dottedLs = parseArgs(['ls', '--remember', 'studio.lan'], {});
+    assert.equal(dottedLs.command, 'ls');
+    assert.equal(dottedLs.remember, 'studio.lan');
+
+    const beforeCmd = parseArgs(['--remember', 'ls'], {});
+    assert.equal(beforeCmd.command, 'ls');
+    assert.equal(beforeCmd.remember, true);
+
+    const sendWithPath = parseArgs(['send', '--remember', 'build'], {});
+    assert.equal(sendWithPath.command, 'send');
+    assert.equal(sendWithPath.remember, true);
+    assert.deepEqual(sendWithPath.paths, ['build']);
+
+    const sendEqualsAlias = parseArgs(
+      ['send', '--remember=studio.lan', 'build'],
+      {},
+    );
+    assert.equal(sendEqualsAlias.command, 'send');
+    assert.equal(sendEqualsAlias.remember, 'studio.lan');
+    assert.deepEqual(sendEqualsAlias.paths, ['build']);
+
+    const getWithPath = parseArgs(['get', '--remember', 'report.pdf'], {});
+    assert.equal(getWithPath.command, 'get');
+    assert.equal(getWithPath.remember, true);
+    assert.deepEqual(getWithPath.paths, ['report.pdf']);
+
+    const clipboardText = parseArgs(['clipboard', '--remember', 'hello'], {});
+    assert.equal(clipboardText.command, 'clipboard');
+    assert.equal(clipboardText.remember, true);
+    assert.equal(clipboardText.text, 'hello');
+
+    const pasteAlias = parseArgs(['paste', '--remember', 'studio.lan'], {});
+    assert.equal(pasteAlias.command, 'clipboard');
+    assert.equal(pasteAlias.get, true);
+    assert.equal(pasteAlias.remember, 'studio.lan');
+
+    const peersAlias = parseArgs(['peers', '--remember', 'studio.lan'], {});
+    assert.equal(peersAlias.command, 'peers');
+    assert.equal(peersAlias.remember, 'studio.lan');
+
+    const discoverAlias = parseArgs(
+      ['discover', '--remember', 'studio.lan'],
+      {},
+    );
+    assert.equal(discoverAlias.command, 'discover');
+    assert.equal(discoverAlias.remember, 'studio.lan');
+
+    const lsNeverConsumesCmd = parseArgs(['ls', '--remember', 'send'], {});
+    assert.equal(lsNeverConsumesCmd.command, 'ls');
+    assert.equal(lsNeverConsumesCmd.remember, true);
+  });
+});
+
+describe('Bounded stale-host mDNS recovery and profile-aware errors', () => {
+  function createTtyCaptureIo(inputText, extra = {}) {
+    let out = '';
+    let err = '';
+    const stdin = new PassThrough();
+    stdin.isTTY = true;
+    if (inputText !== null && inputText !== undefined) {
+      stdin.end(inputText);
+    }
+    const stderr = {
+      isTTY: true,
+      write: (chunk) => {
+        err += String(chunk);
+      },
+    };
+    const stdout = {
+      write: (chunk) => {
+        out += String(chunk);
+      },
+    };
+    return {
+      stdin,
+      stdout,
+      stderr,
+      getOut: () => out,
+      getErr: () => err,
+      ...extra,
+    };
+  }
+
+  it('prompts in interactive TTY, updates hosts.json on confirmation, and completes ls', async () => {
+    const liveServer = await startMockAirBridgeServer({ requiredPin: '4321' });
+    const cfgPath = path.join(TMP_ROOT, 'mdns-recover-ok', 'hosts.json');
+    const staleUrl = 'http://127.0.0.1:1';
+
+    upsertHostProfile(
+      {
+        alias: 'studio',
+        baseUrl: staleUrl,
+        hostname: 'studio-mac.local',
+        pin: '4321',
+        setDefault: true,
+      },
+      { configPath: cfgPath },
+    );
+
+    try {
+      const io = createTtyCaptureIo('y\n', {
+        hostsConfigPath: cfgPath,
+        env: {},
+        recoveryTimeoutMs: 50,
+        discoverHostsImpl: async () => ({
+          hosts: [
+            {
+              displayName: 'Studio Mac',
+              hostname: 'studio-mac.local',
+              baseUrl: liveServer.baseUrl,
+              reachable: true,
+            },
+          ],
+          timeoutMs: 50,
+        }),
+      });
+
+      const code = await runCli(['ls'], io);
+      assert.equal(code, 0, io.getErr());
+      assert.match(io.getErr(), /Update profile and retry\?/);
+      assert.match(io.getErr(), /Updated host profile "studio"/);
+      assert.match(io.getOut(), /report\.pdf/);
+
+      const store = loadHostProfiles({ configPath: cfgPath });
+      assert.equal(store.hosts.studio.baseUrl, liveServer.baseUrl);
+      assert.equal(store.hosts.studio.pin, '4321');
+      assert.equal(store.defaultHost, 'studio');
+    } finally {
+      await liveServer.close();
+    }
+  });
+
+  it('never rewrites hosts.json when user declines, when multiple hosts match, or on UDP errors', async () => {
+    const liveServer = await startMockAirBridgeServer();
+    const cfgPath = path.join(TMP_ROOT, 'mdns-recover-decline', 'hosts.json');
+    const staleUrl = 'http://127.0.0.1:1';
+
+    upsertHostProfile(
+      {
+        alias: 'studio',
+        baseUrl: staleUrl,
+        hostname: 'studio-mac.local',
+        setDefault: true,
+      },
+      { configPath: cfgPath },
+    );
+
+    try {
+      // 1. User declines prompt
+      const declineIo = createTtyCaptureIo('n\n', {
+        hostsConfigPath: cfgPath,
+        env: {},
+        recoveryTimeoutMs: 50,
+        discoverHostsImpl: async () => ({
+          hosts: [
+            {
+              displayName: 'Studio Mac',
+              hostname: 'studio-mac.local',
+              baseUrl: liveServer.baseUrl,
+              reachable: true,
+            },
+          ],
+        }),
+      });
+      assert.equal(await runCli(['ls'], declineIo), 1);
+      assert.match(declineIo.getErr(), /studio/);
+      assert.match(declineIo.getErr(), /default-host/);
+      assert.match(declineIo.getErr(), /unreachable/);
+      assert.match(declineIo.getErr(), /airbridge discover/);
+      assert.match(declineIo.getErr(), /airbridge hosts default --clear/);
+      assert.equal(
+        loadHostProfiles({ configPath: cfgPath }).hosts.studio.baseUrl,
+        staleUrl,
+      );
+
+      // 2. Multiple hosts share the same hostname
+      const multiIo = createTtyCaptureIo('y\n', {
+        hostsConfigPath: cfgPath,
+        env: {},
+        recoveryTimeoutMs: 50,
+        discoverHostsImpl: async () => ({
+          hosts: [
+            {
+              displayName: 'Studio 1',
+              hostname: 'studio-mac.local',
+              baseUrl: liveServer.baseUrl,
+              reachable: true,
+            },
+            {
+              displayName: 'Studio 2',
+              hostname: 'studio-mac.local',
+              baseUrl: 'http://192.168.1.99:5050',
+              reachable: true,
+            },
+          ],
+        }),
+      });
+      assert.equal(await runCli(['ls'], multiIo), 1);
+      assert.match(multiIo.getErr(), /Multiple reachable AirBridge servers/);
+      assert.match(multiIo.getErr(), /airbridge discover/);
+      assert.equal(
+        loadHostProfiles({ configPath: cfgPath }).hosts.studio.baseUrl,
+        staleUrl,
+      );
+
+      // 3. UDP bind error degrades gracefully to static hints
+      const udpErrIo = createTtyCaptureIo('', {
+        hostsConfigPath: cfgPath,
+        env: {},
+        recoveryTimeoutMs: 50,
+        discoverHostsImpl: async () => ({
+          hosts: [],
+          warning: 'UDP port 5353 could not be bound (EACCES).',
+          errorCode: 'EACCES',
+        }),
+      });
+      assert.equal(await runCli(['ls'], udpErrIo), 1);
+      assert.match(udpErrIo.getErr(), /EACCES/);
+      assert.match(udpErrIo.getErr(), /airbridge discover/);
+      assert.match(udpErrIo.getErr(), /airbridge hosts default --clear/);
+    } finally {
+      await liveServer.close();
+    }
+  });
+
+  it('never hangs in non-TTY or --json mode and reports accurate probe status with profile context', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'mdns-recover-nontty', 'hosts.json');
+    upsertHostProfile(
+      {
+        alias: 'studio',
+        baseUrl: 'http://192.168.1.20:5050',
+        hostname: 'studio-mac.local',
+        setDefault: true,
+      },
+      { configPath: cfgPath },
+    );
+
+    for (const probeStatus of ['timeout', 'dns_error', 'unreachable']) {
+      const nonTtyIo = createCaptureIo({
+        hostsConfigPath: cfgPath,
+        env: {},
+        stdin: Object.assign(new PassThrough(), { isTTY: false }),
+        probeImpl: async () => ({ status: probeStatus }),
+      });
+      const code = await runCli(['ls', '--host-alias', 'studio'], nonTtyIo);
+      assert.equal(code, 1);
+      assert.match(nonTtyIo.getErr(), /studio/);
+      assert.match(nonTtyIo.getErr(), /host-alias/);
+      assert.match(nonTtyIo.getErr(), new RegExp(probeStatus));
+      assert.match(nonTtyIo.getErr(), /airbridge discover/);
+      assert.match(nonTtyIo.getErr(), /airbridge hosts default --clear/);
+    }
+
+    const jsonIo = createTtyCaptureIo(null, {
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: async () => ({ status: 'timeout' }),
+    });
+    assert.equal(await runCli(['ls', '--json'], jsonIo), 1);
+    assert.match(jsonIo.getErr(), /default-host/);
+    assert.match(jsonIo.getErr(), /timeout/);
+    assert.match(jsonIo.getErr(), /airbridge hosts default --clear/);
+  });
+});
+
+describe('Interactive and non-interactive multi-host discover --remember', () => {
+  const twoHosts = [
+    {
+      displayName: 'Studio Mac',
+      baseUrl: 'http://192.168.1.20:5050',
+      httpsUrl: 'https://192.168.1.20:5443',
+      hostname: 'studio-mac.local',
+      ip: '192.168.1.20',
+      httpPort: 5050,
+      httpsPort: 5443,
+      reachable: true,
+    },
+    {
+      displayName: 'Office PC',
+      baseUrl: 'http://192.168.1.30:5050',
+      httpsUrl: null,
+      hostname: 'office-pc.local',
+      ip: '192.168.1.30',
+      httpPort: 5050,
+      httpsPort: null,
+      reachable: true,
+    },
+  ];
+
+  function createTtyDiscoverIo(inputText, cfgPath) {
+    let out = '';
+    let err = '';
+    const stdin = new PassThrough();
+    stdin.isTTY = true;
+    stdin.end(inputText);
+    return {
+      hostsConfigPath: cfgPath,
+      stdin,
+      stdout: {
+        write: (chunk) => {
+          out += String(chunk);
+        },
+      },
+      stderr: {
+        isTTY: true,
+        write: (chunk) => {
+          err += String(chunk);
+        },
+      },
+      discoverHostsImpl: async () => ({ hosts: twoHosts, timeoutMs: 200 }),
+      getOut: () => out,
+      getErr: () => err,
+    };
+  }
+
+  it('prompts on interactive TTY to select one host, all hosts, or cancel', async () => {
+    const cfgPick = path.join(TMP_ROOT, 'disc-pick', 'hosts.json');
+    const pickIo = createTtyDiscoverIo('2\n', cfgPick);
+    assert.equal(await runCli(['discover', '--remember'], pickIo), 0);
+    assert.match(pickIo.getOut(), /^#\s+NAME/m);
+    assert.match(pickIo.getErr(), /Select a host to save/);
+    assert.match(pickIo.getOut(), /Saved host profile "office-pc"/);
+    const pickStore = loadHostProfiles({ configPath: cfgPick });
+    assert.deepEqual(Object.keys(pickStore.hosts), ['office-pc']);
+    assert.equal(
+      pickStore.hosts['office-pc'].baseUrl,
+      'http://192.168.1.30:5050',
+    );
+
+    const cfgAll = path.join(TMP_ROOT, 'disc-all', 'hosts.json');
+    const allIo = createTtyDiscoverIo('all\n', cfgAll);
+    assert.equal(await runCli(['discover', '--remember'], allIo), 0);
+    const allStore = loadHostProfiles({ configPath: cfgAll });
+    assert.deepEqual(Object.keys(allStore.hosts).sort(), [
+      'office-pc',
+      'studio-mac',
+    ]);
+
+    const cfgCancel = path.join(TMP_ROOT, 'disc-cancel', 'hosts.json');
+    const cancelIo = createTtyDiscoverIo('\n', cfgCancel);
+    assert.equal(await runCli(['discover', '--remember'], cancelIo), 0);
+    assert.match(cancelIo.getOut(), /Cancelled/);
+    assert.equal(
+      Object.keys(loadHostProfiles({ configPath: cfgCancel }).hosts).length,
+      0,
+    );
+  });
+
+  it('emits skip reason and per-host hosts add commands in non-TTY and --json modes', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'disc-nontty', 'hosts.json');
+
+    const nonTtyIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      stdin: Object.assign(new PassThrough(), { isTTY: false }),
+      discoverHostsImpl: async () => ({ hosts: twoHosts, timeoutMs: 200 }),
+    });
+    assert.equal(await runCli(['discover', '--remember'], nonTtyIo), 0);
+    assert.match(nonTtyIo.getOut(), /Skipped --remember/);
+    assert.match(
+      nonTtyIo.getOut(),
+      /airbridge hosts add studio-mac --url http:\/\/192\.168\.1\.20:5050 --hostname studio-mac\.local/,
+    );
+    assert.match(
+      nonTtyIo.getOut(),
+      /airbridge hosts add office-pc --url http:\/\/192\.168\.1\.30:5050 --hostname office-pc\.local/,
+    );
+    assert.equal(
+      Object.keys(loadHostProfiles({ configPath: cfgPath }).hosts).length,
+      0,
+    );
+
+    const jsonIo = createTtyDiscoverIo('', cfgPath);
+    assert.equal(await runCli(['discover', '--remember', '--json'], jsonIo), 0);
+    const parsed = JSON.parse(jsonIo.getOut());
+    assert.equal(parsed.rememberSkipped, true);
+    assert.match(parsed.rememberSkippedReason, /--json/);
+    assert.equal(parsed.suggestedCommands.length, 2);
+    assert.match(
+      parsed.suggestedCommands[0],
+      /airbridge hosts add studio-mac --url http:\/\/192\.168\.1\.20:5050/,
     );
   });
 });

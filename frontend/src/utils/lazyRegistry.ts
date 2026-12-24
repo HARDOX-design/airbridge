@@ -94,6 +94,18 @@ export const LazyCommandPaletteModal = createLazyComponent(() =>
   }))
 );
 
+export const LazyPeerRenamePopover = createLazyComponent(() =>
+  import('../components/PeerRenamePopover.tsx').then((m) => ({
+    default: m.PeerRenamePopover,
+  }))
+);
+
+export const LazyDragDropPortal = createLazyComponent(() =>
+  import('../components/DragDropPortal.tsx').then((m) => ({
+    default: m.DragDropPortal,
+  }))
+);
+
 // ── File transfer, dropzone & header chunks ──
 export const LazyStagingQueueCard = createLazyComponent(() =>
   import('../components/StagingQueueCard.tsx').then((m) => ({ default: m.StagingQueueCard }))

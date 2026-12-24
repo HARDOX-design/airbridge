@@ -5,7 +5,43 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { sanitizeMdnsLabel, isValidDnsName } = require('../lib/mdnsResponder');
 
+const CERT_VALIDITY_DAYS = 825;
+const CERT_COMMON_NAME = 'AirBridge Local';
+const OID_SHA256_WITH_RSA = '1.2.840.113549.1.1.11';
+const OID_COMMON_NAME = '2.5.4.3';
+const OID_BASIC_CONSTRAINTS = '2.5.29.19';
+const OID_KEY_USAGE = '2.5.29.15';
+const OID_EXT_KEY_USAGE = '2.5.29.37';
+const OID_EKU_SERVER_AUTH = '1.3.6.1.5.5.7.3.1';
+const OID_SUBJECT_ALT_NAME = '2.5.29.17';
+
+function createDefaultTlsStatus() {
+  return {
+    status: 'uninitialized',
+    generator: null,
+    fallbackReason: null,
+    errorCode: null,
+    errorMessage: null,
+  };
+}
+
 let cachedCertInfo = null;
+let cachedCertDir = null;
+let lastTlsStatus = createDefaultTlsStatus();
+let unavailableOpensslKey = null;
+
+function resolveSslDir(options = {}) {
+  if (options && typeof options.sslDir === 'string' && options.sslDir.trim()) {
+    return path.resolve(options.sslDir.trim());
+  }
+  if (
+    typeof process.env.AIRBRIDGE_SSL_DIR === 'string' &&
+    process.env.AIRBRIDGE_SSL_DIR.trim()
+  ) {
+    return path.resolve(process.env.AIRBRIDGE_SSL_DIR.trim());
+  }
+  return path.join(os.homedir(), '.airbridge_ssl');
+}
 
 function isSymlinkSafe(targetPath) {
   try {
@@ -13,6 +49,318 @@ function isSymlinkSafe(targetPath) {
     return !st.isSymbolicLink();
   } catch (err) {
     return Boolean(err && err.code === 'ENOENT');
+  }
+}
+
+function derLength(length) {
+  if (length < 0x80) return Buffer.from([length]);
+  const bytes = [];
+  let remaining = length;
+  while (remaining > 0) {
+    bytes.unshift(remaining & 0xff);
+    remaining >>= 8;
+  }
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function derTag(tag, content) {
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(content);
+  return Buffer.concat([Buffer.from([tag]), derLength(buf.length), buf]);
+}
+
+function derSequence(items) {
+  return derTag(0x30, Buffer.concat(items));
+}
+
+function derSet(items) {
+  return derTag(0x31, Buffer.concat(items));
+}
+
+function derBoolean(value) {
+  return derTag(0x01, Buffer.from([value ? 0xff : 0x00]));
+}
+
+function derNull() {
+  return Buffer.from([0x05, 0x00]);
+}
+
+function derInteger(value) {
+  let buf;
+  if (typeof value === 'number') {
+    if (value === 0) {
+      buf = Buffer.from([0x00]);
+    } else {
+      const bytes = [];
+      let remaining = value;
+      while (remaining > 0) {
+        bytes.unshift(remaining & 0xff);
+        remaining = Math.floor(remaining / 256);
+      }
+      buf = Buffer.from(bytes);
+    }
+  } else {
+    buf = Buffer.from(value);
+  }
+  let start = 0;
+  while (start < buf.length - 1 && buf[start] === 0x00) {
+    start += 1;
+  }
+  buf = buf.subarray(start);
+  if (buf[0] & 0x80) {
+    buf = Buffer.concat([Buffer.from([0x00]), buf]);
+  }
+  return derTag(0x02, buf);
+}
+
+function derBitString(bytes, unusedBits = 0) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  return derTag(0x03, Buffer.concat([Buffer.from([unusedBits]), buf]));
+}
+
+function derOctetString(bytes) {
+  return derTag(0x04, bytes);
+}
+
+function derUtf8String(str) {
+  return derTag(0x0c, Buffer.from(str, 'utf8'));
+}
+
+function derOid(oid) {
+  const parts = oid.split('.').map((p) => Number(p));
+  const bytes = [40 * parts[0] + parts[1]];
+  for (let i = 2; i < parts.length; i += 1) {
+    let val = parts[i];
+    const encoded = [val & 0x7f];
+    val = Math.floor(val / 128);
+    while (val > 0) {
+      encoded.unshift((val & 0x7f) | 0x80);
+      val = Math.floor(val / 128);
+    }
+    bytes.push(...encoded);
+  }
+  return derTag(0x06, Buffer.from(bytes));
+}
+
+function derTime(date) {
+  const year = date.getUTCFullYear();
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const month = pad2(date.getUTCMonth() + 1);
+  const day = pad2(date.getUTCDate());
+  const hours = pad2(date.getUTCHours());
+  const minutes = pad2(date.getUTCMinutes());
+  const seconds = pad2(date.getUTCSeconds());
+  if (year >= 1950 && year < 2050) {
+    const yy = pad2(year % 100);
+    return derTag(
+      0x17,
+      Buffer.from(`${yy}${month}${day}${hours}${minutes}${seconds}Z`, 'ascii'),
+    );
+  }
+  return derTag(
+    0x18,
+    Buffer.from(`${year}${month}${day}${hours}${minutes}${seconds}Z`, 'ascii'),
+  );
+}
+
+function derContextExplicit(tagNumber, content) {
+  return derTag(0xa0 | tagNumber, content);
+}
+
+function derExtension(oid, valueDer, critical = false) {
+  const parts = [derOid(oid)];
+  if (critical) parts.push(derBoolean(true));
+  parts.push(derOctetString(valueDer));
+  return derSequence(parts);
+}
+
+function encodeSanExtensionValue(sanList) {
+  const entries = [];
+  for (const item of sanList) {
+    if (typeof item !== 'string') continue;
+    if (item.startsWith('DNS:')) {
+      const dnsName = item.slice(4);
+      if (dnsName) {
+        entries.push(derTag(0x82, Buffer.from(dnsName, 'ascii')));
+      }
+    } else if (item.startsWith('IP:')) {
+      const ipStr = item.slice(3);
+      const octets = ipStr.split('.').map((part) => Number(part));
+      if (
+        octets.length === 4 &&
+        octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)
+      ) {
+        entries.push(derTag(0x87, Buffer.from(octets)));
+      }
+    }
+  }
+  return derSequence(entries);
+}
+
+function formatPem(label, derBuffer) {
+  const base64 = derBuffer.toString('base64');
+  const lines = base64.match(/.{1,64}/g) || [];
+  return `-----BEGIN ${label}-----\n${lines.join('\n')}\n-----END ${label}-----\n`;
+}
+
+/**
+ * Generates an RSA-2048 SHA-256 self-signed X.509 v3 certificate in-process using Node.js crypto.
+ * Compatible with Node.js >=20 with zero external or native dependencies.
+ */
+function generateSelfSignedCertInProcess(sanList, options = {}) {
+  const validityDays =
+    Number.isInteger(options.validityDays) && options.validityDays > 0
+      ? options.validityDays
+      : CERT_VALIDITY_DAYS;
+  const { publicKey: spkiDer, privateKey: privateKeyPem } =
+    crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+
+  const serialBytes = crypto.randomBytes(16);
+  serialBytes[0] &= 0x7f;
+  if (serialBytes[0] === 0) serialBytes[0] = 0x01;
+
+  const sigAlgDer = derSequence([derOid(OID_SHA256_WITH_RSA), derNull()]);
+  const nameDer = derSequence([
+    derSet([
+      derSequence([derOid(OID_COMMON_NAME), derUtf8String(CERT_COMMON_NAME)]),
+    ]),
+  ]);
+
+  const notBefore = new Date();
+  const notAfter = new Date(
+    notBefore.getTime() + validityDays * 24 * 60 * 60 * 1000,
+  );
+  const validityDer = derSequence([derTime(notBefore), derTime(notAfter)]);
+
+  // Basic Constraints: critical, CA:FALSE
+  const basicConstraintsExt = derExtension(
+    OID_BASIC_CONSTRAINTS,
+    derSequence([]),
+    true,
+  );
+  // Key Usage: critical, digitalSignature (bit 0) + keyEncipherment (bit 2) => 0xa0 with 5 unused bits
+  const keyUsageExt = derExtension(
+    OID_KEY_USAGE,
+    derBitString(Buffer.from([0xa0]), 5),
+    true,
+  );
+  // Extended Key Usage: serverAuth (1.3.6.1.5.5.7.3.1)
+  const extKeyUsageExt = derExtension(
+    OID_EXT_KEY_USAGE,
+    derSequence([derOid(OID_EKU_SERVER_AUTH)]),
+    false,
+  );
+  const sanExt = derExtension(
+    OID_SUBJECT_ALT_NAME,
+    encodeSanExtensionValue(sanList),
+    false,
+  );
+
+  const extensionsDer = derContextExplicit(
+    3,
+    derSequence([basicConstraintsExt, keyUsageExt, extKeyUsageExt, sanExt]),
+  );
+
+  const tbsDer = derSequence([
+    derContextExplicit(0, derInteger(2)), // X.509 v3
+    derInteger(serialBytes),
+    sigAlgDer,
+    nameDer,
+    validityDer,
+    nameDer,
+    spkiDer,
+    extensionsDer,
+  ]);
+
+  const signer = crypto.createSign('sha256');
+  signer.update(tbsDer);
+  signer.end();
+  const signature = signer.sign(privateKeyPem);
+
+  const certDer = derSequence([tbsDer, sigAlgDer, derBitString(signature, 0)]);
+  return {
+    keyPem: privateKeyPem,
+    certPem: formatPem('CERTIFICATE', certDer),
+  };
+}
+
+function formatOpensslFailureReason(err) {
+  if (!err) return 'openssl failed';
+  if (err.code === 'ENOENT') {
+    return 'ENOENT: openssl executable not found on PATH';
+  }
+  if (err.code === 'ETIMEDOUT') {
+    return 'ETIMEDOUT: openssl timed out while generating certificate';
+  }
+  if (Number.isInteger(err.status)) {
+    return `EXIT_${err.status}: openssl exited with status ${err.status}`;
+  }
+  if (typeof err.code === 'string' && err.code) {
+    return `${err.code}: openssl certificate generation failed`;
+  }
+  return 'openssl certificate generation failed';
+}
+
+function formatTlsError(err, fallbackReason) {
+  const code =
+    (err && typeof err.code === 'string' && err.code) ||
+    'TLS_CERT_GENERATION_FAILED';
+  let baseMessage;
+  switch (code) {
+    case 'TLS_SYMLINK_REJECTED':
+      baseMessage = 'Refused to use symlink in TLS certificate directory';
+      break;
+    case 'EACCES':
+    case 'EPERM':
+      baseMessage = 'Permission denied accessing TLS certificate directory';
+      break;
+    case 'EROFS':
+      baseMessage = 'TLS certificate directory is on a read-only filesystem';
+      break;
+    case 'ENOSPC':
+      baseMessage = 'Insufficient disk space to write TLS certificate';
+      break;
+    case 'ENOENT':
+      baseMessage = 'TLS certificate directory or file could not be accessed';
+      break;
+    default:
+      baseMessage =
+        err && typeof err.tlsSafeMessage === 'string' && err.tlsSafeMessage
+          ? err.tlsSafeMessage
+          : `Failed to initialize TLS certificate (${code})`;
+      break;
+  }
+  return {
+    errorCode: code,
+    errorMessage: fallbackReason
+      ? `${baseMessage} (OpenSSL failed: ${fallbackReason})`
+      : baseMessage,
+  };
+}
+
+function writeFileAtomic(filePath, content, mode) {
+  const dir = path.dirname(filePath);
+  const base = path.basename(filePath);
+  const tmpPath = path.join(
+    dir,
+    `.${base}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`,
+  );
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode });
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(tmpPath, mode);
+      } catch {}
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {}
+    throw err;
   }
 }
 
@@ -67,13 +415,34 @@ function buildCertSanList(ips, rawHostname = os.hostname()) {
   return Array.from(new Set(sanList));
 }
 
+function readCachedGenerator(certMetaPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(certMetaPath, 'utf8'));
+    if (
+      parsed &&
+      (parsed.generator === 'openssl' ||
+        parsed.generator === 'in_process_fallback')
+    ) {
+      return parsed.generator;
+    }
+  } catch {}
+  return 'cached';
+}
+
 /**
  * Creates or loads a local self-signed X.509 certificate for HTTPS pairing & PWA/Share Target support.
+ * Uses OpenSSL as the primary generator and automatically falls back to an in-process Node.js
+ * X.509 v3 generator when OpenSSL is missing (ENOENT) or exits with an error.
  */
 function ensureSelfSignedCert(ips, options = {}) {
+  let fallbackReason = null;
   try {
-    const sslDir = options.sslDir || path.join(os.homedir(), '.airbridge_ssl');
-    if (!isSymlinkSafe(sslDir)) return null;
+    const sslDir = resolveSslDir(options);
+    if (!isSymlinkSafe(sslDir)) {
+      const symlinkErr = new Error('Symlink rejected');
+      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+      throw symlinkErr;
+    }
 
     fs.mkdirSync(sslDir, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') {
@@ -84,12 +453,16 @@ function ensureSelfSignedCert(ips, options = {}) {
     const keyPath = path.join(sslDir, 'key.pem');
     const certPath = path.join(sslDir, 'cert.pem');
     const metaPath = path.join(sslDir, 'ips.txt');
+    const certMetaPath = path.join(sslDir, 'cert-meta.json');
     if (
       !isSymlinkSafe(keyPath) ||
       !isSymlinkSafe(certPath) ||
-      !isSymlinkSafe(metaPath)
+      !isSymlinkSafe(metaPath) ||
+      !isSymlinkSafe(certMetaPath)
     ) {
-      return null;
+      const symlinkErr = new Error('Symlink rejected');
+      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+      throw symlinkErr;
     }
 
     const sanList = buildCertSanList(
@@ -104,6 +477,7 @@ function ensureSelfSignedCert(ips, options = {}) {
     let keyBuf = null;
     let certBuf = null;
     let certMeta = null;
+    let generator = null;
     if (prevSan === sanStr) {
       try {
         if (process.platform !== 'win32') {
@@ -118,6 +492,8 @@ function ensureSelfSignedCert(ips, options = {}) {
           keyBuf = null;
           certBuf = null;
           certMeta = null;
+        } else {
+          generator = readCachedGenerator(certMetaPath);
         }
       } catch {
         keyBuf = null;
@@ -126,41 +502,87 @@ function ensureSelfSignedCert(ips, options = {}) {
       }
     }
     if (!keyBuf || !certBuf) {
-      execFileSync(
-        'openssl',
-        [
-          'req',
-          '-x509',
-          '-newkey',
-          'rsa:2048',
-          '-nodes',
-          '-keyout',
-          keyPath,
-          '-out',
-          certPath,
-          '-days',
-          '825',
-          '-sha256',
-          '-subj',
-          '/CN=AirBridge Local',
-          '-addext',
-          `subjectAltName=${sanStr}`,
-        ],
-        { stdio: 'ignore', timeout: 10000 },
-      );
-      if (process.platform !== 'win32') {
+      const execFileSyncImpl =
+        typeof options.execFileSync === 'function'
+          ? options.execFileSync
+          : execFileSync;
+      const opensslBin =
+        typeof options.opensslBin === 'string' && options.opensslBin
+          ? options.opensslBin
+          : 'openssl';
+      const useDefaultOpenssl =
+        execFileSyncImpl === execFileSync && opensslBin === 'openssl';
+      const opensslEnvKey = useDefaultOpenssl
+        ? `${opensslBin}\0${process.env.PATH || ''}`
+        : null;
+
+      let generatedWithOpenssl = false;
+      if (opensslEnvKey && unavailableOpensslKey === opensslEnvKey) {
+        fallbackReason =
+          'ENOENT: openssl executable not found on PATH (cached)';
+      } else {
         try {
-          fs.chmodSync(keyPath, 0o600);
-        } catch {}
+          execFileSyncImpl(
+            opensslBin,
+            [
+              'req',
+              '-x509',
+              '-newkey',
+              'rsa:2048',
+              '-nodes',
+              '-keyout',
+              keyPath,
+              '-out',
+              certPath,
+              '-days',
+              String(CERT_VALIDITY_DAYS),
+              '-sha256',
+              '-subj',
+              `/CN=${CERT_COMMON_NAME}`,
+              '-addext',
+              `subjectAltName=${sanStr}`,
+            ],
+            { stdio: 'ignore', timeout: 10000 },
+          );
+          if (process.platform !== 'win32') {
+            try {
+              fs.chmodSync(keyPath, 0o600);
+            } catch {}
+          }
+          generatedWithOpenssl = true;
+          generator = 'openssl';
+        } catch (opensslErr) {
+          if (opensslEnvKey && opensslErr && opensslErr.code === 'ENOENT') {
+            unavailableOpensslKey = opensslEnvKey;
+          }
+          fallbackReason = formatOpensslFailureReason(opensslErr);
+        }
       }
-      const tmpMeta = path.join(sslDir, `.ips.${process.pid}.tmp`);
-      fs.writeFileSync(tmpMeta, sanStr, { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmpMeta, metaPath);
+
+      if (!generatedWithOpenssl) {
+        const generated = generateSelfSignedCertInProcess(sanList);
+        writeFileAtomic(keyPath, generated.keyPem, 0o600);
+        writeFileAtomic(certPath, generated.certPem, 0o644);
+        generator = 'in_process_fallback';
+      }
+
+      writeFileAtomic(metaPath, sanStr, 0o600);
+      try {
+        writeFileAtomic(certMetaPath, JSON.stringify({ generator }), 0o600);
+      } catch {}
+
       keyBuf = fs.readFileSync(keyPath);
       certBuf = fs.readFileSync(certPath);
       certMeta = extractCertMetadata(certBuf);
+      if (!certMeta) {
+        const parseErr = new Error('Generated TLS certificate is invalid');
+        parseErr.code = 'TLS_CERT_INVALID';
+        parseErr.tlsSafeMessage = 'Generated TLS certificate failed validation';
+        throw parseErr;
+      }
     }
 
+    cachedCertDir = sslDir;
     cachedCertInfo = certMeta
       ? {
           fingerprint256: certMeta.fingerprint256,
@@ -169,23 +591,46 @@ function ensureSelfSignedCert(ips, options = {}) {
         }
       : null;
 
+    lastTlsStatus = {
+      status: 'ready',
+      generator,
+      fallbackReason,
+      errorCode: null,
+      errorMessage: null,
+    };
+
     return {
       key: keyBuf,
       cert: certBuf,
       fingerprint256: cachedCertInfo?.fingerprint256 || null,
     };
-  } catch {
+  } catch (err) {
+    const { errorCode, errorMessage } = formatTlsError(err, fallbackReason);
+    lastTlsStatus = {
+      status: 'error',
+      generator: null,
+      fallbackReason,
+      errorCode,
+      errorMessage,
+    };
     return null;
   }
 }
 
 /**
+ * Returns structured TLS certificate bootstrap status without exposing private keys or host paths.
+ */
+function getTlsStatus() {
+  return { ...lastTlsStatus };
+}
+
+/**
  * Returns public certificate metadata (SHA-256 fingerprint + PEM public cert, never key.pem).
  */
-function getLocalCertInfo() {
-  if (cachedCertInfo) return { ...cachedCertInfo };
+function getLocalCertInfo(options = {}) {
+  const sslDir = resolveSslDir(options);
+  if (cachedCertInfo && cachedCertDir === sslDir) return { ...cachedCertInfo };
   try {
-    const sslDir = path.join(os.homedir(), '.airbridge_ssl');
     const certPath = path.join(sslDir, 'cert.pem');
     if (!isSymlinkSafe(sslDir) || !isSymlinkSafe(certPath)) return null;
     const certBuf = fs.readFileSync(certPath);
@@ -204,5 +649,7 @@ function getLocalCertInfo() {
 module.exports = {
   buildCertSanList,
   ensureSelfSignedCert,
+  generateSelfSignedCertInProcess,
   getLocalCertInfo,
+  getTlsStatus,
 };

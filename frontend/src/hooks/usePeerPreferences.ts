@@ -247,9 +247,60 @@ export function usePeerPreferences(
     []
   );
 
+  const clearFavoritePeer = useCallback(async (rawDeviceId: string): Promise<void> => {
+    const deviceId = rawDeviceId.trim();
+    if (!deviceId) return;
+
+    const controller = controllerRef.current;
+    const bufferedPatch = controller?.consumePendingPatch(deviceId);
+    const existing = prefsRef.current[deviceId];
+    if (!existing || !existing.isFavorite) return;
+
+    if (!existing.nickname) {
+      const nextSnapshot = { ...prefsRef.current };
+      delete nextSnapshot[deviceId];
+      prefsRef.current = nextSnapshot;
+
+      setOverrides((prev) => ({
+        ...prev,
+        [deviceId]: null,
+      }));
+      if (controller) {
+        await controller.persistImmediateDelete(deviceId);
+      } else {
+        await deletePeerPreference(deviceId);
+      }
+      return;
+    }
+
+    const updated: PeerPreference = {
+      ...existing,
+      lastKnownName: bufferedPatch?.lastKnownName || existing.lastKnownName,
+      lastKnownOs: bufferedPatch?.lastKnownOs || existing.lastKnownOs,
+      lastSeenAt: bufferedPatch?.lastSeenAt ?? existing.lastSeenAt,
+      isFavorite: false,
+      pinnedAt: null,
+    };
+
+    prefsRef.current = {
+      ...prefsRef.current,
+      [deviceId]: updated,
+    };
+    setOverrides((prev) => ({
+      ...prev,
+      [deviceId]: updated,
+    }));
+    if (controller) {
+      await controller.persistImmediatePut(updated);
+    } else {
+      await putPeerPreference(updated);
+    }
+  }, []);
+
   return {
     peerPreferences,
     toggleFavoritePeer,
     setPeerNickname,
+    clearFavoritePeer,
   };
 }

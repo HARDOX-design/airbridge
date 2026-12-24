@@ -1,7 +1,8 @@
 'use strict';
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
-const { normalizeHostAlias } = require('./hostProfiles');
+const { ALIAS_REGEX, normalizeHostAlias } = require('./hostProfiles');
+const { normalizeSha256Fingerprint } = require('./tlsClient');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
@@ -37,6 +38,12 @@ const CLI_SPEC = Object.freeze({
       aliases: Object.freeze(['pull']),
       description: 'Download shared files or folders',
       positionalType: 'remote',
+    }),
+    Object.freeze({
+      name: 'watch',
+      aliases: Object.freeze(['receive']),
+      description: 'Watch for incoming shared files and download them',
+      positionalType: 'none',
     }),
     Object.freeze({
       name: 'peers',
@@ -146,7 +153,8 @@ const CLI_SPEC = Object.freeze({
       valueType: 'dir',
       valueHint: '<dir|->',
       repeatable: false,
-      description: 'Output directory for "get" (use "-" to write to stdout)',
+      description:
+        'Output directory for "get"/"watch" (use "-" with "get" for stdout)',
     }),
     Object.freeze({
       flags: Object.freeze(['--stdout']),
@@ -173,6 +181,13 @@ const CLI_SPEC = Object.freeze({
       description: 'Overwrite existing local files when downloading',
     }),
     Object.freeze({
+      flags: Object.freeze(['--rename']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Save colliding downloads as "name (1).ext" instead of failing',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--resume']),
       valueType: 'boolean',
       repeatable: false,
@@ -197,6 +212,43 @@ const CLI_SPEC = Object.freeze({
       valueType: 'boolean',
       repeatable: false,
       description: 'Disable streaming ZIP extraction for folder/--all pulls',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--decrypt']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Decrypt downloaded ABENC1 payloads (auto-enabled for .abenc files)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--keep-encrypted']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Keep downloaded .abenc files encrypted without decrypting them',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase']),
+      valueType: 'string',
+      valueHint: '<passphrase>',
+      repeatable: false,
+      description:
+        'Passphrase for decrypting .abenc files (prefer --passphrase-env or --passphrase-file)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase-env']),
+      valueType: 'string',
+      valueHint: '<var>',
+      repeatable: false,
+      description:
+        'Environment variable name containing the .abenc decryption passphrase',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase-file']),
+      valueType: 'file',
+      valueHint: '<path>',
+      repeatable: false,
+      description: 'Read .abenc decryption passphrase from a file',
     }),
     Object.freeze({
       flags: Object.freeze(['--to', '--target', '--device']),
@@ -344,6 +396,27 @@ const CLI_SPEC = Object.freeze({
       description: 'Office Security Room PIN for remote hosts',
     }),
     Object.freeze({
+      flags: Object.freeze(['--ca-cert']),
+      valueType: 'file',
+      valueHint: '<path>',
+      repeatable: false,
+      description: 'Custom CA or server PEM certificate file for HTTPS hosts',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--fingerprint']),
+      valueType: 'string',
+      valueHint: '<sha256>',
+      repeatable: false,
+      description:
+        'Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--insecure']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Skip TLS certificate verification for HTTPS hosts (unsafe)',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--sender']),
       valueType: 'string',
       valueHint: '<name>',
@@ -401,6 +474,12 @@ for (const cmd of CLI_SPEC.commands) {
 }
 
 const COMMANDS = new Set(COMMAND_ALIASES.keys());
+const NO_POSITIONAL_REMEMBER_COMMANDS = new Set(
+  CLI_SPEC.commands
+    .filter((cmd) => cmd.positionalType === 'none')
+    .map((cmd) => cmd.name),
+);
+NO_POSITIONAL_REMEMBER_COMMANDS.add('discover');
 
 function parsePort(value, flagName) {
   const num = Number(value);
@@ -506,8 +585,9 @@ function getHelpText() {
     '  airbridge [send] [options] <file-or-folder...>',
     '  airbridge send [options] -',
     '  airbridge ls [options]',
-    '  airbridge get|pull [options] <remote-path...>',
+    '  airbridge get|pull [options] <remote-path|share-url...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
+    '  airbridge watch|receive [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
     '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
     '  airbridge hosts <list|add|remove|default> [options]',
@@ -528,15 +608,21 @@ function getHelpText() {
     'Options:',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
     '  --get                       Read latest synced clipboard text (with "clipboard")',
-    '  -o, --out <dir|->           Output directory for "get" (use "-" to write to stdout)',
+    '  -o, --out <dir|->           Output directory for "get"/"watch" (use "-" with "get" for stdout)',
     '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
     '  --zip                       Download folder or --all as a ZIP archive',
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
+    '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
     '  --resume                    Resume partially downloaded files when possible',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --throttle <rate>           Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
+    '  --decrypt                   Decrypt downloaded ABENC1 payloads (auto-enabled for .abenc files)',
+    '  --keep-encrypted            Keep downloaded .abenc files encrypted without decrypting them',
+    '  --passphrase <passphrase>   Passphrase for decrypting .abenc files (prefer --passphrase-env/--passphrase-file)',
+    '  --passphrase-env <var>      Environment variable name containing the .abenc decryption passphrase',
+    '  --passphrase-file <path>    Read .abenc decryption passphrase from a file',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
     '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
@@ -560,6 +646,9 @@ function getHelpText() {
     '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
     '  --pin <pin>                 Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
+    '  --ca-cert <path>            Custom CA or server PEM certificate file for HTTPS hosts',
+    '  --fingerprint <sha256>      Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
+    '  --insecure                  Skip TLS certificate verification for HTTPS hosts (unsafe)',
     '  --sender <name>             Sender display name (default: machine hostname)',
     '  --notify                    Show a native desktop notification when done',
     '  --no-autostart              Do not auto-start the local AirBridge server',
@@ -574,6 +663,8 @@ function getHelpText() {
     '  AIRBRIDGE_PORT              AirBridge server HTTP port (falls back to PORT)',
     '  AIRBRIDGE_PIN               Office Security Room PIN (avoids exposing PIN in process lists)',
     '  AIRBRIDGE_HOST_ALIAS        Saved host profile alias from hosts.json',
+    '  AIRBRIDGE_CA_CERT           Path to custom CA or server PEM certificate file for HTTPS hosts',
+    '  AIRBRIDGE_TLS_FINGERPRINT   Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
     '',
     'Notes:',
     '  Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
@@ -597,6 +688,11 @@ function parseArgs(argv, env = process.env) {
     : null;
   const envPin = readEnvString(env, 'AIRBRIDGE_PIN');
   const envHostAlias = readEnvString(env, 'AIRBRIDGE_HOST_ALIAS');
+  const envCaCert = readEnvString(env, 'AIRBRIDGE_CA_CERT');
+  const rawEnvFingerprint = readEnvString(env, 'AIRBRIDGE_TLS_FINGERPRINT');
+  const envFingerprint = rawEnvFingerprint
+    ? normalizeSha256Fingerprint(rawEnvFingerprint, 'AIRBRIDGE_TLS_FINGERPRINT')
+    : null;
 
   const envConfig = {
     url: envUrl,
@@ -605,6 +701,8 @@ function parseArgs(argv, env = process.env) {
     legacyPort,
     pin: envPin,
     hostAlias: envHostAlias,
+    caCert: envCaCert,
+    fingerprint: envFingerprint,
   };
 
   const cliFlags = {
@@ -613,6 +711,9 @@ function parseArgs(argv, env = process.env) {
     port: null,
     pin: null,
     hostAlias: null,
+    caCert: null,
+    fingerprint: null,
+    insecure: false,
   };
 
   const defaultPort = envPort ?? legacyPort ?? DEFAULT_PORT;
@@ -632,10 +733,16 @@ function parseArgs(argv, env = process.env) {
     zip: false,
     all: false,
     overwrite: false,
+    rename: false,
     resume: false,
     concurrency: DEFAULT_CONCURRENCY,
     throttleBytesPerSec: 0,
     archiveStream: true,
+    decrypt: false,
+    keepEncrypted: false,
+    passphrase: null,
+    passphraseEnv: null,
+    passphraseFile: null,
     progress: true,
     name: null,
     exclude: [],
@@ -651,6 +758,9 @@ function parseArgs(argv, env = process.env) {
     portExplicit: envPort !== null || hasLegacyPort,
     url: envUrl,
     pin: envPin,
+    caCert: envCaCert,
+    fingerprint: envFingerprint,
+    insecure: false,
     hostAlias: envHostAlias,
     hostAliasExplicit: false,
     remember: null,
@@ -670,6 +780,7 @@ function parseArgs(argv, env = process.env) {
   };
 
   let positionalOnly = false;
+  let allowSpaceRememberAlias = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -735,6 +846,11 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '--rename') {
+      parsed.rename = true;
+      continue;
+    }
+
     if (arg === '--resume') {
       parsed.resume = true;
       continue;
@@ -742,6 +858,79 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-archive-stream') {
       parsed.archiveStream = false;
+      continue;
+    }
+
+    if (arg === '--decrypt') {
+      parsed.decrypt = true;
+      continue;
+    }
+
+    if (arg === '--keep-encrypted') {
+      parsed.keepEncrypted = true;
+      continue;
+    }
+
+    if (arg === '--passphrase') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase');
+      }
+      const passVal = argv[++i];
+      if (!passVal) {
+        throw new Error('Missing value for --passphrase');
+      }
+      parsed.passphrase = passVal;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase=')) {
+      const passVal = arg.slice('--passphrase='.length);
+      if (!passVal) {
+        throw new Error('Missing value for --passphrase');
+      }
+      parsed.passphrase = passVal;
+      continue;
+    }
+
+    if (arg === '--passphrase-env') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      const envVarName = String(argv[++i]).trim();
+      if (!envVarName) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      parsed.passphraseEnv = envVarName;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase-env=')) {
+      const envVarName = arg.slice('--passphrase-env='.length).trim();
+      if (!envVarName) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      parsed.passphraseEnv = envVarName;
+      continue;
+    }
+
+    if (arg === '--passphrase-file') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      const fileVal = argv[++i];
+      if (!fileVal || !fileVal.trim()) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      parsed.passphraseFile = fileVal;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase-file=')) {
+      const fileVal = arg.slice('--passphrase-file='.length);
+      if (!fileVal.trim()) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      parsed.passphraseFile = fileVal;
       continue;
     }
 
@@ -1039,6 +1228,55 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '--ca-cert') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --ca-cert');
+      }
+      const caVal = String(argv[++i]).trim();
+      if (!caVal) {
+        throw new Error('Missing value for --ca-cert');
+      }
+      cliFlags.caCert = caVal;
+      parsed.caCert = caVal;
+      continue;
+    }
+
+    if (arg.startsWith('--ca-cert=')) {
+      const caVal = arg.slice('--ca-cert='.length).trim();
+      if (!caVal) {
+        throw new Error('Missing value for --ca-cert');
+      }
+      cliFlags.caCert = caVal;
+      parsed.caCert = caVal;
+      continue;
+    }
+
+    if (arg === '--fingerprint') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --fingerprint');
+      }
+      const fpVal = normalizeSha256Fingerprint(argv[++i], '--fingerprint');
+      cliFlags.fingerprint = fpVal;
+      parsed.fingerprint = fpVal;
+      continue;
+    }
+
+    if (arg.startsWith('--fingerprint=')) {
+      const fpVal = normalizeSha256Fingerprint(
+        arg.slice('--fingerprint='.length),
+        '--fingerprint',
+      );
+      cliFlags.fingerprint = fpVal;
+      parsed.fingerprint = fpVal;
+      continue;
+    }
+
+    if (arg === '--insecure') {
+      cliFlags.insecure = true;
+      parsed.insecure = true;
+      continue;
+    }
+
     if (arg === '--host-alias') {
       if (i + 1 >= argv.length) {
         throw new Error('Missing value for --host-alias');
@@ -1065,7 +1303,19 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg === '--remember') {
-      parsed.remember = true;
+      const next = argv[i + 1];
+      if (
+        allowSpaceRememberAlias &&
+        parsed.command !== null &&
+        next !== undefined &&
+        !next.startsWith('-') &&
+        !COMMANDS.has(next) &&
+        ALIAS_REGEX.test(next)
+      ) {
+        parsed.remember = normalizeHostAlias(argv[++i]);
+      } else {
+        parsed.remember = true;
+      }
       continue;
     }
 
@@ -1178,6 +1428,8 @@ function parseArgs(argv, env = process.env) {
 
     if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
       const normalizedCommand = COMMAND_ALIASES.get(arg);
+      allowSpaceRememberAlias =
+        NO_POSITIONAL_REMEMBER_COMMANDS.has(normalizedCommand);
       if (normalizedCommand === 'paste') {
         parsed.command = 'clipboard';
         parsed.get = true;
@@ -1342,13 +1594,56 @@ function parseArgs(argv, env = process.env) {
     );
   }
 
+  if (parsed.decrypt && parsed.keepEncrypted) {
+    throw new Error('Cannot combine --decrypt with --keep-encrypted.');
+  }
+
+  const passphraseSourceCount =
+    (parsed.passphrase !== null ? 1 : 0) +
+    (parsed.passphraseEnv !== null ? 1 : 0) +
+    (parsed.passphraseFile !== null ? 1 : 0);
+  if (passphraseSourceCount > 1) {
+    throw new Error(
+      'Specify at most one of --passphrase, --passphrase-env, or --passphrase-file.',
+    );
+  }
+
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {
     throw new Error('Cannot combine --stdout with --json.');
+  }
+
+  if (parsed.rename && parsed.overwrite) {
+    throw new Error('Cannot combine --rename with --overwrite.');
+  }
+
+  if (parsed.rename && parsed.resume) {
+    throw new Error('Cannot combine --rename with --resume.');
+  }
+
+  if (parsed.command === 'watch' && parsed.stdout) {
+    throw new Error('Cannot use --stdout with "watch".');
+  }
+
+  if (parsed.command === 'watch' && parsed.paths.length > 0) {
+    throw new Error(
+      `Unexpected positional argument(s) for "watch": ${parsed.paths.join(', ')}. Use --out <dir> to set the download directory.`,
+    );
   }
 
   if (parsed.command === 'get' && parsed.resume && parsed.zip) {
     throw new Error(
       'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
+  }
+
+  if (
+    parsed.command === 'get' &&
+    parsed.resume &&
+    !parsed.keepEncrypted &&
+    (parsed.decrypt || passphraseSourceCount > 0)
+  ) {
+    throw new Error(
+      'Cannot combine --resume with decryption (ABENC1 authentication requires the complete ciphertext and trailing GCM tag). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.',
     );
   }
 

@@ -82,17 +82,57 @@ export function resolveDefaultAddressMode(
   return serverInfo?.mdnsActive && serverInfo?.localHostname ? 'mdns' : 'ip';
 }
 
-export async function mintJoinTicket(
-  signal?: AbortSignal,
-  now: number = Date.now()
-): Promise<MintJoinTicketResult> {
+interface MintPairingRequestOptions {
+  path: string;
+  body?: string;
+  signal?: AbortSignal;
+  now?: number;
+  extractValue: (data: Record<string, unknown> | null) => string | null;
+  invalidPayloadError: string;
+  preferServerExpiresAt?: boolean;
+}
+
+type MintPairingRequestResult =
+  | {
+      ok: true;
+      value: string;
+      expiresInMs: number;
+      expiresAt: number;
+    }
+  | {
+      ok: false;
+      expiresInMs: 0;
+      expiresAt: null;
+      error: string;
+      aborted?: boolean;
+    };
+
+async function requestPairingMint(
+  options: MintPairingRequestOptions
+): Promise<MintPairingRequestResult> {
+  const {
+    path,
+    body,
+    signal,
+    now = Date.now(),
+    extractValue,
+    invalidPayloadError,
+    preferServerExpiresAt = false,
+  } = options;
+
   try {
-    const res = await fetch(serverUrl('/api/office/join-ticket'), {
+    const res = await fetch(serverUrl(path), {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      ...(body !== undefined ? { body } : {}),
       ...(signal ? { signal } : {}),
     });
-    const data = await res.json().catch(() => null);
+    const parsed: unknown = await res.json().catch(() => null);
+    const data =
+      parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+
     if (!res.ok) {
       const serverError =
         typeof data?.error === 'string' && data.error.trim().length > 0
@@ -100,33 +140,42 @@ export async function mintJoinTicket(
           : `HTTP ${res.status}`;
       return {
         ok: false,
-        ticket: '',
         expiresInMs: 0,
         expiresAt: null,
         error: serverError,
       };
     }
-    if (typeof data?.ticket !== 'string' || data.ticket.trim().length === 0) {
+
+    const value = extractValue(data);
+    if (value === null) {
       return {
         ok: false,
-        ticket: '',
         expiresInMs: 0,
         expiresAt: null,
-        error: 'Invalid join ticket response',
+        error: invalidPayloadError,
       };
     }
+
     const expiresInMs =
-      typeof data.expiresInMs === 'number' &&
+      typeof data?.expiresInMs === 'number' &&
       Number.isFinite(data.expiresInMs) &&
       data.expiresInMs > 0
         ? data.expiresInMs
         : DEFAULT_JOIN_TICKET_TTL_MS;
     const timestamp = Number.isFinite(now) ? now : Date.now();
+    const expiresAt =
+      preferServerExpiresAt &&
+      typeof data?.expiresAt === 'number' &&
+      Number.isFinite(data.expiresAt) &&
+      data.expiresAt > timestamp
+        ? data.expiresAt
+        : timestamp + expiresInMs;
+
     return {
       ok: true,
-      ticket: data.ticket,
+      value,
       expiresInMs,
-      expiresAt: timestamp + expiresInMs,
+      expiresAt,
     };
   } catch (err) {
     const isAbort =
@@ -134,7 +183,6 @@ export async function mintJoinTicket(
       (err instanceof Error && err.name === 'AbortError');
     return {
       ok: false,
-      ticket: '',
       expiresInMs: 0,
       expiresAt: null,
       error: isAbort
@@ -147,6 +195,40 @@ export async function mintJoinTicket(
   }
 }
 
+export async function mintJoinTicket(
+  signal?: AbortSignal,
+  now: number = Date.now()
+): Promise<MintJoinTicketResult> {
+  const result = await requestPairingMint({
+    path: '/api/office/join-ticket',
+    signal,
+    now,
+    extractValue: (data) =>
+      typeof data?.ticket === 'string' && data.ticket.trim().length > 0
+        ? data.ticket
+        : null,
+    invalidPayloadError: 'Invalid join ticket response',
+  });
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      ticket: '',
+      expiresInMs: 0,
+      expiresAt: null,
+      error: result.error,
+      ...(result.aborted ? { aborted: true } : {}),
+    };
+  }
+
+  return {
+    ok: true,
+    ticket: result.value,
+    expiresInMs: result.expiresInMs,
+    expiresAt: result.expiresAt,
+  };
+}
+
 export async function mintPairingCode(
   options: {
     force?: boolean;
@@ -155,73 +237,36 @@ export async function mintPairingCode(
   } = {}
 ): Promise<MintPairingCodeResult> {
   const { force = false, signal, now = Date.now() } = options;
-  try {
-    const res = await fetch(serverUrl('/api/office/pairing-code'), {
-      method: 'POST',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(force ? { force: true } : {}),
-      ...(signal ? { signal } : {}),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      const serverError =
-        typeof data?.error === 'string' && data.error.trim().length > 0
-          ? data.error.trim()
-          : `HTTP ${res.status}`;
-      return {
-        ok: false,
-        code: '',
-        expiresInMs: 0,
-        expiresAt: null,
-        error: serverError,
-      };
-    }
-    const rawCode = typeof data?.code === 'string' ? data.code.replace(/\D/g, '') : '';
-    if (!/^\d{6}$/.test(rawCode)) {
-      return {
-        ok: false,
-        code: '',
-        expiresInMs: 0,
-        expiresAt: null,
-        error: 'Invalid pairing code response',
-      };
-    }
-    const expiresInMs =
-      typeof data.expiresInMs === 'number' &&
-      Number.isFinite(data.expiresInMs) &&
-      data.expiresInMs > 0
-        ? data.expiresInMs
-        : DEFAULT_JOIN_TICKET_TTL_MS;
-    const timestamp = Number.isFinite(now) ? now : Date.now();
-    const expiresAt =
-      typeof data.expiresAt === 'number' &&
-      Number.isFinite(data.expiresAt) &&
-      data.expiresAt > timestamp
-        ? data.expiresAt
-        : timestamp + expiresInMs;
-    return {
-      ok: true,
-      code: rawCode,
-      expiresInMs,
-      expiresAt,
-    };
-  } catch (err) {
-    const isAbort =
-      Boolean(signal?.aborted) ||
-      (err instanceof Error && err.name === 'AbortError');
+  const result = await requestPairingMint({
+    path: '/api/office/pairing-code',
+    body: JSON.stringify(force ? { force: true } : {}),
+    signal,
+    now,
+    extractValue: (data) => {
+      const rawCode = typeof data?.code === 'string' ? data.code.replace(/\D/g, '') : '';
+      return /^\d{6}$/.test(rawCode) ? rawCode : null;
+    },
+    invalidPayloadError: 'Invalid pairing code response',
+    preferServerExpiresAt: true,
+  });
+
+  if (!result.ok) {
     return {
       ok: false,
       code: '',
       expiresInMs: 0,
       expiresAt: null,
-      error: isAbort
-        ? 'Request aborted'
-        : err instanceof Error && err.message
-          ? err.message
-          : 'Network error',
-      ...(isAbort ? { aborted: true } : {}),
+      error: result.error,
+      ...(result.aborted ? { aborted: true } : {}),
     };
   }
+
+  return {
+    ok: true,
+    code: result.value,
+    expiresInMs: result.expiresInMs,
+    expiresAt: result.expiresAt,
+  };
 }
 
 export function formatPairingCode(code: string): string {

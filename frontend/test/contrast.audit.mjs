@@ -33,7 +33,6 @@ import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
-import { getOsBadgeTheme } from '/src/utils/deviceOs.ts';
 
 const MOCK_INCOMING_SESSION = {
   sessionId: 'audit-session-1',
@@ -174,8 +173,6 @@ const MOCK_ROOM_DIRECTORY_ENTRIES = [
 function ContrastHarness() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') || 'install';
-  const linuxBadge = getOsBadgeTheme('Linux');
-  const androidBadge = getOsBadgeTheme('Android');
 
   if (mode === 'pills') {
     return React.createElement(
@@ -184,8 +181,8 @@ function ContrastHarness() {
       React.createElement(
         'div',
         { className: 'flex items-center gap-2' },
-        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ' + linuxBadge.pill }, linuxBadge.label),
-        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ' + androidBadge.pill }, androidBadge.label)
+        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ab-badge-warning' }, 'Linux'),
+        React.createElement('span', { className: 'px-2.5 py-1 rounded-full text-xs font-semibold ab-badge-success' }, 'Android')
       )
     );
   }
@@ -1042,7 +1039,7 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await joinContext.close();
   }
 
-  // Pass 4: OnTheGoModal (all 3 sub-tabs + Install CTA + Ready badge) & DeviceOsIcon pills
+  // Pass 4: OnTheGoModal (2-step device-pair wizard: Step 1 Devices + Step 2 Setup across modes) & DeviceOsIcon pills
   const harnessContext = await createThemedContext();
   try {
     const page = await harnessContext.newPage();
@@ -1050,48 +1047,70 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('text=Linux', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: DeviceOsIcon pills (Linux & Android)`, failures);
 
+    // Step 1: Devices selector
+    await page.evaluate(() => localStorage.removeItem('airbridge_on_the_go_wizard'));
     await page.goto(`${baseUrl}/contrast-harness.html?mode=install`, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
-    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Install Apps - headings)`, failures);
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Install CTA)`, failures);
+    await page.waitForSelector('text=Continue to Setup', { timeout: 5000 });
+    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 1 - Devices headings)`, failures);
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 1 - Devices)`, failures);
+
+    // Step 2: Setup checklist with Install Web App CTA (deferredPrompt present)
+    await page.getByRole('button', { name: 'Continue to Setup' }).click();
+    await page.waitForSelector('text=Setup progress', { timeout: 5000 });
+    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 2 - Install headings)`, failures);
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Install CTA)`, failures);
     await runCheckableStepContrastCheck(
       page,
-      `${theme}: OnTheGoModal (Install Apps - checked steps)`,
+      `${theme}: OnTheGoModal (Step 2 - Install checked steps)`,
       failures
     );
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - checked text)`, failures);
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Install checked text)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-${theme}.png`) });
     }
 
+    // Step 2: Manual browser status (no deferredPrompt) + Windows & iPhone pair
     await page.goto(`${baseUrl}/contrast-harness.html?mode=ready`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Ready badge)`, failures);
+    await page.waitForSelector('text=Setup progress', { timeout: 5000 });
+    await page.getByRole('button', { name: 'Change devices' }).click();
+    await page.getByRole('button', { name: /Windows/i }).click();
+    await page.getByRole('button', { name: /iPhone/i }).click();
+    await page.getByRole('button', { name: 'Continue to Setup' }).click();
+    await page.waitForSelector('text=Manual Safari install needed', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Windows & iPhone Manual)`, failures);
 
-    await page.getByRole('tab', { name: 'Hotspot Mode' }).click();
-    await page.waitForSelector('text=Android Personal Hotspot', { timeout: 5000 });
-    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Hotspot Mode - headings)`, failures);
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Hotspot Mode)`, failures);
+    // Step 2: Hotspot Mode
+    await page.getByRole('button', { name: 'Change devices' }).click();
+    await page.getByRole('button', { name: /Hotspot Mode/i }).click();
+    await page.getByRole('button', { name: 'Continue to Setup' }).click();
+    await page.waitForSelector('text=Personal Hotspot', { timeout: 5000 });
+    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 2 - Hotspot headings)`, failures);
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Hotspot Mode)`, failures);
     await runCheckableStepContrastCheck(
       page,
-      `${theme}: OnTheGoModal (Hotspot Mode - checked steps)`,
+      `${theme}: OnTheGoModal (Step 2 - Hotspot checked steps)`,
       failures
     );
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Hotspot Mode - checked text)`, failures);
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Hotspot checked text)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-hotspot-${theme}.png`) });
     }
 
-    await page.getByRole('tab', { name: 'USB Cable' }).click();
-    await page.waitForSelector('text=Zero Wi-Fi USB-C Cable Mode', { timeout: 5000 });
-    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (USB Cable - headings)`, failures);
-    await runContrastCheck(page, `${theme}: OnTheGoModal (USB Cable)`, failures);
+    // Step 2: USB Cable Mode
+    await page.getByRole('button', { name: 'Change devices' }).click();
+    await page.getByRole('button', { name: /USB Cable/i }).click();
+    await page.getByRole('button', { name: 'Continue to Setup' }).click();
+    await page.waitForSelector('text=Setup progress', { timeout: 5000 });
+    await page.waitForSelector('text=USB', { timeout: 5000 });
+    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 2 - USB headings)`, failures);
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - USB Cable)`, failures);
     await runCheckableStepContrastCheck(
       page,
-      `${theme}: OnTheGoModal (USB Cable - checked steps)`,
+      `${theme}: OnTheGoModal (Step 2 - USB checked steps)`,
       failures
     );
-    await runContrastCheck(page, `${theme}: OnTheGoModal (USB Cable - checked text)`, failures);
+    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - USB checked text)`, failures);
 
     // IncomingTransferModal with collision and non-collision files
     await page.goto(`${baseUrl}/contrast-harness.html?mode=incoming-transfer`, { waitUntil: 'networkidle' });
@@ -1231,11 +1250,18 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.locator('button[title="Approve access"]').first().hover();
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Accept button hover)`, failures);
 
-    await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
+    await page.getByRole('tab', { name: 'Network', exact: true }).click();
     await page.waitForSelector('text=docker0 · 172.17.0.1', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Network tab - ignored adapters)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-network-${theme}.png`) });
+    }
+
+    await page.getByRole('tab', { name: 'System & About', exact: true }).click();
+    await page.waitForSelector('[data-testid="about-updates-card"]', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (System & About tab)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-system-${theme}.png`) });
     }
 
     // StagingQueueCard (near-capacity state: SC 1.4.3 axe-core + SC 1.4.11 progress bar contrast)

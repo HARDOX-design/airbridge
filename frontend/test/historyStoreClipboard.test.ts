@@ -6,7 +6,6 @@ import {
   HISTORY_DB_VERSION,
   hydrateHistory,
   putClipboardItem,
-  putClipboardItems,
   replaceCachedClipboard,
   resetHistoryDBForTesting,
 } from '../src/utils/historyStore.ts';
@@ -423,17 +422,14 @@ describe('historyStore clipboard sparse unpinnedTimestamp index', () => {
     (globalThis as unknown as { indexedDB: unknown }).indexedDB = mock.fakeIndexedDB;
     resetHistoryDBForTesting();
 
-    // Seed 60 pinned items (exceeds CLIPBOARD_HISTORY_LIMIT on its own)
+    // Seed 60 pinned items (exceeds CLIPBOARD_HISTORY_LIMIT on its own) and CLIPBOARD_HISTORY_LIMIT (50) unpinned items
     const pinnedClips = Array.from({ length: 60 }, (_, i) =>
       makeClip({ id: `pin-${i}`, timestamp: 1000 + i, pinned: true, pinnedAt: 5000 + i })
     );
-    await putClipboardItems(pinnedClips);
-
-    // Seed CLIPBOARD_HISTORY_LIMIT (50) unpinned items
     const initialUnpinned = Array.from({ length: CLIPBOARD_HISTORY_LIMIT }, (_, i) =>
       makeClip({ id: `unpin-${i}`, timestamp: 2000 + i })
     );
-    await putClipboardItems(initialUnpinned);
+    await replaceCachedClipboard([...pinnedClips, ...initialUnpinned]);
 
     mock.resetStats();
 
@@ -497,7 +493,9 @@ describe('historyStore clipboard sparse unpinnedTimestamp index', () => {
     const newerUnpinned = Array.from({ length: CLIPBOARD_HISTORY_LIMIT }, (_, i) =>
       makeClip({ id: `newer-${i}`, timestamp: 1000 + i })
     );
-    await putClipboardItems(newerUnpinned);
+    for (const item of newerUnpinned) {
+      await putClipboardItem(item);
+    }
     assert.ok(mock.getRecordById('clipboard', 'toggle-clip'));
 
     // Unpin the oldest item -> unpinnedTimestamp (10) is written back, so pruning evicts it immediately
@@ -583,7 +581,7 @@ describe('historyStore clipboard sparse unpinnedTimestamp index', () => {
     const items = Array.from({ length: CLIPBOARD_HISTORY_LIMIT + 2 }, (_, i) =>
       makeClip({ id: `fallback-${i}`, timestamp: 100 + i })
     );
-    await putClipboardItems(items);
+    await replaceCachedClipboard(items);
 
     mock.resetStats();
     await putClipboardItem(makeClip({ id: 'fallback-extra', timestamp: 9999 }));

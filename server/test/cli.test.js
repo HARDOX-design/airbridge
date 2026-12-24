@@ -22,6 +22,7 @@ const {
 } = require('../../bin/lib/contextMenu');
 const {
   ensureServerRunning,
+  findRuntimeTokenMetadata,
   isLoopbackHost,
 } = require('../../bin/lib/serverControl');
 const {
@@ -30,7 +31,11 @@ const {
 } = require('../../bin/lib/stage');
 const { runCli } = require('../../bin/airbridge');
 const { getAppDataDir: serverGetAppDataDir } = require('../lib/stateStore');
-const { writeHostRuntimeToken } = require('../security/hostRuntimeToken');
+const {
+  isValidHostRuntimeToken,
+  readHostRuntimeTokenRecord,
+  writeHostRuntimeToken,
+} = require('../security/hostRuntimeToken');
 const { server, stateStore } = require('../index');
 
 after(async () => {
@@ -933,6 +938,209 @@ describe('CLI app-data and host-token helper reuse', () => {
       readHostRuntimeToken(5058, {}, { appDataDir: tokenDir }),
       null,
     );
+  });
+
+  it('validates hex runtime tokens with isValidHostRuntimeToken', () => {
+    assert.equal(isValidHostRuntimeToken('a'.repeat(32)), true);
+    assert.equal(
+      isValidHostRuntimeToken('0123456789abcdefABCDEF'.repeat(3)),
+      true,
+    );
+    assert.equal(isValidHostRuntimeToken('f'.repeat(128)), true);
+
+    for (const invalid of [
+      '',
+      'a'.repeat(31),
+      'a'.repeat(129),
+      'g'.repeat(32),
+      'not-a-valid-hex-token',
+      null,
+      undefined,
+      12345,
+      {},
+    ]) {
+      assert.equal(isValidHostRuntimeToken(invalid), false);
+    }
+  });
+
+  it('reads normalized records with readHostRuntimeTokenRecord and preserves caller contracts for missing port or invalid token', () => {
+    const tokenDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'host-token-record-'),
+    );
+    const validToken =
+      'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
+    // Valid token file
+    const validPath = writeHostRuntimeToken({
+      appDataDir: tokenDir,
+      port: 5061,
+      token: validToken,
+      pid: process.pid,
+    });
+    const validRecord = readHostRuntimeTokenRecord(validPath);
+    assert.ok(validRecord);
+    assert.equal(validRecord.port, 5061);
+    assert.equal(validRecord.pid, process.pid);
+    assert.equal(validRecord.token, validToken);
+    assert.equal(validRecord.filePath, validPath);
+    assert.equal(typeof validRecord.updatedAt, 'number');
+    assert.ok(validRecord.updatedAt > 0);
+
+    // Missing port still yields valid token in readHostRuntimeTokenRecord and readHostRuntimeToken
+    const missingPortPath = path.join(tokenDir, 'host-token-5062.json');
+    fs.writeFileSync(
+      missingPortPath,
+      JSON.stringify({ token: validToken, pid: process.pid }),
+      'utf8',
+    );
+    const missingPortRecord = readHostRuntimeTokenRecord(missingPortPath);
+    assert.deepEqual(missingPortRecord, {
+      port: null,
+      pid: process.pid,
+      token: validToken,
+      updatedAt: 0,
+      filePath: missingPortPath,
+    });
+    assert.equal(
+      readHostRuntimeToken(5062, {}, { appDataDir: tokenDir }),
+      validToken,
+    );
+
+    // Valid port with invalid token yields port/pid metadata and null token
+    const invalidTokenPath = path.join(tokenDir, 'host-token-5063.json');
+    fs.writeFileSync(
+      invalidTokenPath,
+      JSON.stringify({
+        port: 5063,
+        pid: process.pid,
+        token: 'not-hex',
+        updatedAt: 123456,
+      }),
+      'utf8',
+    );
+    assert.deepEqual(readHostRuntimeTokenRecord(invalidTokenPath), {
+      port: 5063,
+      pid: process.pid,
+      token: null,
+      updatedAt: 123456,
+      filePath: invalidTokenPath,
+    });
+
+    // Malformed JSON, non-object JSON, missing file, and empty path return null
+    const malformedPath = path.join(tokenDir, 'host-token-5064.json');
+    fs.writeFileSync(malformedPath, '{bad json', 'utf8');
+    assert.equal(readHostRuntimeTokenRecord(malformedPath), null);
+
+    const arrayPath = path.join(tokenDir, 'host-token-5065.json');
+    fs.writeFileSync(arrayPath, '[]', 'utf8');
+    assert.equal(readHostRuntimeTokenRecord(arrayPath), null);
+
+    assert.equal(
+      readHostRuntimeTokenRecord(path.join(tokenDir, 'does-not-exist.json')),
+      null,
+    );
+    assert.equal(readHostRuntimeTokenRecord(null), null);
+    assert.equal(readHostRuntimeTokenRecord(''), null);
+  });
+
+  it('resolves runtime metadata in findRuntimeTokenMetadata while rejecting missing ports and tolerating invalid tokens', () => {
+    const validToken =
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    // Valid file with live PID
+    const validDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'runtime-meta-valid-'),
+    );
+    const validPath = writeHostRuntimeToken({
+      appDataDir: validDir,
+      port: 5071,
+      token: validToken,
+      pid: process.pid,
+    });
+    const foundValid = findRuntimeTokenMetadata({
+      appDataDir: validDir,
+      port: 5071,
+      portExplicit: true,
+    });
+    assert.ok(foundValid);
+    assert.equal(foundValid.port, 5071);
+    assert.equal(foundValid.pid, process.pid);
+    assert.equal(foundValid.token, validToken);
+    assert.equal(foundValid.filePath, validPath);
+
+    // Missing or out-of-range port is ignored by findRuntimeTokenMetadata
+    const badPortDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'runtime-meta-bad-port-'),
+    );
+    fs.writeFileSync(
+      path.join(badPortDir, 'host-token-5072.json'),
+      JSON.stringify({ token: validToken, pid: process.pid, updatedAt: 100 }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(badPortDir, 'host-token-5073.json'),
+      JSON.stringify({
+        port: 70000,
+        token: validToken,
+        pid: process.pid,
+        updatedAt: 200,
+      }),
+      'utf8',
+    );
+    assert.equal(
+      findRuntimeTokenMetadata({
+        appDataDir: badPortDir,
+        port: 5072,
+        portExplicit: true,
+      }),
+      null,
+    );
+    assert.equal(findRuntimeTokenMetadata({ appDataDir: badPortDir }), null);
+
+    // Valid port with invalid token still returns pid and port metadata
+    const invalidTokenDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'runtime-meta-invalid-token-'),
+    );
+    const invalidTokenPath = path.join(invalidTokenDir, 'host-token-5074.json');
+    fs.writeFileSync(
+      invalidTokenPath,
+      JSON.stringify({
+        port: 5074,
+        pid: process.pid,
+        token: 'invalid-token',
+        updatedAt: 300,
+      }),
+      'utf8',
+    );
+    const foundInvalidToken = findRuntimeTokenMetadata({
+      appDataDir: invalidTokenDir,
+    });
+    assert.deepEqual(foundInvalidToken, {
+      port: 5074,
+      pid: process.pid,
+      token: null,
+      updatedAt: 300,
+      filePath: invalidTokenPath,
+    });
+
+    // Malformed JSON is ignored
+    const malformedDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'runtime-meta-malformed-'),
+    );
+    fs.writeFileSync(
+      path.join(malformedDir, 'host-token-5075.json'),
+      '{not-json',
+      'utf8',
+    );
+    assert.equal(
+      findRuntimeTokenMetadata({
+        appDataDir: malformedDir,
+        port: 5075,
+        portExplicit: true,
+      }),
+      null,
+    );
+    assert.equal(findRuntimeTokenMetadata({ appDataDir: malformedDir }), null);
   });
 });
 

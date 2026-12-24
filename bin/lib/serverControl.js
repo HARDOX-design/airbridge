@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
+const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
@@ -13,14 +14,86 @@ const {
 } = require('../../server/lib/networkSettings');
 const {
   getHostTokenFilePath,
+  readHostRuntimeTokenRecord,
 } = require('../../server/security/hostRuntimeToken');
-const { loadHostProfiles, getHostProfile } = require('./hostProfiles');
+const {
+  loadHostProfiles,
+  getHostProfile,
+  upsertHostProfile,
+} = require('./hostProfiles');
 
 const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
 const DEFAULT_STOP_TIMEOUT_MS = 6000;
+const DEFAULT_MDNS_RECOVERY_TIMEOUT_MS = 1500;
 const PROBE_INTERVAL_MS = 200;
-const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
+const SAVED_PROFILE_SOURCES = new Set([
+  'host-alias',
+  'env-host-alias',
+  'default-host',
+]);
+const RECOVERABLE_PROBE_STATUSES = new Set([
+  'timeout',
+  'dns_error',
+  'unreachable',
+]);
+const DNS_ERROR_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_NODATA',
+  'EAI_FAIL',
+  'EBADNAME',
+]);
+const TIMEOUT_ERROR_CODES = new Set(['ETIMEDOUT', 'ESOCKETTIMEDOUT']);
+
+function isInteractiveTty({ stdin, stderr, json = false } = {}) {
+  return Boolean(!json && stdin && stdin.isTTY && stderr && stderr.isTTY);
+}
+
+function promptLine(promptText, { stdin, stderr } = {}) {
+  return new Promise((resolve) => {
+    if (stderr && typeof stderr.write === 'function') {
+      stderr.write(promptText);
+    }
+    const rl = readline.createInterface({
+      input: stdin,
+      crlfDelay: Infinity,
+      terminal: false,
+    });
+    let settled = false;
+    const finish = (answer) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(answer);
+    };
+    rl.once('line', (line) => finish(String(line).trim()));
+    rl.once('close', () => finish(''));
+  });
+}
+
+function classifyProbeError(err) {
+  const code = err && typeof err.code === 'string' ? err.code : '';
+  if (TIMEOUT_ERROR_CODES.has(code)) {
+    return 'timeout';
+  }
+  if (DNS_ERROR_CODES.has(code) || code.startsWith('EAI_')) {
+    return 'dns_error';
+  }
+  return 'unreachable';
+}
+
+function normalizeHostnameKey(hostname) {
+  const trimmed = String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.+$/, '');
+  if (!trimmed) return '';
+  return trimmed.endsWith('.local')
+    ? trimmed.slice(0, -'.local'.length)
+    : trimmed;
+}
 
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
@@ -45,39 +118,6 @@ function resolveConfiguredPort(options = {}) {
   return resolveStartupNetworkConfig(env, persistedSettings).httpPort;
 }
 
-function readRuntimeTokenRecord(filePath) {
-  if (!filePath) return null;
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, 'r');
-    const raw = fs.readFileSync(fd, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
-    const port = Number(parsed.port);
-    const pid = Number.isInteger(parsed.pid) ? parsed.pid : null;
-    const token =
-      typeof parsed.token === 'string' && HEX_TOKEN_RE.test(parsed.token)
-        ? parsed.token
-        : null;
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-    return {
-      port,
-      pid,
-      token,
-      updatedAt: Number(parsed.updatedAt) || 0,
-      filePath,
-    };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-  }
-}
-
 function findRuntimeTokenMetadata(options = {}) {
   const env = options.env || process.env;
   const appDataDir =
@@ -85,12 +125,16 @@ function findRuntimeTokenMetadata(options = {}) {
 
   if (options.port) {
     const exactPath = getHostTokenFilePath(appDataDir, options.port);
-    const exact = readRuntimeTokenRecord(exactPath);
-    if (exact && (exact.pid === null || isProcessAlive(exact.pid))) {
-      return exact;
+    const exact = readHostRuntimeTokenRecord(exactPath);
+    const validExact = exact && exact.port !== null ? exact : null;
+    if (
+      validExact &&
+      (validExact.pid === null || isProcessAlive(validExact.pid))
+    ) {
+      return validExact;
     }
     if (options.portExplicit) {
-      return exact;
+      return validExact;
     }
   }
 
@@ -104,8 +148,12 @@ function findRuntimeTokenMetadata(options = {}) {
   const candidates = [];
   for (const name of entries) {
     if (!/^host-token-\d+\.json$/.test(name)) continue;
-    const record = readRuntimeTokenRecord(path.join(appDataDir, name));
-    if (record && (record.pid === null || isProcessAlive(record.pid))) {
+    const record = readHostRuntimeTokenRecord(path.join(appDataDir, name));
+    if (
+      record &&
+      record.port !== null &&
+      (record.pid === null || isProcessAlive(record.pid))
+    ) {
       candidates.push(record);
     }
   }
@@ -428,6 +476,12 @@ function isLoopbackHost(host) {
   );
 }
 
+const {
+  isTlsCertificateError,
+  getTlsErrorCode,
+  formatTlsErrorHint,
+} = require('./tlsClient');
+
 function isAirBridgeInfo(info) {
   return Boolean(
     info &&
@@ -444,17 +498,30 @@ function isAirBridgeInfo(info) {
   );
 }
 
-function probeAirBridge(baseUrl, timeoutMs = 1000) {
+function probeJsonEndpoint(
+  baseUrl,
+  endpointPath,
+  timeoutMs = 1000,
+  options = {},
+) {
   return new Promise((resolve) => {
     let urlObj;
     try {
-      urlObj = new URL('/api/info', baseUrl);
+      urlObj = new URL(endpointPath, baseUrl);
     } catch {
-      resolve({ status: 'error', error: `Invalid server URL: ${baseUrl}` });
+      resolve({
+        ok: false,
+        reason: 'invalid_url',
+        error: `Invalid server URL: ${baseUrl}`,
+      });
       return;
     }
 
     const client = urlObj.protocol === 'https:' ? https : http;
+    const agent =
+      urlObj.protocol === 'https:' && options && options.agent
+        ? options.agent
+        : false;
     const effectiveTimeoutMs = Math.max(100, timeoutMs);
     let settled = false;
     const finish = (result) => {
@@ -470,7 +537,7 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
         hostname: urlObj.hostname,
         port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
         path: urlObj.pathname,
-        agent: false,
+        agent,
         headers: { Accept: 'application/json' },
       },
       (response) => {
@@ -480,7 +547,11 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
         response.on('data', (chunk) => {
           total += chunk.length;
           if (total > MAX_INFO_BYTES) {
-            finish({ status: 'occupied', statusCode: response.statusCode });
+            finish({
+              ok: false,
+              reason: 'too_large',
+              statusCode: response.statusCode,
+            });
             response.destroy();
             return;
           }
@@ -488,55 +559,102 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
         });
 
         response.on('end', () => {
+          if (response.statusCode !== 200) {
+            finish({
+              ok: false,
+              reason: 'http_status',
+              statusCode: response.statusCode,
+            });
+            return;
+          }
           try {
-            const info = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (response.statusCode === 200 && isAirBridgeInfo(info)) {
-              finish({ status: 'ready', info });
-            } else {
-              finish({ status: 'occupied', statusCode: response.statusCode });
-            }
+            const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            finish({
+              ok: true,
+              statusCode: response.statusCode,
+              payload,
+            });
           } catch {
-            finish({ status: 'occupied', statusCode: response.statusCode });
+            finish({
+              ok: false,
+              reason: 'invalid_json',
+              statusCode: response.statusCode,
+            });
           }
         });
 
         response.on('error', (err) => {
-          finish({ status: 'unreachable', error: err });
+          finish({ ok: false, reason: 'response_error', error: err });
         });
         response.on('close', () => {
           if (!response.complete) {
-            finish({ status: 'unreachable' });
+            finish({ ok: false, reason: 'response_error' });
           }
         });
       },
     );
 
     const timer = setTimeout(() => {
+      const timeoutErr = new Error(
+        `Request timed out after ${effectiveTimeoutMs}ms`,
+      );
+      timeoutErr.code = 'ETIMEDOUT';
       finish({
-        status: 'timeout',
-        error: new Error(`Request timed out after ${effectiveTimeoutMs}ms`),
+        ok: false,
+        reason: 'timeout',
+        error: timeoutErr,
       });
       request.destroy();
     }, effectiveTimeoutMs);
 
     request.on('error', (err) => {
-      const code = err && err.code;
-      if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-        finish({ status: 'dns_error', error: err });
-      } else if (code === 'ETIMEDOUT') {
-        finish({ status: 'timeout', error: err });
-      } else if (
-        code === 'ECONNREFUSED' ||
-        code === 'EHOSTUNREACH' ||
-        code === 'ENETUNREACH' ||
-        code === 'ECONNRESET'
-      ) {
-        finish({ status: 'unreachable', error: err });
-      } else {
-        finish({ status: 'unreachable', error: err });
-      }
+      finish({ ok: false, reason: 'request_error', error: err });
     });
   });
+}
+
+async function probeAirBridge(baseUrl, timeoutMs = 1000, options = {}) {
+  const result = await probeJsonEndpoint(
+    baseUrl,
+    '/api/info',
+    timeoutMs,
+    options,
+  );
+
+  if (result.ok) {
+    if (isAirBridgeInfo(result.payload)) {
+      return { status: 'ready', info: result.payload };
+    }
+    return { status: 'occupied', statusCode: result.statusCode };
+  }
+
+  if (result.reason === 'invalid_url') {
+    return { status: 'error', error: result.error };
+  }
+
+  if (result.reason === 'timeout') {
+    return { status: 'timeout', error: result.error };
+  }
+
+  if (result.reason === 'request_error') {
+    if (isTlsCertificateError(result.error)) {
+      return {
+        status: 'tls_error',
+        error: result.error,
+        code: getTlsErrorCode(result.error),
+        hint: formatTlsErrorHint(result.error),
+      };
+    }
+    return { status: classifyProbeError(result.error), error: result.error };
+  }
+
+  if (result.reason === 'response_error') {
+    return result.error
+      ? { status: 'unreachable', error: result.error }
+      : { status: 'unreachable' };
+  }
+
+  return { status: 'occupied', statusCode: result.statusCode };
 }
 
 function isServerOfflineProbeStatus(status) {
@@ -545,13 +663,13 @@ function isServerOfflineProbeStatus(status) {
 
 function formatTargetDescription({ baseUrl, hostAlias, targetSource }) {
   if (targetSource === 'default-host' && hostAlias) {
-    return `default host "${hostAlias}" (${baseUrl})`;
+    return `default host "${hostAlias}" (${baseUrl}, source: default-host)`;
   }
   if (targetSource === 'host-alias' && hostAlias) {
     return `saved host "${hostAlias}" (${baseUrl}, via --host-alias)`;
   }
   if (targetSource === 'env-host-alias' && hostAlias) {
-    return `saved host "${hostAlias}" (${baseUrl}, via AIRBRIDGE_HOST_ALIAS)`;
+    return `saved host "${hostAlias}" (${baseUrl}, via AIRBRIDGE_HOST_ALIAS, source: env-host-alias)`;
   }
   if (hostAlias) {
     return `saved host "${hostAlias}" (${baseUrl})`;
@@ -570,7 +688,7 @@ function buildRecoveryHint({ host, hostAlias, targetSource, autoStart }) {
     (targetSource === 'host-alias' || targetSource === 'env-host-alias') &&
     hostAlias
   ) {
-    return `Recovery: Run "airbridge discover" to find servers on your LAN, or update this profile with "airbridge hosts add ${hostAlias} --url <url>".`;
+    return `Recovery: Run "airbridge discover" to find servers on your LAN, update this profile with "airbridge hosts add ${hostAlias} --url <url>", or clear a stale default with "airbridge hosts default --clear".`;
   }
   if (!isLoopbackHost(host)) {
     return 'Check that AirBridge is running on that host, or run "airbridge discover" to find servers on your LAN.';
@@ -582,7 +700,15 @@ function buildRecoveryHint({ host, hostAlias, targetSource, autoStart }) {
 }
 
 function formatProbeFailureMessage(probe, context) {
-  const { baseUrl, port, host, hostAlias, targetSource, autoStart } = context;
+  const {
+    baseUrl,
+    port,
+    host,
+    hostAlias,
+    targetSource,
+    autoStart,
+    recoveryNote = '',
+  } = context;
   const targetDesc = formatTargetDescription({
     baseUrl,
     hostAlias,
@@ -594,12 +720,23 @@ function formatProbeFailureMessage(probe, context) {
       : null;
 
   let headline;
-  if (probe.status === 'occupied') {
+  if (probe.status === 'tls_error') {
+    const tlsCode = probe.code || errCode;
+    if (tlsCode === 'ERR_TLS_FINGERPRINT_MISMATCH') {
+      const detail =
+        probe.error && probe.error.message
+          ? probe.error.message
+          : 'Certificate SHA-256 fingerprint mismatch.';
+      headline = `TLS certificate verification failed for AirBridge server at ${targetDesc}: ${detail}`;
+    } else {
+      headline = `TLS certificate verification failed for AirBridge server at ${targetDesc}${tlsCode ? ` (${tlsCode})` : ''}.`;
+    }
+  } else if (probe.status === 'occupied') {
     headline = `Port ${port} at ${targetDesc} is already in use by another app or a non-AirBridge HTTP service.`;
   } else if (probe.status === 'timeout') {
-    headline = `Timed out connecting to AirBridge server at ${targetDesc}.`;
+    headline = `Timed out connecting to AirBridge server at ${targetDesc} (status: timeout).`;
   } else if (probe.status === 'dns_error') {
-    headline = `Could not resolve host for AirBridge server at ${targetDesc}${errCode ? ` (${errCode})` : ''}.`;
+    headline = `Could not resolve host for AirBridge server at ${targetDesc}${errCode ? ` (${errCode})` : ''} (status: dns_error).`;
   } else if (probe.status === 'error') {
     headline =
       (probe.error &&
@@ -608,15 +745,17 @@ function formatProbeFailureMessage(probe, context) {
           : probe.error.message)) ||
       `Invalid AirBridge server URL: ${baseUrl}`;
   } else {
-    headline = `AirBridge server is not reachable at ${targetDesc}${errCode ? ` (${errCode})` : ''}.`;
+    headline = `AirBridge server is not reachable at ${targetDesc}${errCode ? ` (${errCode})` : ''} (status: ${probe.status || 'unreachable'}).`;
   }
 
   const hint =
-    probe.status === 'error'
-      ? null
-      : buildRecoveryHint({ host, hostAlias, targetSource, autoStart });
+    probe.status === 'tls_error'
+      ? probe.hint || formatTlsErrorHint(probe.error)
+      : probe.status === 'error'
+        ? null
+        : buildRecoveryHint({ host, hostAlias, targetSource, autoStart });
 
-  return hint ? `${headline}\n${hint}` : headline;
+  return [headline, recoveryNote, hint].filter(Boolean).join('\n');
 }
 
 function assertLoopbackLifecycleTarget(action, resolved, options = {}) {
@@ -629,6 +768,129 @@ function assertLoopbackLifecycleTarget(action, resolved, options = {}) {
   );
 }
 
+async function recoverStaleHostProfile({
+  baseUrl,
+  hostAlias,
+  hostname,
+  probeStatus,
+  profileOptions,
+  stdin,
+  stderr,
+  json = false,
+  probeImpl = probeAirBridge,
+  discoverHostsImpl = null,
+  promptLineImpl = null,
+  recoveryTimeoutMs = DEFAULT_MDNS_RECOVERY_TIMEOUT_MS,
+}) {
+  const interactive = isInteractiveTty({ stdin, stderr, json });
+  if (!interactive || !hostname) {
+    return {
+      recovered: false,
+      note: !interactive
+        ? 'Automatic mDNS prompt skipped in non-interactive mode.'
+        : '',
+    };
+  }
+
+  let discoverFn = discoverHostsImpl;
+  if (!discoverFn) {
+    ({ discoverAirBridgeHosts: discoverFn } = require('./mdnsDiscovery'));
+  }
+
+  const targetHostKey = normalizeHostnameKey(hostname);
+  if (!targetHostKey) {
+    return { recovered: false, note: '' };
+  }
+
+  let discovery;
+  try {
+    discovery = await discoverFn({
+      timeoutMs: recoveryTimeoutMs,
+      probe: true,
+      probeImpl,
+    });
+  } catch (err) {
+    return {
+      recovered: false,
+      note: `mDNS recovery lookup failed (${(err && err.code) || (err && err.message) || 'error'}).`,
+    };
+  }
+
+  const hosts = Array.isArray(discovery && discovery.hosts)
+    ? discovery.hosts
+    : [];
+  const matches = hosts.filter(
+    (item) =>
+      item &&
+      item.reachable === true &&
+      typeof item.baseUrl === 'string' &&
+      normalizeHostnameKey(item.hostname) === targetHostKey,
+  );
+
+  if (matches.length === 0) {
+    const warnNote =
+      discovery && discovery.warning
+        ? `mDNS lookup warning: ${discovery.warning}`
+        : `No reachable AirBridge server matching hostname "${hostname}" was found via mDNS.`;
+    return { recovered: false, note: warnNote };
+  }
+
+  if (matches.length > 1) {
+    return {
+      recovered: false,
+      note: `Multiple reachable AirBridge servers (${matches.length}) matched hostname "${hostname}" via mDNS; refusing to auto-select.`,
+    };
+  }
+
+  const matched = matches[0];
+  const promptFn = promptLineImpl || promptLine;
+  const answer = await promptFn(
+    `Host profile "${hostAlias}" (${baseUrl}) failed (${probeStatus}), but "${hostname}" was found at ${matched.baseUrl}. Update profile and retry? [y/N] `,
+    { stdin, stderr },
+  );
+
+  if (!/^(y|yes)$/i.test(String(answer || '').trim())) {
+    return {
+      recovered: false,
+      note: 'Profile update declined by user.',
+    };
+  }
+
+  upsertHostProfile(
+    {
+      alias: hostAlias,
+      baseUrl: matched.baseUrl,
+      hostname: matched.hostname || hostname,
+    },
+    profileOptions || {},
+  );
+  if (stderr && typeof stderr.write === 'function') {
+    stderr.write(
+      `Updated host profile "${hostAlias}" to ${matched.baseUrl}.\n`,
+    );
+  }
+
+  const retryProbe = await probeImpl(matched.baseUrl, 1200);
+  if (!retryProbe || retryProbe.status !== 'ready') {
+    return {
+      recovered: false,
+      note: `Updated host "${hostAlias}" to ${matched.baseUrl}, but retry probe returned "${(retryProbe && retryProbe.status) || 'unreachable'}".`,
+    };
+  }
+
+  const parts = parseUrlParts(matched.baseUrl, `host alias "${hostAlias}"`);
+  return {
+    recovered: true,
+    info: retryProbe.info,
+    target: {
+      host: parts.host,
+      port: parts.port,
+      baseUrl: parts.baseUrl,
+      url: parts.baseUrl,
+      hostname: matched.hostname || hostname,
+    },
+  };
+}
 async function ensureServerRunning(options) {
   const {
     baseUrl,
@@ -641,10 +903,20 @@ async function ensureServerRunning(options) {
     nodePath = process.execPath,
     timeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
     env = process.env,
+    hostname = null,
+    profileOptions = null,
+    stdin = null,
+    stderr = null,
+    json = false,
     probeImpl = probeAirBridge,
+    httpsAgent = null,
+    discoverHostsImpl = null,
+    promptLineImpl = null,
+    recoveryTimeoutMs = DEFAULT_MDNS_RECOVERY_TIMEOUT_MS,
   } = options;
 
-  const initial = await probeImpl(baseUrl, 1000);
+  const probeOptions = httpsAgent ? { agent: httpsAgent } : undefined;
+  const initial = await probeImpl(baseUrl, 1000, probeOptions);
   if (initial.status === 'ready') {
     return { started: false, info: initial.info };
   }
@@ -660,6 +932,41 @@ async function ensureServerRunning(options) {
 
   if (initial.status === 'occupied') {
     throw new Error(formatProbeFailureMessage(initial, errorContext));
+  }
+
+  const isSavedProfile = Boolean(
+    hostAlias && SAVED_PROFILE_SOURCES.has(targetSource),
+  );
+  if (isSavedProfile && RECOVERABLE_PROBE_STATUSES.has(initial.status)) {
+    const recovery = await recoverStaleHostProfile({
+      baseUrl,
+      hostAlias,
+      targetSource,
+      hostname,
+      probeStatus: initial.status,
+      profileOptions,
+      stdin,
+      stderr,
+      json,
+      probeImpl,
+      discoverHostsImpl,
+      promptLineImpl,
+      recoveryTimeoutMs,
+    });
+    if (recovery.recovered) {
+      return {
+        started: false,
+        recovered: true,
+        info: recovery.info,
+        target: recovery.target,
+      };
+    }
+    throw new Error(
+      formatProbeFailureMessage(initial, {
+        ...errorContext,
+        recoveryNote: recovery.note,
+      }),
+    );
   }
 
   if (
@@ -722,9 +1029,13 @@ async function ensureServerRunning(options) {
     const probe = await probeImpl(
       baseUrl,
       Math.min(1000, Math.max(100, deadline - Date.now())),
+      probeOptions,
     );
     if (probe.status === 'ready') {
       return { started: true, pid: child.pid || null, info: probe.info };
+    }
+    if (probe.status === 'tls_error') {
+      throw new Error(formatProbeFailureMessage(probe, errorContext));
     }
     if (probe.status === 'occupied') {
       throw new Error(
@@ -761,93 +1072,31 @@ async function callHostLifecycleEndpoint(
   return { ok: response.ok, status: response.status, payload };
 }
 
-function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
-  return new Promise((resolve) => {
-    let urlObj;
-    try {
-      urlObj = new URL('/api/update/status', baseUrl);
-    } catch {
-      resolve(null);
-      return;
-    }
-
-    const client = urlObj.protocol === 'https:' ? https : http;
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-
-    const request = client.get(
-      {
-        protocol: urlObj.protocol,
-        hostname: urlObj.hostname,
-        port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
-        path: urlObj.pathname,
-        agent: false,
-        headers: { Accept: 'application/json' },
-      },
-      (response) => {
-        const chunks = [];
-        let total = 0;
-
-        response.on('data', (chunk) => {
-          total += chunk.length;
-          if (total > MAX_INFO_BYTES) {
-            finish(null);
-            response.destroy();
-            return;
-          }
-          chunks.push(chunk);
-        });
-
-        response.on('end', () => {
-          if (response.statusCode !== 200) {
-            finish(null);
-            return;
-          }
-          try {
-            const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (payload && typeof payload === 'object') {
-              finish(payload);
-            } else {
-              finish(null);
-            }
-          } catch {
-            finish(null);
-          }
-        });
-
-        response.on('error', () => finish(null));
-        response.on('close', () => {
-          if (!response.complete) finish(null);
-        });
-      },
-    );
-
-    const timer = setTimeout(
-      () => {
-        finish(null);
-        request.destroy();
-      },
-      Math.max(100, timeoutMs),
-    );
-
-    request.on('error', () => finish(null));
-  });
+async function probeUpdateStatus(baseUrl, timeoutMs = 1000, options = {}) {
+  const result = await probeJsonEndpoint(
+    baseUrl,
+    '/api/update/status',
+    timeoutMs,
+    options,
+  );
+  if (result.ok && result.payload && typeof result.payload === 'object') {
+    return result.payload;
+  }
+  return null;
 }
 
 async function getServerStatus(options = {}) {
   const resolved = resolveTargetServerEndpoint(options);
   const probeImpl = options.probeImpl || probeAirBridge;
-  const probe = await probeImpl(resolved.baseUrl, 1200);
+  const probeOptions = options.httpsAgent
+    ? { agent: options.httpsAgent }
+    : undefined;
+  const probe = await probeImpl(resolved.baseUrl, 1200, probeOptions);
   const running = probe.status === 'ready';
   const info = running ? probe.info : null;
   const isLoopback = isLoopbackHost(resolved.host);
   const updateStatus = running
-    ? await probeUpdateStatus(resolved.baseUrl, 1200)
+    ? await probeUpdateStatus(resolved.baseUrl, 1200, probeOptions)
     : null;
   const version =
     updateStatus &&
@@ -885,6 +1134,12 @@ async function getServerStatus(options = {}) {
   return {
     running,
     status: probe.status,
+    ...(probe.status === 'tls_error'
+      ? {
+          errorCode: probe.code || getTlsErrorCode(probe.error),
+          hint: probe.hint || formatTlsErrorHint(probe.error),
+        }
+      : {}),
     isRemote: !isLoopback,
     hostAlias: options.hostAlias || null,
     targetSource: options.targetSource || null,
@@ -936,16 +1191,17 @@ async function stopServer(options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = options.timeoutMs || DEFAULT_STOP_TIMEOUT_MS;
   const probeImpl = options.probeImpl || probeAirBridge;
-  const probe = await probeImpl(resolved.baseUrl, 1200);
+  const probeOptions = options.httpsAgent
+    ? { agent: options.httpsAgent }
+    : undefined;
+  const probe = await probeImpl(resolved.baseUrl, 1200, probeOptions);
   const runtime =
     resolved.runtime ||
-    (isLoopbackHost(resolved.host)
-      ? findRuntimeTokenMetadata({
-          ...options,
-          port: resolved.port,
-          portExplicit: true,
-        })
-      : null);
+    findRuntimeTokenMetadata({
+      ...options,
+      port: resolved.port,
+      portExplicit: true,
+    });
 
   if (isServerOfflineProbeStatus(probe.status)) {
     if (runtime && runtime.pid && isProcessAlive(runtime.pid)) {
@@ -985,7 +1241,7 @@ async function stopServer(options = {}) {
   const waitUntilStopped = async (waitMs) => {
     const deadline = Date.now() + waitMs;
     while (Date.now() < deadline) {
-      const check = await probeImpl(resolved.baseUrl, 500);
+      const check = await probeImpl(resolved.baseUrl, 500, probeOptions);
       const pidGone = !runtime?.pid || !isProcessAlive(runtime.pid);
       if (isServerOfflineProbeStatus(check.status) && pidGone) {
         return true;
@@ -1018,7 +1274,7 @@ async function stopServer(options = {}) {
     }
   }
 
-  const finalProbe = await probeImpl(resolved.baseUrl, 500);
+  const finalProbe = await probeImpl(resolved.baseUrl, 500, probeOptions);
   if (isServerOfflineProbeStatus(finalProbe.status)) {
     return {
       stopped: true,
@@ -1039,7 +1295,10 @@ async function restartServer(options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = options.timeoutMs || DEFAULT_STARTUP_TIMEOUT_MS;
   const probeImpl = options.probeImpl || probeAirBridge;
-  const probe = await probeImpl(resolved.baseUrl, 1200);
+  const probeOptions = options.httpsAgent
+    ? { agent: options.httpsAgent }
+    : undefined;
+  const probe = await probeImpl(resolved.baseUrl, 1200, probeOptions);
 
   if (isServerOfflineProbeStatus(probe.status)) {
     const started = await startServer(options);
@@ -1081,6 +1340,7 @@ async function restartServer(options = {}) {
       const nextProbe = await probeAirBridge(
         nextBaseUrl,
         Math.min(1000, Math.max(100, deadline - Date.now())),
+        probeOptions,
       );
       if (nextProbe.status === 'ready') {
         const status = await getServerStatus({
@@ -1113,8 +1373,12 @@ async function restartServer(options = {}) {
 }
 
 module.exports = {
+  DEFAULT_MDNS_RECOVERY_TIMEOUT_MS,
   isLoopbackHost,
+  isInteractiveTty,
+  promptLine,
   probeAirBridge,
+  recoverStaleHostProfile,
   ensureServerRunning,
   resolveConfiguredPort,
   findRuntimeTokenMetadata,
