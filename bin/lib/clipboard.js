@@ -1,6 +1,7 @@
 'use strict';
 
 const os = require('node:os');
+const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
 
@@ -20,26 +21,6 @@ async function readStdinText(stdin = process.stdin) {
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
-async function parseJsonResponse(response, fallbackMessage) {
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `${fallbackMessage} with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
-
-  return payload;
-}
-
 async function pushClipboardText(options) {
   const {
     baseUrl,
@@ -57,12 +38,9 @@ async function pushClipboardText(options) {
     throw new Error('Clipboard text exceeds the 256 KiB limit.');
   }
 
-  const headers = {
+  const headers = buildAuthHeaders(pin, {
     'Content-Type': 'application/json',
-  };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
+  });
 
   const response = await fetchImpl(`${baseUrl}/api/clipboard`, {
     method: 'POST',
@@ -79,12 +57,9 @@ async function pushClipboardText(options) {
 async function fetchClipboardHistory(options) {
   const { baseUrl, pin = null, fetchImpl = fetch } = options;
 
-  const headers = {
+  const headers = buildAuthHeaders(pin, {
     Accept: 'application/json',
-  };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
+  });
 
   const response = await fetchImpl(`${baseUrl}/api/clipboard`, {
     method: 'GET',

@@ -1,7 +1,7 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power, Info } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -37,6 +37,13 @@ import {
   securityAuditReducer,
   toggleExpandedAuditId,
 } from '../utils/securityAuditHelpers';
+import {
+  formatLastCheckedLabel,
+  formatVersionTag,
+  getSafeReleaseNotesUrl,
+  getUpdateStatusSummary,
+  type UpdateStatusInfo,
+} from '../utils/updateStatus';
 
 type HostSettingsTabId = 'security' | 'network';
 const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network'];
@@ -130,8 +137,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [isTogglingAutostart, setIsTogglingAutostart] = useState<boolean>(false);
   const [loadingNetwork, setLoadingNetwork] = useState<boolean>(() => Boolean(isOpen && serverInfo?.isHost));
   const [refreshingAdapters, setRefreshingAdapters] = useState<boolean>(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusInfo | null>(null);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState<boolean>(false);
+  const [updateCheckError, setUpdateCheckError] = useState<string>('');
   const networkAbortRef = useRef<AbortController | null>(null);
   const networkRequestIdRef = useRef<number>(0);
+  const updateStatusAbortRef = useRef<AbortController | null>(null);
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
@@ -407,6 +418,81 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       networkAbortRef.current = null;
     };
   }, [shouldLoadAudit, executeNetworkSettingsFetch]);
+
+  // Fetch installed version and update status when modal opens (both host and non-host)
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    updateStatusAbortRef.current = controller;
+    fetch(buildServerUrl('/api/update/status'), {
+      headers: getAuthHeaders(),
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!cancelled && data && typeof data === 'object') {
+          setUpdateStatus(data as UpdateStatusInfo);
+          setUpdateCheckError('');
+        }
+      })
+      .catch((err) => {
+        if (cancelled || isAbortError(err)) return;
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (updateStatusAbortRef.current === controller) {
+        updateStatusAbortRef.current = null;
+      }
+    };
+  }, [isOpen]);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    if (!isHost || isCheckingUpdates) return;
+    setIsCheckingUpdates(true);
+    setUpdateCheckError('');
+    try {
+      const res = await fetch(buildServerUrl('/api/update/check'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const serverError =
+          data && typeof data === 'object' && typeof data.error === 'string'
+            ? data.error
+            : '';
+        setUpdateCheckError(serverError || tRef.current('aboutUpdates.checkFailed'));
+        return;
+      }
+      if (data && typeof data === 'object') {
+        setUpdateStatus(data as UpdateStatusInfo);
+      }
+    } catch {
+      setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+    } finally {
+      setIsCheckingUpdates(false);
+    }
+  }, [isHost, isCheckingUpdates]);
+
+  const installedVersionTag = formatVersionTag(updateStatus?.currentVersion);
+  const readyVersionTag = formatVersionTag(
+    updateStatus?.downloadedVersion || updateStatus?.latestVersion
+  );
+  const releaseNotesUrl = getSafeReleaseNotesUrl(updateStatus);
+  const updateStatusBusy =
+    isCheckingUpdates ||
+    updateStatus?.status === 'checking' ||
+    updateStatus?.status === 'downloading';
+  const updateStatusSummary = getUpdateStatusSummary(updateStatus, isCheckingUpdates, t);
+  const lastCheckedLabel = formatLastCheckedLabel(updateStatus?.checkedAt, locale, t);
+  const isUpdateReady = updateStatus?.status === 'ready';
 
   const serverAllIps = serverInfo?.allIps;
   const effectiveAdapters = useMemo<NetworkAdapterEntry[]>(() => {
@@ -1427,6 +1513,117 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             </div>
           </section>
 
+          {/* About & Updates Card */}
+          <section
+            data-testid="about-updates-card"
+            className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.07] space-y-3"
+          >
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+              {t('aboutUpdates.title')}
+            </h4>
+
+            <div className="flex items-start sm:items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
+                    {t('aboutUpdates.installedVersion')}
+                  </span>
+                  {installedVersionTag && (
+                    <span
+                      dir="ltr"
+                      data-testid="about-updates-version"
+                      className="font-mono text-xs font-medium px-2 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.07] border border-black/[0.08] dark:border-white/[0.1] text-[#0F1115] dark:text-zinc-100"
+                    >
+                      {installedVersionTag}
+                    </span>
+                  )}
+                </div>
+                <p
+                  data-testid="about-updates-status"
+                  className="text-xs text-[#475569] dark:text-zinc-300 mt-1 leading-snug"
+                >
+                  {updateStatusSummary}
+                </p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
+                  <span className="text-xs text-[#64748B] dark:text-zinc-400">
+                    {lastCheckedLabel}
+                  </span>
+                  <a
+                    href={releaseNotesUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="about-updates-release-notes"
+                    className="inline-flex items-center min-h-[24px] text-xs font-medium text-[#0071E3] dark:text-[#38BDF8] hover:underline"
+                  >
+                    {t('aboutUpdates.viewReleaseNotes')}
+                  </a>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-testid="about-updates-check-btn"
+                onClick={() => void handleCheckForUpdates()}
+                disabled={updateStatusBusy}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full border border-black/[0.12] dark:border-white/[0.14] bg-black/[0.03] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#0F1115] dark:text-white text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${updateStatusBusy ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {updateStatusBusy
+                    ? t('aboutUpdates.checking')
+                    : t('aboutUpdates.checkForUpdates')}
+                </span>
+              </button>
+            </div>
+
+            <LiveStatusRegion
+              politeness="assertive"
+              active={Boolean(updateCheckError)}
+              data-testid="about-updates-error"
+            >
+              {updateCheckError && (
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {updateCheckError}
+                </p>
+              )}
+            </LiveStatusRegion>
+
+            <LiveStatusRegion
+              politeness="polite"
+              active={isUpdateReady}
+              data-testid="about-updates-ready-callout"
+            >
+              {isUpdateReady && (
+                <div className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/40 dark:border-amber-500/30 p-3 flex items-start gap-2.5">
+                  <Info
+                    className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 text-xs text-[#92400E] dark:text-amber-200 leading-relaxed">
+                    <p className="font-semibold text-[#78350F] dark:text-amber-300">
+                      {readyVersionTag
+                        ? t('aboutUpdates.readyCalloutTitle', { version: readyVersionTag })
+                        : t('aboutUpdates.readyCalloutTitleGeneric')}
+                    </p>
+                    <p className="mt-0.5">
+                      {t('aboutUpdates.readyCalloutBodyBefore')}{' '}
+                      <code
+                        dir="ltr"
+                        className="font-mono text-[11px] bg-amber-100/90 dark:bg-amber-900/50 px-1.5 py-0.5 rounded text-[#78350F] dark:text-amber-100"
+                      >
+                        airbridge restart
+                      </code>{' '}
+                      {t('aboutUpdates.readyCalloutBodyAfter')}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </LiveStatusRegion>
+          </section>
+
           <LiveStatusRegion
             politeness="assertive"
             active={Boolean(netError)}
@@ -1983,6 +2180,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
                 With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
               </p>
+              {!isHost && installedVersionTag && (
+                <p
+                  data-testid="settings-readonly-version"
+                  className="mt-1.5 text-[11px] font-mono text-[#64748B] dark:text-[#94A3B8]"
+                >
+                  {t('aboutUpdates.readonlyVersion', { version: installedVersionTag })}
+                </p>
+              )}
             </div>
         </m.div>
       )}

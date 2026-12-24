@@ -10,6 +10,7 @@ const {
   createConcurrencyLimiter,
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
+const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -117,123 +118,6 @@ async function resolveInputTarget(rawInput, cwd, runLimited) {
     return { type: 'file', resolved, baseName, stat };
   }
   throw new Error(`Unsupported file type: ${rawInput}`);
-}
-
-async function walkDirectoryConcurrent(
-  dirPath,
-  prefixPosix,
-  walkState,
-  runLimited,
-  excludeMatcher = null,
-  withinRootPrefix = '',
-  signal = null,
-) {
-  if (walkState.aborted || (signal && signal.aborted)) {
-    return { items: [], skippedHidden: [] };
-  }
-
-  const entries = await runLimited(() => {
-    if (walkState.aborted || (signal && signal.aborted)) return null;
-    return fs.promises.readdir(dirPath, { withFileTypes: true });
-  });
-  if (walkState.aborted || (signal && signal.aborted) || !entries) {
-    return { items: [], skippedHidden: [] };
-  }
-
-  entries.sort((a, b) => a.name.localeCompare(b.name));
-
-  const entryResults = await Promise.all(
-    entries.map(async (entry) => {
-      if (walkState.aborted || (signal && signal.aborted)) return null;
-
-      if (entry.name.startsWith('.')) {
-        return { type: 'hidden', path: `${prefixPosix}/${entry.name}` };
-      }
-      if (entry.isSymbolicLink()) {
-        return null;
-      }
-
-      const fullPath = path.join(dirPath, entry.name);
-      const relPosix = `${prefixPosix}/${entry.name}`;
-      const relWithinRoot = withinRootPrefix
-        ? `${withinRootPrefix}/${entry.name}`
-        : entry.name;
-
-      if (
-        excludeMatcher &&
-        !excludeMatcher.isEmpty &&
-        excludeMatcher.isExcluded(
-          relPosix,
-          entry.name,
-          entry.isDirectory(),
-          relWithinRoot,
-        )
-      ) {
-        walkState.excludedCount += 1;
-        return null;
-      }
-
-      try {
-        if (entry.isDirectory()) {
-          const sub = await walkDirectoryConcurrent(
-            fullPath,
-            relPosix,
-            walkState,
-            runLimited,
-            excludeMatcher,
-            relWithinRoot,
-            signal,
-          );
-          return { type: 'dir', sub };
-        }
-        if (entry.isFile()) {
-          const stat = await runLimited(() => {
-            if (walkState.aborted || (signal && signal.aborted)) return null;
-            return fs.promises.stat(fullPath);
-          });
-          if (walkState.aborted || (signal && signal.aborted) || !stat) {
-            return null;
-          }
-          return {
-            type: 'file',
-            item: {
-              fullPath,
-              relativePath: relPosix,
-              filename: entry.name,
-              size: stat.size,
-            },
-          };
-        }
-      } catch (err) {
-        if (!walkState.aborted) {
-          walkState.aborted = true;
-          walkState.error = err;
-        }
-        return null;
-      }
-
-      return null;
-    }),
-  );
-
-  if (walkState.aborted || (signal && signal.aborted)) {
-    return { items: [], skippedHidden: [] };
-  }
-
-  const items = [];
-  const skippedHidden = [];
-  for (const res of entryResults) {
-    if (!res) continue;
-    if (res.type === 'hidden') {
-      skippedHidden.push(res.path);
-    } else if (res.type === 'file') {
-      items.push(res.item);
-    } else if (res.type === 'dir') {
-      for (const item of res.sub.items) items.push(item);
-      for (const hidden of res.sub.skippedHidden) skippedHidden.push(hidden);
-    }
-  }
-  return { items, skippedHidden };
 }
 
 /**
@@ -652,100 +536,6 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
   }
 }
 
-async function collectUploadItems(
-  inputPaths,
-  cwd = process.cwd(),
-  options = {},
-) {
-  if (!Array.isArray(inputPaths) || inputPaths.length === 0) {
-    throw new Error('At least one file or folder path is required.');
-  }
-
-  const fsLimit = normalizePositiveInt(
-    options && options.fsConcurrency,
-    DEFAULT_FS_CONCURRENCY,
-  );
-  const signal = (options && options.signal) || null;
-  const excludeMatcher = compileExcludeMatcher(options.excludePatterns);
-  const runLimited = createConcurrencyLimiter(fsLimit);
-  const items = [];
-  const skippedHidden = [];
-  const walkState = { aborted: false, error: null, excludedCount: 0 };
-
-  for (const rawInput of inputPaths) {
-    if (signal && signal.aborted) {
-      throw createAbortError('Upload cancelled.');
-    }
-    const target = await resolveInputTarget(rawInput, cwd, runLimited);
-    if (target.type === 'dir') {
-      if (
-        !excludeMatcher.isEmpty &&
-        excludeMatcher.isExcluded(
-          target.baseName,
-          target.baseName,
-          true,
-          target.baseName,
-        )
-      ) {
-        walkState.excludedCount += 1;
-        continue;
-      }
-      const sub = await walkDirectoryConcurrent(
-        target.resolved,
-        target.baseName,
-        walkState,
-        runLimited,
-        excludeMatcher,
-        '',
-        signal,
-      );
-      if (walkState.aborted && walkState.error) {
-        throw walkState.error;
-      }
-      if (signal && signal.aborted) {
-        throw createAbortError('Upload cancelled.');
-      }
-      for (const item of sub.items) items.push(item);
-      for (const hidden of sub.skippedHidden) skippedHidden.push(hidden);
-    } else if (target.type === 'file') {
-      if (
-        !excludeMatcher.isEmpty &&
-        excludeMatcher.isExcluded(
-          target.baseName,
-          target.baseName,
-          false,
-          target.baseName,
-        )
-      ) {
-        walkState.excludedCount += 1;
-        continue;
-      }
-      items.push({
-        fullPath: target.resolved,
-        relativePath: target.baseName,
-        filename: target.baseName,
-        size: target.stat.size,
-      });
-    }
-  }
-
-  if (items.length === 0) {
-    const details = [];
-    if (walkState.excludedCount > 0) {
-      details.push(`${walkState.excludedCount} excluded by pattern`);
-    }
-    if (skippedHidden.length > 0) {
-      details.push(`${skippedHidden.length} hidden item(s) skipped`);
-    }
-    const suffix = details.length > 0 ? ` (${details.join(', ')})` : '';
-    throw new Error(
-      `No transferable files found in the specified path(s)${suffix}.`,
-    );
-  }
-
-  return { items, skippedHidden, excludedCount: walkState.excludedCount };
-}
-
 async function abortParallelUpload({
   baseUrl,
   fileId,
@@ -753,12 +543,9 @@ async function abortParallelUpload({
   fetchImpl = fetch,
 }) {
   if (!fileId) return;
-  const headers = {
+  const headers = buildAuthHeaders(pin, {
     'Content-Type': 'application/json',
-  };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
+  });
   try {
     await fetchImpl(`${baseUrl}/api/upload-parallel/abort`, {
       method: 'POST',
@@ -818,10 +605,7 @@ async function uploadFileParallel(options) {
   const hasRecipients = Array.isArray(recipients) && recipients.length > 0;
   const recipientsJson = hasRecipients ? JSON.stringify(recipients) : null;
 
-  const headers = {};
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
+  const headers = buildAuthHeaders(pin);
 
   const workerAbortController = new AbortController();
   const onExternalAbort = () => {
@@ -927,23 +711,17 @@ async function uploadFileParallel(options) {
             signal: workerAbortController.signal,
           });
 
-          let payload = null;
+          let payload;
           try {
-            payload = await response.json();
-          } catch {
-            payload = null;
-          }
-
-          if (!response.ok) {
-            const reason =
-              (payload && payload.error) ||
-              `Parallel chunk upload failed with HTTP ${response.status}`;
-            const err = new Error(reason);
-            err.statusCode = response.status;
+            payload = await parseJsonResponse(
+              response,
+              'Parallel chunk upload failed',
+            );
+          } catch (err) {
             if (
-              response.status === 404 ||
-              response.status === 405 ||
-              response.status === 501
+              err.statusCode === 404 ||
+              err.statusCode === 405 ||
+              err.statusCode === 501
             ) {
               err.parallelUnsupported = true;
             }
@@ -1063,10 +841,7 @@ async function uploadSmallBatch(options) {
     batchBytes += Number(item.size) || 0;
   }
 
-  const headers = {};
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
+  const headers = buildAuthHeaders(pin);
 
   if (progress && items.length > 0) {
     progress.update({ label: items[0].relativePath }, false);
@@ -1098,21 +873,7 @@ async function uploadSmallBatch(options) {
     throw err;
   }
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Upload failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
+  const payload = await parseJsonResponse(response, 'Upload failed');
 
   if (progress) {
     if (batchBytes > 0) {
@@ -1749,7 +1510,6 @@ module.exports = {
   DEFAULT_STREAM_HIGH_WATER_MARK,
   sanitizeStdinFilename,
   walkUploadItems,
-  collectUploadItems,
   abortParallelUpload,
   uploadFileParallel,
   uploadSmallBatch,
