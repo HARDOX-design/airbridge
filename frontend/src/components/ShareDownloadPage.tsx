@@ -894,21 +894,48 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useEffect(() => {
     if (!pendingApproval) return;
     let cancelled = false;
+    let resolved = false;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let activeController: AbortController | null = null;
+
+    const clearPendingTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      if (cancelled || resolved || document.hidden) return;
+      clearPendingTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        void checkStatus();
+      }, 1200);
+    };
 
     const checkStatus = async () => {
+      if (cancelled || resolved || inFlight) return;
+      inFlight = true;
+      clearPendingTimer();
+      const controller = new AbortController();
+      activeController = controller;
+
       try {
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (accessToken) headers['x-airbridge-share-access'] = accessToken;
 
         const res = await fetch(
           serverUrl(`/api/share/${encodeURIComponent(token)}/request-status/${encodeURIComponent(pendingApproval.requestId)}`),
-          { headers }
+          { headers, signal: controller.signal }
         );
         const data = await res.json().catch(() => ({}));
 
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
 
         if (res.status === 410 || res.status === 404) {
+          resolved = true;
           setPendingApproval(null);
           if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
             setMeta(null);
@@ -923,6 +950,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
 
         if (data.status === 'approved' && typeof data.approvalToken === 'string') {
+          resolved = true;
           const action = pendingApproval.action;
           const itemIdx = pendingApproval.itemIndex;
           setPendingApproval(null);
@@ -937,26 +965,50 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             void triggerBrowserDownload(itemIdx, data.approvalToken);
           }
         } else if (data.status === 'declined') {
+          resolved = true;
           pendingDecryptPassphraseRef.current = '';
           setPendingApproval(null);
           setApprovalFeedback('The host declined your request.');
         } else if (data.status === 'expired') {
+          resolved = true;
           pendingDecryptPassphraseRef.current = '';
           setPendingApproval(null);
           setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
         }
       } catch {
-        // Ignore transient network poll hiccups
+        // Ignore transient network poll hiccups and aborts
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+        inFlight = false;
+        if (!cancelled && !resolved && !document.hidden) {
+          scheduleNext();
+        }
       }
     };
 
-    const timer = setInterval(() => {
-      void checkStatus();
-    }, 1200);
+    const handleVisibilityChange = () => {
+      if (cancelled || resolved) return;
+      if (document.hidden) {
+        clearPendingTimer();
+        return;
+      }
+      if (!inFlight) {
+        clearPendingTimer();
+        void checkStatus();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    scheduleNext();
 
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      clearPendingTimer();
+      activeController?.abort();
+      activeController = null;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
 
