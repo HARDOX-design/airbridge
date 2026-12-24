@@ -1,6 +1,11 @@
 'use strict';
 
 const path = require('node:path');
+const {
+  isTlsCertificateError,
+  getTlsErrorCode,
+  formatTlsErrorHint,
+} = require('./tlsClient');
 
 const DEFAULT_WS_TIMEOUT_MS = 5000;
 const DEFAULT_SERVER_WS_PATH = path.resolve(
@@ -9,15 +14,18 @@ const DEFAULT_SERVER_WS_PATH = path.resolve(
 );
 
 function resolveWebSocketCtor(options = {}) {
-  const hasGlobalOverride = Object.prototype.hasOwnProperty.call(
-    options,
-    'globalWebSocket',
-  );
-  const globalCtor = hasGlobalOverride
-    ? options.globalWebSocket
-    : globalThis.WebSocket;
-  if (typeof globalCtor === 'function') {
-    return globalCtor;
+  const preferWsPackage = Boolean(options.preferWsPackage);
+  if (!preferWsPackage) {
+    const hasGlobalOverride = Object.prototype.hasOwnProperty.call(
+      options,
+      'globalWebSocket',
+    );
+    const globalCtor = hasGlobalOverride
+      ? options.globalWebSocket
+      : globalThis.WebSocket;
+    if (typeof globalCtor === 'function') {
+      return globalCtor;
+    }
   }
 
   const requireFn = options.requireFn || require;
@@ -39,6 +47,12 @@ function resolveWebSocketCtor(options = {}) {
   }
 
   const commandLabel = options.commandName || 'airbridge peers';
+  if (preferWsPackage) {
+    throw new Error(
+      `Custom TLS options (--ca-cert, --fingerprint, --insecure) for "${commandLabel}" require the "ws" package. Install server dependencies (cd server && npm install).`,
+    );
+  }
+
   throw new Error(
     `WebSocket support is unavailable for "${commandLabel}". Use Node.js 22+ or install server dependencies (cd server && npm install).`,
   );
@@ -124,6 +138,19 @@ async function decodeMessageData(eventOrRaw) {
 }
 
 function formatWsErrorMessage(errEvent) {
+  const errObj =
+    errEvent && errEvent.error && typeof errEvent.error === 'object'
+      ? errEvent.error
+      : errEvent;
+  if (isTlsCertificateError(errObj)) {
+    const code = getTlsErrorCode(errObj);
+    const detail =
+      code === 'ERR_TLS_FINGERPRINT_MISMATCH' && errObj && errObj.message
+        ? errObj.message
+        : `TLS certificate verification failed while connecting to WebSocket${code ? ` (${code})` : ''}.`;
+    return `${detail} ${formatTlsErrorHint(errObj)}`;
+  }
+
   const rawMessage =
     (errEvent && errEvent.error && errEvent.error.message) ||
     (errEvent && errEvent.message) ||
@@ -170,15 +197,25 @@ function fetchPeers(options) {
     timeoutMs = DEFAULT_WS_TIMEOUT_MS,
     name = 'AirBridge CLI',
     WebSocketImpl = null,
+    tlsOptions = null,
   } = options;
 
-  const WebSocketCtor = WebSocketImpl || resolveWebSocketCtor();
   const wsUrl = buildPeersWsUrl(baseUrl, { pin, name });
+  const hasCustomTls = Boolean(
+    wsUrl.startsWith('wss:') &&
+    tlsOptions &&
+    typeof tlsOptions === 'object' &&
+    Object.keys(tlsOptions).length > 0,
+  );
+  const WebSocketCtor =
+    WebSocketImpl || resolveWebSocketCtor({ preferWsPackage: hasCustomTls });
 
   return new Promise((resolve, reject) => {
     let ws;
     try {
-      ws = new WebSocketCtor(wsUrl);
+      ws = hasCustomTls
+        ? new WebSocketCtor(wsUrl, tlsOptions)
+        : new WebSocketCtor(wsUrl);
     } catch (err) {
       reject(
         new Error(

@@ -128,7 +128,7 @@ function resolveCommandTarget(parsed, profileOptions) {
 async function ensureTargetServerRunning(
   target,
   parsed,
-  { projectRoot, env, io },
+  { projectRoot, env, io, httpsAgent },
 ) {
   const { ensureServerRunning } = require('./lib/serverControl');
   return ensureServerRunning({
@@ -141,19 +141,21 @@ async function ensureTargetServerRunning(
     projectRoot,
     env,
     probeImpl: io.probeImpl || undefined,
+    httpsAgent,
   });
 }
 
 async function connectCommandTarget(
   parsed,
   profileOptions,
-  { projectRoot, env, io },
+  { projectRoot, env, io, httpsAgent },
 ) {
   const target = resolveCommandTarget(parsed, profileOptions);
   const serverState = await ensureTargetServerRunning(target, parsed, {
     projectRoot,
     env,
     io,
+    httpsAgent,
   });
   return { target, serverState };
 }
@@ -244,6 +246,24 @@ async function runCli(argv, io = {}) {
       stdout.write(script);
       return 0;
     }
+
+    let tlsClient = null;
+    if (parsed.caCert || parsed.fingerprint || parsed.insecure) {
+      const { createTlsClient } = require('./lib/tlsClient');
+      tlsClient = createTlsClient({
+        caCert: parsed.caCert,
+        fingerprint: parsed.fingerprint,
+        insecure: parsed.insecure,
+        cwd,
+      });
+      if (tlsClient.insecureWarning) {
+        stderr.write(tlsClient.insecureWarning);
+      }
+    }
+    const effectiveFetchImpl =
+      io.fetchImpl || (tlsClient && tlsClient.fetchImpl) || undefined;
+    const httpsAgent = (tlsClient && tlsClient.httpsAgent) || undefined;
+    const wsTlsOptions = (tlsClient && tlsClient.wsTlsOptions) || undefined;
 
     if (parsed.command === 'autostart') {
       const {
@@ -478,7 +498,11 @@ async function runCli(argv, io = {}) {
           io.probeImpl || require('./lib/serverControl').probeAirBridge;
         let probe = null;
         try {
-          probe = await probeFn(rawUrl, 1000);
+          probe = await probeFn(
+            rawUrl,
+            1000,
+            httpsAgent ? { agent: httpsAgent } : undefined,
+          );
         } catch {
           probe = { status: 'unreachable' };
         }
@@ -640,6 +664,7 @@ async function runCli(argv, io = {}) {
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
         probeImpl: io.probeImpl || undefined,
+        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
@@ -672,6 +697,17 @@ async function runCli(argv, io = {}) {
         stdout.write(`  LAN URL:    ${status.url}\n`);
         if (status.httpsUrl) {
           stdout.write(`  HTTPS URL:  ${status.httpsUrl}\n`);
+        }
+      } else if (status.status === 'tls_error') {
+        const targetLabel = status.hostAlias
+          ? `"${status.hostAlias}" (${status.targetUrl})`
+          : status.targetUrl;
+        const codeSuffix = status.errorCode ? ` — ${status.errorCode}` : '';
+        stdout.write(
+          `AirBridge server: TLS verification failed (${targetLabel}${codeSuffix})\n`,
+        );
+        if (status.hint) {
+          stdout.write(`  ${status.hint}\n`);
         }
       } else if (status.isRemote) {
         const targetLabel = status.hostAlias
@@ -718,6 +754,7 @@ async function runCli(argv, io = {}) {
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
         probeImpl: io.probeImpl || undefined,
+        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -757,8 +794,9 @@ async function runCli(argv, io = {}) {
         env,
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
-        fetchImpl: io.fetchImpl || undefined,
+        fetchImpl: effectiveFetchImpl,
         probeImpl: io.probeImpl || undefined,
+        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -795,8 +833,9 @@ async function runCli(argv, io = {}) {
         env,
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
-        fetchImpl: io.fetchImpl || undefined,
+        fetchImpl: effectiveFetchImpl,
         probeImpl: io.probeImpl || undefined,
+        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -881,13 +920,13 @@ async function runCli(argv, io = {}) {
       const { target, serverState } = await connectCommandTarget(
         parsed,
         profileOptions,
-        { projectRoot, env, io },
+        { projectRoot, env, io, httpsAgent },
       );
 
       const { files } = await listRemoteFiles({
         baseUrl: target.baseUrl,
         pin: target.pin,
-        fetchImpl: io.fetchImpl || undefined,
+        fetchImpl: effectiveFetchImpl,
       });
 
       const rememberedHost = maybeRememberTarget(
@@ -944,7 +983,7 @@ async function runCli(argv, io = {}) {
       const { target, serverState } = await connectCommandTarget(
         parsed,
         profileOptions,
-        { projectRoot, env, io },
+        { projectRoot, env, io, httpsAgent },
       );
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
@@ -969,7 +1008,7 @@ async function runCli(argv, io = {}) {
           archiveStream: parsed.archiveStream,
           pin: target.pin,
           stdout,
-          fetchImpl: io.fetchImpl || undefined,
+          fetchImpl: effectiveFetchImpl,
           progress,
           signal,
         }),
@@ -1083,26 +1122,13 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'watch') {
-      const {
-        resolveCliConnectionTarget,
-        ensureServerRunning,
-      } = require('./lib/serverControl');
       const { watchFiles } = require('./lib/watch');
       const { formatBytes } = require('./lib/progress');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: true,
-      });
-      const serverState = await ensureServerRunning({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        autoStart: parsed.autoStart && !target.disableAutoStart,
-        projectRoot,
-        env,
-      });
+      const { target, serverState } = await connectCommandTarget(
+        parsed,
+        profileOptions,
+        { projectRoot, env, io, httpsAgent },
+      );
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
 
@@ -1139,8 +1165,9 @@ async function runCli(argv, io = {}) {
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
-          fetchImpl: io.fetchImpl || undefined,
+          fetchImpl: effectiveFetchImpl,
           WebSocketImpl: io.WebSocketImpl || undefined,
+          tlsOptions: wsTlsOptions,
           signal: abortController.signal,
           initialReconnectDelayMs: io.initialReconnectDelayMs,
           maxReconnectDelayMs: io.maxReconnectDelayMs,
@@ -1253,7 +1280,7 @@ async function runCli(argv, io = {}) {
       const { target, serverState } = await connectCommandTarget(
         parsed,
         profileOptions,
-        { projectRoot, env, io },
+        { projectRoot, env, io, httpsAgent },
       );
 
       const result = await fetchPeers({
@@ -1261,6 +1288,7 @@ async function runCli(argv, io = {}) {
         pin: target.pin,
         timeoutMs: io.wsTimeoutMs || undefined,
         WebSocketImpl: io.WebSocketImpl || undefined,
+        tlsOptions: wsTlsOptions,
       });
 
       const rememberedHost = maybeRememberTarget(
@@ -1326,12 +1354,13 @@ async function runCli(argv, io = {}) {
           projectRoot,
           env,
           io,
+          httpsAgent,
         });
 
         const { items, latest } = await fetchClipboardHistory({
           baseUrl: target.baseUrl,
           pin: target.pin,
-          fetchImpl: io.fetchImpl || undefined,
+          fetchImpl: effectiveFetchImpl,
         });
 
         const rememberedHost = maybeRememberTarget(
@@ -1384,6 +1413,7 @@ async function runCli(argv, io = {}) {
         projectRoot,
         env,
         io,
+        httpsAgent,
       });
 
       const response = await pushClipboardText({
@@ -1391,7 +1421,7 @@ async function runCli(argv, io = {}) {
         text,
         sender: parsed.sender || undefined,
         pin: target.pin,
-        fetchImpl: io.fetchImpl || undefined,
+        fetchImpl: effectiveFetchImpl,
       });
 
       const rememberedHost = maybeRememberTarget(
@@ -1488,6 +1518,7 @@ async function runCli(argv, io = {}) {
         projectRoot,
         env,
         io,
+        httpsAgent,
       });
 
       const progress = createProgressReporter({
@@ -1509,7 +1540,7 @@ async function runCli(argv, io = {}) {
               recipients: parsed.recipients,
               sender: parsed.sender || undefined,
               pin: target.pin,
-              fetchImpl: io.fetchImpl || undefined,
+              fetchImpl: effectiveFetchImpl,
               signal,
               progress,
               parallelThresholdBytes: io.parallelThresholdBytes,
@@ -1537,7 +1568,7 @@ async function runCli(argv, io = {}) {
                   recipients: parsed.recipients,
                   excludePatterns,
                   sender: parsed.sender || undefined,
-                  fetchImpl: io.fetchImpl || undefined,
+                  fetchImpl: effectiveFetchImpl,
                 });
                 skippedHidden = Array.isArray(
                   response && response.skippedHidden,
@@ -1569,7 +1600,7 @@ async function runCli(argv, io = {}) {
                 recipients: parsed.recipients,
                 sender: parsed.sender || undefined,
                 pin: target.pin,
-                fetchImpl: io.fetchImpl || undefined,
+                fetchImpl: effectiveFetchImpl,
                 signal,
                 progress,
                 parallelThresholdBytes: io.parallelThresholdBytes,
@@ -1610,7 +1641,7 @@ async function runCli(argv, io = {}) {
           qrExpire: parsed.qrExpire,
           qrMaxDownloads: parsed.qrMaxDownloads,
           qrSingleUse: parsed.qrSingleUse,
-          fetchImpl: io.fetchImpl || undefined,
+          fetchImpl: effectiveFetchImpl,
         };
         if (Object.prototype.hasOwnProperty.call(io, 'qrModule')) {
           qrOptions.qrModule = io.qrModule;

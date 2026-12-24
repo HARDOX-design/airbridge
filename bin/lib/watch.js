@@ -89,6 +89,7 @@ function watchFiles(options) {
     name = 'AirBridge CLI',
     fetchImpl = fetch,
     WebSocketImpl = null,
+    tlsOptions = null,
     signal = null,
     initialReconnectDelayMs = DEFAULT_INITIAL_RECONNECT_DELAY_MS,
     maxReconnectDelayMs = DEFAULT_MAX_RECONNECT_DELAY_MS,
@@ -108,10 +109,21 @@ function watchFiles(options) {
 
   let WebSocketCtor;
   let wsUrl;
+  let hasCustomTls = false;
   try {
-    WebSocketCtor =
-      WebSocketImpl || resolveWebSocketCtor({ commandName: 'airbridge watch' });
     wsUrl = buildPeersWsUrl(baseUrl, { pin, name });
+    hasCustomTls = Boolean(
+      wsUrl.startsWith('wss:') &&
+      tlsOptions &&
+      typeof tlsOptions === 'object' &&
+      Object.keys(tlsOptions).length > 0,
+    );
+    WebSocketCtor =
+      WebSocketImpl ||
+      resolveWebSocketCtor({
+        commandName: 'airbridge watch',
+        preferWsPackage: hasCustomTls,
+      });
   } catch (err) {
     return Promise.reject(err);
   }
@@ -291,7 +303,9 @@ function watchFiles(options) {
 
       let ws;
       try {
-        ws = new WebSocketCtor(wsUrl);
+        ws = hasCustomTls
+          ? new WebSocketCtor(wsUrl, tlsOptions)
+          : new WebSocketCtor(wsUrl);
       } catch (err) {
         scheduleReconnect(
           `Failed to open WebSocket: ${err && err.message ? err.message : String(err)}`,

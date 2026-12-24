@@ -403,6 +403,12 @@ function isLoopbackHost(host) {
   );
 }
 
+const {
+  isTlsCertificateError,
+  getTlsErrorCode,
+  formatTlsErrorHint,
+} = require('./tlsClient');
+
 function isAirBridgeInfo(info) {
   return Boolean(
     info &&
@@ -419,7 +425,12 @@ function isAirBridgeInfo(info) {
   );
 }
 
-function probeJsonEndpoint(baseUrl, endpointPath, timeoutMs = 1000) {
+function probeJsonEndpoint(
+  baseUrl,
+  endpointPath,
+  timeoutMs = 1000,
+  options = {},
+) {
   return new Promise((resolve) => {
     let urlObj;
     try {
@@ -434,6 +445,10 @@ function probeJsonEndpoint(baseUrl, endpointPath, timeoutMs = 1000) {
     }
 
     const client = urlObj.protocol === 'https:' ? https : http;
+    const agent =
+      urlObj.protocol === 'https:' && options && options.agent
+        ? options.agent
+        : false;
     const effectiveTimeoutMs = Math.max(100, timeoutMs);
     let settled = false;
     const finish = (result) => {
@@ -449,7 +464,7 @@ function probeJsonEndpoint(baseUrl, endpointPath, timeoutMs = 1000) {
         hostname: urlObj.hostname,
         port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
         path: urlObj.pathname,
-        agent: false,
+        agent,
         headers: { Accept: 'application/json' },
       },
       (response) => {
@@ -521,8 +536,13 @@ function probeJsonEndpoint(baseUrl, endpointPath, timeoutMs = 1000) {
   });
 }
 
-async function probeAirBridge(baseUrl, timeoutMs = 1000) {
-  const result = await probeJsonEndpoint(baseUrl, '/api/info', timeoutMs);
+async function probeAirBridge(baseUrl, timeoutMs = 1000, options = {}) {
+  const result = await probeJsonEndpoint(
+    baseUrl,
+    '/api/info',
+    timeoutMs,
+    options,
+  );
 
   if (result.ok) {
     if (isAirBridgeInfo(result.payload)) {
@@ -540,6 +560,14 @@ async function probeAirBridge(baseUrl, timeoutMs = 1000) {
   }
 
   if (result.reason === 'request_error') {
+    if (isTlsCertificateError(result.error)) {
+      return {
+        status: 'tls_error',
+        error: result.error,
+        code: getTlsErrorCode(result.error),
+        hint: formatTlsErrorHint(result.error),
+      };
+    }
     const code = result.error && result.error.code;
     if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
       return { status: 'dns_error', error: result.error };
@@ -614,7 +642,18 @@ function formatProbeFailureMessage(probe, context) {
       : null;
 
   let headline;
-  if (probe.status === 'occupied') {
+  if (probe.status === 'tls_error') {
+    const tlsCode = probe.code || errCode;
+    if (tlsCode === 'ERR_TLS_FINGERPRINT_MISMATCH') {
+      const detail =
+        probe.error && probe.error.message
+          ? probe.error.message
+          : 'Certificate SHA-256 fingerprint mismatch.';
+      headline = `TLS certificate verification failed for AirBridge server at ${targetDesc}: ${detail}`;
+    } else {
+      headline = `TLS certificate verification failed for AirBridge server at ${targetDesc}${tlsCode ? ` (${tlsCode})` : ''}.`;
+    }
+  } else if (probe.status === 'occupied') {
     headline = `Port ${port} at ${targetDesc} is already in use by another app or a non-AirBridge HTTP service.`;
   } else if (probe.status === 'timeout') {
     headline = `Timed out connecting to AirBridge server at ${targetDesc}.`;
@@ -632,9 +671,11 @@ function formatProbeFailureMessage(probe, context) {
   }
 
   const hint =
-    probe.status === 'error'
-      ? null
-      : buildRecoveryHint({ host, hostAlias, targetSource, autoStart });
+    probe.status === 'tls_error'
+      ? probe.hint || formatTlsErrorHint(probe.error)
+      : probe.status === 'error'
+        ? null
+        : buildRecoveryHint({ host, hostAlias, targetSource, autoStart });
 
   return hint ? `${headline}\n${hint}` : headline;
 }
@@ -662,9 +703,11 @@ async function ensureServerRunning(options) {
     timeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
     env = process.env,
     probeImpl = probeAirBridge,
+    httpsAgent = null,
   } = options;
 
-  const initial = await probeImpl(baseUrl, 1000);
+  const probeOptions = httpsAgent ? { agent: httpsAgent } : undefined;
+  const initial = await probeImpl(baseUrl, 1000, probeOptions);
   if (initial.status === 'ready') {
     return { started: false, info: initial.info };
   }
@@ -742,9 +785,13 @@ async function ensureServerRunning(options) {
     const probe = await probeImpl(
       baseUrl,
       Math.min(1000, Math.max(100, deadline - Date.now())),
+      probeOptions,
     );
     if (probe.status === 'ready') {
       return { started: true, pid: child.pid || null, info: probe.info };
+    }
+    if (probe.status === 'tls_error') {
+      throw new Error(formatProbeFailureMessage(probe, errorContext));
     }
     if (probe.status === 'occupied') {
       throw new Error(
@@ -781,11 +828,12 @@ async function callHostLifecycleEndpoint(
   return { ok: response.ok, status: response.status, payload };
 }
 
-async function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
+async function probeUpdateStatus(baseUrl, timeoutMs = 1000, options = {}) {
   const result = await probeJsonEndpoint(
     baseUrl,
     '/api/update/status',
     timeoutMs,
+    options,
   );
   if (result.ok && result.payload && typeof result.payload === 'object') {
     return result.payload;
@@ -796,12 +844,15 @@ async function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
 async function getServerStatus(options = {}) {
   const resolved = resolveTargetServerEndpoint(options);
   const probeImpl = options.probeImpl || probeAirBridge;
-  const probe = await probeImpl(resolved.baseUrl, 1200);
+  const probeOptions = options.httpsAgent
+    ? { agent: options.httpsAgent }
+    : undefined;
+  const probe = await probeImpl(resolved.baseUrl, 1200, probeOptions);
   const running = probe.status === 'ready';
   const info = running ? probe.info : null;
   const isLoopback = isLoopbackHost(resolved.host);
   const updateStatus = running
-    ? await probeUpdateStatus(resolved.baseUrl, 1200)
+    ? await probeUpdateStatus(resolved.baseUrl, 1200, probeOptions)
     : null;
   const version =
     updateStatus &&
@@ -839,6 +890,12 @@ async function getServerStatus(options = {}) {
   return {
     running,
     status: probe.status,
+    ...(probe.status === 'tls_error'
+      ? {
+          errorCode: probe.code || getTlsErrorCode(probe.error),
+          hint: probe.hint || formatTlsErrorHint(probe.error),
+        }
+      : {}),
     isRemote: !isLoopback,
     hostAlias: options.hostAlias || null,
     targetSource: options.targetSource || null,
@@ -890,7 +947,10 @@ async function stopServer(options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = options.timeoutMs || DEFAULT_STOP_TIMEOUT_MS;
   const probeImpl = options.probeImpl || probeAirBridge;
-  const probe = await probeImpl(resolved.baseUrl, 1200);
+  const probeOptions = options.httpsAgent
+    ? { agent: options.httpsAgent }
+    : undefined;
+  const probe = await probeImpl(resolved.baseUrl, 1200, probeOptions);
   const runtime =
     resolved.runtime ||
     (isLoopbackHost(resolved.host)
@@ -939,7 +999,7 @@ async function stopServer(options = {}) {
   const waitUntilStopped = async (waitMs) => {
     const deadline = Date.now() + waitMs;
     while (Date.now() < deadline) {
-      const check = await probeImpl(resolved.baseUrl, 500);
+      const check = await probeImpl(resolved.baseUrl, 500, probeOptions);
       const pidGone = !runtime?.pid || !isProcessAlive(runtime.pid);
       if (isServerOfflineProbeStatus(check.status) && pidGone) {
         return true;
@@ -972,7 +1032,7 @@ async function stopServer(options = {}) {
     }
   }
 
-  const finalProbe = await probeImpl(resolved.baseUrl, 500);
+  const finalProbe = await probeImpl(resolved.baseUrl, 500, probeOptions);
   if (isServerOfflineProbeStatus(finalProbe.status)) {
     return {
       stopped: true,
@@ -993,7 +1053,10 @@ async function restartServer(options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = options.timeoutMs || DEFAULT_STARTUP_TIMEOUT_MS;
   const probeImpl = options.probeImpl || probeAirBridge;
-  const probe = await probeImpl(resolved.baseUrl, 1200);
+  const probeOptions = options.httpsAgent
+    ? { agent: options.httpsAgent }
+    : undefined;
+  const probe = await probeImpl(resolved.baseUrl, 1200, probeOptions);
 
   if (isServerOfflineProbeStatus(probe.status)) {
     const started = await startServer(options);
@@ -1035,6 +1098,7 @@ async function restartServer(options = {}) {
       const nextProbe = await probeAirBridge(
         nextBaseUrl,
         Math.min(1000, Math.max(100, deadline - Date.now())),
+        probeOptions,
       );
       if (nextProbe.status === 'ready') {
         const status = await getServerStatus({
