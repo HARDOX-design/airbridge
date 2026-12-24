@@ -1395,14 +1395,20 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       socketSemaphore,
       deferBlobRevocation: true,
       checkpoint: state.downloadCheckpoint,
-      isPauseAbort: () => Boolean(state.pauseRequested),
+      isPauseAbort: () =>
+        myController.signal.reason === 'pause' ||
+        (state.controller === myController && Boolean(state.pauseRequested)),
       onCanPauseChange: (canPause: boolean) => {
         if (state.controller !== myController || myController.signal.aborted) return;
-        if (!canPause && state.downloadCheckpoint && state.downloadCheckpoint.completedRanges.size === 0) {
-          clearDownloadCheckpoint(state.downloadCheckpoint);
-          state.downloadCheckpoint = undefined;
+        if (!canPause) {
+          if (state.downloadCheckpoint) {
+            clearDownloadCheckpoint(state.downloadCheckpoint);
+            state.downloadCheckpoint = undefined;
+          }
+          updateJob(id, { canPause: false, hasCheckpoint: false });
+        } else {
+          updateJob(id, { canPause: true });
         }
-        updateJob(id, { canPause });
       },
     };
 

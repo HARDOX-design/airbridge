@@ -75,8 +75,8 @@ function getPauseTransitionAnnouncement(prev: PauseSnapshot, jobs: TransferJob[]
 function getPausedSavedBytes(
   job: Pick<TransferJob, 'kind' | 'hasCheckpoint' | 'loadedBytes' | 'totalBytes' | 'percent'>
 ): number {
-  if (job.kind === 'download' && !job.hasCheckpoint) {
-    return 0;
+  if (job.kind === 'download') {
+    return job.hasCheckpoint && job.loadedBytes && job.loadedBytes > 0 ? job.loadedBytes : 0;
   }
   if (job.loadedBytes && job.loadedBytes > 0) {
     return job.loadedBytes;
