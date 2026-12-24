@@ -13,6 +13,7 @@ const {
 } = require('../../server/lib/networkSettings');
 const {
   getHostTokenFilePath,
+  readHostRuntimeTokenRecord,
 } = require('../../server/security/hostRuntimeToken');
 const { loadHostProfiles, getHostProfile } = require('./hostProfiles');
 
@@ -20,7 +21,6 @@ const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
 const DEFAULT_STOP_TIMEOUT_MS = 6000;
 const PROBE_INTERVAL_MS = 200;
-const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
 
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
@@ -45,39 +45,6 @@ function resolveConfiguredPort(options = {}) {
   return resolveStartupNetworkConfig(env, persistedSettings).httpPort;
 }
 
-function readRuntimeTokenRecord(filePath) {
-  if (!filePath) return null;
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, 'r');
-    const raw = fs.readFileSync(fd, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
-    const port = Number(parsed.port);
-    const pid = Number.isInteger(parsed.pid) ? parsed.pid : null;
-    const token =
-      typeof parsed.token === 'string' && HEX_TOKEN_RE.test(parsed.token)
-        ? parsed.token
-        : null;
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-    return {
-      port,
-      pid,
-      token,
-      updatedAt: Number(parsed.updatedAt) || 0,
-      filePath,
-    };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-  }
-}
-
 function findRuntimeTokenMetadata(options = {}) {
   const env = options.env || process.env;
   const appDataDir =
@@ -85,12 +52,16 @@ function findRuntimeTokenMetadata(options = {}) {
 
   if (options.port) {
     const exactPath = getHostTokenFilePath(appDataDir, options.port);
-    const exact = readRuntimeTokenRecord(exactPath);
-    if (exact && (exact.pid === null || isProcessAlive(exact.pid))) {
-      return exact;
+    const exact = readHostRuntimeTokenRecord(exactPath);
+    const validExact = exact && exact.port !== null ? exact : null;
+    if (
+      validExact &&
+      (validExact.pid === null || isProcessAlive(validExact.pid))
+    ) {
+      return validExact;
     }
     if (options.portExplicit) {
-      return exact;
+      return validExact;
     }
   }
 
@@ -104,8 +75,12 @@ function findRuntimeTokenMetadata(options = {}) {
   const candidates = [];
   for (const name of entries) {
     if (!/^host-token-\d+\.json$/.test(name)) continue;
-    const record = readRuntimeTokenRecord(path.join(appDataDir, name));
-    if (record && (record.pid === null || isProcessAlive(record.pid))) {
+    const record = readHostRuntimeTokenRecord(path.join(appDataDir, name));
+    if (
+      record &&
+      record.port !== null &&
+      (record.pid === null || isProcessAlive(record.pid))
+    ) {
       candidates.push(record);
     }
   }
@@ -450,13 +425,22 @@ function isAirBridgeInfo(info) {
   );
 }
 
-function probeAirBridge(baseUrl, timeoutMs = 1000, options = {}) {
+function probeJsonEndpoint(
+  baseUrl,
+  endpointPath,
+  timeoutMs = 1000,
+  options = {},
+) {
   return new Promise((resolve) => {
     let urlObj;
     try {
-      urlObj = new URL('/api/info', baseUrl);
+      urlObj = new URL(endpointPath, baseUrl);
     } catch {
-      resolve({ status: 'error', error: `Invalid server URL: ${baseUrl}` });
+      resolve({
+        ok: false,
+        reason: 'invalid_url',
+        error: `Invalid server URL: ${baseUrl}`,
+      });
       return;
     }
 
@@ -490,7 +474,11 @@ function probeAirBridge(baseUrl, timeoutMs = 1000, options = {}) {
         response.on('data', (chunk) => {
           total += chunk.length;
           if (total > MAX_INFO_BYTES) {
-            finish({ status: 'occupied', statusCode: response.statusCode });
+            finish({
+              ok: false,
+              reason: 'too_large',
+              statusCode: response.statusCode,
+            });
             response.destroy();
             return;
           }
@@ -498,24 +486,36 @@ function probeAirBridge(baseUrl, timeoutMs = 1000, options = {}) {
         });
 
         response.on('end', () => {
+          if (response.statusCode !== 200) {
+            finish({
+              ok: false,
+              reason: 'http_status',
+              statusCode: response.statusCode,
+            });
+            return;
+          }
           try {
-            const info = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (response.statusCode === 200 && isAirBridgeInfo(info)) {
-              finish({ status: 'ready', info });
-            } else {
-              finish({ status: 'occupied', statusCode: response.statusCode });
-            }
+            const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            finish({
+              ok: true,
+              statusCode: response.statusCode,
+              payload,
+            });
           } catch {
-            finish({ status: 'occupied', statusCode: response.statusCode });
+            finish({
+              ok: false,
+              reason: 'invalid_json',
+              statusCode: response.statusCode,
+            });
           }
         });
 
         response.on('error', (err) => {
-          finish({ status: 'unreachable', error: err });
+          finish({ ok: false, reason: 'response_error', error: err });
         });
         response.on('close', () => {
           if (!response.complete) {
-            finish({ status: 'unreachable' });
+            finish({ ok: false, reason: 'response_error' });
           }
         });
       },
@@ -523,37 +523,68 @@ function probeAirBridge(baseUrl, timeoutMs = 1000, options = {}) {
 
     const timer = setTimeout(() => {
       finish({
-        status: 'timeout',
+        ok: false,
+        reason: 'timeout',
         error: new Error(`Request timed out after ${effectiveTimeoutMs}ms`),
       });
       request.destroy();
     }, effectiveTimeoutMs);
 
     request.on('error', (err) => {
-      const code = err && err.code;
-      if (isTlsCertificateError(err)) {
-        finish({
-          status: 'tls_error',
-          error: err,
-          code: getTlsErrorCode(err),
-          hint: formatTlsErrorHint(err),
-        });
-      } else if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-        finish({ status: 'dns_error', error: err });
-      } else if (code === 'ETIMEDOUT') {
-        finish({ status: 'timeout', error: err });
-      } else if (
-        code === 'ECONNREFUSED' ||
-        code === 'EHOSTUNREACH' ||
-        code === 'ENETUNREACH' ||
-        code === 'ECONNRESET'
-      ) {
-        finish({ status: 'unreachable', error: err });
-      } else {
-        finish({ status: 'unreachable', error: err });
-      }
+      finish({ ok: false, reason: 'request_error', error: err });
     });
   });
+}
+
+async function probeAirBridge(baseUrl, timeoutMs = 1000, options = {}) {
+  const result = await probeJsonEndpoint(
+    baseUrl,
+    '/api/info',
+    timeoutMs,
+    options,
+  );
+
+  if (result.ok) {
+    if (isAirBridgeInfo(result.payload)) {
+      return { status: 'ready', info: result.payload };
+    }
+    return { status: 'occupied', statusCode: result.statusCode };
+  }
+
+  if (result.reason === 'invalid_url') {
+    return { status: 'error', error: result.error };
+  }
+
+  if (result.reason === 'timeout') {
+    return { status: 'timeout', error: result.error };
+  }
+
+  if (result.reason === 'request_error') {
+    if (isTlsCertificateError(result.error)) {
+      return {
+        status: 'tls_error',
+        error: result.error,
+        code: getTlsErrorCode(result.error),
+        hint: formatTlsErrorHint(result.error),
+      };
+    }
+    const code = result.error && result.error.code;
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+      return { status: 'dns_error', error: result.error };
+    }
+    if (code === 'ETIMEDOUT') {
+      return { status: 'timeout', error: result.error };
+    }
+    return { status: 'unreachable', error: result.error };
+  }
+
+  if (result.reason === 'response_error') {
+    return result.error
+      ? { status: 'unreachable', error: result.error }
+      : { status: 'unreachable' };
+  }
+
+  return { status: 'occupied', statusCode: result.statusCode };
 }
 
 function isServerOfflineProbeStatus(status) {
@@ -797,86 +828,17 @@ async function callHostLifecycleEndpoint(
   return { ok: response.ok, status: response.status, payload };
 }
 
-function probeUpdateStatus(baseUrl, timeoutMs = 1000, options = {}) {
-  return new Promise((resolve) => {
-    let urlObj;
-    try {
-      urlObj = new URL('/api/update/status', baseUrl);
-    } catch {
-      resolve(null);
-      return;
-    }
-
-    const client = urlObj.protocol === 'https:' ? https : http;
-    const agent =
-      urlObj.protocol === 'https:' && options && options.agent
-        ? options.agent
-        : false;
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-
-    const request = client.get(
-      {
-        protocol: urlObj.protocol,
-        hostname: urlObj.hostname,
-        port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
-        path: urlObj.pathname,
-        agent,
-        headers: { Accept: 'application/json' },
-      },
-      (response) => {
-        const chunks = [];
-        let total = 0;
-
-        response.on('data', (chunk) => {
-          total += chunk.length;
-          if (total > MAX_INFO_BYTES) {
-            finish(null);
-            response.destroy();
-            return;
-          }
-          chunks.push(chunk);
-        });
-
-        response.on('end', () => {
-          if (response.statusCode !== 200) {
-            finish(null);
-            return;
-          }
-          try {
-            const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (payload && typeof payload === 'object') {
-              finish(payload);
-            } else {
-              finish(null);
-            }
-          } catch {
-            finish(null);
-          }
-        });
-
-        response.on('error', () => finish(null));
-        response.on('close', () => {
-          if (!response.complete) finish(null);
-        });
-      },
-    );
-
-    const timer = setTimeout(
-      () => {
-        finish(null);
-        request.destroy();
-      },
-      Math.max(100, timeoutMs),
-    );
-
-    request.on('error', () => finish(null));
-  });
+async function probeUpdateStatus(baseUrl, timeoutMs = 1000, options = {}) {
+  const result = await probeJsonEndpoint(
+    baseUrl,
+    '/api/update/status',
+    timeoutMs,
+    options,
+  );
+  if (result.ok && result.payload && typeof result.payload === 'object') {
+    return result.payload;
+  }
+  return null;
 }
 
 async function getServerStatus(options = {}) {
