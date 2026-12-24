@@ -808,22 +808,50 @@ async function runCli(argv, io = {}) {
         enabled: parsed.progress && !parsed.json && !parsed.stdout,
         ...io.progressOptions,
       });
-      const result = await downloadTargets({
-        baseUrl: target.baseUrl,
-        targets: parsed.paths,
-        outDir,
-        toStdout: parsed.stdout,
-        zip: parsed.zip,
-        all: parsed.all,
-        overwrite: parsed.overwrite,
-        resume: parsed.resume,
-        concurrency: parsed.concurrency,
-        archiveStream: parsed.archiveStream,
-        pin: target.pin,
-        stdout,
-        fetchImpl: io.fetchImpl || undefined,
-        progress,
-      });
+      const downloadAbortController = new AbortController();
+      const onGetSigInt = () => {
+        downloadAbortController.abort();
+      };
+      const onGetExternalAbort = () => {
+        downloadAbortController.abort();
+      };
+      if (io.signal) {
+        if (io.signal.aborted) {
+          downloadAbortController.abort();
+        } else {
+          io.signal.addEventListener('abort', onGetExternalAbort, {
+            once: true,
+          });
+        }
+      }
+      process.on('SIGINT', onGetSigInt);
+
+      let result;
+      try {
+        result = await downloadTargets({
+          baseUrl: target.baseUrl,
+          targets: parsed.paths,
+          outDir,
+          toStdout: parsed.stdout,
+          zip: parsed.zip,
+          all: parsed.all,
+          overwrite: parsed.overwrite,
+          resume: parsed.resume,
+          concurrency: parsed.concurrency,
+          throttleBytesPerSec: parsed.throttleBytesPerSec,
+          archiveStream: parsed.archiveStream,
+          pin: target.pin,
+          stdout,
+          fetchImpl: io.fetchImpl || undefined,
+          progress,
+          signal: downloadAbortController.signal,
+        });
+      } finally {
+        process.off('SIGINT', onGetSigInt);
+        if (io.signal) {
+          io.signal.removeEventListener('abort', onGetExternalAbort);
+        }
+      }
 
       const rememberedHost = maybeRememberTarget(
         parsed,
@@ -1210,13 +1238,16 @@ async function runCli(argv, io = {}) {
             parallelThresholdBytes: io.parallelThresholdBytes,
             chunkSizeBytes: io.chunkSizeBytes,
             concurrency: parsed.concurrency,
+            throttleBytesPerSec: parsed.throttleBytesPerSec,
           });
         } else {
           const resolvedPaths = parsed.paths.map((rawPath) =>
             path.resolve(cwd, rawPath),
           );
           const hostToken =
-            !io.disableLocalStage && isLoopbackHost(target.host)
+            !io.disableLocalStage &&
+            !parsed.throttleBytesPerSec &&
+            isLoopbackHost(target.host)
               ? readHostRuntimeToken(target.port, env)
               : null;
 
@@ -1265,6 +1296,7 @@ async function runCli(argv, io = {}) {
               parallelThresholdBytes: io.parallelThresholdBytes,
               chunkSizeBytes: io.chunkSizeBytes,
               concurrency: parsed.concurrency,
+              throttleBytesPerSec: parsed.throttleBytesPerSec,
               smallBatchMaxFiles: io.smallBatchMaxFiles,
               smallBatchMaxBytes: io.smallBatchMaxBytes,
               maxInflightSmallBatches: io.maxInflightSmallBatches,

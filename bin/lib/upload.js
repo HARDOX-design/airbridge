@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { compileExcludeMatcher } = require('../../server/lib/excludePatterns');
+const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
 const {
   createConcurrencyLimiter,
   mapWithConcurrency,
@@ -20,6 +21,12 @@ const DEFAULT_SMALL_BATCH_MAX_FILES = 64;
 const DEFAULT_SMALL_BATCH_MAX_BYTES = 16 * 1024 * 1024; // 16 MiB
 const DEFAULT_MAX_INFLIGHT_SMALL_BATCHES = 2;
 const DEFAULT_STREAM_HIGH_WATER_MARK = 128;
+
+function resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec) {
+  if (bandwidthLimiter) return bandwidthLimiter;
+  const rate = Number(throttleBytesPerSec) || 0;
+  return rate > 0 ? createBandwidthLimiter(rate) : null;
+}
 
 function createAbortError(message = 'Upload cancelled.') {
   const err = new Error(message);
@@ -562,15 +569,28 @@ async function uploadFileParallel(options) {
     fetchImpl = fetch,
     signal = null,
     onChunkBytes = null,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
   } = options;
 
-  const chunkSize = Math.max(
+  const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
+  let chunkSize = Math.max(
     1,
     Math.min(
       MAX_PARALLEL_CHUNK_BYTES,
       Math.floor(Number(chunkSizeBytes) || DEFAULT_PARALLEL_CHUNK_BYTES),
     ),
   );
+  if (
+    limiter &&
+    limiter.getRate() > 0 &&
+    options.chunkSizeBytes === undefined
+  ) {
+    chunkSize = Math.min(
+      chunkSize,
+      Math.max(64 * 1024, Math.floor(limiter.getRate() / 2)),
+    );
+  }
   const totalSize = Math.max(0, Number(item.size) || 0);
   const totalChunks = Math.max(1, Math.ceil(totalSize / chunkSize));
   const workerCount = Math.min(
@@ -648,6 +668,23 @@ async function uploadFileParallel(options) {
         if (workerAbortController.signal.aborted) {
           if (!firstError) firstError = createAbortError('Upload cancelled.');
           return;
+        }
+
+        if (limiter && limiter.getRate() > 0 && chunkBuf.length > 0) {
+          try {
+            await limiter.consume(
+              chunkBuf.length,
+              workerAbortController.signal,
+            );
+          } catch (err) {
+            if (!firstError) {
+              firstError = isAbortError(err, workerAbortController.signal)
+                ? createAbortError('Upload cancelled.')
+                : err;
+            }
+            workerAbortController.abort();
+            return;
+          }
         }
 
         // Metadata fields MUST precede the chunk stream for direct-write server handling
@@ -756,8 +793,12 @@ async function uploadSmallBatch(options) {
     fetchImpl = fetch,
     signal = null,
     progress = null,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
   } = options;
+
+  const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   if (signal && signal.aborted) {
     throw createAbortError('Upload cancelled.');
@@ -806,6 +847,17 @@ async function uploadSmallBatch(options) {
     progress.update({ label: items[0].relativePath }, false);
   }
 
+  if (limiter && limiter.getRate() > 0 && batchBytes > 0) {
+    try {
+      await limiter.consume(batchBytes, signal);
+    } catch (err) {
+      if (isAbortError(err, signal)) {
+        throw createAbortError('Upload cancelled.');
+      }
+      throw err;
+    }
+  }
+
   let response;
   try {
     response = await fetchImpl(`${baseUrl}/api/upload`, {
@@ -848,7 +900,11 @@ async function uploadItems(options) {
     parallelThresholdBytes = DEFAULT_PARALLEL_THRESHOLD_BYTES,
     chunkSizeBytes = DEFAULT_PARALLEL_CHUNK_BYTES,
     concurrency = DEFAULT_PARALLEL_CONCURRENCY,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
   } = options;
+
+  const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   const threshold = Math.max(
     1,
@@ -901,10 +957,11 @@ async function uploadItems(options) {
           recipients,
           sender,
           pin,
-          chunkSizeBytes,
+          ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
           concurrency,
           fetchImpl,
           signal,
+          bandwidthLimiter: limiter,
           onChunkBytes: progress
             ? (delta, label) => progress.addBytes(delta, label)
             : null,
@@ -933,6 +990,7 @@ async function uploadItems(options) {
         fetchImpl,
         signal,
         progress,
+        bandwidthLimiter: limiter,
       });
       lastPayload = batchRes;
       if (Array.isArray(batchRes && batchRes.files)) {
@@ -966,7 +1024,11 @@ async function uploadStdin(options) {
     parallelThresholdBytes = DEFAULT_PARALLEL_THRESHOLD_BYTES,
     chunkSizeBytes = DEFAULT_PARALLEL_CHUNK_BYTES,
     concurrency = DEFAULT_PARALLEL_CONCURRENCY,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
   } = options;
+
+  const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   const safeName = sanitizeStdinFilename(filename);
   const threshold = Math.max(
@@ -1048,8 +1110,9 @@ async function uploadStdin(options) {
         signal,
         progress,
         parallelThresholdBytes: threshold,
-        chunkSizeBytes,
+        ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
         concurrency,
+        bandwidthLimiter: limiter,
       });
     }
 
@@ -1079,6 +1142,7 @@ async function uploadStdin(options) {
       fetchImpl,
       signal,
       progress,
+      bandwidthLimiter: limiter,
     });
     return res;
   } finally {
@@ -1128,12 +1192,16 @@ async function uploadPathsStreaming(options) {
     parallelThresholdBytes = DEFAULT_PARALLEL_THRESHOLD_BYTES,
     chunkSizeBytes = DEFAULT_PARALLEL_CHUNK_BYTES,
     concurrency = DEFAULT_PARALLEL_CONCURRENCY,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
     smallBatchMaxFiles = DEFAULT_SMALL_BATCH_MAX_FILES,
     smallBatchMaxBytes = DEFAULT_SMALL_BATCH_MAX_BYTES,
     maxInflightSmallBatches = DEFAULT_MAX_INFLIGHT_SMALL_BATCHES,
     highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
   } = options;
+
+  const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   const threshold = Math.max(
     1,
@@ -1222,6 +1290,7 @@ async function uploadPathsStreaming(options) {
           fetchImpl,
           signal: coordinatorAbort.signal,
           progress,
+          bandwidthLimiter: limiter,
           fsConcurrency: fsLimit,
         });
         lastPayload = batchRes;
@@ -1330,6 +1399,7 @@ async function uploadPathsStreaming(options) {
             pin,
             chunkSizeBytes,
             concurrency,
+            bandwidthLimiter: limiter,
             fetchImpl,
             signal: coordinatorAbort.signal,
             onChunkBytes: progress

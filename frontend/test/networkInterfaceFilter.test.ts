@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import { loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
 import type { TranslationKey, TranslationParams } from '../src/i18n/types.ts';
 import {
+  BYTES_PER_MB,
   evaluateAdapterPreview,
   formatRestartSummary,
+  formatTransferSpeedMBs,
   isPortRestartRequired,
   isValidInterfacePattern,
   isValidNetworkPort,
+  isValidTransferRateLimitBytes,
   matchWildcard,
+  parseCustomTransferSpeedMBs,
+  resolveTransferSpeedPreset,
   validateNetworkSettingsDraft,
 } from '../src/utils/networkInterfaceFilter.ts';
 
@@ -171,5 +176,49 @@ describe('networkInterfaceFilter', () => {
     assert.match(deSummary, /Aktiv: HTTP 5050/);
     assert.match(deSummary, /deaktiviertem HTTPS/);
     assert.match(deSummary, /Adapterfilter gelten sofort/);
+  });
+
+  it('validates and formats transfer speed limit presets and custom MB/s values', () => {
+    assert.equal(resolveTransferSpeedPreset(0), 'unlimited');
+    assert.equal(resolveTransferSpeedPreset(2 * BYTES_PER_MB), '2');
+    assert.equal(resolveTransferSpeedPreset(10 * BYTES_PER_MB), '10');
+    assert.equal(resolveTransferSpeedPreset(25 * BYTES_PER_MB), '25');
+    assert.equal(resolveTransferSpeedPreset(15 * BYTES_PER_MB), 'custom');
+
+    assert.equal(formatTransferSpeedMBs(10 * BYTES_PER_MB), '10');
+    assert.equal(formatTransferSpeedMBs(2.5 * BYTES_PER_MB), '2.5');
+    assert.equal(formatTransferSpeedMBs(0), '');
+
+    assert.equal(parseCustomTransferSpeedMBs('12.5'), Math.round(12.5 * BYTES_PER_MB));
+    assert.equal(parseCustomTransferSpeedMBs('0'), null);
+    assert.equal(parseCustomTransferSpeedMBs('-5'), null);
+    assert.equal(parseCustomTransferSpeedMBs('abc'), null);
+
+    assert.equal(isValidTransferRateLimitBytes(0), true);
+    assert.equal(isValidTransferRateLimitBytes(10 * BYTES_PER_MB), true);
+    assert.equal(isValidTransferRateLimitBytes(-1), false);
+
+    const validResult = validateNetworkSettingsDraft({
+      httpPort: '5050',
+      httpsEnabled: true,
+      httpsPort: '5443',
+      interfaceFilterMode: 'blocklist',
+      interfacePatterns: [],
+      transferRateLimitBytesPerSec: 10 * BYTES_PER_MB,
+    });
+    assert.equal(validResult.ok, true);
+    if (validResult.ok) {
+      assert.equal(validResult.settings.transferRateLimitBytesPerSec, 10 * BYTES_PER_MB);
+    }
+
+    const invalidResult = validateNetworkSettingsDraft({
+      httpPort: '5050',
+      httpsEnabled: true,
+      httpsPort: '5443',
+      interfaceFilterMode: 'blocklist',
+      interfacePatterns: [],
+      transferRateLimitBytesPerSec: -1,
+    });
+    assert.equal(invalidResult.ok, false);
   });
 });

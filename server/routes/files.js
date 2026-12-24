@@ -145,6 +145,7 @@ function createFilesRouter(options) {
     digestCache: injectedDigestCache,
     downloadGrantTtlMs,
     downloadResumeLeaseTtlMs,
+    bandwidthLimiter = null,
   } = options;
 
   const grantTtlMs = resolvePositiveInt(
@@ -2350,6 +2351,8 @@ function createFilesRouter(options) {
     maxBytes,
     isTruncated,
     isAborted,
+    throttleSignal = null,
+    onChunkActivity = null,
   }) {
     let bytesWritten = 0;
     let flushedBytes = 0;
@@ -2369,6 +2372,26 @@ function createFilesRouter(options) {
         pendingBuffers = [];
         pendingBytes = 0;
         continue;
+      }
+      if (
+        bandwidthLimiter &&
+        bandwidthLimiter.getRate() > 0 &&
+        chunk.length > 0
+      ) {
+        try {
+          await bandwidthLimiter.consume(chunk.length, throttleSignal);
+        } catch (err) {
+          if (
+            (throttleSignal && throttleSignal.aborted) ||
+            (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
+          ) {
+            break;
+          }
+          throw err;
+        }
+        if (onChunkActivity) {
+          onChunkActivity();
+        }
       }
       pendingBuffers.push(chunk);
       pendingBytes += chunk.length;
@@ -2541,6 +2564,12 @@ function createFilesRouter(options) {
             transfer.paused = false;
             transfer.pausedAt = null;
             transfer.lastActivity = Date.now();
+            const chunkThrottleAbort = new AbortController();
+            const onChunkReqAbort = () => {
+              chunkThrottleAbort.abort();
+            };
+            req.once('aborted', onChunkReqAbort);
+            req.once('close', onChunkReqAbort);
             try {
               if (
                 transfer.aborted ||
@@ -2558,8 +2587,15 @@ function createFilesRouter(options) {
                 isTruncated: () => streamTruncated,
                 isAborted: () =>
                   transfer.aborted || isAbortedForRequest(meta.safeFileId, req),
+                throttleSignal: chunkThrottleAbort.signal,
+                onChunkActivity: () => {
+                  transfer.lastActivity = Date.now();
+                },
               }));
             } finally {
+              req.off('aborted', onChunkReqAbort);
+              req.off('close', onChunkReqAbort);
+              chunkThrottleAbort.abort();
               if (fileHandle) {
                 try {
                   await fileHandle.close();
@@ -2648,6 +2684,13 @@ function createFilesRouter(options) {
           let bytesWritten = 0;
           let oversized = false;
 
+          const fallbackThrottleAbort = new AbortController();
+          const onFallbackReqAbort = () => {
+            fallbackThrottleAbort.abort();
+          };
+          req.once('aborted', onFallbackReqAbort);
+          req.once('close', onFallbackReqAbort);
+
           try {
             try {
               tempHandle = await fs.promises.open(tempPath, 'wx', 0o600);
@@ -2669,6 +2712,7 @@ function createFilesRouter(options) {
               startOffset: 0,
               maxBytes: MAX_CHUNK_SIZE_BYTES,
               isTruncated: () => streamTruncated,
+              throttleSignal: fallbackThrottleAbort.signal,
             }));
           } catch (err) {
             if (tempHandle) {
@@ -2680,6 +2724,9 @@ function createFilesRouter(options) {
             await fs.promises.unlink(tempPath).catch(() => {});
             return finish(err);
           } finally {
+            req.off('aborted', onFallbackReqAbort);
+            req.off('close', onFallbackReqAbort);
+            fallbackThrottleAbort.abort();
             if (tempHandle) {
               try {
                 await tempHandle.close();
@@ -4206,6 +4253,8 @@ function createFilesRouter(options) {
 
       let stream;
       let compressor = null;
+      let throttleAbort = null;
+      let throttleStream = null;
       try {
         if (rangeHeader) {
           const streamHwm = Math.max(
@@ -4249,16 +4298,32 @@ function createFilesRouter(options) {
         } else if (compressEncoding === 'gzip') {
           compressor = zlib.createGzip({ level: 3, chunkSize: 512 * 1024 });
         }
+
+        if (bandwidthLimiter && bandwidthLimiter.getRate() > 0) {
+          throttleAbort = new AbortController();
+          throttleStream = bandwidthLimiter.createThrottleTransform({
+            signal: throttleAbort.signal,
+          });
+        }
       } catch (err) {
+        if (throttleAbort && !throttleAbort.signal.aborted) {
+          throttleAbort.abort();
+        }
         releaseTargetedRange();
         throw err;
       }
 
       stream.on('end', commitTargetedRange);
       const destroyPipeline = () => {
+        if (throttleAbort && !throttleAbort.signal.aborted) {
+          throttleAbort.abort();
+        }
         releaseTargetedRange();
         if (stream && !stream.destroyed) stream.destroy();
         if (compressor && !compressor.destroyed) compressor.destroy();
+        if (throttleStream && !throttleStream.destroyed) {
+          throttleStream.destroy();
+        }
       };
       res.on('close', destroyPipeline);
       stream.on('error', (err) => {
@@ -4270,6 +4335,18 @@ function createFilesRouter(options) {
           res.destroy(err);
         }
       });
+      if (throttleStream) {
+        throttleStream.on('error', (err) => {
+          if (throttleAbort && throttleAbort.signal.aborted) return;
+          console.error('[File Throttle Error]:', err);
+          destroyPipeline();
+          if (!res.headersSent) {
+            res.status(500).json({ error: 'Failed to stream file' });
+          } else {
+            res.destroy(err);
+          }
+        });
+      }
       if (compressor) {
         compressor.on('error', (err) => {
           console.error('[File Compress Error]:', err);
@@ -4280,7 +4357,13 @@ function createFilesRouter(options) {
             res.destroy(err);
           }
         });
-        stream.pipe(compressor).pipe(res);
+        if (throttleStream) {
+          stream.pipe(compressor).pipe(throttleStream).pipe(res);
+        } else {
+          stream.pipe(compressor).pipe(res);
+        }
+      } else if (throttleStream) {
+        stream.pipe(throttleStream).pipe(res);
       } else {
         stream.pipe(res);
       }
@@ -4553,7 +4636,9 @@ function createFilesRouter(options) {
                 totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD &&
                 req.method !== 'HEAD'));
           if (useCompression) {
-            await streamCompressedZipResponse(zipEntries, req, res);
+            await streamCompressedZipResponse(zipEntries, req, res, {
+              bandwidthLimiter,
+            });
           } else {
             const clientId = excludeAllTargeted
               ? 'public-share'
@@ -4577,14 +4662,18 @@ function createFilesRouter(options) {
               permissionScope,
               entries: zipEntries,
             });
-            await streamStoredZipResponse(zipPlan, req, res);
+            await streamStoredZipResponse(zipPlan, req, res, {
+              bandwidthLimiter,
+            });
           }
         } else if (!hasRange && compressParam === '1') {
           const baseEntries = (
             await getDirectoryStatsAsync(dirPath, dirMtimeMs)
           ).entries;
           const zipEntries = applyArchivePrefix(baseEntries, prefixDir);
-          await streamCompressedZipResponse(zipEntries, req, res);
+          await streamCompressedZipResponse(zipEntries, req, res, {
+            bandwidthLimiter,
+          });
         } else {
           const { zipPlan, totalRawBytes } = await getOrBuildStoredZipPlan({
             dirPath,
@@ -4606,9 +4695,13 @@ function createFilesRouter(options) {
               size: item.sizeNum,
               mtimeMs: item.mtimeMs,
             }));
-            await streamCompressedZipResponse(zipEntries, req, res);
+            await streamCompressedZipResponse(zipEntries, req, res, {
+              bandwidthLimiter,
+            });
           } else {
-            await streamStoredZipResponse(zipPlan, req, res);
+            await streamStoredZipResponse(zipPlan, req, res, {
+              bandwidthLimiter,
+            });
           }
         }
         return;
@@ -4621,7 +4714,19 @@ function createFilesRouter(options) {
       archive.on('error', (err) => {
         if (!res.headersSent) res.status(500).send({ error: err.message });
       });
-      archive.pipe(res);
+      if (bandwidthLimiter && bandwidthLimiter.getRate() > 0) {
+        const archiveThrottleAbort = new AbortController();
+        const archiveThrottle = bandwidthLimiter.createThrottleTransform({
+          signal: archiveThrottleAbort.signal,
+        });
+        res.once('close', () => {
+          archiveThrottleAbort.abort();
+          if (!archiveThrottle.destroyed) archiveThrottle.destroy();
+        });
+        archive.pipe(archiveThrottle).pipe(res);
+      } else {
+        archive.pipe(res);
+      }
 
       if (permitted !== null) {
         for (const entry of permitted) {
